@@ -415,9 +415,13 @@ def causes_difference(ecarts_detail, sans_caisse, reste) -> list:
             "nature": "Paiement dans aucune caisse", "effet": _m(-_m(m.get("montant"))), "document_type": "Payment Entry",
             "document": m.get("name"),
             "titre": "%s DT de %s, le %s" % (_dt(m.get("montant")), m.get("client") or "?", _jour(m.get("date"))),
-            "explication": "Ce paiement en espèces, saisi par %s, est au compte « Espèces » mais aucune caisse validée ne "
-                           "l'a compté : personne ne répond de cet argent." % (m.get("saisi_par") or "?"),
-            "a_faire": "Savoir qui a reçu l'argent : il doit entrer dans sa caisse (ou le paiement est à corriger).",
+            "explication": ("Ce paiement en espèces, saisi par %s, est au compte « Espèces » mais aucune caisse validée ne "
+                            "l'a compté" % (m.get("saisi_par") or "?"))
+            + ((". Il revient à la caisse de %s, qui ne travaille plus ici : personne ne le comptera." % m["attendu_chez"])
+               if m.get("caisse_partie") else " : personne ne répond de cet argent."),
+            "a_faire": ("Savoir à qui %s a remis l'argent ; s'il est chez le collecteur, le déclarer chez lui." % m["attendu_chez"])
+            if m.get("caisse_partie")
+            else "Savoir qui a reçu l'argent : il doit entrer dans sa caisse (ou le paiement est à corriger).",
             "actions": [{"type": "paiement", "payment_entry": m.get("name"), "montant": _m(m.get("montant")),
                          "libelle": m.get("client") or m.get("name")}]})
     if abs(_m(reste)) > 0.0005:
@@ -606,8 +610,14 @@ def selon_caisses(cfg=None, jour=None, non_compte=0.0):
     # ceux qu'aucune caisse d'employé ne porte.
     for m in sans_caisse:
         m["attendu_chez"] = _caisse_attendue(m["name"], m["date"])
-    en_attente = [m for m in sans_caisse if m["attendu_chez"]]
-    sans_caisse = [m for m in sans_caisse if not m["attendu_chez"]]
+    # … à condition que cette caisse soit bien suivie : celle d'un employé PARTI n'est plus comptée (et n'est pas dans
+    # « ce que tiennent les autres ») — son paiement reste donc une différence à régler (constaté en prod le
+    # 27/11/2026 : les 50 DT attendus chez Radhouan Sifi, parti, sortaient en « sans explication »).
+    partis = set(frappe.get_all("Employee", filters={"status": ["!=", "Active"]}, pluck="employee_name"))
+    for m in sans_caisse:
+        m["caisse_partie"] = bool(m["attendu_chez"] and m["attendu_chez"] in partis)
+    en_attente = [m for m in sans_caisse if m["attendu_chez"] and not m["caisse_partie"]]
+    sans_caisse = [m for m in sans_caisse if not m["attendu_chez"] or m["caisse_partie"]]
     out = {"depuis": str(depuis), "base": base, "collecte": _m(collecte), "nb_caisses": nb + int(siennes[2] or 0),
            "encaissements": _m(siennes[0]), "depenses": _m(siennes[1]), "ecritures": _m(ecritures),
            "non_compte": _m(non_compte), "ecarts_employes": _m(ecarts), "sans_caisse": sans_caisse,

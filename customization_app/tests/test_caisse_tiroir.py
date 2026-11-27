@@ -240,6 +240,16 @@ class TestCausesDeLaDifference(unittest.TestCase):
         self.assertEqual((sans, avec), (-102.016, -52.016))
         self.assertEqual(CT.cle_paiement("ACC-PAY-2026-08643"), "paiement:ACC-PAY-2026-08643")
 
+    def test_le_paiement_d_un_employe_parti_reste_une_difference(self):
+        """Attendu dans la caisse de Radhouan, qui ne travaille plus ici : personne ne comptera cette caisse, le
+        paiement reste dans les causes (et garde son bouton), au lieu de sortir en « sans explication »."""
+        parti = dict(self.SANS[0], attendu_chez="Radhouan Sifi", caisse_partie=True)
+        cause = CT.causes_difference([], [parti], 0.0)[0]
+        self.assertEqual((cause["nature"], cause["effet"]), ("Paiement dans aucune caisse", -50.0))
+        self.assertIn("Radhouan Sifi, qui ne travaille plus ici", cause["explication"])
+        self.assertIn("à qui Radhouan Sifi a remis l'argent", cause["a_faire"])
+        self.assertEqual(cause["actions"][0]["type"], "paiement")
+
     def test_un_ecart_corrige_depuis(self):
         """La dépense TRANSAF de 135,820 DT, saisie sur la caisse de Sadok, est corrigée vers la caisse qui a payé :
         sa caisse validée reste figée, mais son écart relu aujourd'hui est nul."""
