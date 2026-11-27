@@ -273,6 +273,28 @@ class TestCausesDeLaDifference(unittest.TestCase):
         self.assertEqual((causes[1]["nature"], causes[1]["effet"]), ("Sans explication", 3.5))
         self.assertEqual(CT.causes_difference([], [], 0.0), [])
 
+    def test_depense_posee_sur_un_jour_deja_compte(self):
+        # TRANSAF, 27/11/2026 : dépense de 135,820 DT déplacée à 21:32 sur la caisse du collecteur, comptée à 18:03 avec
+        # 100 DT de dépenses. Elle doit compter dans les caisses (sinon elle sort en « sans explication »).
+        jours = [{"name": "CLO-1884", "caisse": "Nejib", "date": "2026-11-25", "figees": 0.0},
+                 {"name": "CLO-1934", "caisse": "Nejib", "date": "2026-11-27", "figees": 100.0, "actuelles": 235.82,
+                  "pieces": [{"name": "ACC-JV-1", "montant": 135.82, "description": "TRANSAF"}]}]
+        total, bouge = CT.depenses_apres_comptage(jours)
+        self.assertEqual(total, 235.82)
+        self.assertEqual([(b["name"], b["montant"]) for b in bouge], [("CLO-1934", 135.82)])
+        # Un jour non relu, ou relu sans changement, garde le montant figé et ne dit rien.
+        self.assertEqual(CT.depenses_apres_comptage([{"figees": 100.0}, {"figees": 11.01, "actuelles": 11.01}]), (111.01, []))
+        self.assertEqual(CT.depenses_apres_comptage([]), (0.0, []))
+        # La ligne des causes : pour mémoire, sans effet, et elle cite la dépense.
+        cause = CT.causes_difference([], [], 0.0, bouge)[0]
+        self.assertEqual((cause["nature"], cause["effet"], cause["document"]), ("Dépense posée après le comptage", 0.0, "CLO-1934"))
+        self.assertIn("135,820", cause["explication"])
+        self.assertIn("mis sur", cause["explication"])
+        self.assertIn("TRANSAF", cause["explication"])
+        # Dépense retirée après le comptage : le sens s'inverse.
+        _, moins = CT.depenses_apres_comptage([{"name": "CLO-1", "caisse": "Nejib", "date": "2026-11-27", "figees": 100.0, "actuelles": 0.0}])
+        self.assertIn("retirés de", CT.causes_difference([], [], 0.0, moins)[0]["explication"])
+
 
 class TestFormat(unittest.TestCase):
     def test_montants(self):

@@ -361,7 +361,7 @@ def comparer_caisses(total, selon_compte, ecarts_employes, sans_caisse=0.0) -> d
             "reste": _m(difference - _m(ecarts_employes) + _m(sans_caisse))}
 
 
-def causes_difference(ecarts_detail, sans_caisse, reste) -> list:
+def causes_difference(ecarts_detail, sans_caisse, reste, apres_comptage=()) -> list:
     """D'où vient la différence entre les caisses validées et le compte « Espèces », cause par cause. PURE.
     (sa demande du 27/11/2026 : « une partie qui explique d'où viennent les différences entre le plan comptable et les
     caisses espèces »). `effet` : ce que la cause ajoute aux CAISSES par rapport au COMPTE ; la somme des effets est la
@@ -424,6 +424,18 @@ def causes_difference(ecarts_detail, sans_caisse, reste) -> list:
             else "Savoir qui a reçu l'argent : il doit entrer dans sa caisse (ou le paiement est à corriger).",
             "actions": [{"type": "paiement", "payment_entry": m.get("name"), "montant": _m(m.get("montant")),
                          "libelle": m.get("client") or m.get("name")}]})
+    for d in apres_comptage or []:
+        # Pour mémoire, sans effet : la dépense est comptée dans les caisses comme dans le compte.
+        plus = _m(d.get("montant")) > 0
+        libelles = ", ".join(x.get("description") or x.get("name") or "" for x in d.get("pieces") or [])
+        out.append({
+            "nature": "Dépense posée après le comptage", "effet": 0.0, "document_type": "Cloture Caisse",
+            "document": d.get("name"), "titre": "Caisse de %s du %s" % (d.get("caisse"), _jour(d.get("date"))),
+            "explication": "%s DT de dépenses ont été %s cette caisse après son comptage%s. Son comptage ne le savait "
+                           "pas ; le calcul ci-dessus en tient compte." % (
+                               _dt(abs(_m(d.get("montant")))), "mis sur" if plus else "retirés de",
+                               (" (%s)" % libelles) if libelles else ""),
+            "a_faire": "Rien : %s le confirmera à son prochain comptage." % d.get("caisse")})
     if abs(_m(reste)) > 0.0005:
         out.append({"nature": "Sans explication", "effet": _m(reste), "document_type": None, "document": None,
                     "titre": "Ce que ni un écart de comptage ni un paiement hors caisse n'explique",
@@ -437,6 +449,24 @@ def ecart_actuel(ecart_fige, depenses_retirees) -> float:
     dépense de `depenses_retirees` DT a été retirée de cette caisse après son comptage, elle aurait attendu autant de
     plus, et l'écart baisse d'autant (négatif : une dépense y a été ajoutée après coup)."""
     return _m(_m(ecart_fige) - _m(depenses_retirees))
+
+
+def depenses_apres_comptage(jours) -> tuple:
+    """Les dépenses du collecteur principal, relues aujourd'hui. PURE. Sa caisse validée fige ses dépenses du jour ; une
+    dépense posée sur ce jour APRÈS son comptage (« dépense payée par une autre caisse », corrigée le soir) n'y est
+    pas, et le compte « Espèces », lui, la porte : sans cette relecture elle sortait en « sans explication » (constaté
+    en prod le 27/11/2026 : TRANSAF, 135,820 DT, corrigée à 21:32 sur un jour compté à 18:03).
+    `jours` : [{name, caisse, date, figees, actuelles (None = pas relu), pieces}]
+    -> (total des dépenses à compter, [{name, caisse, date, montant, pieces}] des jours qui ont bougé)"""
+    total, bouge = 0.0, []
+    for j in jours or []:
+        figees = _m(j.get("figees"))
+        actuelles = figees if j.get("actuelles") is None else _m(j.get("actuelles"))
+        total += actuelles
+        if abs(actuelles - figees) > 0.0005:
+            bouge.append({"name": j.get("name"), "caisse": j.get("caisse"), "date": str(j.get("date")),
+                          "montant": _m(actuelles - figees), "pieces": j.get("pieces") or []})
+    return _m(total), bouge
 
 
 def _depenses_actuelles(caisse, date, defaut):
@@ -583,6 +613,24 @@ def selon_caisses(cfg=None, jour=None, non_compte=0.0):
         """SELECT SUM(encaissements_especes + IFNULL(apports_especes, 0)), SUM(depenses_especes), COUNT(*)
            FROM `tabCloture Caisse` WHERE docstatus = 1 AND caisse = %s AND date_cloture BETWEEN %s AND %s""",
         (caisse, depuis, jour))[0]
+    # Ses dépenses se relisent telles qu'elles sont AUJOURD'HUI pour les jours où une dépense de caisse a bougé après
+    # son comptage (les autres jours gardent le montant figé, sans rien recalculer).
+    jours_siens = frappe.db.sql(
+        """SELECT MAX(c.name) AS name, c.date_cloture AS date, SUM(c.depenses_especes) AS figees,
+                  MAX(c.creation) AS quand
+           FROM `tabCloture Caisse` c WHERE c.docstatus = 1 AND c.caisse = %s AND c.date_cloture BETWEEN %s AND %s
+           GROUP BY c.date_cloture""", (caisse, depuis, jour), as_dict=True)
+    for j in jours_siens:
+        j["caisse"] = caisse
+        if frappe.db.sql(
+                """SELECT 1 FROM `tabJournal Entry` WHERE posting_date = %s AND modified > %s
+                     AND IFNULL(cheque_no, '') LIKE 'Dépense caisse%%' LIMIT 1""", (j.date, j.quand)):
+            j["actuelles"], pieces = _depenses_actuelles(caisse, j.date, flt(j.figees))
+            # Ne citer que les écritures nées après le comptage (pas les dépenses qu'il avait déjà comptées).
+            apres = set(frappe.get_all("Journal Entry", filters={"name": ["in", [x["name"] for x in pieces] or [""]],
+                                                                 "creation": [">", j.quand]}, pluck="name"))
+            j["pieces"] = [x for x in pieces if x["name"] in apres]
+    depenses_siennes, depenses_apres = depenses_apres_comptage(jours_siens)
     # Coffre, banque, dépenses personnelles, autres écritures sur « Espèces » (pas les dépenses de caisse, déjà dans
     # les caisses ; pas les apports à une caisse, entrés par la caisse qui les a reçus).
     depart = getdate(cfg.get("date_depart") or depuis)
@@ -619,7 +667,8 @@ def selon_caisses(cfg=None, jour=None, non_compte=0.0):
     en_attente = [m for m in sans_caisse if m["attendu_chez"] and not m["caisse_partie"]]
     sans_caisse = [m for m in sans_caisse if not m["attendu_chez"] or m["caisse_partie"]]
     out = {"depuis": str(depuis), "base": base, "collecte": _m(collecte), "nb_caisses": nb + int(siennes[2] or 0),
-           "encaissements": _m(siennes[0]), "depenses": _m(siennes[1]), "ecritures": _m(ecritures),
+           "encaissements": _m(siennes[0]), "depenses": depenses_siennes, "ecritures": _m(ecritures),
+           "depenses_apres_comptage": depenses_apres,
            "non_compte": _m(non_compte), "ecarts_employes": _m(ecarts), "sans_caisse": sans_caisse,
            # Pour mémoire : attendus dans une caisse d'employé pas encore comptée (rien à expliquer).
            "en_attente_de_comptage": en_attente,
