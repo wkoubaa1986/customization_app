@@ -2864,9 +2864,14 @@ function rcj_rendre_articles(d, etat, $z) {
 // (customization_app.caisse_depenses) fait foi sur toutes les règles.
 // `initial` (facultatif) : la dépense à CORRIGER, relue par caisse_depenses.details_depense —
 // la fenêtre s'ouvre pré-remplie et l'enregistrement passe par `corriger` (30/10/2026).
-function rcj_depense(rapport, initial) {
+// `refaire` (facultatif, 28/11/2026) : la dépense à REFAIRE, relue par caisse_defaire.etat — mauvais type choisi
+// (dépense ↔ facture d'achat), ou saisie que « Corriger » refuse (part en stock, BL couverts). La fenêtre se comporte
+// comme pour une saisie NEUVE (analyse, choix du partage, BL), avec la photo d'origine déjà en place ; à
+// l'enregistrement, le serveur défait l'ancienne saisie EN ENTIER puis enregistre la nouvelle, tout ou rien.
+function rcj_depense(rapport, initial, refaire) {
   const API = "customization_app.caisse_depenses";
   initial = initial || null;
+  refaire = (!initial && refaire) || null;
   // Types où la fenêtre PART DU PAIEMENT (30/10/2026) : l'opérateur saisit ce que porte le
   // chèque ou le virement, la retenue en découle. Miroir de caisse_depenses.TYPES_PAIEMENT_NET.
   const TYPES_PAIEMENT_NET = ["Dépense avec facture", "Facture d'achat"];
@@ -2887,7 +2892,8 @@ function rcj_depense(rapport, initial) {
                achat_sans_bl: false, achat_avec_lignes: false };
 
   const d = new frappe.ui.Dialog({
-    title: initial ? __("✏️ Corriger la dépense {0}", [initial.name]) : __("Dépense de caisse"),
+    title: initial ? __("✏️ Corriger la dépense {0}", [initial.name])
+      : refaire ? __("🔁 Refaire la dépense {0}", [refaire.name]) : __("Dépense de caisse"),
     size: "large",
     fields: [
       // Accord préalable (25/11/2026) : le seuil et l'état de MES demandes, avant de saisir.
@@ -3007,7 +3013,8 @@ function rcj_depense(rapport, initial) {
       { fieldtype: "HTML", fieldname: "zone_paiements" },
       rcj_champ_code_sans_photo('eval:doc.fractionne || ["Chèque","Traite bancaire"].includes(doc.mode)'),
     ],
-    primary_action_label: initial ? __("Enregistrer la correction") : __("Enregistrer la dépense"),
+    primary_action_label: initial ? __("Enregistrer la correction")
+      : refaire ? __("Défaire l'ancienne et enregistrer") : __("Enregistrer la dépense"),
     primary_action(v) {
       const dispense = !!(v.code_sans_photo || "").trim();
       if (v.type_depense !== "Dépense non facturée") {
@@ -3034,7 +3041,7 @@ function rcj_depense(rapport, initial) {
           frappe.msgprint(__("Le numéro de chèque doit comporter exactement 7 chiffres."));
           return;
         }
-        if (!etat.cheque && !dispense && !initial) {
+        if (!etat.cheque && !dispense && !initial && !refaire) {
           frappe.msgprint(__("Prenez la photo du chèque avant d'enregistrer (ou saisissez le code sans photo)."));
           return;
         }
@@ -3072,9 +3079,9 @@ function rcj_depense(rapport, initial) {
       const a_verifier = ((etat.bls && etat.bls.bls) || [])
         .filter((b) => bls_coches.includes(b.name) && b.controle === "a_verifier");
       const envoyer = (confirme, ecarts) => frappe.call({
-        method: API + (initial ? ".corriger" : ".creer"),
+        method: refaire ? "customization_app.caisse_defaire.refaire" : API + (initial ? ".corriger" : ".creer"),
         args: {
-          journal_entry: initial ? initial.name : undefined,
+          journal_entry: (initial || refaire) ? (initial || refaire).name : undefined,
           type_depense: v.type_depense, montant: v.montant, mode: v.mode,
           compte: v.compte, description: v.description, fournisseur: v.fournisseur,
           tva: v.tva || 0, taux_tva: v.taux_tva || 0,
@@ -3100,7 +3107,8 @@ function rcj_depense(rapport, initial) {
           articles_stock: (v.type_depense === "Dépense avec facture" || achat_bl) && etat.choix_stock === "achat"
             ? JSON.stringify(rcj_articles_coches(etat)) : null,
           // Correction : sans choix explicite, le serveur garde la caisse payeuse d'origine.
-          caisse_payeur: initial && !etat.payeur_touche ? null : (v.caisse_payeur || null),
+          // (De même quand on refait une saisie : la caisse d'origine est gardée.)
+          caisse_payeur: (initial || refaire) && !etat.payeur_touche ? null : (v.caisse_payeur || null),
           bls_couverts: bls_coches.length ? JSON.stringify(bls_coches) : null,
           lignes_lues: (bls_coches.length || achat_bl) && etat.choix_stock === "achat" && etat.articles_lus
             ? JSON.stringify((etat.articles || []).map((a) => ({ code: a.code || "", designation: a.designation || "",
@@ -3110,7 +3118,8 @@ function rcj_depense(rapport, initial) {
             ? JSON.stringify(etat.bls_cites) : null,
           confirme_ecarts: ecarts ? 1 : 0,
         },
-        freeze: true, freeze_message: initial ? __("Correction de la dépense…") : __("Enregistrement de la dépense…"),
+        freeze: true, freeze_message: initial ? __("Correction de la dépense…")
+          : refaire ? __("L'ancienne saisie est défaite, la nouvelle enregistrée…") : __("Enregistrement de la dépense…"),
         // Accord préalable (24/11/2026) : au-delà du seuil en espèces, le serveur refuse sans accord ; on propose de
         // le demander, la fenêtre de dépense reste ouverte pour l'enregistrer dès l'accord reçu.
         // (error_handlers : Frappe n'affiche alors pas son propre message, la fenêtre de demande le reprend.)
@@ -3134,6 +3143,11 @@ function rcj_depense(rapport, initial) {
               [r.message.name || "—", r.message.ancienne || initial.name]), indicator: "green" }, 8);
             if (rapport && rapport._fetch) rapport._fetch();
             return;
+          }
+          if (refaire) {
+            frappe.show_alert({ message: __("🔁 Saisie refaite : {0} ({1}) remplace {2} ({3}).",
+              [r.message.name || r.message.fiche || "—", frappe.utils.escape_html(v.type_depense),
+               r.message.ancienne || refaire.name, frappe.utils.escape_html(r.message.ancien_type || "")]), indicator: "green" }, 12);
           }
           if ((r.message.ordres_traites || []).length) {
             frappe.show_alert({
@@ -3699,6 +3713,7 @@ function rcj_depense(rapport, initial) {
       d.set_df_property("banque", "options",
         [""].concat(etat.banques).join("\n"));
       if (initial && initial.banque) d.set_value("banque", initial.banque);
+      if (refaire && refaire.banque) d.set_value("banque", refaire.banque);
     },
   });
 
@@ -3708,18 +3723,63 @@ function rcj_depense(rapport, initial) {
     callback: (r) => {
       const c = r.message || {};
       d.set_df_property("caisse_payeur", "options", (c.caisses || []).join("\n"));
-      Promise.resolve(d.set_value("caisse_payeur", (initial && initial.caisse) || c.moi || ""))
+      Promise.resolve(d.set_value("caisse_payeur", (initial && initial.caisse) || (refaire && refaire.caisse) || c.moi || ""))
         .then(() => { etat.payeur_touche = false; });
     },
   });
 
   d.show();
-  if (!initial) rcj_zone_accord(d);
+  if (!initial && !refaire) rcj_zone_accord(d);
   rcj_masquer_code(d);
   basculer_facture();
   basculer_cheque();
   maj_libelles_mode();
   if (initial) pre_remplir(initial);
+  if (refaire) pre_remplir_refaire(refaire);
+
+  // Refaire (28/11/2026) : la pièce d'origine est déjà là (photo de la facture, du chèque), l'autre type est proposé,
+  // le paiement repris. L'ANALYSE EST À REFAIRE : c'est elle qui lit le compte, les BL cités et les lignes selon le
+  // type choisi. Rien n'est défait tant que l'employé n'a pas enregistré.
+  async function pre_remplir_refaire(x) {
+    const esc = frappe.utils.escape_html;
+    etat.supplier = x.supplier || null;
+    etat.numero = x.numero_facture || null;
+    etat.date_facture = x.date_facture || null;
+    await d.set_value("type_depense", x.type_propose || "Dépense avec facture");
+    basculer_facture();
+    await d.set_values({ description: x.description || "", montant: x.montant || 0,
+                         fournisseur: x.fournisseur || "", tva: x.tva || 0, taux_tva: x.taux_tva || 0 });
+    await d.set_value("mode", x.mode || "Espèces");
+    basculer_cheque();
+    maj_libelles_mode();
+    await d.set_value("n_cheque", x.n_cheque || "");
+    if (x.banque) await d.set_value("banque", x.banque);
+    if (x.echeance) await d.set_value("echeance", x.echeance);
+    if (flt(x.retenue) > 0) { retenue_touchee = true; await d.set_value("retenue", x.retenue); }
+    if (x.montant_paye) { await d.set_value("montant_paye", x.montant_paye); paye_touche = true; }
+    if (x.photo_facture) {
+      etat.facture = x.photo_facture;
+      etat.facture_nom = /^data:application\/pdf/.test(x.photo_facture) ? "facture-origine.pdf" : "facture-origine.jpg";
+      $zf.find(".rcj-ph-nom").html(`<a href="#" class="rcj-ph-voir">✓ ${__("facture d'origine")}</a>`);
+      $zf.find(".rcj-analyser").prop("disabled", false);
+    }
+    if (x.photo_cheque) {
+      etat.cheque = x.photo_cheque;
+      etat.cheque_nom = "cheque-origine.jpg";
+      $zc.find(".rcj-ph-nom").html(`<a href="#" class="rcj-ph-voir">✓ ${__("photo d'origine")}</a>`);
+    }
+    const lignes = (x.a_defaire || []).map((t) => `<li>${esc(t)}</li>`).join("");
+    d.fields_dict.zone_correction.$wrapper.html(`
+      <div class="rcj-recap" style="padding:10px 12px;margin-bottom:8px;font-size:12.5px;background:#fff7e6;border:1px solid #ffd591;border-radius:6px">
+        <div style="font-weight:700">🔁 ${__("Vous refaites la saisie {0} — {1}, saisie par {2}.",
+          [esc(x.name), esc(x.type_depense || ""), esc(x.auteur || "")])}</div>
+        <div style="margin-top:4px">${__("1. Choisissez le bon type. 2. Analysez la facture (bouton 🤖). 3. Vérifiez, puis enregistrez.")}
+          <b>${__("Rien n'est défait tant que vous n'avez pas enregistré.")}</b></div>
+        <div style="margin-top:6px">${__("À l'enregistrement :")}<ul style="margin:2px 0 0 18px;padding:0">${lignes}</ul></div>
+      </div>`);
+    maj_bouton();
+    maj_retenue();
+  }
 
   // Correction : tout ce que l'écriture d'origine portait, tel que la fenêtre l'aurait saisi.
   // La facture est déjà lue (pas de nouvelle analyse exigée) ; sa photo et celle du chèque sont
@@ -3808,8 +3868,10 @@ RapportCaisseJournaliere.prototype._render_depenses = function () {
         : '<span style="opacity:.25">📎</span>'}</td>
       <td><a href="/app/${frappe.router.slug(l.doctype || "Journal Entry")}/${
         encodeURIComponent(l.name)}" target="_blank">${esc(l.name)}</a></td>
-      <td>${["Dépense avec facture", "Facture d'achat"].includes(l.type) && (l.doctype || "Journal Entry") === "Journal Entry"
+      <td style="white-space:nowrap">${["Dépense avec facture", "Facture d'achat"].includes(l.type) && (l.doctype || "Journal Entry") === "Journal Entry"
         ? `<button type="button" class="btn btn-xs btn-default rcj-corriger" data-je="${esc(l.name)}" title="${__("Corriger cette dépense (montant, retenue, chèque…)")}">✏️ ${__("Corriger")}</button>`
+        : ""}${["Dépense non facturée", "Dépense avec facture", "Facture d'achat"].includes(l.type) && (l.doctype || "Journal Entry") === "Journal Entry"
+        ? ` <button type="button" class="btn btn-xs btn-default rcj-refaire" data-je="${esc(l.name)}" title="${__("Mauvais type choisi (dépense ↔ facture d’achat), ou saisie à reprendre en entier : elle est défaite puis refaite")}">🔁 ${__("Refaire")}</button>`
         : ""}</td>
     </tr>`;
   }).join("");
@@ -3855,6 +3917,25 @@ RapportCaisseJournaliere.prototype._render_depenses = function () {
           return;
         }
         rcj_depense(this, i);
+      },
+    });
+  });
+  // 🔁 Refaire (28/11/2026) : mauvais type choisi, ou saisie que « Corriger » refuse (part en stock, BL couverts).
+  // Le serveur dit d'abord si la saisie peut être défaite, et ce qui le sera ; rien n'est touché avant l'enregistrement.
+  $c.find(".rcj-refaire").on("click", (e) => {
+    const je = $(e.currentTarget).data("je");
+    frappe.call({
+      method: "customization_app.caisse_defaire.etat",
+      args: { journal_entry: je },
+      freeze: true, freeze_message: __("Lecture de la saisie…"),
+      callback: (r) => {
+        const x = r.message || {};
+        if (x.motif_refus) {
+          frappe.msgprint({ title: __("Cette saisie ne se refait pas ici"), indicator: "orange",
+                            message: frappe.utils.escape_html(x.motif_refus) });
+          return;
+        }
+        rcj_depense(this, null, x);
       },
     });
   });

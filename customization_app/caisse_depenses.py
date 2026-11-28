@@ -1013,7 +1013,10 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
     retenue (fournisseur non assujetti). Sans cette confirmation, on refuse, et on le dit.
     `reprise` (interne, cf. `corriger`) : {origine, fiche, depense, dispense} — l'écriture
     remplace `origine` ; la fiche de la file / la dépense à payer existante est MISE À JOUR au
-    lieu d'être recréée, et la dispense de photo de chèque d'origine est reconduite."""
+    lieu d'être recréée, et la dispense de photo de chèque d'origine est reconduite.
+    `reprise.defait` (cf. caisse_defaire.refaire, 28/11/2026) : TOUT ce que la saisie d'origine avait créé est déjà
+    défait (fiches, part stock, BL rouverts) — c'est une saisie neuve, part stock et BL compris, qui garde seulement
+    la mention « Corrige l'écriture » et ne redemande pas l'accord préalable. `reprise.par` : qui l'a refaite."""
     frappe.only_for(ROLES)
     montant = flt(montant, 3)
     tva = flt(tva, 3)
@@ -1132,6 +1135,8 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
         remarques.append(_("Reste à payer : {0}").format(unpaid))
     if reprise.get("origine"):
         remarques.append(_("Corrige l'écriture {0}").format(reprise["origine"]))
+    if reprise.get("par"):
+        remarques.append(_("Saisie refaite par {0}").format(reprise["par"]))
     payeur = caisse_payeuse_valide(caisse_payeur)
     if payeur:
         # C'EST CETTE MENTION QUE LE RAPPORT DE CAISSE LIT (rapport_caisse_journaliere._depenses_caisse).
@@ -1144,9 +1149,9 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
     stock = None
     if type_depense == "Dépense avec facture" and articles_stock:
         from customization_app import caisse_stock_partiel as S
-        if reprise:
-            frappe.throw(_("Une dépense avec part en stock ne se corrige pas ici : annulez la "
-                           "commande d'achat et ressaisissez."))
+        if reprise and not reprise.get("defait"):
+            frappe.throw(_("Une dépense avec part en stock ne se corrige pas ici : utilisez « 🔁 Refaire » "
+                           "(la saisie est défaite puis refaite)."))
         stock = S.preparer(articles_stock, montant, tva)
         if stock:
             remarques.append(S.remarque(stock, len(stock["lignes"])))
@@ -1161,15 +1166,15 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
     achat_bls = B._liste(bls_couverts) if type_depense == "Facture d'achat" else []
     achat_lignes = B._liste(articles_stock) if type_depense == "Facture d'achat" else []
     if achat_bls or achat_lignes:
-        if reprise:
-            frappe.throw(_("Une facture d'achat qui couvre des BL ne se corrige pas ici : voir le comptable (facture préparée)."))
+        if reprise and not reprise.get("defait"):
+            frappe.throw(_("Une facture d'achat qui couvre des BL ne se corrige pas ici : utilisez « 🔁 Refaire »."))
         if cint(est_bl):
             frappe.throw(_("Cette pièce est un BL : un BL ne couvre pas d'autres BL, seule une facture le peut."))
     if B._liste(bls_couverts) and type_depense != "Facture d'achat":
         if type_depense != "Dépense avec facture":
             frappe.throw(_("Seule une pièce facturée (« Dépense avec facture », « Facture d'achat ») peut couvrir des BL déjà reçus."))
-        if reprise:
-            frappe.throw(_("Une dépense qui couvre des BL ne se corrige pas ici : le comptable rouvre d'abord les BL."))
+        if reprise and not reprise.get("defait"):
+            frappe.throw(_("Une dépense qui couvre des BL ne se corrige pas ici : utilisez « 🔁 Refaire »."))
         if cint(est_bl):
             frappe.throw(_("Cette pièce est un BL : un BL ne couvre pas d'autres BL, seule une facture le peut."))
         connu = (supplier if supplier and frappe.db.exists("Supplier", supplier)
@@ -3117,11 +3122,11 @@ def motif_non_corrigeable(infos, fiche=None, depense=None, ordre_traite=False,
         return _("Cette dépense a été réglée depuis par {0} : corrigez le règlement.") \
             .format(depense["reglement_journal_entry"])
     if depense and depense.get("purchase_order"):
-        return _("Cette dépense a une part mise en stock (commande {0}) : elle ne se corrige pas ici — annulez la "
-                 "commande et ressaisissez.").format(depense["purchase_order"])
+        return _("Cette dépense a une part mise en stock (commande {0}) : elle ne se corrige pas ici — utilisez "
+                 "« 🔁 Refaire » sur la même ligne (la saisie est défaite puis refaite).").format(depense["purchase_order"])
     if bls_soldes:
-        return _("Cette dépense couvre {0} BL déjà reçu(s), soldé(s) : le comptable les rouvre d'abord "
-                 "(« Rouvrir les BL » sur la dépense), puis vous corrigez.").format(bls_soldes)
+        return _("Cette dépense couvre {0} BL déjà reçu(s), soldé(s) : elle ne se corrige pas ici — utilisez "
+                 "« 🔁 Refaire » sur la même ligne (les BL sont rouverts, la saisie refaite).").format(bls_soldes)
     if ordre_traite:
         return _("Cette dépense a été réglée par traite : annulez d'abord son ordre de paiement.")
     if certificat_statut == "Émis":

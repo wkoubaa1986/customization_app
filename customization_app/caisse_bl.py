@@ -636,6 +636,14 @@ def rouvrir_bls(depense):
     frappe.only_for(ROLES_ROUVRIR)
     if not depense or not frappe.db.exists("Depense A Payer", depense):
         frappe.throw(_("Dépense inconnue."))
+    faits = rouvrir_sans_valider(depense)
+    frappe.db.commit()
+    return {"rouverts": faits}
+
+
+def rouvrir_sans_valider(depense) -> list:
+    """Le geste de `rouvrir_bls`, sans contrôle de rôle ni validation de la transaction : pour qui défait une saisie
+    entière (caisse_defaire), dans SA transaction — tout ou rien."""
     faits = []
     dap = frappe.get_doc("Depense A Payer", depense)
     for f in _bls_soldes(dap):
@@ -660,5 +668,4 @@ def rouvrir_bls(depense):
         frappe.get_doc("Facture Achat a Saisir", f.name).add_comment(
             "Comment", "↩ BL rouvert par %s : il n'est plus couvert par la dépense %s." % (frappe.session.user, depense))
         faits.append(f.name)
-    frappe.db.commit()
-    return {"rouverts": faits}
+    return faits
