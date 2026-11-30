@@ -152,6 +152,8 @@ app_license = "mit"
 # Suivi d'activité : chaque employé ne voit QUE ses activités (liste, rapports, API, pièces
 # jointes), les responsables tout. ⚠️ Une seule affectation de chaque dict dans ce fichier.
 permission_query_conditions = {
+    "Conteneur Import Pilotage": "customization_app.pilotage_import_sources.permission_query_conditions",
+    "Arrivage Import Pilotage": "customization_app.pilotage_import_sources.permission_query_conditions",
     "Activite Employe": "customization_app.suivi_activite.permission_query_conditions",
     # Sous-traitants : chacun ne lit que SES tâches, SES vérifications de stock et SES clôtures de caisse
     # (sous_traitant.py). Commandes et BL restent lisibles en entier : il a besoin de l'historique (31/10/2026).
@@ -166,6 +168,8 @@ permission_query_conditions = {
     "Payroll Entry": "customization_app.paie.pqc_reserve",
 }
 has_permission = {
+    "Conteneur Import Pilotage": "customization_app.pilotage_import_sources.has_permission",
+    "Arrivage Import Pilotage": "customization_app.pilotage_import_sources.has_permission",
     "Activite Employe": "customization_app.suivi_activite.has_permission",
     "Tache de travail": "customization_app.sous_traitant.has_permission_tache",
     "Verification Stock": "customization_app.sous_traitant.has_permission_verification",
@@ -631,7 +635,8 @@ doc_events = {
 # }
 
 # Load my JS globally in the Desk (ERPNext admin interface)
-app_include_js = [_js("customer_quick_entry.js"),
+app_include_js = [_js("stock_achats_assistant.js"),
+                  _js("customer_quick_entry.js"),
                   _js("delivery_note_echange.js"),
                   _js("caisse_impayes.js"),
                   _js("caisse_bascule_pas_paye.js"),
@@ -737,7 +742,8 @@ app_include_js = [_js("customer_quick_entry.js"),
                   _js("historique_client.js"),
                   _js("clients_b2b_onglet.js")]  # l'onglet « Clients B2B » ouvre le tableau de bord
 # Hide filter message shown in the awesomplete dropdown
-app_include_css = ["/assets/customization_app/css/hide_filter_message.css"]
+app_include_css = ["/assets/customization_app/css/hide_filter_message.css",
+                   "/assets/customization_app/css/stock_achats_assistant.css?v=3"]
 # doctype_calendar_js = {
 #     "Tache de travail": "/assets/customization_app/js/custom_calendar.js"
 # }
@@ -1030,6 +1036,8 @@ after_migrate = [
     "customization_app.patches.ensure_raccourci_zones_magasin.execute",
     # « Stock par entrepôt » dans l'espace Stock, après « Zones & sorties d’articles » + premier réglage.
     "customization_app.patches.ensure_stock_entrepots.execute",
+    # Pilotage stock & achats : accès dédié, vue des composants/bundles et anticipation.
+    "customization_app.patches.ensure_pilotage_stock_achats.execute",
     # « Ensembles de produits » dans l'espace Stock, après « Stock par entrepôt ».
     "customization_app.patches.ensure_ensembles_produits.execute",
     # « Congés & récupérations » dans l'onglet HR + type de congé « Récupération (quinzaine) ».
@@ -1121,4 +1129,7 @@ website_route_rules = [
 ]
 
 # Sous-traitants : `frappe.boot.sous_traitant` (sous_traitant.py).
-boot_session = "customization_app.sous_traitant.boot_session"
+boot_session = [
+    "customization_app.sous_traitant.boot_session",
+    "customization_app.stock_achats_assistant_access.boot_session",
+]

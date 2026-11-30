@@ -1,0 +1,18 @@
+{
+ "actions": [], "allow_rename": 0, "creation": "2026-11-27 00:00:00.000000", "doctype": "DocType", "engine": "InnoDB",
+ "field_order": ["source_list", "container_no", "warehouse", "status", "arrival_date", "available_date", "included_in_analysis", "source_version", "source_snapshot"],
+ "fields": [
+  {"fieldname": "source_list", "fieldtype": "Data", "label": "Liste import", "reqd": 1, "read_only": 1, "in_list_view": 1},
+  {"fieldname": "container_no", "fieldtype": "Int", "label": "Conteneur", "reqd": 1, "read_only": 1, "in_list_view": 1},
+  {"fieldname": "warehouse", "fieldtype": "Link", "label": "Destination", "options": "Warehouse"},
+  {"fieldname": "status", "fieldtype": "Select", "label": "État logistique", "options": "À confirmer\nConfirmé\nExpédié\nEn douane", "default": "À confirmer", "reqd": 1, "in_list_view": 1},
+  {"fieldname": "arrival_date", "fieldtype": "Date", "label": "Arrivée prévue au port"},
+  {"fieldname": "available_date", "fieldtype": "Date", "label": "Disponibilité prévue au magasin", "description": "Après transport, douane et acheminement. Aucune réception de stock créée.", "in_list_view": 1},
+  {"fieldname": "included_in_analysis", "fieldtype": "Check", "label": "Inclure dans l’analyse", "default": "1"},
+  {"fieldname": "source_version", "fieldtype": "Data", "label": "Version des lots examinés", "reqd": 1, "read_only": 1, "hidden": 1},
+  {"fieldname": "source_snapshot", "fieldtype": "Long Text", "label": "Versions confirmées", "read_only": 1, "hidden": 1}
+ ],
+ "links": [], "modified": "2026-11-27 00:00:00.000000", "modified_by": "Administrator", "module": "Customize erpnext", "name": "Conteneur Import Pilotage", "owner": "Administrator",
+ "permissions": [{"role": "Pilotage stock achats", "read": 1, "report": 1}, {"role": "System Manager", "read": 1, "create": 1, "write": 1, "delete": 1}],
+ "search_fields": "source_list,warehouse", "sort_field": "modified", "sort_order": "DESC", "states": [], "track_changes": 1
+}

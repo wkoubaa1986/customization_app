@@ -22,6 +22,7 @@ frappe.pages["stock-entrepots"].on_page_load = function (wrapper) {
 };
 frappe.pages["stock-entrepots"].on_page_show = function (wrapper) {
   if (!(wrapper.se && wrapper.se.pret)) return;
+  if (wrapper.se.appliquerRoutePilotage()) return;
   // Page déjà ouverte : un lien « ?verif=… » (Ma journée) mène quand même à la vérification.
   const verif = frappe.route_options && frappe.route_options.verif;
   if (verif) { frappe.route_options = null; wrapper.se.comptage = verif; wrapper.se.montrer("verif"); return; }
@@ -94,7 +95,7 @@ class StockEntrepots {
     this.entrepot = ctx.defaut || "";
     // Ouverture directe sur un entrepôt (panneau d'administration des sous-traitants : route_options.entrepot).
     const voulu_wh = frappe.route_options && frappe.route_options.entrepot;
-    if (voulu_wh) { delete frappe.route_options.entrepot; if ((ctx.entrepots || []).some((x) => x.name === voulu_wh)) this.entrepot = voulu_wh; }
+    if (voulu_wh && !frappe.route_options.pilotage) { delete frappe.route_options.entrepot; if ((ctx.entrepots || []).some((x) => x.name === voulu_wh)) this.entrepot = voulu_wh; }
     if (!ctx.responsable) r.find('[data-onglet="transfert"], [data-onglet="zero"]').remove();
     if (!ctx.verification) r.find('[data-onglet="verif"]').remove();
     // Sous-traitant : son stock et rien d'autre — pas d'onglet BL (sorties du Magasin), pas de « Tous ».
@@ -164,9 +165,12 @@ class StockEntrepots {
     $(document).off("click.seAnalyse").on("click.seAnalyse", ".se-voir-analyse", (ev) => { const n = $(ev.currentTarget).attr("data-name"); $(ev.currentTarget).closest(".modal").modal("hide"); this.voirAnalyse(n); });
     this.pret = true;
     // Ouverture directe sur un onglet (bandeau du magasinier : frappe.route_options = { onglet: "bl" }).
-    const onglet = frappe.route_options && frappe.route_options.onglet;
-    if (onglet) frappe.route_options = null;
-    this.montrer(onglet && r.find(`.se-onglet[data-onglet="${onglet}"]`).length ? onglet : "solde");
+    if (!this.appliquerRoutePilotage()) {
+      const onglet = frappe.route_options && frappe.route_options.onglet;
+      if (onglet) frappe.route_options = null;
+      const autorise = r.find(".se-onglet").toArray().some((el) => el.getAttribute("data-onglet") === onglet);
+      this.montrer(onglet && autorise ? onglet : "solde");
+    }
     await this.chargerAttente();
     this.majBadgeBL();
     const voulu = frappe.route_options && frappe.route_options.valider;
@@ -174,6 +178,34 @@ class StockEntrepots {
     // Ouverture directe sur une vérification (Ma journée : la tâche du calendrier ne se clôture pas à la main).
     const verif = frappe.route_options && frappe.route_options.verif;
     if (verif) { frappe.route_options = null; this.comptage = verif; this.montrer("verif"); }
+  }
+
+  /** Depuis Pilotage stock & achats, à l'ouverture comme au retour sur une page déjà chargée.
+   * Les options orientent seulement la lecture ; les opérations gardent leurs validations existantes. */
+  appliquerRoutePilotage() {
+    const options = frappe.route_options;
+    if (!options || !options.pilotage) return false;
+    frappe.route_options = null;
+    const ctx = this.ctx, r = this.$r;
+    const entrepots = ctx.entrepots || [];
+    const entrepot = typeof options.entrepot === "string" ? options.entrepot : "";
+    this.entrepot = entrepots.some((w) => w.name === entrepot) ? entrepot
+      : (!entrepot && !ctx.sous_traitant && entrepots.length > 1 ? "" : ctx.defaut || "");
+    this.negatifs = this.jamaisComptes = this.reappro = false;
+    this.selSolde.clear();
+    r.find("#se-s-negatifs, #se-s-reappro").removeClass("on");
+    r.find("#se-s-jamais-comptes").removeClass("on").attr("aria-pressed", "false");
+    r.find("#se-s-recherche").val(typeof options.item_code === "string" ? options.item_code : "");
+    r.find("#se-o-recherche, #se-t-recherche").val("");
+    this.jetons.recherche = (this.jetons.recherche || 0) + 1;
+    this.trouves = [];
+    if (ctx.responsable) this.peindreTrouves();
+    this.peindreEntrepots();
+    let onglet = ["solde", "bl", "transfert"].includes(options.onglet) ? options.onglet : "solde";
+    if ((onglet === "transfert" && !ctx.responsable) || (onglet === "bl" && ctx.sous_traitant)) onglet = "solde";
+    // Ne crée ni panier ni mouvement : le responsable choisit le trajet et les quantités dans Transfert.
+    this.montrer(onglet);
+    return true;
   }
 
   // ── Guide d'utilisation (lisible sur téléphone, selon le rôle) ─────────────

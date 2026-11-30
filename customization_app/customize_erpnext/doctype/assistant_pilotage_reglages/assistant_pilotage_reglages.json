@@ -1,0 +1,16 @@
+{
+ "doctype": "DocType", "name": "Assistant Pilotage Reglages", "module": "Customize erpnext",
+ "issingle": 1, "track_changes": 1, "engine": "InnoDB", "owner": "Administrator",
+ "modified_by": "Administrator", "creation": "2026-11-29 00:00:00.000000", "modified": "2026-11-29 00:00:00.000000",
+ "field_order": ["enabled", "model", "monthly_budget_usd", "hourly_limit", "daily_limit", "help"],
+ "fields": [
+  {"fieldname": "enabled", "fieldtype": "Check", "label": "Activer l’assistant", "default": "0"},
+  {"fieldname": "model", "fieldtype": "Data", "label": "Modèle dédié", "default": "gpt-6-luna", "read_only": 1},
+  {"fieldname": "monthly_budget_usd", "fieldtype": "Float", "label": "Plafond mensuel de l’assistant (USD)", "default": "5", "reqd": 1, "precision": "2"},
+  {"fieldname": "hourly_limit", "fieldtype": "Int", "label": "Questions par utilisateur et par heure", "default": "30", "reqd": 1},
+  {"fieldname": "daily_limit", "fieldtype": "Int", "label": "Questions par utilisateur et par jour", "default": "100", "reqd": 1},
+  {"fieldname": "help", "fieldtype": "HTML", "options": "<p>Assistant dédié au pilotage des stocks et arrivages. Les propositions de modification exigent une confirmation et les droits de l’utilisateur connecté. La clé OpenAI reste dans les réglages IA existants. La consommation est enregistrée dans Journal IA.</p>"}
+ ],
+ "permissions": [{"role": "System Manager", "read": 1, "write": 1}],
+ "links": [], "actions": [], "states": []
+}

@@ -1,0 +1,31 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-11-27 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["item_code", "warehouse", "section_quantites", "minimum_qty", "target_qty", "safety_qty", "section_delais", "lead_time_days", "coverage_days"],
+ "fields": [
+  {"fieldname": "item_code", "fieldtype": "Link", "label": "Article", "options": "Item", "reqd": 1, "in_list_view": 1, "in_standard_filter": 1, "set_only_once": 1},
+  {"fieldname": "warehouse", "fieldtype": "Link", "label": "Entrepôt", "options": "Warehouse", "reqd": 1, "in_list_view": 1, "in_standard_filter": 1, "set_only_once": 1},
+  {"fieldname": "section_quantites", "fieldtype": "Section Break", "label": "Quantités dans l’unité de stock de l’article"},
+  {"fieldname": "minimum_qty", "fieldtype": "Float", "label": "Seuil minimum", "default": "0", "non_negative": 1, "in_list_view": 1},
+  {"fieldname": "target_qty", "fieldtype": "Float", "label": "Quantité cible", "default": "0", "non_negative": 1, "in_list_view": 1},
+  {"fieldname": "safety_qty", "fieldtype": "Float", "label": "Stock de sécurité", "default": "0", "non_negative": 1},
+  {"fieldname": "section_delais", "fieldtype": "Section Break", "label": "Anticipation de l’approvisionnement", "description": "Ces réglages alimentent les recommandations du tableau de bord ; ils ne créent aucune commande ni aucun mouvement automatiquement."},
+  {"fieldname": "lead_time_days", "fieldtype": "Int", "label": "Délai d’approvisionnement (jours)", "default": "0", "non_negative": 1, "description": "0 signifie délai inconnu, à renseigner. Inclure le temps de transport et de réception."},
+  {"fieldname": "coverage_days", "fieldtype": "Int", "label": "Couverture cible après approvisionnement (jours)", "default": "30", "reqd": 1, "non_negative": 1}
+ ],
+ "links": [],
+ "modified": "2026-11-27 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Regle Pilotage Stock",
+ "owner": "Administrator",
+ "permissions": [{"role": "Pilotage stock achats", "read": 1, "write": 1, "create": 1, "report": 1, "export": 1}],
+ "search_fields": "item_code,warehouse",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

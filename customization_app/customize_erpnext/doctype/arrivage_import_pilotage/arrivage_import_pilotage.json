@@ -1,0 +1,40 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-11-27 00:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": ["source_key", "source_list", "source_line", "container_no", "source_version", "item_code", "warehouse", "status", "section_quantites", "confirmed_qty", "received_qty", "available_date", "section_achat", "purchase_order", "purchase_order_item"],
+ "fields": [
+  {"fieldname": "source_key", "fieldtype": "Data", "label": "Identité source", "reqd": 1, "read_only": 1, "unique": 1},
+  {"fieldname": "source_list", "fieldtype": "Data", "label": "Liste import source", "reqd": 1, "read_only": 1, "in_list_view": 1},
+  {"fieldname": "source_line", "fieldtype": "Data", "label": "Ligne source", "reqd": 1, "read_only": 1, "search_index": 1},
+  {"fieldname": "container_no", "fieldtype": "Int", "label": "Conteneur (0 = non réparti)", "default": "0", "read_only": 1, "non_negative": 1},
+  {"fieldname": "source_version", "fieldtype": "Data", "label": "Version de la source confirmée", "read_only": 1, "reqd": 1, "hidden": 1},
+  {"fieldname": "item_code", "fieldtype": "Link", "label": "Article physique", "options": "Item", "reqd": 1, "read_only": 1, "in_list_view": 1},
+  {"fieldname": "warehouse", "fieldtype": "Link", "label": "Entrepôt de destination", "options": "Warehouse", "in_list_view": 1},
+  {"fieldname": "status", "fieldtype": "Select", "label": "État logistique", "default": "À confirmer", "options": "À confirmer\nConfirmé\nExpédié\nEn douane\nRéceptionné\nAnnulé", "reqd": 1, "in_list_view": 1},
+  {"fieldname": "section_quantites", "fieldtype": "Section Break", "label": "Suivi dans l'unité de stock", "description": "Suivi logistique uniquement : saisir une quantité reçue ici ne crée aucun mouvement de stock. La réception réelle reste enregistrée dans les documents ERP."},
+  {"fieldname": "confirmed_qty", "fieldtype": "Float", "label": "Quantité confirmée", "default": "0", "non_negative": 1, "precision": "6"},
+  {"fieldname": "received_qty", "fieldtype": "Float", "label": "Quantité reçue (suivi logistique)", "default": "0", "non_negative": 1, "precision": "6"},
+  {"fieldname": "available_date", "fieldtype": "Date", "label": "Disponible en magasin le", "description": "Date prévue après transport, douane et réception au magasin ; distincte du départ du conteneur."},
+  {"fieldname": "section_achat", "fieldtype": "Section Break", "label": "Rapprochement d'une commande existante", "description": "Une commande liée n'est pas additionnée une seconde fois aux arrivages."},
+  {"fieldname": "purchase_order", "fieldtype": "Link", "label": "Commande fournisseur", "options": "Purchase Order"},
+  {"fieldname": "purchase_order_item", "fieldtype": "Data", "label": "Ligne de commande fournisseur", "search_index": 1}
+ ],
+ "links": [],
+ "modified": "2026-11-27 00:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Arrivage Import Pilotage",
+ "owner": "Administrator",
+ "permissions": [
+  {"role": "Pilotage stock achats", "read": 1, "report": 1},
+  {"role": "System Manager", "read": 1, "create": 1, "write": 1, "delete": 1}
+ ],
+ "search_fields": "source_list,item_code,warehouse",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}
