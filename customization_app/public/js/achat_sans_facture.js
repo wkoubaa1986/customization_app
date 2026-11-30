@@ -20,7 +20,8 @@ frappe.ui.form.on("Purchase Order", {
       return;
     }
     if (frm.doc.status === "Closed" || flt(frm.doc.per_billed) >= 100 || !frm.perm[0] || !frm.perm[0].write) return;
-    frm.add_custom_button("🧾 Achat sans facture", async () => {
+    // Retour du 30/11/2026 (« je ne l'ai pas vu, le bouton ? ») : gris comme ses voisins, il passait inaperçu.
+    const $bouton = frm.add_custom_button("🧾 Achat sans facture", async () => {
       const a = (await frappe.call({ method: API + "apercu", args: { commande: frm.doc.name } })).message;
       if (!a.possible) { frappe.msgprint({ title: "Achat sans facture", indicator: "orange", message: frappe.utils.escape_html(a.motif) }); return; }
       const esc = frappe.utils.escape_html;
@@ -50,5 +51,7 @@ frappe.ui.form.on("Purchase Order", {
       });
       d.show();
     });
+    $bouton.css({ background: "#fff4d6", border: "1px solid #f0a020", color: "#7a4a00", "font-weight": 600 })
+      .attr("title", "Aucune facture ne viendra pour cette commande : ne plus la compter à facturer");
   },
 });
