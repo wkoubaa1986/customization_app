@@ -40,6 +40,9 @@ def fin_de_test(save_point):
     frappe.set_user("Administrator")
     frappe.db.rollback(save_point=save_point)
     frappe.db.value_cache.pop(S.CONFIG, None)        # le rollback ne vide pas le cache des valeurs du réglage
+    # … ni la correspondance entrepôt → compte qu'ERPNext garde en mémoire : un entrepôt d'essai créé par le test
+    # suivant, sous un autre nom, n'y figurerait pas (« not linked to any account »).
+    frappe.flags.pop("warehouse_account_map", None)
 
 
 class TestGabarit(unittest.TestCase):
@@ -199,6 +202,96 @@ class TestStockEntrepots(unittest.TestCase):
         import frappe
         for fn in (S.creer_transfert, S.annuler_transfert, S.remettre_a_zero):
             self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(fn), ["POST"], fn.__name__)
+
+
+class TestPlusieursDeparts(unittest.TestCase):
+    """Demande du 30/11/2026 : « des transferts de plusieurs sources vers un seul, exemple Magasin, Hall vers Sadok ».
+    Un panier, une arrivée, un transfert par départ — tous contrôlés avant la première écriture."""
+
+    def setUp(self):
+        import frappe
+        frappe.set_user("Administrator")
+        frappe.db.savepoint("plusieurs_departs")
+        frappe.db.set_single_value("Stock Settings", "allow_negative_stock", 1)
+        self.magasin = S.magasin()
+        self.a, self.b = entrepot_essai("ESSAI DEPART A"), entrepot_essai("ESSAI DEPART B")
+        regler_trajets(TRAJETS_DEFAUT + [("Magasin", "Autre entrepôt", 0), ("Autre entrepôt", "Magasin", 0)])
+        self.items = frappe.db.sql_list("""select b.item_code from tabBin b join tabItem i on i.name = b.item_code
+                                           where b.warehouse = %s and b.actual_qty > 10 and b.valuation_rate > 0
+                                             and i.disabled = 0 and i.is_stock_item = 1 and i.has_variants = 0
+                                           order by b.item_code limit 2""", self.magasin)
+        if len(self.items) < 2:
+            self.skipTest("pas assez d'articles en stock au Magasin")
+
+    def tearDown(self):
+        fin_de_test("plusieurs_departs")
+
+    def _qte(self, article, entrepot):
+        import frappe
+        return frappe.db.get_value("Bin", {"item_code": article, "warehouse": entrepot}, "actual_qty") or 0
+
+    def test_grouper_par_depart(self):
+        lignes = [{"item_code": "X", "qte": 2, "source": "A"}, {"item_code": "Y", "qte": "1,5".replace(",", "."), "source": "B"},
+                  {"item_code": "X", "qte": 1, "source": "A"}, {"item_code": "Z", "qte": 0, "source": "A"}, {"qte": 3, "source": "A"},
+                  {"item_code": "W", "qte": 4}]
+        self.assertEqual(S.grouper_par_depart(lignes, "C", depart="A"), {"A": {"X": 3, "W": 4}, "B": {"Y": 1.5}})
+        self.assertEqual(S.grouper_par_depart([], "C"), {})
+        with self.assertRaises(ValueError):                       # ni départ sur la ligne, ni départ par défaut
+            S.grouper_par_depart([{"item_code": "W", "qte": 4}], "C")
+        with self.assertRaises(ValueError) as cm:                 # un départ qui est aussi l'arrivée
+            S.grouper_par_depart([{"item_code": "X", "qte": 1, "source": "C - S"}], "C - S")
+        self.assertIn("aussi l’arrivée", str(cm.exception))
+
+    def test_un_transfert_par_depart_en_un_geste(self):
+        import frappe
+        i1, i2 = self.items
+        S.creer_transfert(self.magasin, self.a, [{"item_code": i1, "qte": 5}])
+        S.creer_transfert(self.magasin, self.b, [{"item_code": i2, "qte": 4}])
+        avant = (self._qte(i1, self.magasin), self._qte(i2, self.magasin))
+        r = S.creer_transferts(self.magasin, json.dumps([{"item_code": i1, "qte": 2, "source": self.a},
+                                                         {"item_code": i2, "qte": 3, "source": self.b},
+                                                         {"item_code": i1, "qte": 1, "source": self.a}]), remarque="retour")
+        self.assertEqual([(t["source"], t["lignes"]) for t in r["transferts"]], [(self.a, 1), (self.b, 1)])
+        self.assertEqual((self._qte(i1, self.a), self._qte(i2, self.b)), (2, 1))
+        self.assertEqual((self._qte(i1, self.magasin), self._qte(i2, self.magasin)), (avant[0] + 3, avant[1] + 3))
+        ecritures = [frappe.get_doc("Stock Entry", t["name"]) for t in r["transferts"]]
+        self.assertEqual([(e.docstatus, e.from_warehouse, e.to_warehouse) for e in ecritures],
+                         [(1, self.a, self.magasin), (1, self.b, self.magasin)])
+        self.assertTrue(all("retour" in e.remarks for e in ecritures))
+        # chaque écriture cite l'autre : le chargement se relit en entier depuis l'une d'elles
+        commentaire = frappe.get_all("Comment", filters={"reference_doctype": "Stock Entry", "reference_name": ecritures[0].name,
+                                                         "comment_type": "Comment"}, pluck="content")
+        self.assertTrue(any(ecritures[1].name in c for c in commentaire))
+        # chacune s'annule séparément
+        S.annuler_transfert(ecritures[1].name)
+        self.assertEqual((self._qte(i1, self.a), self._qte(i2, self.b)), (2, 4))
+
+    def test_un_seul_depart_reste_un_seul_transfert(self):
+        i1 = self.items[0]
+        r = S.creer_transferts(self.a, [{"item_code": i1, "qte": 2, "source": self.magasin}])
+        self.assertEqual(len(r["transferts"]), 1)
+        self.assertEqual(self._qte(i1, self.a), 2)
+
+    def test_un_depart_refuse_n_en_laisse_aucun_a_moitie_fait(self):
+        import frappe
+        i1, i2 = self.items
+        compte = lambda: frappe.db.count("Stock Entry")
+        avant = compte()
+        with self.assertRaises(frappe.ValidationError) as cm:     # Magasin → A permis, B → A interdit (réglage)
+            S.creer_transferts(self.a, [{"item_code": i1, "qte": 1, "source": self.magasin}, {"item_code": i2, "qte": 1, "source": self.b}])
+        self.assertIn("interdit", str(cm.exception))
+        with self.assertRaises(frappe.ValidationError):           # un départ qui est aussi l'arrivée
+            S.creer_transferts(self.a, [{"item_code": i1, "qte": 1, "source": self.magasin}, {"item_code": i2, "qte": 1, "source": self.a}])
+        with self.assertRaises(frappe.ValidationError):           # rien à transférer
+            S.creer_transferts(self.a, [{"item_code": i1, "qte": 0, "source": self.magasin}])
+        self.assertEqual(compte(), avant)
+        self.assertEqual(self._qte(i1, self.a), 0)
+
+    def test_reserve_au_responsable_magasin(self):
+        import frappe
+        frappe.set_user("Guest")
+        with self.assertRaises(frappe.PermissionError):
+            S.creer_transferts(self.a, [{"item_code": self.items[0], "qte": 1, "source": self.magasin}])
 
 
 class TestSortiesEnrichies(unittest.TestCase):

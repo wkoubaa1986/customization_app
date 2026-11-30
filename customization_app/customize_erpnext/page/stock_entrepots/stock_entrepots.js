@@ -230,6 +230,7 @@ class StockEntrepots {
         <li>🔎 La recherche trouve l’article, mais aussi le fournisseur, le client, le n° de commande (achat ou client), de réception, de BL, de facture ou de transfert, et le stock d’origine d’un transfert. Plusieurs mots se combinent : « MH2C réduction ».</li></ul></div>
       ${resp ? `<div class="et"><div class="t">🔁 Transfert — d’un stock à un autre</div><ul>
         <li>Choisissez De / Vers (⇄ inverse). Cherchez un article, indiquez la quantité, touchez ＋ : il entre dans le panier. Corrigez les quantités, puis « Valider le transfert ».</li>
+        <li><b>Plusieurs départs vers la même arrivée</b> (Magasin et Hall vers un véhicule, par exemple) : ajoutez les articles du premier départ, changez « De », ajoutez les autres. Le panier range les articles par départ ; « Valider le transfert » crée un transfert par départ, en un seul geste. Chacun se valide et s’annule séparément.</li>
         <li>« 🎯 Compléter selon le stock cible » remplit le panier avec ce qui manque au véhicule (sa cible, sinon le modèle générique des réglages).</li>
         <li><b>Trajets</b> : seuls ceux du réglage sont permis (Hall ↔ Magasin seulement, jamais un véhicule vers le Hall…). Sous De / Vers, la page dit si le trajet est immédiat, en double validation ou interdit.</li>
         <li><b>Double validation</b> (Magasin ↔ véhicule, véhicule ↔ Articles défectueux) : le stock ne bouge pas tant que l’employé du véhicule et un responsable magasin ne sont pas d’accord. Chacun, à son tour, accepte les quantités de l’autre (→ transfert validé) ou les corrige (→ la demande repart chez l’autre), jusqu’à l’accord. Pour votre propre véhicule, c’est un autre responsable qui valide.</li>
@@ -374,7 +375,7 @@ class StockEntrepots {
     let ajoutes = 0;
     manque.forEach((l) => {
       if (this.panier.some((x) => x.item_code === l.item_code)) return;
-      this.panier.push({ item_code: l.item_code, item_name: l.item_name, image: l.image, uom: l.uom, qte: l.manque, qte_source: l.qte_source, qte_cible: l.qte });
+      this.panier.push({ item_code: l.item_code, item_name: l.item_name, image: l.image, uom: l.uom, qte: l.manque, qte_source: l.qte_source, qte_cible: l.qte, source });
       ajoutes += 1;
     });
     await this.majQuantitesPanier();
@@ -668,7 +669,7 @@ class StockEntrepots {
         const aFaire = res.lignes.filter((l) => l.manque > 0);
         if (!aFaire.length) return;
         this.$r.find("#se-t-de").val(res.source); this.$r.find("#se-t-vers").val(entrepot);
-        this.panier = aFaire.map((l) => ({ item_code: l.item_code, item_name: l.item_name, image: l.image, uom: l.uom, qte: l.manque, qte_source: l.qte_source, qte_cible: l.qte }));
+        this.panier = aFaire.map((l) => ({ item_code: l.item_code, item_name: l.item_name, image: l.image, uom: l.uom, qte: l.manque, qte_source: l.qte_source, qte_cible: l.qte, source: res.source }));
         this.trouves = []; this.$r.find("#se-t-recherche").val("");
         $v.hide(); r.find("#se-s-solde").show();
         this.montrer("transfert"); this.peindreTrouves(); this.peindrePanier();
@@ -691,7 +692,7 @@ class StockEntrepots {
     this.$r.find("#se-t-vers").val(cible);
     this.panier = items.map((a) => ({ item_code: a.item_code, item_name: a.item_name, image: a.image, uom: a.uom,
       qte: a.a_transferer && a.a_transferer > 0 ? a.a_transferer : 1,
-      qte_source: (qtes[a.item_code] || [0, 0])[0], qte_cible: (qtes[a.item_code] || [0, 0])[1] }));
+      qte_source: (qtes[a.item_code] || [0, 0])[0], qte_cible: (qtes[a.item_code] || [0, 0])[1], source }));
     this.selSolde.clear();
     this.trouves = [];
     this.$r.find("#se-t-recherche").val("");
@@ -854,12 +855,16 @@ class StockEntrepots {
     const autre = ctx.entrepots.find((w) => w.name !== ctx.magasin && w.employes.length) || ctx.entrepots.find((w) => w.name !== ctx.magasin);
     r.find("#se-t-de").val(ctx.magasin);
     r.find("#se-t-vers").val(ctx.mien && ctx.mien !== ctx.magasin ? ctx.mien : autre ? autre.name : ctx.magasin);
+    // Plusieurs départs vers une même arrivée (30/11/2026) : chaque ligne du panier garde le départ d'où elle a été
+    // ajoutée. Changer « De » ne déplace donc plus le panier : on continue d'y ajouter, depuis un autre stock.
     r.find("#se-t-de, #se-t-vers").on("change", () => { this.chercherArticles(); this.majQuantitesPanier(); this.majBoutonReassort(); this.majRegle(); });
     r.find("#se-t-reassort").on("click", () => this.reassortCible());
     r.find("#se-t-inverser").on("click", () => {
       const de = r.find("#se-t-de").val();
       r.find("#se-t-de").val(r.find("#se-t-vers").val());
       r.find("#se-t-vers").val(de);
+      // ⇄ retourne le trajet : ce qui partait de l'ancien départ repart maintenant du nouveau.
+      this.panier.forEach((l) => { if (this.depart(l) === de) l.source = r.find("#se-t-de").val(); });
       this.chercherArticles();
       this.majQuantitesPanier();
       this.majBoutonReassort();
@@ -876,18 +881,18 @@ class StockEntrepots {
       if (e.key === "Enter") { e.preventDefault(); $(e.currentTarget).closest(".se-z-ligne").find("[data-ajouter]").trigger("click"); }
     });
     r.find("#se-t-panier").on("click", "[data-pas]", (e) => {
-      const $b = $(e.currentTarget), l = this.panier.find((x) => x.item_code === $b.attr("data-item"));
+      const $b = $(e.currentTarget), l = this.panier.find((x) => this.cleLigne(x) === $b.attr("data-item"));
       if (!l) return;
       l.qte = Math.max(1, Math.round(((+l.qte || 0) + (+$b.attr("data-pas"))) * 1000) / 1000);
       this.peindrePanier();
     });
     r.find("#se-t-panier").on("click", "[data-enlever]", (e) => {
-      this.panier = this.panier.filter((x) => x.item_code !== $(e.currentTarget).attr("data-enlever"));
+      this.panier = this.panier.filter((x) => this.cleLigne(x) !== $(e.currentTarget).attr("data-enlever"));
       this.peindrePanier();
       this.peindreTrouves();
     });
     r.find("#se-t-panier").on("change", "input[data-qte]", (e) => {
-      const l = this.panier.find((x) => x.item_code === $(e.currentTarget).attr("data-qte"));
+      const l = this.panier.find((x) => this.cleLigne(x) === $(e.currentTarget).attr("data-qte"));
       if (l) { l.qte = Math.max(0, +String($(e.currentTarget).val()).replace(",", ".") || 0); this.peindrePanier(); }
     });
     r.find("#se-t-valider").on("click", () => this.validerTransfert());
@@ -930,6 +935,22 @@ class StockEntrepots {
     return [this.$r.find("#se-t-de").val(), this.$r.find("#se-t-vers").val()];
   }
 
+  /** Le départ d'une ligne du panier : celui d'où elle a été ajoutée (à défaut, le « De » affiché). */
+  depart(l) {
+    return l.source || this.sens()[0];
+  }
+
+  cleLigne(l) {
+    return l.item_code + "|" + this.depart(l);
+  }
+
+  /** Le panier rangé par départ : [[entrepôt de départ, ses lignes]], dans l'ordre où les départs sont apparus. */
+  departsDuPanier() {
+    const groupes = new Map();
+    this.panier.forEach((l) => { const d = this.depart(l); if (!groupes.has(d)) groupes.set(d, []); groupes.get(d).push(l); });
+    return [...groupes.entries()];
+  }
+
   async chercherArticles() {
     const txt = (this.$r.find("#se-t-recherche").val() || "").trim();
     if (txt.length < 2) { this.trouves = []; this.peindreTrouves(); return; }
@@ -941,7 +962,7 @@ class StockEntrepots {
   }
 
   peindreTrouves() {
-    const [de, vers] = this.sens(), dans = new Set(this.panier.map((l) => l.item_code));
+    const [de, vers] = this.sens(), dans = new Set(this.panier.filter((l) => this.depart(l) === de).map((l) => l.item_code));
     this.$r.find("#se-t-trouves").html(this.trouves.map((a) => `<div class="se-z-ligne">${se_img(a.image)}
         <div class="txt" style="flex:1;min-width:0"><div class="se-nom">${se_esc(a.item_name || a.item_code)}</div>
           <div class="se-code">${se_esc(a.item_code)} · ${se_esc(this.libelle(de))} <b class="${a.qte_source < 0 ? "neg" : ""}">${se_q(a.qte_source)}</b>
@@ -954,54 +975,80 @@ class StockEntrepots {
   ajouterAuPanier(item, qte) {
     const a = this.trouves.find((x) => x.item_code === item);
     if (!a) return;
-    const n = Math.max(qte > 0 ? qte : 1, 0.001);
-    const l = this.panier.find((x) => x.item_code === item);
+    const n = Math.max(qte > 0 ? qte : 1, 0.001), source = this.sens()[0];
+    const l = this.panier.find((x) => x.item_code === item && this.depart(x) === source);
     if (l) l.qte = (+l.qte || 0) + n;
-    else this.panier.push(Object.assign({}, a, { qte: n }));
+    else this.panier.push(Object.assign({}, a, { qte: n, source }));
     this.peindrePanier();
     this.peindreTrouves();
   }
 
   async majQuantitesPanier() {
     if (!this.panier.length) return;
-    const [source, cible] = this.sens();
-    const res = await this.appel("qtes", "get_quantites", { items: this.panier.map((l) => l.item_code), source, cible });
-    if (!res) return;
-    this.panier.forEach((l) => { if (res[l.item_code]) [l.qte_source, l.qte_cible] = res[l.item_code]; });
+    const cible = this.sens()[1], jeton = (this.jetons.qtes = (this.jetons.qtes || 0) + 1);
+    const reponses = await Promise.all(this.departsDuPanier().map(async ([source, lignes]) =>
+      [source, (await frappe.call({ method: SE_API + "get_quantites", args: { items: lignes.map((l) => l.item_code), source, cible } })).message || {}]));
+    if (jeton !== this.jetons.qtes) return;
+    const par = new Map(reponses);
+    this.panier.forEach((l) => { const q = (par.get(this.depart(l)) || {})[l.item_code]; if (q) [l.qte_source, l.qte_cible] = q; });
     this.peindrePanier();
   }
 
   peindrePanier() {
-    const r = this.$r, [de, vers] = this.sens();
-    r.find("#se-t-panier").html(this.panier.map((l) => `<div class="se-panier-ligne">
+    const r = this.$r, vers = this.sens()[1], groupes = this.departsDuPanier();
+    const ligne = (l, de) => `<div class="se-panier-ligne">
         <div class="haut">${se_img(l.image)}<div style="flex:1;min-width:0"><div class="se-nom">${se_esc(l.item_name || l.item_code)}</div>
           <div class="se-code">${se_esc(l.item_code)} · ${se_esc(this.libelle(de))} ${se_q(l.qte_source)} → ${se_esc(this.libelle(vers))} ${se_q(l.qte_cible)}</div></div></div>
         <div class="se-pas">
-          <span class="b" data-pas="-1" data-item="${se_esc(l.item_code)}">−</span>
-          <input type="number" inputmode="decimal" min="0" step="any" class="form-control" data-qte="${se_esc(l.item_code)}" value="${se_esc(l.qte)}">
-          <span class="b" data-pas="1" data-item="${se_esc(l.item_code)}">＋</span>
+          <span class="b" data-pas="-1" data-item="${se_esc(this.cleLigne(l))}">−</span>
+          <input type="number" inputmode="decimal" min="0" step="any" class="form-control" data-qte="${se_esc(this.cleLigne(l))}" value="${se_esc(l.qte)}">
+          <span class="b" data-pas="1" data-item="${se_esc(this.cleLigne(l))}">＋</span>
           <span style="font-size:12px;color:#64748b">${se_esc(l.uom || "")}</span>
-          <span class="b x" data-enlever="${se_esc(l.item_code)}" title="Retirer">✕</span>
+          <span class="b x" data-enlever="${se_esc(this.cleLigne(l))}" title="Retirer">✕</span>
         </div>
         ${l.qte > l.qte_source ? `<div class="se-alerte">⚠️ Plus que le stock de ${se_esc(this.libelle(de))} (${se_q(l.qte_source)}) : il passera en négatif.</div>` : ""}
-      </div>`).join("") || `<div class="se-note">Cherchez un article ci-dessus puis touchez ＋.</div>`);
-    const n = this.panier.filter((l) => l.qte > 0).length, permis = de === vers || this.regle(de, vers).permis;
-    r.find("#se-t-valider").prop("disabled", !n || de === vers || !permis)
-      .text(de === vers ? "Choisissez deux entrepôts différents" : !permis ? "Trajet interdit (réglage)"
-        : n ? `Valider le transfert (${n} article${n > 1 ? "s" : ""})` : "Valider le transfert");
+      </div>`;
+    // Un bandeau par départ dès qu'il y en a plusieurs : d'où part chaque groupe, et comment il sera validé.
+    const entete = (de, lignes) => {
+      const g = de === vers ? null : this.regle(de, vers);
+      const etat = !g ? "⛔ c’est aussi l’arrivée : retirez ces articles ou changez « Vers »" : !g.permis ? `⛔ trajet interdit par le réglage (${se_esc(g.de)} → ${se_esc(g.vers)})`
+        : g.double ? "🤝 double validation" : "⚡ immédiat";
+      return `<div class="se-regle ${!g || !g.permis ? "interdit" : g.double ? "double" : "direct"}" style="margin-top:10px">📤 <b>Depuis ${se_esc(this.libelle(de))}</b> — ${lignes.length} article${lignes.length > 1 ? "s" : ""} · ${etat}</div>`;
+    };
+    // … ou quand le seul départ du panier n'est plus celui affiché dans « De ».
+    const plusieurs = groupes.length > 1 || (groupes.length === 1 && groupes[0][0] !== this.sens()[0]);
+    r.find("#se-t-panier").html(groupes.map(([de, lignes]) => (plusieurs ? entete(de, lignes) : "") + lignes.map((l) => ligne(l, de)).join("")).join("")
+      || `<div class="se-note">Cherchez un article ci-dessus puis touchez ＋.<br>Plusieurs départs vers la même arrivée (Magasin puis Hall, par exemple) : ajoutez les articles du premier, changez « De », ajoutez les autres.</div>`);
+    const actifs = groupes.map(([de, lignes]) => [de, lignes.filter((l) => l.qte > 0)]).filter(([, lignes]) => lignes.length);
+    const n = actifs.reduce((t, [, lignes]) => t + lignes.length, 0);
+    const meme = actifs.some(([de]) => de === vers) || (!n && this.sens()[0] === vers);
+    const interdit = !meme && (n ? actifs.some(([de]) => !this.regle(de, vers).permis) : !this.regle(this.sens()[0], vers).permis);
+    r.find("#se-t-valider").prop("disabled", !n || meme || interdit)
+      .text(meme ? (n ? "Un départ est aussi l’arrivée" : "Choisissez deux entrepôts différents") : interdit ? "Trajet interdit (réglage)"
+        : n ? `Valider le transfert (${n} article${n > 1 ? "s" : ""}${actifs.length > 1 ? ` · ${actifs.length} départs` : ""})` : "Valider le transfert");
   }
 
   validerTransfert() {
-    const [source, cible] = this.sens();
-    const lignes = this.panier.filter((l) => l.qte > 0).map((l) => ({ item_code: l.item_code, qte: l.qte }));
-    if (!lignes.length || source === cible) return;
-    frappe.confirm(`Transférer <b>${lignes.length}</b> article(s) de <b>${se_esc(this.libelle(source))}</b> vers <b>${se_esc(this.libelle(cible))}</b> ?`, async () => {
+    const cible = this.sens()[1];
+    const groupes = this.departsDuPanier().map(([de, lignes]) => [de, lignes.filter((l) => l.qte > 0)]).filter(([, lignes]) => lignes.length);
+    const lignes = groupes.flatMap(([de, liste]) => liste.map((l) => ({ item_code: l.item_code, qte: l.qte, source: de })));
+    if (!lignes.length || groupes.some(([de]) => de === cible)) return;
+    const mode = (de) => (this.regle(de, cible).double ? "double validation" : "immédiat");
+    const question = groupes.length === 1
+      ? `Transférer <b>${lignes.length}</b> article(s) de <b>${se_esc(this.libelle(groupes[0][0]))}</b> vers <b>${se_esc(this.libelle(cible))}</b> ?`
+      : `Transférer vers <b>${se_esc(this.libelle(cible))}</b>, depuis ${groupes.length} départs ?<br>`
+        + groupes.map(([de, liste]) => `• <b>${se_esc(this.libelle(de))}</b> : ${liste.length} article(s) — ${mode(de)}`).join("<br>")
+        + `<br><span style="color:#64748b">Un transfert est créé par départ ; chacun se valide et s’annule séparément.</span>`;
+    frappe.confirm(question, async () => {
       const $b = this.$r.find("#se-t-valider").prop("disabled", true);
       try {
-        const res = (await frappe.call({ method: SE_API + "creer_transfert", freeze: true, freeze_message: "Transfert…",
-          args: { source, cible, lignes, remarque: this.$r.find("#se-t-remarque").val() || null } })).message;
-        frappe.show_alert({ message: res.en_attente ? `⏳ Transfert ${se_esc(res.name)} : ${res.lignes} article(s) — au tour de ${se_esc(res.attente_de)} (le stock bougera à l’accord des deux)`
-            : `✅ Transfert ${se_esc(res.name)} : ${res.lignes} article(s)`, indicator: res.en_attente ? "yellow" : "green" }, 8);
+        const res = (await frappe.call({ method: SE_API + "creer_transferts", freeze: true, freeze_message: "Transfert…",
+          args: { cible, lignes, remarque: this.$r.find("#se-t-remarque").val() || null } })).message;
+        const faits = res.transferts || [], attente = faits.filter((t) => t.en_attente);
+        frappe.show_alert({ message: faits.map((t) => t.en_attente
+            ? `⏳ ${se_esc(t.name)} · ${se_esc(this.libelle(t.source))} : ${t.lignes} article(s) — au tour de ${se_esc(t.attente_de)}`
+            : `✅ ${se_esc(t.name)} · ${se_esc(this.libelle(t.source))} : ${t.lignes} article(s)`).join("<br>")
+            + (attente.length ? "<br>Le stock bougera à l’accord des deux côtés." : ""), indicator: attente.length ? "yellow" : "green" }, 10);
         this.panier = [];
         this.chargerAttente();
         this.$r.find("#se-t-remarque").val("");

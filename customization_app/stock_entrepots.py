@@ -769,11 +769,35 @@ def _articles_transferables(codes: list[str]) -> dict[str, str | None]:
     return motifs
 
 
-@frappe.whitelist(methods=["POST"])
-def creer_transfert(source, cible, lignes, remarque=None):
-    """Transfert d'articles d'un entrepôt à un autre, sur un trajet permis par le réglage. lignes : [{item_code, qte}].
-    Trajet en double validation : brouillon, au tour de l'autre côté ; sinon soumis directement."""
-    _responsable()
+def _lignes_recues(lignes) -> list[dict]:
+    lignes = frappe.parse_json(lignes) if isinstance(lignes, str) else (lignes or [])
+    return [l for l in lignes if isinstance(l, dict)]
+
+
+def grouper_par_depart(lignes: list[dict], cible: str, depart: str | None = None) -> dict[str, dict[str, float]]:
+    """{entrepôt de départ: {article: quantité}} pour des lignes {item_code, qte, source}. PUR.
+
+    Une ligne sans `source` part de `depart`. Les quantités d'un même article au même départ s'additionnent ; les
+    lignes sans article ou à quantité nulle sont ignorées. Lève ValueError (message pour l'utilisateur) si une ligne
+    n'a pas de départ, ou part de l'entrepôt d'arrivée."""
+    groupes: dict[str, dict[str, float]] = {}
+    for l in lignes:
+        qte = flt(l.get("qte"), 6)
+        if not l.get("item_code") or qte <= 0:
+            continue
+        source = l.get("source") or depart
+        if not source:
+            raise ValueError(_("Il manque l’entrepôt de départ de {0}.").format(l["item_code"]))
+        if source == cible:
+            raise ValueError(_("{0} part de {1}, qui est aussi l’arrivée : retirez cette ligne ou changez l’arrivée.")
+                             .format(l["item_code"], se_court(source)))
+        cumul = groupes.setdefault(source, {})
+        cumul[l["item_code"]] = flt(cumul.get(l["item_code"], 0) + qte, 6)
+    return groupes
+
+
+def _controler_transfert(source: str, cible: str, cumul: dict[str, float]) -> dict:
+    """Tout ce qui peut refuser un transfert source → cible, AVANT toute écriture. -> la règle du trajet."""
     _verifier_entrepot(source)
     _verifier_entrepot(cible)
     if source == cible:
@@ -781,16 +805,16 @@ def creer_transfert(source, cible, lignes, remarque=None):
     regle = regle_trajet(source, cible)
     if not regle["permis"]:
         _refuser_trajet(source, cible, regle)
-    cumul = {}
-    for l in frappe.parse_json(lignes) if isinstance(lignes, str) else (lignes or []):
-        qte = flt(l.get("qte"), 6)
-        if l.get("item_code") and qte > 0:
-            cumul[l["item_code"]] = flt(cumul.get(l["item_code"], 0) + qte, 6)
     if not cumul:
         frappe.throw(_("Ajoutez au moins un article avec une quantité."))
     refus = {c: m for c, m in _articles_transferables(list(cumul)).items() if m}
     if refus:
         frappe.throw("<br>".join(f"{frappe.utils.escape_html(c)} : {m}" for c, m in refus.items()))
+    return regle
+
+
+def _poser_transfert(source: str, cible: str, cumul: dict[str, float], remarque: str | None, regle: dict) -> dict:
+    """Crée le transfert contrôlé. Trajet en double validation : brouillon, au tour de l'autre côté ; sinon soumis."""
     texte = f"{MARQUE} — transfert" + (f" — {remarque.strip()}" if (remarque or "").strip() else "")
     valideur = _employe_du_trajet(source, cible) if regle["double"] and _champs_validation() else None
     if not valideur:
@@ -809,6 +833,47 @@ def creer_transfert(source, cible, lignes, remarque=None):
                   .format(doc.name, len(cumul), se_court(source), se_court(cible)), doc.name)
     return {"name": doc.name, "lignes": len(cumul), "en_attente": True, "tour": tour, "attente_de": attente_de,
             "employe": valideur.name, "employe_nom": valideur.employee_name}
+
+
+@frappe.whitelist(methods=["POST"])
+def creer_transfert(source, cible, lignes, remarque=None):
+    """Transfert d'articles d'un entrepôt à un autre, sur un trajet permis par le réglage. lignes : [{item_code, qte}].
+    Trajet en double validation : brouillon, au tour de l'autre côté ; sinon soumis directement."""
+    _responsable()
+    cumul = {}
+    for l in _lignes_recues(lignes):
+        qte = flt(l.get("qte"), 6)
+        if l.get("item_code") and qte > 0:
+            cumul[l["item_code"]] = flt(cumul.get(l["item_code"], 0) + qte, 6)
+    regle = _controler_transfert(source, cible, cumul)
+    return _poser_transfert(source, cible, cumul, remarque, regle)
+
+
+@frappe.whitelist(methods=["POST"])
+def creer_transferts(cible, lignes, remarque=None):
+    """Plusieurs départs vers UNE arrivée, en un seul geste (demande du 30/11/2026 : « des transferts de plusieurs
+    sources vers un seul, exemple Magasin, Hall vers Sadok »). lignes : [{item_code, qte, source}].
+
+    Un transfert est créé PAR DÉPART : chaque trajet garde sa règle (immédiat ou double validation), son écriture,
+    sa validation et son annulation — rien ne change pour celui qui valide. Tous les départs sont contrôlés avant
+    la première écriture : un trajet interdit ou un article refusé n'en laisse aucun à moitié fait.
+    -> {"transferts": [{name, source, lignes, en_attente?, attente_de?}], "cible"}"""
+    _responsable()
+    try:
+        groupes = grouper_par_depart(_lignes_recues(lignes), cible)
+    except ValueError as e:
+        frappe.throw(str(e))
+    if not groupes:
+        frappe.throw(_("Ajoutez au moins un article avec une quantité."))
+    controles = [(source, cumul, _controler_transfert(source, cible, cumul)) for source, cumul in groupes.items()]
+    faits = [dict(_poser_transfert(source, cible, cumul, remarque, regle), source=source) for source, cumul, regle in controles]
+    if len(faits) > 1:
+        # Chaque écriture dit avec lesquelles elle a été demandée : le chargement se relit en entier depuis l'une d'elles.
+        for f in faits:
+            autres = ", ".join(x["name"] for x in faits if x["name"] != f["name"])
+            frappe.get_doc("Stock Entry", f["name"]).add_comment("Comment", _(
+                "Demandé en même temps que {0} : même arrivée ({1}), autre départ.").format(autres, se_court(cible)))
+    return {"transferts": faits, "cible": cible}
 
 
 # ── Double validation (trajets qui touchent un véhicule) ─────────────────────
