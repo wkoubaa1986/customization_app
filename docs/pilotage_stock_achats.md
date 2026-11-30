@@ -5,9 +5,17 @@ Page Desk `/app/pilotage-stock-achats`, raccourci dans l’espace **Stock**, apr
 ## Accès et actions
 
 Le rôle **Pilotage stock achats** protège la page et chaque méthode de son API. Le patch
-`ensure_pilotage_stock_achats` l’attribue initialement à Wassim Koubaa, Hedi ibidhii et Nejib Koubaa.
-Une révocation ultérieure n’est pas annulée lors des migrations. Administrator conserve son accès technique.
+`attribuer_role_pilotage_stock_achats`, enregistré dans `patches.txt`, l’attribue une fois
+à Sadok Bouziri (`sadokaquaworld@gmail.com`), Hedi ibidhii (`hedi.ibidhi@gmail.com`),
+Wassim Koubaa (`koubaawassim@gmail.com`) et Nejib Koubaa (`aquaworld.servicing@gmail.com`).
+Il complète l’installation initiale `ensure_pilotage_stock_achats`, y compris si le rôle
+existe déjà. Les comptes absents, désactivés ou sans accès Desk sont ignorés ; aucun
+compte n’est créé ni réactivé. Les rôles déjà attribués aux autres comptes sont conservés.
+Une révocation après ce patch ponctuel n’est pas annulée lors des migrations suivantes.
+Administrator conserve son accès technique.
 Le rôle n’ajoute aucun pouvoir de validation de BL, de transfert ou d’achat.
+L’autorisation du chatbot **Stock & achats** reste distincte : ce patch donne à Néjib
+l’accès à la page Pilotage, pas à l’assistant réservé à Hedhi, Wassim et Sadok.
 
 La lecture ne crée aucun document métier. Les réglages de prévention enregistrent une
 **Regle Pilotage Stock**, pour un couple article / entrepôt, avec l’autorisation native de
@@ -274,11 +282,15 @@ jamais une quantité par variante ; les capacités restent non additionnables.
 
 Sur un site où `customization_app` est installé :
 
-1. Exécuter le patch `customization_app.patches.ensure_pilotage_stock_achats.execute` pour créer le rôle.
-2. Recharger les DocTypes `customize_erpnext / regle_pilotage_stock` et
-   `customize_erpnext / arrivage_import_pilotage`, puis la Page
-   `customize_erpnext / pilotage_stock_achats`.
-3. Rejouer le patch et vider le cache. Le patch est aussi inscrit dans `after_migrate`.
+1. Déployer le code puis exécuter `bench --site <site-production> migrate`.
+2. La migration synchronise la page et ses DocTypes, puis exécute une fois
+   `customization_app.patches.attribuer_role_pilotage_stock_achats` pour créer le rôle
+   si nécessaire et l’attribuer aux quatre comptes actifs, sans doublon.
+3. Le hook `ensure_pilotage_stock_achats`, inscrit dans `after_migrate`, ajoute ou
+   restaure le raccourci **Pilotage stock & achats** dans **Stock** après la
+   synchronisation des workspaces. Les caches de permissions sont vidés.
+4. Recharger la session des quatre utilisateurs et vérifier le raccourci Stock
+   ainsi que l’accès direct à `/app/pilotage-stock-achats`.
 
 Le patch conserve les autres raccourcis et les personnalisations du workspace. Son enregistrement
 n’exporte pas le workspace Stock dans le dépôt standard ERPNext.
