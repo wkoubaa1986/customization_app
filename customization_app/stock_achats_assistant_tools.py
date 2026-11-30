@@ -571,6 +571,9 @@ def _purchase_projection(doc):
     fields = ("name", "docstatus", "statut", "supplier", "fournisseur", "date_facture", "est_bl", "numero_facture", "numero_bl") \
         if doctype == "Facture Achat a Saisir" else ("name", "docstatus", "status", "supplier", "supplier_name", "transaction_date", "posting_date", "schedule_date", "per_received", "per_billed", "is_return", "update_stock")
     out = {"doctype": doctype, **{key: doc.get(key) for key in fields if doc.get(key) is not None}}
+    if doctype in ("Purchase Order", "Purchase Receipt") and _sans_facture(doc):
+        # Dit au modèle pourquoi une pièce fermée n'a pas de facture : ce n'est pas un oubli.
+        out["achat_sans_facture"] = "Marqué « Achat sans facture » : aucune facture fournisseur n’est attendue, rien à traiter."
     out["items"] = [_pick(row, ("item_code", "item_name", "qty", "stock_qty", "uom", "warehouse", "received_qty", "schedule_date"))
                     for row in (doc.get("items") or [])[:MAX_ROWS] if not row.get("item_code") or _read("Item", row.get("item_code"))]
     out["limited"] = len(doc.get("items") or []) > MAX_ROWS or len(out["items"]) < min(len(doc.get("items") or []), MAX_ROWS)
@@ -620,9 +623,23 @@ def _purchase_documents(args, context):
             "limit": MAX_ROWS, "financial_values_included": False, "_links": links}
 
 
+def _sans_facture(doc):
+    """Commande ou réception d'un achat marqué « sans facture » (achat_sans_facture.py). Une lecture impossible ne
+    cache jamais un rappel : dans le doute, la pièce reste à traiter."""
+    try:
+        from customization_app import achat_sans_facture
+        return achat_sans_facture.sans_facture(doc)
+    except Exception:
+        return False
+
+
 def _pending(doc):
     """État réel avant d'émettre un rappel ; les soumis ne sont jamais des brouillons."""
     if doc.get("docstatus") == 2 or doc.get("status") in CLOSED or doc.get("statut") in CLOSED:
+        return None
+    # « Achat sans facture » (bouton de la commande d'achat, 30/11/2026) : aucune facture n'est attendue, la
+    # commande et ses réceptions ne sont plus à traiter — même si quelqu'un les a rouvertes à la main.
+    if doc.doctype in ("Purchase Order", "Purchase Receipt") and _sans_facture(doc):
         return None
     if doc.doctype == "Facture Achat a Saisir":
         if doc.get("statut") != "À saisir":
@@ -645,7 +662,8 @@ def _pending(doc):
             if dt == "Purchase Invoice":
                 return None
             if dt == "Purchase Receipt":
-                if float(linked.get("per_billed") or 0) >= 100 or linked.get("is_return"):
+                if float(linked.get("per_billed") or 0) >= 100 or linked.get("is_return") \
+                        or _sans_facture(linked):
                     return None
                 return "invoice_missing", "Préparer la facture fournisseur", "La réception est validée : ne pas réceptionner une seconde fois.", linked
             # Le BL capturé ne prouve pas que la réception ERP est validée.

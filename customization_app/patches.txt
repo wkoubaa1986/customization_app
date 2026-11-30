@@ -175,3 +175,5 @@ customization_app.patches.caisse_reprises_hors_caisse
 customization_app.patches.verification_stock_fiches_echues_couvertes
 # Accès Pilotage pour Sadok, Hedhi, Wassim et Néjib, même si le rôle existe déjà (30/11/2026).
 customization_app.patches.attribuer_role_pilotage_stock_achats
+# Commande d'achat : champs du bouton « Achat sans facture » (30/11/2026).
+customization_app.patches.ensure_achat_sans_facture

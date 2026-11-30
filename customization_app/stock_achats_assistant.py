@@ -73,6 +73,7 @@ Une facture couvrant des BL déjà reçus : « Achats BL » ou « Rattacher des 
 Part stock sur BL : la facture mensuelle peut rester attendue. Part stock sur facture déjà traitée/Saisie : ne pas réclamer une autre facture.
 « À saisir », facture brouillon, « Pas payé », marchandise non réceptionnée et justificatif manquant sont des états différents.
 Une facture jamais capturée ne peut pas être déduite des rappels. Les rappels portent sur les pièces enregistrées accessibles.
+Commande reçue pour laquelle aucune facture ne viendra : bouton « Achat sans facture » de la commande d’achat ; elle et ses réceptions sont fermées, plus à facturer ni rappelées, sans écriture comptable ; « Remettre à facturer » défait.
 Le catalogue d’actions fournit les parcours natifs disponibles pour commandes, réceptions, factures, transferts et inventaires.
 
 PILOTAGE

@@ -112,6 +112,14 @@ commande, réception validée et facture, et tient compte des pièces déjà li�
 éviter de proposer une seconde réception. Une lecture indisponible est signalée ;
 elle ne devient pas un état « rien à traiter ».
 
+**Achat sans facture** (30/11/2026) : sur une commande d’achat validée et entièrement
+réceptionnée, le bouton **🧾 Achat sans facture** dit qu’aucune facture fournisseur ne
+viendra. La commande est marquée et fermée avec ses réceptions validées non facturées :
+elles ne sont plus « à facturer » et ne reviennent plus dans les rappels, même rouvertes
+à la main. Aucune écriture comptable ni mouvement de stock n’est passé. **↩ Remettre à
+facturer** rouvre la commande et les réceptions que le bouton avait fermées. Une commande
+pas encore entièrement réceptionnée est refusée : le stock doit d’abord entrer.
+
 Depuis la caisse, le guide utilise les libellés réels : **Facture d’achat** pour
 la marchandise ; **Dépense avec facture** puis **En partie achat (articles en
 stock)** pour une pièce mixte ; **Seulement dépense** pour la dépense seule.
