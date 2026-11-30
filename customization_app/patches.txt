@@ -172,3 +172,4 @@ customization_app.patches.marque_outil_de_paiement_a_zero
 customization_app.patches.caisse_tiroir_caisses_validees
 # Les règlements repris par la correction d'un bordereau ne sont pas des encaissements du jour : hors des caisses (27/11/2026).
 customization_app.patches.caisse_reprises_hors_caisse
+customization_app.patches.verification_stock_fiches_echues_couvertes

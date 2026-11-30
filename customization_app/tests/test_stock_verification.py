@@ -62,6 +62,45 @@ class TestEtapeSurLaTache(unittest.TestCase):
         self.assertEqual(S.etapes_des_taches([None, ""]), {})
 
 
+class TestFichesCouvertes(unittest.TestCase):
+    """30/11/2026 — « Hedhi et Sadok ont fait la vérification et la tâche n'est pas terminée » : leur comptage, accepté
+    à 09:50, avait fermé la fiche du 23/11 restée ouverte ; celle du jour restait « à compter ». Un comptage accepté
+    clôt aussi les rendez-vous échus et jamais commencés du même stock."""
+
+    SADOK, BADIS = "Stock Sadok Bouziri - A&S", "Stock Badis Nasri - A&S"
+
+    def fiche(self, nom, date, statut=S.EN_COURS, entrepot=None, nb_comptes=0):
+        return {"name": nom, "entrepot": entrepot or self.SADOK, "statut": statut, "date": date, "nb_comptes": nb_comptes}
+
+    def couvertes(self, autres, jour="2026-11-30"):
+        return S.fiches_couvertes({"name": "VERIF-21", "entrepot": self.SADOK}, autres, jour)
+
+    def test_la_fiche_du_jour_jamais_commencee_est_couverte(self):
+        self.assertEqual(self.couvertes([self.fiche("VERIF-23", "2026-11-30")]), ["VERIF-23"])
+        # Plusieurs semaines en retard : tous les rendez-vous échus du stock, pas seulement le dernier.
+        self.assertEqual(self.couvertes([self.fiche("VERIF-22", "2026-11-23"), self.fiche("VERIF-23", "2026-11-30")]),
+                         ["VERIF-22", "VERIF-23"])
+
+    def test_ce_qui_n_est_pas_couvert(self):
+        autres = [
+            self.fiche("VERIF-21", "2026-11-23"),                                # la fiche acceptée elle-même
+            self.fiche("VERIF-24", "2026-12-07"),                                # rendez-vous de la semaine prochaine
+            self.fiche("VERIF-25", "2026-11-30", entrepot=self.BADIS),           # un autre stock
+            self.fiche("VERIF-26", "2026-11-30", nb_comptes=12),                 # déjà commencée : des quantités saisies
+            self.fiche("VERIF-27", "2026-11-30", statut=S.A_VALIDER),            # comptée, attend une signature
+            self.fiche("VERIF-28", "2026-11-30", statut=S.A_CONFIRMER),
+            self.fiche("VERIF-29", "2026-11-30", statut=S.TERMINEE),
+            self.fiche("VERIF-30", None),                                        # sans date : on n'y touche pas
+        ]
+        self.assertEqual(self.couvertes(autres), [])
+
+    def test_le_jour_compte_pas_l_heure(self):
+        # Acceptée un mardi : la fiche du lundi (échue la veille) est couverte, celle du lundi suivant non.
+        autres = [self.fiche("VERIF-23", "2026-11-30"), self.fiche("VERIF-24", "2026-12-07")]
+        self.assertEqual(self.couvertes(autres, "2026-12-01"), ["VERIF-23"])
+        self.assertEqual(self.couvertes(autres, "2026-11-29"), [])              # comptée la veille du rendez-vous
+
+
 class TestModeleCible(unittest.TestCase):
     def test_fusion(self):
         existant = {"A": 2.0, "B": 5.0}

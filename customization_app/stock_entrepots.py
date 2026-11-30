@@ -2323,6 +2323,49 @@ def _analyser(v) -> dict[str, dict]:
     return diags
 
 
+def fiches_couvertes(fiche: dict, autres: list, jour) -> list:
+    """Les vérifications du même stock qu'un comptage ACCEPTÉ ce `jour` rend sans objet : celles qui étaient dues
+    (date passée ou du jour), encore « En cours » et jamais commencées. PURE.
+
+    30/11/2026 : Sadok et Hedi acceptent à 09:50 un comptage — celui de la fiche du 23/11, restée ouverte, que
+    l'écran présente d'abord (la plus ancienne). La fiche du 30/11, créée d'avance par le planificateur, n'est pas
+    touchée : ses deux tâches restent « à compter par Sadok » au calendrier du jour alors que le stock vient d'être
+    compté et accepté par les deux. Ce décalage d'une semaine durait depuis octobre. Un comptage accepté vaut pour
+    le stock tel qu'il est CE JOUR-LÀ : il clôt donc aussi les rendez-vous échus du même stock.
+    Ne sont pas couvertes : une fiche à venir (rendez-vous de la semaine prochaine), une fiche déjà commencée
+    (quelqu'un y a saisi des quantités) ou en attente de signature."""
+    jour = getdate(jour)
+    return [a["name"] for a in autres
+            if a["name"] != fiche["name"] and a.get("entrepot") == fiche.get("entrepot") and a.get("statut") == EN_COURS
+            and a.get("date") and getdate(a["date"]) <= jour and not cint(a.get("nb_comptes"))]
+
+
+def _couvrir(nom: str, par_fiche: str, quand, par: str) -> None:
+    """Ferme une vérification échue que le comptage de `par_fiche` rend sans objet : la fiche dit pourquoi, et ses
+    tâches du calendrier passent au vert (le stock A été vérifié), pas au gris barré d'une annulation."""
+    f = frappe.get_doc(VERIF, nom)
+    f.statut = ANNULEE
+    f.annule_par, f.annule_le = par, quand
+    f.termine_par, f.termine_le = par, quand
+    f.motif_annulation = _("Couverte par le comptage accepté le {0} sur la fiche {1} : le stock a été vérifié ce "
+                           "jour-là, cette fiche prévue n'avait pas été commencée.").format(
+        frappe.utils.format_date(getdate(quand)), par_fiche)[:500]
+    _sauver(f)
+    for t in (f.tache_employe, f.tache_responsable):
+        if t and frappe.db.get_value("Tache de travail", t, "status") == "Open":
+            _statut_tache(t, "Completed")
+
+
+def _couvrir_les_fiches_echues(v) -> list:
+    """Après l'acceptation des deux : les autres rendez-vous échus et non commencés du même stock sont couverts."""
+    autres = frappe.get_all(VERIF, filters={"entrepot": v.entrepot, "statut": EN_COURS, "name": ["!=", v.name]},
+                            fields=["name", "entrepot", "statut", "date", "nb_comptes"], order_by="date asc")
+    couvertes = fiches_couvertes({"name": v.name, "entrepot": v.entrepot}, autres, nowdate())
+    for nom in couvertes:
+        _couvrir(nom, v.name, v.termine_le or now_datetime(), v.termine_par or frappe.session.user)
+    return couvertes
+
+
 def _cloturer(v):
     """Les deux validations sont là : rapprochement, fiche terminée, tâches fermées, écarts analysés."""
     v.rapprochement = _rapprochement(v)
@@ -2336,6 +2379,12 @@ def _cloturer(v):
     for t in (v.tache_employe, v.tache_responsable):
         if t and frappe.db.get_value("Tache de travail", t, "status") == "Open":
             _statut_tache(t, "Completed")
+    try:
+        # Le comptage accepté vaut pour le stock d'aujourd'hui : les rendez-vous échus du même stock, jamais
+        # commencés, passent au vert avec lui (sinon la tuile du jour reste « à compter » après l'accord des deux).
+        _couvrir_les_fiches_echues(v)
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Vérification stock : fiches échues non couvertes")   # jamais bloquant
     if cint(v.nb_ecarts):
         # Enquête (actions de l'employé, BL hors stock, brouillons, balance des kits, relecture IA) en tâche de
         # fond après commit : elle appelle OpenAI, la clôture ne doit pas l'attendre. Relançable depuis la fiche.
