@@ -360,6 +360,7 @@ class TestPurchasesAndReminders(ReadToolsTest):
 
     def purchase(self, doctype, name, **values):
         status = values.pop("docstatus", 0)
+        values.setdefault(T.REMINDER_DATE_FIELDS[doctype], "2026-11-30")
         doc = self.doc(doctype, name, **values)
         doc.docstatus = status
         if doctype != "Facture Achat a Saisir":
@@ -452,8 +453,9 @@ class TestPurchasesAndReminders(ReadToolsTest):
         self.assertIsNone(T._pending(doc))
 
     def test_reminders_deduplicate_capture_and_receipt_and_count_only_shown(self):
-        self.purchase("Purchase Receipt", "PR1", docstatus=1, status="To Bill", per_billed=0)
-        self.purchase("Facture Achat a Saisir", "F1", statut="À saisir", purchase_receipt="PR1")
+        self.purchase("Purchase Receipt", "PR1", docstatus=1, status="To Bill", per_billed=0,
+                      supplier_name="Fournisseur de la réception", posting_date="2026-11-30")
+        self.purchase("Facture Achat a Saisir", "F1", statut="À saisir", purchase_receipt="PR1", fournisseur="Ancien nom capturé")
         self.list_rows["Facture Achat a Saisir"] = [{"name": "F1"}]
         self.list_rows["Purchase Receipt"] = [{"name": "PR1"}]
         result = T.reminders()
@@ -461,6 +463,9 @@ class TestPurchasesAndReminders(ReadToolsTest):
         self.assertEqual(result["counts"], {"invoice_missing": 1})
         self.assertEqual(result["count_scope"], "shown")
         self.assertEqual(result["items"][0]["route"], "/app/purchase-receipt/PR1")
+        self.assertEqual(result["items"][0]["document_label"], "Réception fournisseur")
+        metadata = {field["label"]: field["value"] for field in result["items"][0]["metadata"]}
+        self.assertEqual(metadata, {"Fournisseur": "Fournisseur de la réception", "Date de réception": "30/11/2026"})
         for doctype, kwargs in self.query_calls:
             if doctype in T.PURCHASE_TYPES:
                 self.assertEqual(kwargs["page_length"], T.MAX_ROWS + 1)
@@ -477,23 +482,43 @@ class TestPurchasesAndReminders(ReadToolsTest):
 
     def test_stock_reminders_only_include_active_native_states(self):
         self.roles.add("Inventaire Magasin")
-        self.permissions.update({"Inventaire Magasin", "Verification Stock"})
-        self.doc("Inventaire Magasin", "INV1", statut="En cours", entrepot="Magasin")
+        self.permissions.update({"Inventaire Magasin", "Verification Stock", "Employee"})
+        self.doc("Inventaire Magasin", "INV1", statut="En cours", entrepot="Magasin", date="2026-11-30")
         self.doc("Inventaire Magasin", "INV2", statut="Terminé", entrepot="Magasin")
-        self.doc("Verification Stock", "VS1", statut="À valider", entrepot="Magasin")
+        self.doc("Verification Stock", "VS1", statut="À valider", entrepot="Magasin",
+                 employe="EMP1", responsable="EMP2", date=date(2026, 11, 30))
         self.doc("Verification Stock", "VS2", statut="Terminée", entrepot="Magasin")
+        self.frappe.db.get_value.side_effect = lambda dt, name, field: {"EMP1": "Employé de recette", "EMP2": "Responsable de recette"}[name]
         self.list_rows["Inventaire Magasin"] = [{"name": "INV1"}, {"name": "INV2"}]
         self.list_rows["Verification Stock"] = [{"name": "VS1"}, {"name": "VS2"}]
         result = T.reminders()
         self.assertEqual({row["name"] for row in result["items"]}, {"INV1", "VS1"})
         self.assertEqual(result["counts"], {"inventory_open": 1, "stock_verification": 1})
+        verification = next(row for row in result["items"] if row["name"] == "VS1")
+        self.assertEqual(verification["document_label"], "Vérification de stock")
+        self.assertEqual({field["label"]: field["value"] for field in verification["metadata"]}, {
+            "Stock vérifié": "Magasin", "Employé": "Employé de recette",
+            "Responsable": "Responsable de recette", "Date prévue": "30/11/2026"})
+        self.assertEqual({tuple(call.args) for call in self.frappe.db.get_value.call_args_list},
+                         {("Employee", "EMP1", "employee_name"), ("Employee", "EMP2", "employee_name")})
         self.stock.detail_verification.assert_not_called()
+
+        # Une identité liée inaccessible reste le lien déjà lisible sur la fiche.
+        self.denied_docs.add(("Employee", "EMP2"))
+        self.frappe.db.get_value.reset_mock()
+        verification = next(row for row in T.reminders()["items"] if row["name"] == "VS1")
+        self.assertIn({"label": "Responsable", "value": "EMP2"}, verification["metadata"])
+        self.frappe.db.get_value.assert_called_once_with("Employee", "EMP1", "employee_name")
+        self.denied_docs.add(("Verification Stock", "VS1"))
+        self.frappe.db.get_value.reset_mock()
+        self.assertNotIn("VS1", {row["name"] for row in T.reminders()["items"]})
+        self.frappe.db.get_value.assert_not_called()
 
     def test_transfer_reminder_uses_native_turn_and_does_not_hide_allowed_crosswarehouse_transfer(self):
         self.roles.add("Responsable magasin")
         self.permissions.add("Stock Entry")
         self.stock._champs_validation.return_value = True
-        self.doc("Stock Entry", "SE1", purpose="Material Transfer", from_warehouse="Magasin", to_warehouse="Véhicule", custom_validation_employe="EMP1")
+        self.doc("Stock Entry", "SE1", purpose="Material Transfer", from_warehouse="Magasin", to_warehouse="Véhicule", custom_validation_employe="EMP1", posting_date="2026-11-30")
         self.list_rows["Stock Entry"] = [{"name": "SE1"}]
         result = T.reminders({"warehouse": "Magasin"})
         self.assertEqual(result["counts"], {"transfer_review": 1})
@@ -513,6 +538,45 @@ class TestPurchasesAndReminders(ReadToolsTest):
         self.frappe.db.commit.assert_not_called()
         self.frappe.db.sql.assert_not_called()
         self.frappe.get_all.assert_not_called()
+
+    def test_all_reminders_use_document_date_from_august_first_inclusive(self):
+        self.roles.update({"Responsable magasin", "Inventaire Magasin"})
+        self.permissions.update({"Verification Stock", "Inventaire Magasin", "Stock Entry"})
+        self.stock._champs_validation.return_value = True
+        for doctype, field in T.REMINDER_DATE_FIELDS.items():
+            with self.subTest(doctype=doctype):
+                rows = []
+                for name, value in (("OLD", "2026-07-31"), ("BOUNDARY", "2026-08-01"),
+                                    ("AFTER", date(2026, 8, 2)), ("UNDATED", None), ("INVALID", "invalid-date")):
+                    values = {field: value, "modified": "2026-11-30 12:00:00", "creation": "2026-07-01 09:00:00"}
+                    if doctype in T.PURCHASE_TYPES:
+                        self.purchase(doctype, name, statut="À saisir", status="Draft", **values)
+                    elif doctype == "Stock Entry":
+                        self.doc(doctype, name, purpose="Material Transfer", from_warehouse="Magasin", to_warehouse="Véhicule",
+                                 custom_validation_employe="EMP1", **values)
+                    else:
+                        self.doc(doctype, name, statut="En cours", entrepot="Magasin", **values)
+                    rows.append({"name": name})
+                self.list_rows = {doctype: rows}
+                self.query_calls.clear()
+                result = T.reminders()
+                self.assertEqual({row["name"] for row in result["items"]}, {"BOUNDARY", "AFTER"})
+                self.assertEqual(sum(result["counts"].values()), 2)
+                self.assertEqual(result["start_date"], "2026-08-01")
+                query = next(kwargs for dt, kwargs in self.query_calls if dt == doctype)
+                self.assertEqual(query["filters"][field], [">=", "2026-08-01"])
+
+    def test_recent_capture_cannot_reintroduce_an_old_linked_piece(self):
+        for doctype in ("Purchase Order", "Purchase Receipt", "Purchase Invoice"):
+            with self.subTest(doctype=doctype):
+                field = T.REMINDER_DATE_FIELDS[doctype]
+                linked = self.purchase(doctype, "OLD", **{field: "2026-07-31"})
+                link = {"Purchase Order": "purchase_order", "Purchase Receipt": "purchase_receipt", "Purchase Invoice": "purchase_invoice"}[doctype]
+                self.purchase("Facture Achat a Saisir", "RECENT", statut="À saisir", date_facture="2026-08-01", **{link: linked.name})
+                self.list_rows = {"Facture Achat a Saisir": [{"name": "RECENT"}]}
+                self.assertEqual(T.reminders()["items"], [])
+                linked[field] = "2026-08-01"
+                self.assertEqual([row["name"] for row in T.reminders()["items"]], [linked.name])
 
 
 if __name__ == "__main__":

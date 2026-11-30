@@ -100,12 +100,17 @@ test('reminders are free reads, stale results are dropped and limited results ar
   const f = fixture(), a = activated(f);
   const old = f.calls.find(c => c.options.method.endsWith('.reminders'));
   f.form('Purchase Receipt', 'PR-1'); a.activate();
-  await f.settle('reminders', { items: [{ id: 'x', label: '<img>', detail: 'À vérifier', doctype: 'Purchase Invoice', name: 'PI-3' }], counts: { pending: 1 }, limited: true });
+  await f.settle('reminders', { items: [{ id: 'x', label: '<img>', detail: 'À vérifier', doctype: 'Purchase Invoice', name: 'PI-3', document_label: 'Facture fournisseur',
+    metadata: [{ label: 'Fournisseur', value: '<svg onload=evil()>' }, { label: 'Date comptable', value: '30/11/2026' }] }], counts: { pending: 1 }, limited: true });
   old.resolve({ message: { items: [{ doctype: 'Purchase Invoice', name: 'OLD' }] } }); await Promise.resolve();
   assert.equal(a.reminderItems[0].name, 'PI-3'); a.remindersOpen = true;
-  assert.match(a.remindersHTML(), /Sélection de pièces à traiter/); assert.match(a.remindersHTML(), /pas un total global/);
-  assert.ok(a.remindersHTML().includes('&lt;img&gt;')); assert.ok(!a.remindersHTML().includes('<img>'));
-  a.reminderItems = []; assert.ok(!a.remindersHTML().includes('Aucune pièce à traiter'));
+  assert.match(a.reminderListHTML(), /Sélection de pièces à traiter/); assert.match(a.reminderListHTML(), /pas un total global/);
+  assert.ok(a.reminderListHTML().includes('&lt;img&gt;')); assert.ok(!a.reminderListHTML().includes('<img>'));
+  assert.match(a.reminderListHTML(), /Facture fournisseur/); assert.match(a.reminderListHTML(), /<strong>PI-3<\/strong>/);
+  assert.match(a.reminderListHTML(), /Fournisseur/); assert.match(a.reminderListHTML(), /30\/11\/2026/);
+  assert.ok(a.reminderListHTML().includes('&lt;svg onload=evil()&gt;')); assert.ok(!a.reminderListHTML().includes('<svg'));
+  assert.match(a.reminderListHTML(), /href="\/app\/purchase-invoice\/PI-3"/);
+  a.reminderItems = []; assert.ok(!a.reminderListHTML().includes('Aucune pièce à traiter'));
 });
 
 test('Guide-moi selects its document and prepares text without an AI call or inherited supplier', () => {
@@ -127,6 +132,7 @@ test('navigation validates page/doctype/name and never accepts action URLs or pr
 });
 
 function proposal(a) {
+  a.expanded = true; // The user opened the panel before confirming the proposal.
   a.messages = [{ role: 'assistant', text: 'Vérifier', proposal: { kind: 'stock_achats_operation', token: 'token', changes: [], expiresAt: Date.now() + 60000 } }];
   return a.messages[0].proposal;
 }

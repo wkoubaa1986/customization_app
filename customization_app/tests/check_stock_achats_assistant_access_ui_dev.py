@@ -104,6 +104,8 @@ def main():
                         if allowed:
                             expect(widget).to_have_count(1)
                             expect(widget).to_be_visible()
+                            expect(widget.locator('[data-assistant-panel]')).not_to_be_visible()
+                            widget.locator('[data-assistant-launcher]').click()
                             page.locator('[data-assistant-state="ready"]').wait_for(state="visible")
                             if entry == 'pilotage-stock-achats':
                                 widget.locator('[data-assistant-minimize]').click()
@@ -135,6 +137,8 @@ def main():
                             page.evaluate("() => new Promise(resolve => frappe.after_ajax(resolve))")
                             if allowed:
                                 expect(widget).to_be_visible()
+                                expect(widget.locator('[data-assistant-panel]')).not_to_be_visible()
+                                expect(widget.locator('[data-assistant-launcher]')).to_be_visible()
                             else:
                                 expect(widget).to_have_count(0)
                                 assert not page.evaluate("window.__assistantEverMounted") and not calls

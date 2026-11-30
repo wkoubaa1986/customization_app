@@ -59,12 +59,20 @@ chatbot ne lit pas les valeurs d’un formulaire non enregistré pour les exécu
 Dans la caisse, aucun solde, paiement ou contenu de vente n’est récupéré par
 l’adaptateur du widget.
 
-Le panneau s’ouvre à la première visite d’un écran concerné, sans appel IA.
+Le panneau reste fermé au chargement et se réduit à chaque changement de page.
+Un clic sur le bouton **Stock & achats** ouvre la discussion, sans appel IA.
 **Envoyer** ou une question proposée déclenche la réponse. **Explique cet
 article**, **Explique cette simulation**, **Aide sur ce conteneur** et
 **Guide-moi** préparent un message contextualisé à vérifier puis envoyer.
 
-La discussion, le brouillon de message, la réduction du panneau et sa position
+Le panneau reprend la présentation du chatbot Documents produit IA : en-tête
+turquoise compact, **Nouvelle discussion** dans l’en-tête, croix pour réduire,
+bulles utilisateur turquoise et réponses avec liens directs. La conversation
+occupe l’espace central ; les coûts et la saisie restent en bas, avec **Envoyer**
+à côté du message. La saisie grandit sur plusieurs lignes sans masquer le bouton.
+Le panneau de 440 × 660 px s’adapte aux petites fenêtres.
+
+La discussion, le brouillon de message et la position du panneau
 restent communs pendant la navigation dans le même onglet du navigateur. Cette
 mémoire d’affichage n’est pas une conversation persistante en base : recharger
 complètement la page ou fermer l’onglet la réinitialise. Les traces techniques et
@@ -98,13 +106,31 @@ dédié à Wassim ; ils ne deviennent accessibles ni à Hedhi ni à Sadok par le
 Les liens vers les écrans, articles et pièces utilisent une liste fermée de
 destinations. Le HTML et les adresses libres d’une réponse ne sont pas exécutés.
 Les liens du pilotage conservent l’onglet visé et, pour une simulation, l’article.
+Les noms d’écrans cités dans une réponse sont cliquables, y compris **Pilotage
+stock & achats**, **Stock par entrepôt** et les onglets comme **Réglages**.
+Les liens manquants vers les écrans connus sont complétés après contrôle des
+droits, sans lancer une analyse supplémentaire. Les liens de simulation ou de
+document restent soumis aux vérifications de leurs données.
 
 **À traiter** est une lecture sans IA : son affichage et son actualisation ne
 consomment aucun appel au modèle. Il montre une **sélection de pièces à traiter**
 parmi les documents accessibles : captures encore à saisir, brouillons, réceptions
 à vérifier, factures à préparer, inventaires ou vérifications ouverts et transferts
 à l’étape autorisée. Le nombre est celui de la sélection affichée, pas un total
-global. **Voir** ouvre la pièce ; **Guide-moi** prépare une question sur celle-ci.
+global. **Ouvrir la fiche** ouvre la pièce ; **Guide-moi** prépare une question sur celle-ci.
+Seules les pièces datées du **01/08/2026 inclus** ou après sont retenues : date
+prévue des vérifications, date d’inventaire, date comptable des transferts,
+réceptions et factures, date de commande ou date de la pièce capturée en caisse.
+La création ou la dernière modification ne remplace pas cette date. Une pièce
+sans date exploitable est exclue ; une pièce liée plus ancienne l’est également.
+Chaque rappel identifie la pièce par son type et sa référence. Une vérification
+précise le stock, l’employé, le responsable et la date prévue ; un achat indique
+le fournisseur, la date et les références fournisseur disponibles ; un transfert
+indique le départ et la destination. Les noms liés sont lus selon les droits du
+compte ; à défaut, la référence déjà présente sur la pièce reste affichée.
+La liste défile dans la zone de conversation : la saisie et **Envoyer** restent
+visibles en bas du widget. **Guide-moi** ou l’envoi d’une question referme la liste
+pour revenir à la discussion.
 
 Une facture jamais capturée ne peut pas être détectée. Une pièce liée inaccessible
 ne permet pas de conclure qu’une facture manque. Le rappel distingue capture,

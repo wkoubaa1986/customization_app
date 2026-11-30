@@ -23,6 +23,11 @@ MAX_WAREHOUSES = 8
 MAX_DAYS = 93
 MAX_BYTES = 24000
 PURCHASE_TYPES = ("Facture Achat a Saisir", "Purchase Order", "Purchase Receipt", "Purchase Invoice")
+REMINDER_START_DATE = "2026-08-01"
+REMINDER_DATE_FIELDS = {"Verification Stock": "date", "Inventaire Magasin": "date",
+                        "Stock Entry": "posting_date", "Facture Achat a Saisir": "date_facture",
+                        "Purchase Order": "transaction_date", "Purchase Receipt": "posting_date",
+                        "Purchase Invoice": "posting_date"}
 SCREENS = {"pilotage", "stock", "transformation", "analyse_articles", "caisse", "purchase_order",
            "purchase_receipt", "purchase_invoice", "purchase_capture", "inventory", "family_analysis", "item"}
 CLOSED = {"Closed", "Completed", "Cancelled", "Stopped", "Annulé", "Annulée", "Fermé", "Saisie"}
@@ -684,6 +689,74 @@ def _pending(doc):
     return None
 
 
+def _reminder_in_period(doc):
+    value = doc.get(REMINDER_DATE_FIELDS[doc.doctype])
+    # Une date absente ne devient pas la date du jour ; une modification récente
+    # ne doit pas faire remonter une ancienne pièce dans les rappels.
+    if not value:
+        return False
+    try:
+        return date.fromisoformat(str(value)[:10]) >= date.fromisoformat(REMINDER_START_DATE)
+    except (TypeError, ValueError):
+        return False
+
+
+def _reminder_link_name(doctype, name, field):
+    if not name:
+        return None
+    # Le lien appartient à une pièce déjà autorisée ; ne lire son libellé
+    # dans une autre fiche que si cette fiche est elle-même accessible.
+    if _read(doctype, name):
+        return frappe.db.get_value(doctype, name, field) or name
+    return name
+
+
+def _reminder_identity(doc):
+    """Identité de la pièce réellement visée, sans montants ni autres champs liés."""
+    labels = {"Verification Stock": "Vérification de stock", "Inventaire Magasin": "Inventaire magasin",
+              "Stock Entry": "Transfert de stock", "Purchase Order": "Commande fournisseur",
+              "Purchase Receipt": "Réception fournisseur", "Purchase Invoice": "Facture fournisseur",
+              "Facture Achat a Saisir": "BL à saisir" if doc.get("est_bl") else "Facture à saisir"}
+    metadata = []
+
+    def add(label, value):
+        if value is not None and str(value).strip():
+            value = str(value).strip()
+            metadata.append({"label": label, "value": value if len(value) <= 280 else value[:277] + "…"})
+
+    def add_date(label, value):
+        if value:
+            add(label, getdate(value).strftime("%d/%m/%Y"))
+
+    if doc.doctype == "Verification Stock":
+        add("Stock vérifié", doc.get("entrepot"))
+        add("Employé", _reminder_link_name("Employee", doc.get("employe"), "employee_name") or "Non renseigné")
+        add("Responsable", _reminder_link_name("Employee", doc.get("responsable"), "employee_name") or "Non renseigné")
+        add_date("Date prévue", doc.get("date"))
+    elif doc.doctype == "Inventaire Magasin":
+        add("Entrepôt", doc.get("entrepot"))
+        add("Ouvert par", _reminder_link_name("User", doc.get("ouvert_par"), "full_name"))
+        add_date("Date", doc.get("date"))
+    elif doc.doctype == "Stock Entry":
+        for label, header, line_field in (("Départ", "from_warehouse", "s_warehouse"),
+                                          ("Destination", "to_warehouse", "t_warehouse")):
+            add(label, doc.get(header) or ", ".join(sorted({row.get(line_field) for row in (doc.get("items") or []) if row.get(line_field)})))
+        field = _module("stock_entrepots").CHAMP_VALIDEUR
+        add("Employé concerné", _reminder_link_name("Employee", doc.get(field), "employee_name"))
+        add_date("Date", doc.get("posting_date"))
+    elif doc.doctype in PURCHASE_TYPES:
+        supplier = doc.get("supplier_name") or doc.get("fournisseur") or _reminder_link_name("Supplier", doc.get("supplier"), "supplier_name")
+        add("Fournisseur", supplier or "Non renseigné")
+        date_field, date_label = {"Purchase Order": ("transaction_date", "Date de commande"),
+                                  "Purchase Receipt": ("posting_date", "Date de réception"),
+                                  "Purchase Invoice": ("posting_date", "Date comptable"),
+                                  "Facture Achat a Saisir": ("date_facture", "Date de la pièce")}[doc.doctype]
+        add_date(date_label, doc.get(date_field))
+        add("N° facture fournisseur", doc.get("numero_facture") or doc.get("bill_no"))
+        add("N° BL fournisseur", doc.get("numero_bl"))
+    return {"document_label": labels.get(doc.doctype, doc.doctype), "metadata": metadata}
+
+
 def _stock_reminder_rows(context):
     """Petites lectures des états existants, jamais les endpoints qui actualisent."""
     if not (_allowed("stock") or _allowed("inventory")):
@@ -700,20 +773,22 @@ def _stock_reminder_rows(context):
             return
         items.append({"id": ":".join((doc.doctype, doc.name, kind)), "label": label, "detail": detail,
                       "doctype": doc.doctype, "name": doc.name, "kind": kind,
+                      **_reminder_identity(doc),
                       "route": "/app/" + frappe.scrub(doc.doctype).replace("_", "-") + "/" + quote(doc.name, safe="")})
     for doctype, enabled, statuses in (
             ("Inventaire Magasin", _allowed("inventory"), ["En cours"]),
             ("Verification Stock", _allowed("verification"), ["En cours", "À valider", "À confirmer"])):
         if not enabled:
             continue
-        rows = frappe.get_list(doctype, filters={"statut": ["in", statuses], "entrepot": ["in", sorted(names)]},
+        rows = frappe.get_list(doctype, filters={"statut": ["in", statuses], "entrepot": ["in", sorted(names)],
+                                                REMINDER_DATE_FIELDS[doctype]: [">=", REMINDER_START_DATE]},
                                fields=["name"], order_by="modified asc", page_length=9)
         limited = limited or len(rows) > 8
         for row in rows[:8]:
             try:
                 _require_read(doctype, row["name"])
                 doc = frappe.get_doc(doctype, row["name"])
-                if doc.get("statut") not in statuses or doc.get("entrepot") not in names:
+                if doc.get("statut") not in statuses or doc.get("entrepot") not in names or not _reminder_in_period(doc):
                     continue
                 if doctype == "Verification Stock":
                     S._acces_verification(doc.entrepot)
@@ -728,7 +803,8 @@ def _stock_reminder_rows(context):
         S._lecture()
         responsible, employee = S.est_responsable(), S._mon_employe()
         if responsible or employee:
-            filters = {"purpose": "Material Transfer", "docstatus": 0, S.CHAMP_VALIDEUR: ["is", "set"]}
+            filters = {"purpose": "Material Transfer", "docstatus": 0, S.CHAMP_VALIDEUR: ["is", "set"],
+                       REMINDER_DATE_FIELDS["Stock Entry"]: [">=", REMINDER_START_DATE]}
             if not responsible:
                 filters[S.CHAMP_VALIDEUR] = employee.name
             rows = frappe.get_list("Stock Entry", filters=filters, fields=["name"], order_by="creation asc", page_length=9)
@@ -737,7 +813,7 @@ def _stock_reminder_rows(context):
                 try:
                     _require_read("Stock Entry", row["name"])
                     doc = frappe.get_doc("Stock Entry", row["name"])
-                    if doc.docstatus != 0 or doc.get("purpose") != "Material Transfer":
+                    if doc.docstatus != 0 or doc.get("purpose") != "Material Transfer" or not _reminder_in_period(doc):
                         continue
                     warehouses = {doc.get(field) for field in ("from_warehouse", "to_warehouse") if doc.get(field)}
                     warehouses |= {line.get(field) for line in (doc.get("items") or []) for field in ("s_warehouse", "t_warehouse") if line.get(field)}
@@ -757,13 +833,14 @@ def reminders(context=None):
     ctx = _context(context)
     items, seen, limited = [], set(), False
     if not _allowed("reminders"):
-        return {"items": [], "counts": {}, "count_scope": "shown", "limited": False, "links": []}
+        return {"items": [], "counts": {}, "count_scope": "shown", "limited": False, "links": [],
+                "start_date": REMINDER_START_DATE}
     items, limited = _stock_reminder_rows(ctx)
     seen = {(row["doctype"], row["name"], row["kind"]) for row in items}
     for doctype in PURCHASE_TYPES:
         if not _read(doctype):
             continue
-        filters = {"docstatus": ["<", 2]}
+        filters = {"docstatus": ["<", 2], REMINDER_DATE_FIELDS[doctype]: [">=", REMINDER_START_DATE]}
         if doctype == "Facture Achat a Saisir":
             filters["statut"] = "À saisir"
         elif doctype == "Purchase Invoice":
@@ -777,6 +854,8 @@ def reminders(context=None):
         for row in rows[:MAX_ROWS]:
             try:
                 doc = _document(doctype, row["name"], _value({}, ctx, "warehouse"))
+                if not _reminder_in_period(doc):
+                    continue
                 pending = _pending(doc)
             except (Unavailable, frappe.PermissionError, frappe.DoesNotExistError):
                 limited = True
@@ -784,6 +863,8 @@ def reminders(context=None):
             if not pending:
                 continue
             kind, label, detail, target = pending
+            if not _reminder_in_period(target):
+                continue
             key = (target.doctype, target.name, kind)
             if key in seen:
                 continue
@@ -793,9 +874,10 @@ def reminders(context=None):
                 continue
             items.append({"id": ":".join(key), "label": label, "detail": detail,
                           "doctype": target.doctype, "name": target.name, "kind": kind,
+                          **_reminder_identity(target),
                           "route": "/app/" + frappe.scrub(target.doctype).replace("_", "-") + "/" + quote(target.name, safe="")})
     return {"items": items, "counts": dict(Counter(row["kind"] for row in items)), "count_scope": "shown",
-            "limited": limited, "limit": MAX_ROWS,
+            "limited": limited, "limit": MAX_ROWS, "start_date": REMINDER_START_DATE,
             "links": _links([_link(row["doctype"], row["name"], row["label"]) for row in items[:MAX_LINKS]])}
 
 

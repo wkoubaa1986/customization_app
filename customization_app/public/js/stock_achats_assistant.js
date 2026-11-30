@@ -85,7 +85,7 @@ class StockAchatsAssistant {
     this.draft = "";
     this.error = "";
     this.failedQuestion = null;
-    this.expanded = true;
+    this.expanded = false;
     this.unread = false;
     this.viewEpoch = 0;
     this.position = null;
@@ -98,11 +98,11 @@ class StockAchatsAssistant {
     if (!allowed()) return;
     const icon = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-8.5 8.5H5l-3 2V11.5A8.5 8.5 0 0 1 10.5 3h2A8.5 8.5 0 0 1 21 11.5Z"/><path d="M7 10h9M7 14h6"/></svg>';
     this.$widget = $(`<aside class="ps-assistant-widget" data-assistant-widget hidden aria-label="Assistant Stock & achats">
-      <section class="ps-assistant-panel" id="ps-assistant-panel" data-assistant-panel aria-labelledby="ps-assistant-title">
-        <header class="ps-assistant-widget-header" data-assistant-drag tabindex="0" aria-label="Déplacer l’assistant avec les flèches ; touche Début pour rétablir la position" title="Glissez pour déplacer · Double-cliquez pour remettre en bas à droite"><span class="ps-assistant-avatar">${icon}</span><div><strong id="ps-assistant-title">Assistant Stock & achats</strong><span>Votre guide stock & achats</span></div><button type="button" class="ps-assistant-minimize" data-assistant-minimize aria-label="Réduire l’assistant" title="Réduire l’assistant"><span aria-hidden="true">−</span></button></header>
+      <section class="ps-assistant-panel" id="ps-assistant-panel" data-assistant-panel aria-labelledby="ps-assistant-title" hidden>
+        <header class="ps-assistant-widget-header" data-assistant-drag tabindex="0" aria-label="Déplacer l’assistant avec les flèches ; touche Début pour rétablir la position" title="Glissez pour déplacer · Double-cliquez pour remettre en bas à droite"><svg class="ps-assistant-grip" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true"><circle cx="2" cy="2" r="1.6"/><circle cx="8" cy="2" r="1.6"/><circle cx="2" cy="8" r="1.6"/><circle cx="8" cy="8" r="1.6"/><circle cx="2" cy="14" r="1.6"/><circle cx="8" cy="14" r="1.6"/></svg><div><strong id="ps-assistant-title">Assistant</strong><span>Stock & achats</span></div><button type="button" class="ps-assistant-new" data-assistant-reset title="Effacer la discussion et repartir de zéro">Nouvelle discussion</button><button type="button" class="ps-assistant-minimize" data-assistant-minimize aria-label="Fermer l’assistant" title="Fermer l’assistant"><span aria-hidden="true">×</span></button></header>
         <div class="ps-assistant-widget-body" data-assistant-body></div>
       </section>
-      <button type="button" class="ps-assistant-launcher" data-assistant-launcher aria-controls="ps-assistant-panel" aria-expanded="true" aria-label="Ouvrir l’assistant Stock & achats ; glisser ou utiliser les flèches pour déplacer" title="Glissez pour déplacer · Cliquez pour ouvrir · Flèches pour déplacer au clavier" hidden>${icon}<span data-assistant-launcher-label>Assistant</span><span class="ps-assistant-unread" data-assistant-unread hidden aria-label="Nouvelle réponse"></span></button>
+      <button type="button" class="ps-assistant-launcher" data-assistant-launcher aria-controls="ps-assistant-panel" aria-expanded="false" aria-label="Ouvrir l’assistant Stock & achats ; glisser ou utiliser les flèches pour déplacer" title="Glissez pour déplacer · Cliquez pour ouvrir · Flèches pour déplacer au clavier">${icon}<span data-assistant-launcher-label>Assistant</span><span class="ps-assistant-unread" data-assistant-unread hidden aria-label="Nouvelle réponse"></span></button>
     </aside>`).appendTo(document.body);
     this.$panel = this.$widget.find('[data-assistant-panel]');
     this.$body = this.$widget.find('[data-assistant-body]');
@@ -117,7 +117,7 @@ class StockAchatsAssistant {
     this.$widget.on("keydown", (event) => {
       if (event.key === "Escape" && this.expanded) { event.preventDefault(); event.stopPropagation(); this.minimize(true); }
     });
-    this.$body.on("input", "[data-assistant-question]", (event) => { this.draft = event.currentTarget.value; });
+    this.$body.on("input", "[data-assistant-question]", (event) => { this.draft = event.currentTarget.value; this.resizeInput(); });
     this.$body.on("click", "[data-assistant-send]", () => this.ask());
     this.$body.on("click", "[data-assistant-costs]", () => this.showCosts());
     this.$body.on("keydown", "[data-assistant-question]", (event) => {
@@ -125,9 +125,9 @@ class StockAchatsAssistant {
     });
     this.$body.on("click", "[data-assistant-starter]", (event) => this.ask(this.starters()[Number(event.currentTarget.dataset.assistantStarter)]));
     this.$body.on("click", "[data-assistant-retry]", () => this.failedQuestion ? this.ask(this.failedQuestion.question, this.failedQuestion.context, true) : this.loadStatus());
-    this.$body.on("click", "[data-assistant-reset]", () => {
+    this.$widget.on("click", "[data-assistant-reset]", () => {
       if (this.busy || this.confirming || this.statusBusy) return;
-      this.messages = []; this.selection = {}; this.error = ""; this.failedQuestion = null; this.failedUsage = null; this.draft = "";
+      this.messages = []; this.selection = {}; this.error = ""; this.failedQuestion = null; this.failedUsage = null; this.draft = ""; this.remindersOpen = false;
       this.render(); this.focusInput();
     });
     this.$body.on("click", "[data-assistant-context-reset]", () => {
@@ -170,7 +170,8 @@ class StockAchatsAssistant {
       this.drag = { pointerId: pointer.pointerId, handle, launcher: handle.hasAttribute("data-assistant-launcher"), moved: false,
         x: pointer.clientX, y: pointer.clientY, left: rect.left, top: rect.top };
       handle.setPointerCapture(pointer.pointerId);
-      if (!this.drag.launcher) event.preventDefault();
+      // Native text/image dragging must not cancel pointer capture.
+      event.preventDefault();
     });
     this.$widget.on("pointermove", handles, (event) => {
       const pointer = event.originalEvent || event, drag = this.drag;
@@ -186,8 +187,16 @@ class StockAchatsAssistant {
       event.preventDefault();
     });
     this.$widget.on("pointerup pointercancel lostpointercapture", handles, (event) => {
-      const pointer = event.originalEvent || event;
-      if (this.drag && pointer.pointerId === this.drag.pointerId) this.finishDrag();
+      const pointer = event.originalEvent || event, drag = this.drag;
+      if (!drag || pointer.pointerId !== drag.pointerId) return;
+      const touchTap = event.type === "pointerup" && pointer.pointerType === "touch" && drag.launcher && !drag.moved;
+      this.finishDrag();
+      // Touch browsers do not always synthesize a click after a captured pointer.
+      if (touchTap) {
+        event.preventDefault();
+        this.suppressLauncherClick = true;
+        this.open();
+      }
     });
     this.$widget.on("dblclick", "[data-assistant-drag]", (event) => {
       if (event.target.closest("button, a, input, textarea, select")) return;
@@ -204,7 +213,7 @@ class StockAchatsAssistant {
       this.position = { left: rect.left + shifts[event.key][0] * step, top: rect.top + shifts[event.key][1] * step };
       this.positionWidget();
     });
-    $(window).on("resize.psAssistant", () => { this.finishDrag(); this.positionWidget(); });
+    $(window).on("resize.psAssistant", () => { this.finishDrag(); this.positionWidget(); this.resizeInput(); });
     $(window).on("blur.psAssistant", () => this.finishDrag());
   }
 
@@ -241,6 +250,7 @@ class StockAchatsAssistant {
     if (this.pendingNativePage && (frappe.get_route() || [])[0] !== this.pendingNativePage.page) this.pendingNativePage = null;
     if (key !== this.routeKey) {
       this.finishDrag(); this.viewEpoch += 1; this.routeKey = key; this.selection = {};
+      this.expanded = false;
       this.remindersOpen = false; this.reminderItems = []; this.reminderCounts = {}; this.remindersLimited = false;
       this.reminderKey = null; this.remindersError = "";
       if (this.costDialog) this.costDialog.hide();
@@ -283,6 +293,13 @@ class StockAchatsAssistant {
 
   focusInput() {
     if (this.isVisible() && !$('.modal.show, .modal.in').length) this.$body.find('[data-assistant-question]:not([disabled])').trigger("focus");
+  }
+
+  resizeInput() {
+    const input = this.$body && this.$body.find('[data-assistant-question]')[0];
+    if (!input) return;
+    input.style.height = "auto";
+    input.style.height = Math.min(input.scrollHeight + input.offsetHeight - input.clientHeight, 96) + "px";
   }
 
   async open(selection = null, question = null) {
@@ -362,6 +379,7 @@ class StockAchatsAssistant {
     if (!question || !this.isVisible() || this.busy || this.confirming || this.statusBusy || !this.available()) return;
     if (question.length > 1200) { this.error = "Votre question doit rester sous 1 200 caractères."; this.render(); return; }
     this.busy = true; this.error = ""; this.failedQuestion = null; this.failedUsage = null;
+    this.remindersOpen = false;
     const history = this.history();
     if (retry && this.messages.length && this.messages[this.messages.length - 1].failed) this.messages.pop();
     // Une nouvelle demande ne doit jamais confirmer une proposition précédente.
@@ -522,7 +540,9 @@ class StockAchatsAssistant {
     (message.actions || []).forEach((action, index) => {
       if (!this.navigationHref(action)) return;
       let labels = names[action.target] || [];
-      if (["page", "document", "new_document"].includes(action.target)) labels = [action.label, action.name].filter(value => typeof value === "string" && value.length <= 140);
+      if (["page", "document", "new_document"].includes(action.target)) labels = [action.label, action.name,
+        ...(action.target === "page" && Array.isArray(action.aliases) ? action.aliases.slice(0, 8) : [])]
+        .filter(value => typeof value === "string" && value.length <= 140);
       if (action.target === "item") labels = [action.item_code];
       if (action.target === "source_list") labels = [action.source_list];
       labels.forEach((label) => { if (label && !aliases.has(label.toLowerCase())) aliases.set(label.toLowerCase(), { action, index, label }); });
@@ -569,18 +589,20 @@ class StockAchatsAssistant {
     const disabled = this.busy || this.confirming || this.statusBusy || !this.available();
     const waiting = this.statusBusy ? '<p role="status" class="ps-assistant-note">Connexion à l’assistant…</p>'
       : !this.available() && this.status ? `<p class="ps-assistant-unavailable" role="status">${psaEsc(this.status.message || "L’assistant est actuellement désactivé. Contactez le responsable.")}</p>` : "";
-    const welcome = !this.messages.length ? `<article class="ps-assistant-welcome"><strong>Bonjour, comment puis-je vous aider ?</strong><p>Je vous guide dans le stock, les achats, les inventaires et la saisie des marchandises. Les opérations proposées attendent votre confirmation.</p><span>Choisissez une question ou écrivez la vôtre.</span></article>${this.available() ? `<div class="ps-assistant-starters">${this.starters().map((text, index) => `<button type="button" class="btn btn-default btn-sm" data-assistant-starter="${index}" ${disabled ? "disabled" : ""}>${psaEsc(text)}</button>`).join("")}</div>` : ""}` : "";
+    const welcome = !this.messages.length ? `<article class="ps-assistant-welcome">Bonjour ! Je vous aide pour le stock, les achats et les inventaires. Posez votre question ou choisissez-en une.</article>${this.available() ? `<div class="ps-assistant-starters">${this.starters().map((text, index) => `<button type="button" class="btn btn-default btn-sm" data-assistant-starter="${index}" ${disabled ? "disabled" : ""}>${psaEsc(text)}</button>`).join("")}</div>` : ""}` : "";
+    this.$widget.find('[data-assistant-reset]').prop("disabled", this.busy || this.confirming || this.statusBusy);
     this.$body.html(`<div class="ps-assistant" data-assistant-state="${this.statusBusy ? "loading" : this.available() ? "ready" : "unavailable"}">
-      <div class="ps-assistant-context-bar"><div><span class="ps-assistant-eyebrow">À propos de</span><strong data-assistant-context>${psaEsc(this.contextLabel())}</strong></div><button type="button" class="btn btn-default btn-xs" data-assistant-reset ${this.busy || this.confirming || this.statusBusy ? "disabled" : ""}>Nouvelle discussion</button></div>
+      <div class="ps-assistant-context-bar"><span class="ps-assistant-eyebrow">À propos de</span><strong data-assistant-context>${psaEsc(this.contextLabel())}</strong></div>
       <button type="button" class="ps-assistant-context-reset" data-assistant-context-reset ${!Object.keys(this.selection).length ? "hidden" : ""} ${disabled ? "disabled" : ""}>Revenir à l’écran actuel</button>
       ${waiting}${this.remindersHTML()}
-      <div class="ps-assistant-conversation" role="log" aria-live="polite" aria-label="Conversation avec l’assistant">${welcome}${this.messages.map((message, index) => `<article class="ps-assistant-message ps-assistant-${message.role === "user" ? "user" : "reply"}"><div class="ps-assistant-speaker">${message.role === "user" ? "Vous" : "Assistant"}${message.context ? `<span> · ${psaEsc(message.context)}</span>` : ""}</div><div class="ps-assistant-text">${this.messageHTML(message, index)}</div>${this.requestCostHTML(message.cost)}${message.actions && message.actions.length ? `<div class="ps-assistant-actions">${message.actions.map((action, actionIndex) => this.navigationLink(action, actionIndex, index, action.label || "Ouvrir")).join("")}</div>` : ""}${message.proposal ? this.proposalHTML(message.proposal, index) : ""}</article>`).join("")}${this.busy ? '<p class="ps-assistant-thinking" role="status">Lecture des informations et préparation de la réponse…</p>' : ""}</div>
+      <div class="ps-assistant-conversation" role="log" aria-live="polite" aria-label="Conversation avec l’assistant">${this.reminderListHTML()}${welcome}${this.messages.map((message, index) => `<article class="ps-assistant-message ps-assistant-${message.role === "user" ? "user" : "reply"}"><div class="ps-assistant-speaker">${message.role === "user" ? "Vous" : "Assistant"}${message.context ? `<span> · ${psaEsc(message.context)}</span>` : ""}</div><div class="ps-assistant-text">${this.messageHTML(message, index)}</div>${this.requestCostHTML(message.cost)}${message.actions && message.actions.length ? `<div class="ps-assistant-actions">${message.actions.map((action, actionIndex) => this.navigationLink(action, actionIndex, index, action.label || "Ouvrir")).join("")}</div>` : ""}${message.proposal ? this.proposalHTML(message.proposal, index) : ""}</article>`).join("")}${this.busy ? '<p class="ps-assistant-thinking" role="status">Lecture des informations et préparation de la réponse…</p>' : ""}</div>
       ${this.error ? `<div class="ps-assistant-error" role="alert"><p>${psaEsc(this.error)}</p>${this.requestCostHTML(this.failedUsage)}${!this.available() || this.failedQuestion ? `<button type="button" class="btn btn-default btn-sm" data-assistant-retry ${this.busy || this.confirming || this.statusBusy ? "disabled" : ""}>Réessayer</button>` : ""}</div>` : ""}
       <div class="ps-assistant-cost-strip"><span data-assistant-cost-summary>${psaEsc(this.costsSummary())}</span><button type="button" class="btn btn-default btn-xs" data-assistant-costs ${this.busy || this.confirming || this.statusBusy ? "disabled" : ""}>Coûts</button></div>
-      <div class="ps-assistant-form" data-assistant-form><label class="ps-assistant-label" for="ps-assistant-question">Votre message</label><textarea id="ps-assistant-question" class="form-control" data-assistant-question rows="2" maxlength="1200" placeholder="Posez votre question…" ${disabled ? "disabled" : ""}>${psaEsc(this.draft)}</textarea><div class="ps-assistant-compose"><span class="ps-assistant-note">Entrée pour envoyer<br>Maj + Entrée pour une nouvelle ligne</span><button type="button" class="btn btn-primary btn-sm" data-assistant-send ${disabled ? "disabled" : ""}>${this.busy ? "En cours…" : "Envoyer"}</button></div></div>
+      <div class="ps-assistant-form" data-assistant-form><label class="ps-assistant-label sr-only" for="ps-assistant-question">Votre message</label><div class="ps-assistant-compose"><textarea id="ps-assistant-question" class="form-control" data-assistant-question rows="1" maxlength="1200" placeholder="Écrivez votre question…" aria-describedby="ps-assistant-compose-help" ${disabled ? "disabled" : ""}>${psaEsc(this.draft)}</textarea><button type="button" class="btn btn-primary btn-sm" data-assistant-send ${disabled ? "disabled" : ""}>${this.busy ? "En cours…" : "Envoyer"}</button></div><p class="ps-assistant-compose-help" id="ps-assistant-compose-help">Entrée pour envoyer · Maj + Entrée pour une nouvelle ligne</p></div>
     </div>`);
+    this.resizeInput();
     const log = this.$body.find(".ps-assistant-conversation")[0];
-    if (log) log.scrollTop = this.messages.length || this.busy ? log.scrollHeight : 0;
+    if (log) log.scrollTop = !this.remindersOpen && (this.messages.length || this.busy) ? log.scrollHeight : 0;
     this.syncChrome();
     if (caret && !disabled && this.isVisible() && !$(".modal.show, .modal.in").length) {
       const next = this.$body.find("[data-assistant-question]")[0]; next.focus(); next.setSelectionRange(...caret);
@@ -749,7 +771,26 @@ class StockAchatsAssistant {
 
   remindersHTML() {
     const items = this.reminderItems || [];
-    return `<div class="ps-assistant-reminders"><button type="button" class="btn btn-default btn-xs" data-assistant-reminders aria-expanded="${!!this.remindersOpen}">À traiter${items.length ? " · " + items.length : ""}</button><span class="ps-assistant-note">Lecture sans IA</span>${this.remindersOpen ? `<div class="ps-assistant-reminder-list"><strong>Sélection de pièces à traiter</strong>${this.remindersLimited ? '<p>Liste limitée aux éléments consultés ; ce nombre n’est pas un total global.</p>' : ""}${this.remindersBusy ? '<p role="status">Lecture des pièces en attente…</p>' : this.remindersError ? `<p role="status">${psaEsc(this.remindersError)}</p>` : !items.length ? `<p>${this.remindersLimited ? 'La sélection est incomplète. Consultez les pièces dans leur écran natif.' : 'Aucune pièce à traiter parmi les éléments consultés.'}</p>` : items.map((item, index) => `<article><strong>${psaEsc(item.label || item.name)}</strong><p>${psaEsc(item.detail || "")}</p><a href="${psaEsc(this.navigationHref({kind: "navigate", target: "document", doctype: item.doctype, name: item.name}))}" data-assistant-reminder-view="${index}">Voir</a> <button type="button" class="btn btn-link btn-xs" data-assistant-reminder-guide="${index}" ${this.busy || this.confirming ? "disabled" : ""}>Guide-moi</button></article>`).join("")}</div>` : ""}</div>`;
+    return `<div class="ps-assistant-reminders"><button type="button" class="btn btn-default btn-xs" data-assistant-reminders aria-expanded="${!!this.remindersOpen}">À traiter${items.length ? " · " + items.length : ""}</button><span class="ps-assistant-note">Lecture sans IA</span></div>`;
+  }
+
+  reminderListHTML() {
+    if (!this.remindersOpen) return "";
+    const items = this.reminderItems || [];
+    return `<div class="ps-assistant-reminder-list"><strong>Sélection de pièces à traiter</strong><p>Pièces datées du 01/08/2026 ou après, avec une étape encore ouverte.</p>${this.remindersLimited ? '<p>Liste limitée aux éléments consultés ; ce nombre n’est pas un total global.</p>' : ""}${this.remindersBusy ? '<p role="status">Lecture des pièces en attente…</p>' : this.remindersError ? `<p role="status">${psaEsc(this.remindersError)}</p>` : !items.length ? `<p>${this.remindersLimited ? 'La sélection est incomplète. Consultez les pièces dans leur écran natif.' : 'Aucune pièce à traiter parmi les éléments consultés.'}</p>` : items.map((item, index) => this.reminderItemHTML(item, index)).join("")}</div>`;
+  }
+
+  reminderItemHTML(item, index) {
+    const metadata = (Array.isArray(item.metadata) ? item.metadata : []).filter(field => field
+      && typeof field.label === "string" && typeof field.value === "string" && field.value).slice(0, 6);
+    return `<article>
+      <div class="ps-assistant-reminder-document"><span>${psaEsc(item.document_label || item.doctype)}</span><strong>${psaEsc(item.name)}</strong></div>
+      ${metadata.length ? `<dl class="ps-assistant-reminder-metadata">${metadata.map(field => `<div><dt>${psaEsc(field.label)}</dt><dd>${psaEsc(field.value)}</dd></div>`).join("")}</dl>` : ""}
+      <strong class="ps-assistant-reminder-action">${psaEsc(item.label || "Consulter la pièce")}</strong>
+      <p>${psaEsc(item.detail || "")}</p>
+      <a href="${psaEsc(this.navigationHref({kind: "navigate", target: "document", doctype: item.doctype, name: item.name}))}" data-assistant-reminder-view="${index}">Ouvrir la fiche</a>
+      <button type="button" class="btn btn-link btn-xs" data-assistant-reminder-guide="${index}" ${this.busy || this.confirming ? "disabled" : ""}>Guide-moi</button>
+    </article>`;
   }
 
   guideReminder(index) {

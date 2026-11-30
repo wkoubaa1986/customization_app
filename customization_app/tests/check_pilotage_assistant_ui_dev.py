@@ -179,6 +179,9 @@ def main():
                 launcher = widget.locator('[data-assistant-launcher]')
                 panel = expanded.locator('.ps-assistant')
                 expect(widget).to_have_count(1)
+                expect(expanded).not_to_be_visible()
+                expect(launcher).to_be_visible()
+                launcher.click()
                 expect(expanded).to_be_visible()
                 panel.locator('[data-assistant-starter]').first.wait_for(state="visible")
                 assert not page.locator('.modal.show, .modal-backdrop').count(), "Le chatbot ne doit pas ouvrir une modale."
@@ -202,7 +205,7 @@ def main():
                 expect(expanded).to_be_visible()
                 expect(panel.locator('[data-assistant-question]')).to_have_value(draft)
                 assert not asks, "Réduire, rouvrir ou changer de route ne doit pas interroger le modèle."
-                print("OK : widget unique, ouverture automatique sans IA, réduction et brouillon conservé.", flush=True)
+                print("OK : widget unique, fermé par défaut, ouverture sur clic sans IA et brouillon conservé.", flush=True)
                 for route_name, screen in [("stock-entrepots", "stock"), ("transformation-articles", "transformation"),
                                            ("analyse-articles", "analyse_articles"), ("caisse-journaliere", "caisse")]:
                     if route_name == "analyse-articles" and USER != "koubaawassim@gmail.com":
@@ -211,6 +214,8 @@ def main():
                     expect(widget).to_be_visible()
                     page.wait_for_function("screen => customization_app.stock_achats_assistant.get().context().screen === screen && customization_app.stock_achats_assistant.get().onPage()", arg=screen)
                     expect(widget).to_have_count(1)
+                    expect(expanded).not_to_be_visible()
+                    launcher.click()
                     expect(panel.locator('[data-assistant-question]')).to_have_value(draft)
                     assert not asks, "Navigation inter-outils sans appel IA"
                 panel.locator('[data-assistant-reminders]').click()
@@ -222,6 +227,7 @@ def main():
                 panel.locator('[data-assistant-question]').fill(draft)
                 page.evaluate("frappe.set_route('pilotage-stock-achats')")
                 page.wait_for_function("() => customization_app.stock_achats_assistant.get().context().screen === 'pilotage'")
+                launcher.click()
 
 
                 def send(question):
@@ -299,6 +305,8 @@ def main():
                 page.evaluate("frappe.set_route('pilotage-stock-achats')")
                 page.locator('[data-ps="content"]').wait_for(state="visible")
                 expect(widget).to_have_count(1)
+                expect(expanded).not_to_be_visible()
+                launcher.click()
                 expect(expanded).to_be_visible()
                 expect(panel.locator('[data-assistant-question]')).to_have_value(draft)
                 assert panel.locator('.ps-assistant-message').all_text_contents() == messages_before
@@ -524,7 +532,7 @@ def main():
                 page.set_viewport_size({"width": 320, "height": 780})
 
                 asks_before = len(asks)
-                panel.locator('[data-assistant-reset]').click()
+                widget.locator('[data-assistant-reset]').click()
                 assert not panel.locator('.ps-assistant-message').count()
                 expect(panel.locator('[data-assistant-question]')).to_have_value("")
                 assert len(asks) == asks_before, "Nouvelle discussion ne doit pas envoyer de question."

@@ -743,7 +743,7 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("clients_b2b_onglet.js")]  # l'onglet « Clients B2B » ouvre le tableau de bord
 # Hide filter message shown in the awesomplete dropdown
 app_include_css = ["/assets/customization_app/css/hide_filter_message.css",
-                   "/assets/customization_app/css/stock_achats_assistant.css?v=3"]
+                   "/assets/customization_app/css/stock_achats_assistant.css?v=8"]
 # doctype_calendar_js = {
 #     "Tache de travail": "/assets/customization_app/js/custom_calendar.js"
 # }

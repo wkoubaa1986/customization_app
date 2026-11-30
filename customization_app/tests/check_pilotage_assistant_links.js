@@ -71,6 +71,25 @@ test('marked and unmarked known labels link only through returned navigation act
   assert.ok(!html.includes('**'));
 });
 
+test('page names and Pilotage settings become direct links inside the answer', () => {
+  const actions = [navigate('page', { page: 'pilotage-stock-achats', label: 'Ouvrir Pilotage stock & achats', aliases: ['Pilotage stock & achats', 'Pilotage stock et achats'] }),
+    navigate('settings'), navigate('page', { page: 'stock-entrepots', aliases: ['Stock par entrepôt'] })];
+  const html = message('Ouvre **Pilotage stock & achats**, puis **Réglages**. Consulte aussi Stock par entrepôt.', actions);
+  assert.equal((html.match(/<a /g) || []).length, 3);
+  assert.match(html, /href="\/app\/pilotage-stock-achats"[^>]*>Pilotage stock &amp; achats<\/a>/);
+  assert.match(html, /href="\/app\/pilotage-stock-achats\?pilotage_link=1&amp;tab=settings"[^>]*>Réglages<\/a>/);
+  assert.match(html, /href="\/app\/stock-entrepots"[^>]*>Stock par entrepôt<\/a>/);
+  assert.ok(!message('Pilotage stock & achats et Réglages').includes('<a '));
+});
+
+test('page aliases remain bounded literal text and cannot inject HTML or links', () => {
+  const html = message('**<img src=x>** et Pilotage', [navigate('page', { page: 'stock-entrepots',
+    aliases: ['<img src=x>', null, {}, 'x'.repeat(141)] }), navigate('page', { page: 'https://evil.invalid', aliases: ['Pilotage'] })]);
+  assert.equal((html.match(/<a /g) || []).length, 1);
+  assert.ok(html.includes('&lt;img src=x&gt;')); assert.ok(!html.includes('<img'));
+  assert.ok(!html.includes('evil.invalid')); assert.ok(html.endsWith(' et Pilotage'));
+});
+
 test('arbitrary model URLs never become clickable and unapproved targets stay plain', () => {
   const html = message('[Stocks](javascript:alert(1)) [Site](https://evil.invalid) Priorités',
     [navigate('url', { url: 'javascript:alert(2)' }), navigate('__proto__')]);

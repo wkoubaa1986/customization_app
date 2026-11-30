@@ -186,6 +186,36 @@ class CommonAssistantTest(AssistantTest):
         self.assertEqual(A._navigation([{"kind": "navigate", "target": "document", "doctype": "Item", "name": "A"}],
             {"item_code": "A"}, []), [])
 
+    def test_stock_guidance_links_pilotage_and_settings_without_an_analysis(self):
+        self.model.return_value = answer("Ouvre **Pilotage stock & achats**, puis **Réglages**.")
+        with patch.object(A.legacy, "_build_context") as analysis:
+            result = self.ask()
+        self.assertEqual([(a["target"], a.get("page")) for a in result["actions"]],
+                         [("page", "pilotage-stock-achats"), ("settings", None)])
+        self.assertIn("Pilotage stock & achats", result["actions"][0]["aliases"])
+        self.assertEqual(self.model.call_count, 1)
+        self.reads.execute.assert_not_called()
+        analysis.assert_not_called()
+
+    def test_static_tab_links_do_not_require_facts_and_duplicates_are_removed(self):
+        candidates = [{"kind": "navigate", "target": "rules"}, {"kind": "navigate", "target": "settings"},
+                      {"kind": "navigate", "target": "page", "page": "pilotage-stock-achats", "aliases": ["Forged label"]}]
+        result = A._navigation(candidates, {}, [], answer="**Réglages** de **Pilotage stock & achats**")
+        self.assertEqual(len(result), 2)
+        self.assertEqual(result[0]["target"], "settings")
+        self.assertEqual(result[1]["aliases"], A.PAGE_ALIASES["pilotage-stock-achats"])
+        self.assertNotIn("Forged label", json.dumps(result))
+
+    def test_mentioned_links_complete_other_actions_without_granting_access_or_inventing_a_simulation(self):
+        candidates = [{"kind": "navigate", "target": "document", "doctype": "Item", "name": "A"},
+                      {"kind": "navigate", "target": "simulation", "item_code": "FORGED"}]
+        text = "Ouvre **Pilotage stock & achats**, puis **Réglages**, ou **Stock par entrepôt**."
+        with patch.object(A, "_page_allowed", side_effect=lambda page: page == "stock-entrepots"):
+            result = A._navigation(candidates, {"item_code": "A"}, [], answer=text)
+        self.assertEqual([(a["target"], a.get("page")) for a in result], [("document", None), ("page", "stock-entrepots")])
+        self.assertEqual(result[0]["name"], "A")
+        self.assertEqual(A._navigation([{"kind": "navigate", "target": "simulation", "item_code": "A"}], {}, []), [])
+
     def test_global_pilotage_not_exposed_to_restricted_user(self):
         from frappe import permissions
         self.frappe.get_roles.return_value = ["Stock User", "Pilotage stock achats"]

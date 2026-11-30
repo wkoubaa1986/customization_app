@@ -10,6 +10,7 @@ from copy import deepcopy
 from datetime import date
 from decimal import Decimal
 import json
+import re
 
 import frappe
 from frappe import _
@@ -19,6 +20,7 @@ from customization_app.stock_achats_assistant_access import is_allowed
 
 MAX_MODEL_CALLS = 3
 MAX_TOOL_CALLS = 4
+MAX_NAVIGATION_LINKS = 8
 MAX_REQUEST_BYTES = 64000
 SCREENS = {"pilotage", "stock", "transformation", "analyse_articles", "caisse", "purchase_order",
            "purchase_receipt", "purchase_invoice", "purchase_capture", "inventory", "family_analysis", "item"}
@@ -29,6 +31,12 @@ DOCUMENTS = {"Item", "Warehouse", "Supplier", "Purchase Order", "Purchase Receip
 PAGES = {"pilotage-stock-achats": "Pilotage stock & achats", "stock-entrepots": "Stock par entrepôt",
          "transformation-articles": "Transformation d’articles", "analyse-articles": "Analyse Articles",
          "caisse-journaliere": "Caisse journalière", "zones-magasin": "Zones & sorties d’articles"}
+PAGE_ALIASES = {"pilotage-stock-achats": ["Pilotage stock & achats", "Pilotage stock et achats"],
+                "stock-entrepots": ["Stock par entrepôt", "Stock par entrepot"],
+                "transformation-articles": ["Transformation d’articles", "Transformation d'articles", "Transformation des articles"],
+                "analyse-articles": ["Analyse Articles", "Analyse des articles"],
+                "caisse-journaliere": ["Caisse journalière", "Caisse journaliere", "Caisse"],
+                "zones-magasin": ["Zones & sorties d’articles", "Zones & sorties d'articles"]}
 STARTERS = ["Que dois-je traiter aujourd’hui ?", "Explique-moi cet écran et la prochaine étape.",
             "Aide-moi à saisir un achat local depuis la caisse.", "Explique le stock ou l’écart de cet article."]
 GUIDE = """Tu es l’Assistant Stock & achats d’Aqua World. Tu accompagnes Hedhi et les autres utilisateurs
@@ -86,6 +94,9 @@ Les dates et états d’import restent réservés aux gestionnaires prévus, ind
 
 LIENS ET COÛTS
 Donne des actions navigate vers les pages autorisées ou les documents effectivement relus. N’écris pas d’URL libre.
+Chaque outil, écran ou onglet conseillé dans ta réponse doit avoir son action navigate correspondante,
+jusqu’à huit liens utiles. Utilise le nom exact de l’écran en gras : l’application le rendra cliquable.
+Un simple lien de navigation n’exige pas d’interroger un moteur d’analyse.
 Pour le pilotage, conserve les cibles Analyse=analysis, Priorités=priorities, Stocks=stocks, Import & achat local=imports,
 Achats en cours=purchases, Ensembles=bundles, Réglages=settings, Suivi des arrivages=sources et simulation pour l’article connu.
 Les coûts proviennent du journal serveur et du bouton Coûts. Ne les invente ni ne les recalcule dans la réponse.
@@ -307,25 +318,45 @@ def _document_links(value):
     return result
 
 
-def _navigation(candidates, context, results, pilotage_facts=None):
-    candidates = candidates if isinstance(candidates, list) else []
+def _mentioned_navigation(answer):
+    """Compléter les liens d’écrans nommés, jamais inventer un document ou une simulation."""
+    if not isinstance(answer, str):
+        return []
+    pages = []
+    for page, aliases in PAGE_ALIASES.items():
+        pattern = r"(?<!\w)(?:" + "|".join(re.escape(label) for label in aliases) + r")(?!\w)"
+        match = re.search(pattern, answer, re.IGNORECASE)
+        if match:
+            pages.append((match.start(), {"kind": "navigate", "target": "page", "page": page}))
+    # Ce repli ne reconnaît que des noms d’écrans/onglets. Les collections vides
+    # ne constituent aucune preuve autorisant un article ou une pièce.
+    tabs = legacy._fallback_navigation(answer, {"_allowed": {"items": set(), "imports": {}, "lists": set()}})
+    return [action for _, action in sorted(pages, key=lambda row: row[0])] + tabs
+
+
+def _navigation(candidates, context, results, pilotage_facts=None, answer=""):
+    candidates = (candidates[:MAX_NAVIGATION_LINKS] if isinstance(candidates, list) else []) + _mentioned_navigation(answer)
     allowed = set(_document_links(results))
     if context.get("doctype") and context.get("name"):
         allowed.add((context["doctype"], context["name"]))
     if context.get("item_code"):
         allowed.add(("Item", context["item_code"]))
     out = []
-    for action in candidates[:6]:
+    for action in candidates:
         if not isinstance(action, dict) or action.get("kind") != "navigate":
             continue
         target = action.get("target")
         if target == "page" and _page_allowed(action.get("page")):
             page = action["page"]
-            out.append({"kind": "navigate", "target": "page", "page": page, "label": "Ouvrir " + PAGES[page]})
+            out.append({"kind": "navigate", "target": "page", "page": page, "label": "Ouvrir " + PAGES[page],
+                        "aliases": PAGE_ALIASES[page]})
         elif target == "document":
             dt, name = action.get("doctype"), action.get("name")
             if (isinstance(dt, str) and isinstance(name, str) and (dt, name) in allowed and _can_read(dt, name)):
                 out.append({"kind": "navigate", "target": "document", "doctype": dt, "name": name, "label": "Ouvrir " + name})
+        elif isinstance(target, str) and target in legacy.NAVIGATION_LABELS and _page_allowed("pilotage-stock-achats"):
+            target = "settings" if target == "rules" else target
+            out.append({"kind": "navigate", "target": target, "label": legacy.NAVIGATION_LABELS[target]})
         elif pilotage_facts and _page_allowed("pilotage-stock-achats"):
             out.extend(legacy._navigation([action], pilotage_facts))
     if not out:
@@ -334,7 +365,11 @@ def _navigation(candidates, context, results, pilotage_facts=None):
                 out.append({"kind": "navigate", "target": "document", "doctype": dt, "name": name, "label": "Ouvrir " + name})
             if len(out) == 4:
                 break
-    return out[:4]
+    unique = []
+    for action in out:
+        if action not in unique:
+            unique.append(action)
+    return unique[:MAX_NAVIGATION_LINKS]
 
 
 def _usage(settings, traces):
@@ -474,9 +509,7 @@ def ask(question, history=None, context=None):
     if not output["answer"].strip():
         output = {"answer": "Il me manque une précision pour poursuivre. Indiquez l’article, le document ou la période à examiner.", "actions": [], "proposal": None}
     answer = output["answer"][:5000]
-    navigation = _navigation(output.get("actions"), selected, results, pilotage_facts)
-    if not navigation and pilotage_facts:
-        navigation = legacy._fallback_navigation(answer, pilotage_facts)
+    navigation = _navigation(output.get("actions"), selected, results, pilotage_facts, answer)
     proposal = None
     suggestion = output.get("proposal")
     if isinstance(suggestion, dict) and suggestion.get("name") in action_names:
