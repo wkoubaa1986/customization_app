@@ -177,3 +177,5 @@ customization_app.patches.verification_stock_fiches_echues_couvertes
 customization_app.patches.attribuer_role_pilotage_stock_achats
 # Commande d'achat : champs du bouton « Achat sans facture » (30/11/2026).
 customization_app.patches.ensure_achat_sans_facture
+# Suivi d'activité : fiche Employé de Wassim (responsable du suivi), Nejib dans l'équipe (01/12/2026).
+customization_app.patches.suivi_activite_wassim_nejib
