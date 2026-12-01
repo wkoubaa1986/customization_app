@@ -121,7 +121,15 @@
         const lignes = lire_etapes();
         if ((!p.name || v.appliquer_titre) && !(v.titre || "").trim()) return frappe.msgprint("Donnez un titre à l’activité.");
         if (lignes.some((e) => !e.libelle)) return frappe.msgprint("Renseignez le libellé de chaque étape sélectionnée.");
-        if (lignes.some((e) => e.responsables.some((n) => !choisis.has(n)))) return frappe.msgprint("Un responsable d’étape n’est plus dans l’équipe sélectionnée.");
+        // Reste possible quand on DÉCOCHE quelqu'un des « Employés concernés » alors qu'une étape lui est confiée :
+        // on dit qui et quelle étape (01/12/2026 — l'ancien message ne le disait pas).
+        const hors = lignes.flatMap((e) => e.responsables.filter((n) => !choisis.has(n)).map((n) => ({ n, libelle: e.libelle })));
+        if (hors.length) {
+          const nom = (n) => (equipe.find((x) => x.name === n) || {}).employee_name || n;
+          return frappe.msgprint({ title: "Responsable d’étape hors de l’équipe", indicator: "orange",
+            message: `${hors.map((h) => `<b>${esc(nom(h.n))}</b> est responsable de l’étape « ${esc(h.libelle)} »`).join("<br>")}`
+              + "<br><br>mais n’est pas coché dans « Employés concernés ». Cochez-le, ou retirez-le de l’étape." });
+        }
         en_cours = true;
         d.get_primary_btn().prop("disabled", true);
         try {
@@ -154,6 +162,15 @@
         ${etapes.length < 12 ? '<button type="button" class="btn btn-default btn-xs sa-ia-ajouter">Ajouter une étape</button>' : ""}`);
     };
     if (!verification) peindre_etapes();
+    // Confier une étape à quelqu'un l'ajoute aux « Employés concernés » (01/12/2026) : la liste des responsables
+    // d'étape propose toute l'équipe du suivi, l'activité n'accepte que ses employés — on cochait un responsable et
+    // l'enregistrement était refusé (« Un responsable d’étape n’est plus dans l’équipe sélectionnée »).
+    $etapes.on("change", ".sa-responsables input[type=checkbox]", (e) => {
+      const n = e.target.value;
+      if (!e.target.checked || choisis.has(n) || !opts.ctx.responsable) return;
+      choisis.add(n);
+      d.fields_dict.equipe.$wrapper.find("input[type=checkbox]").filter((_, el) => el.value === n).prop("checked", true);
+    });
     $etapes.on("click", ".sa-ia-ajouter", () => {
       $etapes.find(".sa-ia-ligne").each((i, el) => {
         const $r = $(el);
