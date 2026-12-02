@@ -179,3 +179,5 @@ customization_app.patches.attribuer_role_pilotage_stock_achats
 customization_app.patches.ensure_achat_sans_facture
 # Suivi d'activité : fiche Employé de Wassim (responsable du suivi), Nejib dans l'équipe (01/12/2026).
 customization_app.patches.suivi_activite_wassim_nejib
+# Caisse : index sur les pièces supprimées, pour reconnaître un chèque recopié à l'encaissement (02/12/2026).
+customization_app.patches.caisse_index_paiements_supprimes

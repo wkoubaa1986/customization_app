@@ -16,7 +16,9 @@ Désormais :
   3. un paiement jamais pris parce que saisi APRÈS le comptage de son jour est REPRIS par le comptage suivant de
      sa caisse (« saisi après le comptage du … ») ;
   4. un paiement compté (espèces, chèque, traite) puis annulé sans être ressaisi à l'identique devient un point à
-     justifier au comptage suivant de sa caisse, et le collecteur et la direction sont prévenus tout de suite.
+     justifier au comptage suivant de sa caisse, et le collecteur et la direction sont prévenus tout de suite. Un
+     chèque ou une traite versé en banque n'en est pas un : l'encaissement le recopie (« / BR: », « / RE: ») et
+     supprime l'original, la copie le remplace (02/12/2026, `recopie_a_l_encaissement`).
 
 Seuls les paiements saisis depuis la mise en route (Config Caisse « paiements_suivis_depuis », posée par le patch
 caisse_suivi_paiements) peuvent être repris : l'historique n'est pas rebalayé.
@@ -274,11 +276,48 @@ def heriter(doc):
 
 # ── 4. Compté puis disparu ───────────────────────────────────────────────────────────────────────────────────────
 
+def _fiche_supprimee(nom):
+    """Le paiement `nom` tel qu'il était avant sa suppression (copie gardée par Frappe dans « Deleted Document »)."""
+    data = frappe.db.get_value("Deleted Document", {"deleted_doctype": "Payment Entry", "deleted_name": nom}, "data",
+                               order_by="creation desc")
+    try:
+        return frappe._dict(json.loads(data)) if data else None
+    except Exception:
+        return None
+
+
+def recopie_a_l_encaissement(original, mode, montant):
+    """La copie validée qui remplace `original` après son versement en banque, ou None (02/12/2026).
+
+    À l'encaissement d'un chèque ou d'une traite (Server Script « Traitement des encaissement »), le paiement est
+    annulé, RECOPIÉ (référence + « / BR:<bordereau> » ou « / RE:<remise> », date de la banque, compte de la banque)
+    puis SUPPRIMÉ : la copie n'est pas reliée à lui par `amended_from`. Elle garde le client, le mode, le montant et
+    la clôture qui l'a compté (copy_doc) : c'est à eux qu'on la reconnaît. Sans cela, chaque chèque compté puis versé
+    devenait « compté puis disparu » (Sté BWP 562 + 654 DT, caisse de Jamel du 01/12 ; 701 DT chez Nejib le 30/11)."""
+    ref = (original.get("reference_no") or "").strip()
+    cloture = original.get(CHAMP)
+    if not ref or not cloture or not original.get("party"):
+        return None
+    for c in frappe.get_all("Payment Entry", filters={
+            "docstatus": 1, CHAMP: cloture, "party_type": original.get("party_type"), "party": original.get("party"),
+            "mode_of_payment": mode, "name": ["!=", original.get("name") or ""]},
+            fields=["name", "paid_amount", "reference_no"]):
+        r = (c.reference_no or "").strip()
+        if abs(flt(c.paid_amount) - flt(montant)) < 0.0005 and (r == ref or r.startswith(ref + " / ")):
+            return c.name
+    return None
+
+
 def etat_paiement(nom, mode, montant):
-    """None si le paiement compté est toujours là (lui, ou sa réémission à l'identique) ; sinon une phrase."""
-    pe = frappe.db.get_value("Payment Entry", nom, ["docstatus", "mode_of_payment", "paid_amount", "modified",
-                                                     "modified_by"], as_dict=True)
+    """None si le paiement compté est toujours là (lui, sa réémission à l'identique, ou sa copie faite à
+    l'encaissement bancaire) ; sinon une phrase."""
+    champs = ["name", "docstatus", "mode_of_payment", "paid_amount", "modified", "modified_by", "party_type", "party",
+              "reference_no"] + ([CHAMP] if _champ_existe() else [])
+    pe = frappe.db.get_value("Payment Entry", nom, champs, as_dict=True)
     if not pe:
+        fiche = _fiche_supprimee(nom)
+        if fiche and recopie_a_l_encaissement(fiche, mode, montant):
+            return None
         return _("supprimé depuis")
     if pe.docstatus == 1:
         if (pe.mode_of_payment or "") == mode and abs(flt(pe.paid_amount) - flt(montant)) < 0.0005:
@@ -298,6 +337,8 @@ def etat_paiement(nom, mode, montant):
                 if (s.mode_of_payment or "") == mode and abs(flt(s.paid_amount) - flt(montant)) < 0.0005:
                     return None
                 suivants.append(s)
+    if recopie_a_l_encaissement(pe, mode, montant):
+        return None
     phrase = _("annulé le {0} par {1}").format(getdate(pe.modified).strftime("%d/%m/%Y"),
                                                  frappe.utils.get_fullname(pe.modified_by))
     if suivants:
@@ -338,7 +379,9 @@ def disparus(caisse, date, plancher=None):
             situation = etat_paiement(l["name"], l.get("mode"), l.get("montant"))
             if not situation:
                 continue
-            client = frappe.db.get_value("Payment Entry", l["name"], "party_name") or ""
+            # Supprimé : son client se lit dans la fiche gardée par Frappe (avant : « ? » sur la fenêtre de comptage).
+            client = (frappe.db.get_value("Payment Entry", l["name"], "party_name")
+                      or (_fiche_supprimee(l["name"]) or {}).get("party_name") or "")
             points.append({
                 "cle": "paiement_disparu:%s" % l["name"], "type": "paiement_disparu", "bloquant": 0,
                 "paiement": l["name"], "montant": flt(l.get("montant"), 3), "client": client,
