@@ -181,3 +181,5 @@ customization_app.patches.ensure_achat_sans_facture
 customization_app.patches.suivi_activite_wassim_nejib
 # Caisse : index sur les pièces supprimées, pour reconnaître un chèque recopié à l'encaissement (02/12/2026).
 customization_app.patches.caisse_index_paiements_supprimes
+# BL MAT-DN-2026-05980 : date = jour de sa validation (02/12/2026 au lieu du 05/11), stock recalculé (03/12/2026).
+customization_app.patches.redater_bl_mat_dn_2026_05980
