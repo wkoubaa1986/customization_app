@@ -63,6 +63,7 @@ DEFAUTS = {
 	"lourd_prix_kg_sup": 0.5,
 	"volumineux_forfait": 40.0,
 	"installation_montant": 50.0,
+	"plafond_km": 500.0,
 }
 
 
@@ -87,6 +88,17 @@ def arrondir_km(km) -> int | None:
 	return None if km is None else int(math.floor(float(km) + 0.5))
 
 
+def km_factures(km, prix_km: float, plafond: float):
+	"""Les km facturés : `km`, réduits pour que km × prix ne dépasse jamais `plafond` (DT ; 0 = sans plafond). Sa règle
+	du 03/12/2026 : frais km plafonnés à 500 DT (livraison volumineux et installation hors zone). PURE."""
+	if km is None:
+		return None
+	plafond, prix_km = _r(plafond), _r(prix_km)
+	if plafond > 0 and prix_km > 0 and km * prix_km > plafond:
+		return round(plafond / prix_km, 3)
+	return km
+
+
 def calculer(articles: list, r: dict, km=None, prix_km: float = 0.0) -> dict:
 	"""Les frais d'une commande. PURE.
 
@@ -97,15 +109,21 @@ def calculer(articles: list, r: dict, km=None, prix_km: float = 0.0) -> dict:
 	volumineux = [a for a in articles if a.get("volumineux")]
 	if volumineux:
 		forfait, km_f, prix_km = _r(r["volumineux_forfait"]), arrondir_km(km), _r(prix_km)
-		total = _r(forfait + (km_f or 0) * prix_km)
+		km_fact = km_factures(km_f, prix_km, r.get("plafond_km") or 0)
+		total = _r(forfait + (km_fact or 0) * prix_km)
 		noms = ", ".join(a.get("nom") or a["code"] for a in volumineux[:3]) + ("…" if len(volumineux) > 3 else "")
 		if km_f is None:
 			detail = _("Volumineux ({0}) : {1} DT + km à saisir (distance introuvable : ajoutez une ligne {2} avec les km)"
 					   ).format(noms, _dt(forfait), r["article_km"])
+		elif km_fact != km_f:
+			detail = _("Volumineux ({0}) : {1} DT + {2} km × {3} DT plafonnés à {4} DT ({5} km facturés) = {6} DT").format(
+				noms, _dt(forfait), km_f, _dt(prix_km), _dt(r["plafond_km"]), ("%g" % km_fact).replace(".", ","),
+				_dt(total))
 		else:
 			detail = _("Volumineux ({0}) : {1} DT + {2} km × {3} = {4} DT").format(
 				noms, _dt(forfait), km_f, _dt(prix_km), _dt(total))
-		return {"cas": "volumineux", "liv": forfait, "km": km_f, "prix_km": prix_km, "total": total, "detail": detail}
+		return {"cas": "volumineux", "liv": forfait, "km": km_fact, "km_reels": km_f, "prix_km": prix_km, "total": total,
+				"detail": detail}
 
 	seuil = float(r["seuil_lourd_kg"] or 0)
 	lourds = [a for a in articles if seuil > 0 and float(a.get("poids") or 0) >= seuil]
@@ -369,7 +387,7 @@ def appliquer_sur_commande(doc, method=None):
 		detail = _("Volumineux : {0} DT + km saisis à la main sur la ligne {1} ({2} km), gardés").format(
 			_dt(c["liv"]), r["article_km"], _kg(sum(float(l.qty or 0) for l in km_main)))
 	doc.custom_livraison_montant = c["total"]
-	doc.custom_livraison_km = c.get("km") or 0
+	doc.custom_livraison_km = c.get("km_reels") or c.get("km") or 0
 	if not int(doc.get("custom_livraison_auto") or 0):
 		porte = _r(sum(float(l.rate or 0) * float(l.qty or 0) for l in doc.items
 					   if l.item_code == r["article_livraison"] or (l.item_code == r["article_km"] and l.get(CHAMP_LIGNE))))
@@ -422,7 +440,7 @@ def contenu_site() -> dict:
 					  "included_kg": float(r["lourd_kg_inclus"]), "extra_per_kg": _r(r["lourd_prix_kg_sup"]),
 					  "per_unit": True, "other_items_free": True},
 			"bulky": {"base_fee": _r(r["volumineux_forfait"]), "per_km": _r(prix_km), "km_rounding": "nearest",
-					  "distance": "one_way_from_store"},
+					  "distance": "one_way_from_store", "km_fee_max": _r(r["plafond_km"]) or None},
 			"installation": {"fee": _r(r["installation_montant"])},
 		},
 		"sectors": {s: {"installation_allowed": s != Z.HORS_SECTEUR} for s in secteurs},

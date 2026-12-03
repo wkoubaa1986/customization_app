@@ -116,6 +116,38 @@ class TestZones(unittest.TestCase):
 		self.assertIsNone(I.km_aller_retour(None))
 
 
+class TestPlafondKm(unittest.TestCase):
+	"""Sa règle du 03/12/2026 : les frais km ne dépassent jamais 500 DT."""
+
+	def test_sous_le_plafond_rien_ne_change(self):
+		from customization_app.frais_livraison import km_factures
+
+		self.assertEqual(km_factures(1412, 0.32, 500), 1412)  # Dhiba aller-retour : 451,84 DT
+		self.assertIsNone(km_factures(None, 0.32, 500))
+
+	def test_au_dela_moins_de_km_factures(self):
+		from customization_app.frais_livraison import km_factures
+
+		self.assertEqual(km_factures(1800, 0.32, 500), 1562.5)
+		k = km_factures(1800, 0.35, 500)
+		self.assertEqual(round(k * 0.35, 3), 500.0)
+
+	def test_zero_sans_plafond(self):
+		from customization_app.frais_livraison import km_factures
+
+		self.assertEqual(km_factures(1800, 0.32, 0), 1800)
+
+	def test_livraison_volumineux_plafonnee(self):
+		from customization_app import frais_livraison as F
+
+		r = dict(F.DEFAUTS, plafond_km=100)
+		c = F.calculer([{"code": "V", "qte": 1, "montant": 900, "volumineux": True}], r, km=600, prix_km=0.32)
+		self.assertEqual((c["km"], c["km_reels"], c["total"]), (312.5, 600, 140.0))
+		self.assertIn("plafonnés", c["detail"])
+		self.assertEqual(F.calculer([{"code": "V", "qte": 1, "montant": 900, "volumineux": True}], F.DEFAUTS, km=600,
+									prix_km=0.32)["total"], 232.0)
+
+
 class TestContenuSite(unittest.TestCase):
 	def test_empreinte_ignore_version_et_date(self):
 		from customization_app.frais_livraison import empreinte_contenu

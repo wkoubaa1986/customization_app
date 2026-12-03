@@ -337,12 +337,18 @@ def recalculer(doc) -> dict:
 				article_km, _q(sum(float(l.qty or 0) for l in km_main))))
 		else:
 			d = FL.km_adresse(adresse)
-			km = km_aller_retour(d["km"]) if d else None
+			km_reels = km_aller_retour(d["km"]) if d else None
 			prix_km = FL.prix_article(article_km, doc.get("selling_price_list")) or \
 				FL.prix_article(article_km, FL.regles()["liste_prix_site"])
+			# Frais km plafonnés (réglage « Règles de livraison », 500 DT) : moins de km facturés.
+			plafond = FL.regles().get("plafond_km") or 0
+			km = FL.km_factures(km_reels, prix_km, plafond)
 			if km:
 				morceaux.append(_("Hors zone : + {0} km aller-retour × {1} DT = {2} DT ({3}).").format(
-					km, _dt(prix_km), _dt(km * prix_km), d["source"]))
+					km_reels, _dt(prix_km), _dt(km_reels * prix_km), d["source"]))
+				if km != km_reels:
+					morceaux.append(_("Frais km plafonnés à {0} DT : {1} km facturés au lieu de {2}.").format(
+						_dt(plafond), _q(km), km_reels))
 			else:
 				morceaux.append(_("Hors zone : km aller-retour à saisir (adresse sans position ni ville connue)."))
 	elif zone["statut"]:

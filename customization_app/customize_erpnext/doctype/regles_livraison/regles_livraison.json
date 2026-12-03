@@ -23,6 +23,7 @@
   "volumineux_forfait",
   "column_break_volumineux",
   "article_km",
+  "plafond_km",
   "section_articles",
   "article_livraison",
   "liste_prix_site",
@@ -140,6 +141,13 @@
    "description": "Son prix (liste de la commande, sinon celle du site) est le prix d'un km."
   },
   {
+   "fieldname": "plafond_km",
+   "fieldtype": "Currency",
+   "label": "Plafond des frais km (DT)",
+   "default": "500",
+   "description": "La ligne des km (livraison volumineux, installation hors zone) ne dépasse jamais ce montant : les km facturés sont réduits d'autant. 0 = sans plafond."
+  },
+  {
    "fieldname": "section_articles",
    "fieldtype": "Section Break",
    "label": "Articles et site"
@@ -232,7 +240,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 15:00:00.000000",
+ "modified": "2026-12-03 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Livraison",

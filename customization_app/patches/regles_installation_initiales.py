@@ -52,3 +52,10 @@ def execute():
 	d.flags.ignore_permissions = True
 	d.save()
 	frappe.db.commit()
+
+	# Frais km plafonnés à 500 DT (sa règle du 03/12/2026), dans le réglage de la livraison qui porte l'article des km.
+	# get_single_value rend 0.0 pour une valeur absente : on regarde la ligne elle-même (0 voulu = sans plafond).
+	if not frappe.db.sql("select 1 from `tabSingles` where doctype = 'Regles Livraison' and field = 'plafond_km'"
+						 " and ifnull(value, '') != ''"):
+		frappe.db.set_single_value("Regles Livraison", "plafond_km", 500)
+		frappe.db.commit()
