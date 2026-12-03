@@ -1,0 +1,256 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-03 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "actif_commandes",
+  "section_normal",
+  "frais_normal",
+  "seuil_reduction",
+  "column_break_normal",
+  "frais_reduit",
+  "seuil_gratuite",
+  "section_lourd",
+  "seuil_lourd_kg",
+  "lourd_forfait",
+  "column_break_lourd",
+  "lourd_kg_inclus",
+  "lourd_prix_kg_sup",
+  "section_volumineux",
+  "volumineux_forfait",
+  "column_break_volumineux",
+  "article_km",
+  "section_articles",
+  "article_livraison",
+  "liste_prix_site",
+  "column_break_articles",
+  "installation_montant",
+  "section_villes",
+  "villes",
+  "section_envoi",
+  "envoi_actif",
+  "serveur_woocommerce",
+  "column_break_envoi",
+  "version",
+  "dernier_envoi",
+  "dernier_envoi_resultat"
+ ],
+ "fields": [
+  {
+   "fieldname": "actif_commandes",
+   "fieldtype": "Check",
+   "label": "Appliquer aux commandes saisies dans ERPNext",
+   "default": "1",
+   "description": "Commande à livrer (termes « Livraison Aramex », « Livraison par notre équipe » cochée, ou ligne Livraison présente) : la ligne Livraison est calculée à chaque enregistrement du brouillon. Les commandes du site gardent le calcul du site."
+  },
+  {
+   "fieldname": "section_normal",
+   "fieldtype": "Section Break",
+   "label": "Commande normale (ni lourd ni volumineux)",
+   "description": "Seuils comparés au total TTC des articles, livraison exclue."
+  },
+  {
+   "fieldname": "frais_normal",
+   "fieldtype": "Currency",
+   "label": "Frais de livraison (DT)",
+   "default": "10"
+  },
+  {
+   "fieldname": "seuil_reduction",
+   "fieldtype": "Currency",
+   "label": "Frais réduits à partir de (DT)",
+   "default": "150"
+  },
+  {
+   "fieldname": "column_break_normal",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "frais_reduit",
+   "fieldtype": "Currency",
+   "label": "Frais réduits (DT)",
+   "default": "5"
+  },
+  {
+   "fieldname": "seuil_gratuite",
+   "fieldtype": "Currency",
+   "label": "Gratuite à partir de (DT)",
+   "default": "300"
+  },
+  {
+   "fieldname": "section_lourd",
+   "fieldtype": "Section Break",
+   "label": "Articles lourds",
+   "description": "Sans article volumineux. Payé PAR UNITÉ lourde ; les autres articles de la commande ne paient rien ; ni réduction ni gratuité. Poids = « SEO Weight » de l'onglet WooCommerce de l'article."
+  },
+  {
+   "fieldname": "seuil_lourd_kg",
+   "fieldtype": "Float",
+   "label": "Lourd à partir de (kg)",
+   "default": "15"
+  },
+  {
+   "fieldname": "lourd_forfait",
+   "fieldtype": "Currency",
+   "label": "Forfait par unité (DT)",
+   "default": "10"
+  },
+  {
+   "fieldname": "column_break_lourd",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "lourd_kg_inclus",
+   "fieldtype": "Float",
+   "label": "Kg compris dans le forfait",
+   "default": "10"
+  },
+  {
+   "fieldname": "lourd_prix_kg_sup",
+   "fieldtype": "Currency",
+   "label": "Prix par kg au-delà (DT)",
+   "default": "0.5"
+  },
+  {
+   "fieldname": "section_volumineux",
+   "fieldtype": "Section Break",
+   "label": "Articles volumineux",
+   "description": "Prioritaire sur tout le reste. Forfait + km aller simple du Magasin à l'adresse de livraison × prix de l'article des km, une fois par commande. Volumineux = « Is Volumineux » de l'onglet WooCommerce de l'article."
+  },
+  {
+   "fieldname": "volumineux_forfait",
+   "fieldtype": "Currency",
+   "label": "Forfait (DT)",
+   "default": "40"
+  },
+  {
+   "fieldname": "column_break_volumineux",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "article_km",
+   "fieldtype": "Link",
+   "label": "Article des km",
+   "options": "Item",
+   "default": "F-km",
+   "description": "Son prix (liste de la commande, sinon celle du site) est le prix d'un km."
+  },
+  {
+   "fieldname": "section_articles",
+   "fieldtype": "Section Break",
+   "label": "Articles et site"
+  },
+  {
+   "fieldname": "article_livraison",
+   "fieldtype": "Link",
+   "label": "Article de livraison",
+   "options": "Item",
+   "default": "Liv"
+  },
+  {
+   "fieldname": "liste_prix_site",
+   "fieldtype": "Link",
+   "label": "Liste de prix du site",
+   "options": "Price List",
+   "default": "Vente standard"
+  },
+  {
+   "fieldname": "column_break_articles",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "installation_montant",
+   "fieldtype": "Currency",
+   "label": "Livraison avec installation, sur le site (DT)",
+   "default": "50",
+   "description": "Gardée telle quelle pour l'instant (osmoseurs domestiques, hors « Hors Secteur »)."
+  },
+  {
+   "fieldname": "section_villes",
+   "fieldtype": "Section Break",
+   "label": "Distance par ville",
+   "description": "Km aller simple du Magasin, mesurés par Google. Sur le site : les km de la ville du client. Sur une commande ERPNext : l'adresse localisée fait foi, la ville sert de repli. Une ville corrigée à la main (source « Saisi à la main ») n'est jamais remesurée."
+  },
+  {
+   "fieldname": "villes",
+   "fieldtype": "Table",
+   "label": "Villes",
+   "options": "Regle Livraison Ville"
+  },
+  {
+   "fieldname": "section_envoi",
+   "fieldtype": "Section Break",
+   "label": "Envoi au site",
+   "description": "À chaque enregistrement et chaque nuit, si l'envoi est coché ET la synchro du serveur WooCommerce active (jamais depuis la copie de dev)."
+  },
+  {
+   "fieldname": "envoi_actif",
+   "fieldtype": "Check",
+   "label": "Envoyer les règles au site",
+   "default": "0"
+  },
+  {
+   "fieldname": "serveur_woocommerce",
+   "fieldtype": "Link",
+   "label": "Serveur WooCommerce",
+   "options": "WooCommerce Server"
+  },
+  {
+   "fieldname": "column_break_envoi",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "version",
+   "fieldtype": "Int",
+   "label": "Version",
+   "read_only": 1
+  },
+  {
+   "fieldname": "dernier_envoi",
+   "fieldtype": "Datetime",
+   "label": "Dernier envoi",
+   "read_only": 1
+  },
+  {
+   "fieldname": "dernier_envoi_resultat",
+   "fieldtype": "Small Text",
+   "label": "Résultat du dernier envoi",
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-03 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Regles Livraison",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Sales Manager"
+  },
+  {
+   "read": 1,
+   "role": "Sales User"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

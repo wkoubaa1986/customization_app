@@ -400,7 +400,10 @@ doc_events = {
     "Sales Order": {
         # Commande Aramex : ses lignes visent le Magasin (réservation au bon entrepôt) —
         # la sortie principale de l'article ne s'applique pas. Voir aramex_stock.
-        "before_validate": ["customization_app.aramex_stock.sales_order_before_validate",
+        # Frais de livraison (03/12/2026) : EN PREMIER, la ligne Livraison d'une commande à livrer est calculée selon
+        # les « Regles Livraison » — ERPNext refait ensuite totaux et échéancier, la marge et la carte passent après.
+        "before_validate": ["customization_app.frais_livraison.appliquer_sur_commande",
+                            "customization_app.aramex_stock.sales_order_before_validate",
                             # Majoration carte : les échéances telles qu'elles arrivent de l'écran, gardées de
                             # côté avant qu'ERPNext ne les recalcule depuis leurs parts (majoration_carte).
                             "customization_app.majoration_carte.memoriser_echeancier"],
@@ -906,6 +909,8 @@ scheduler_events = {
         "customization_app.depart_employe.alerte_quotidienne",
         # Fiches de paie : créées chaque mois, validées toutes seules 4 jours avant la fin du mois (paie.py).
         "customization_app.paie.tache_quotidienne",
+        # Règles de livraison : villes encore sans km mesurées, puis règles envoyées au site si l'envoi est coché.
+        "customization_app.frais_livraison.envoi_quotidien",
     ],
 
     "cron": {
@@ -1094,6 +1099,8 @@ doctype_js = {
     # (API Aramex — aramex_expedition.py). woocommerce_fusion a aussi un doctype_js sur
     # Sales Order : Frappe concatène les deux, aucun n'écrase l'autre.
     "Sales Order": ["public/js/sales_order_aramex.js",
+                    # Livraison calculée : retaper le prix de la livraison la garde à la main (frais_livraison).
+                    "public/js/sales_order_livraison.js",
                     # Marge minimale en temps réel + prix HT sur document exonéré (marge_minimale).
                     "public/js/sales_order_marge.js",
                     # Le paiement en un bloc interactif dans « Termes de paiement » : une ligne par moyen, les

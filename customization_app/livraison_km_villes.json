@@ -1,0 +1,2059 @@
+{
+ "Ariana": {
+  "Ariana ville": {
+   "km": 10.5,
+   "lat": 36.866507,
+   "lng": 10.164652,
+   "mesure_le": "2026-12-03 10:47:59",
+   "source": "Google"
+  },
+  "Borj Louzir": {
+   "km": 5.0,
+   "lat": 36.864978,
+   "lng": 10.212421,
+   "mesure_le": "2026-12-03 10:47:59",
+   "source": "Google"
+  },
+  "Borj touil": {
+   "km": 16.4,
+   "lat": 36.932443,
+   "lng": 10.142548,
+   "mesure_le": "2026-12-03 10:47:59",
+   "source": "Google"
+  },
+  "Charguia 1": {
+   "km": 9.6,
+   "lat": 36.840836,
+   "lng": 10.204845,
+   "mesure_le": "2026-12-03 10:47:59",
+   "source": "Google"
+  },
+  "Charguia 2": {
+   "km": 6.6,
+   "lat": 36.854957,
+   "lng": 10.20669,
+   "mesure_le": "2026-12-03 10:48:00",
+   "source": "Google"
+  },
+  "Chotrana 1": {
+   "km": 6.1,
+   "lat": 36.899644,
+   "lng": 10.220516,
+   "mesure_le": "2026-12-03 10:48:00",
+   "source": "Google"
+  },
+  "Chotrana 2": {
+   "km": 5.0,
+   "lat": 36.883392,
+   "lng": 10.222363,
+   "mesure_le": "2026-12-03 10:48:00",
+   "source": "Google"
+  },
+  "Chotrana 3": {
+   "km": 5.3,
+   "lat": 36.896823,
+   "lng": 10.217727,
+   "mesure_le": "2026-12-03 10:48:00",
+   "source": "Google"
+  },
+  "Cité Ennasr 1": {
+   "km": 13.8,
+   "lat": 36.864808,
+   "lng": 10.155666,
+   "mesure_le": "2026-12-03 10:48:00",
+   "source": "Google"
+  },
+  "Cité Ennasr 2": {
+   "km": 13.8,
+   "lat": 36.864808,
+   "lng": 10.155666,
+   "mesure_le": "2026-12-03 10:48:00",
+   "source": "Google"
+  },
+  "Dar Fadhal": {
+   "km": 1.8,
+   "lat": 36.867964,
+   "lng": 10.240401,
+   "mesure_le": "2026-12-03 10:48:00",
+   "source": "Google"
+  },
+  "El Ghazala": {
+   "km": 10.0,
+   "lat": 36.894993,
+   "lng": 10.188582,
+   "mesure_le": "2026-12-03 10:48:01",
+   "source": "Google"
+  },
+  "El Menzah 5": {
+   "km": 9.9,
+   "lat": 36.848565,
+   "lng": 10.174475,
+   "mesure_le": "2026-12-03 10:48:01",
+   "source": "Google"
+  },
+  "El Menzah 6": {
+   "km": 11.5,
+   "lat": 36.848937,
+   "lng": 10.166068,
+   "mesure_le": "2026-12-03 10:48:01",
+   "source": "Google"
+  },
+  "El Menzah 7": {
+   "km": 12.3,
+   "lat": 36.852455,
+   "lng": 10.157614,
+   "mesure_le": "2026-12-03 10:48:01",
+   "source": "Google"
+  },
+  "El Menzah 8": {
+   "km": 10.8,
+   "lat": 36.856582,
+   "lng": 10.171746,
+   "mesure_le": "2026-12-03 10:48:01",
+   "source": "Google"
+  },
+  "Ettadhamen": {
+   "km": 10.5,
+   "lat": 36.866507,
+   "lng": 10.164652,
+   "mesure_le": "2026-12-03 10:48:01",
+   "source": "Google"
+  },
+  "Kalaat El Andalous": {
+   "km": 27.4,
+   "lat": 37.062472,
+   "lng": 10.118312,
+   "mesure_le": "2026-12-03 10:48:01",
+   "source": "Google"
+  },
+  "Mnihla": {
+   "km": 10.5,
+   "lat": 36.866507,
+   "lng": 10.164652,
+   "mesure_le": "2026-12-03 10:48:01",
+   "source": "Google"
+  },
+  "Raoued": {
+   "km": 17.2,
+   "lat": 36.956181,
+   "lng": 10.216781,
+   "mesure_le": "2026-12-03 10:48:02",
+   "source": "Google"
+  },
+  "Riadh Andalous": {
+   "km": 11.9,
+   "lat": 36.880467,
+   "lng": 10.171496,
+   "mesure_le": "2026-12-03 10:48:02",
+   "source": "Google"
+  },
+  "Sidi Thabet": {
+   "km": 25.8,
+   "lat": 36.908632,
+   "lng": 10.042584,
+   "mesure_le": "2026-12-03 10:48:02",
+   "source": "Google"
+  },
+  "Soukra": {
+   "km": 2.6,
+   "lat": 36.878989,
+   "lng": 10.265508,
+   "mesure_le": "2026-12-03 10:48:02",
+   "source": "Google"
+  }
+ },
+ "Beja": {
+  "Amdoun": {
+   "km": 133.9,
+   "lat": 36.768582,
+   "lng": 9.089457,
+   "mesure_le": "2026-12-03 10:48:02",
+   "source": "Google"
+  },
+  "Beja": {
+   "km": 122.1,
+   "lat": 36.73332,
+   "lng": 9.184347,
+   "mesure_le": "2026-12-03 10:48:02",
+   "source": "Google"
+  },
+  "Goubellat": {
+   "km": 78.6,
+   "lat": 36.542693,
+   "lng": 9.664757,
+   "mesure_le": "2026-12-03 10:48:02",
+   "source": "Google"
+  },
+  "Majaz al Bab": {
+   "km": 71.3,
+   "lat": 36.648453,
+   "lng": 9.614578,
+   "mesure_le": "2026-12-03 10:48:02",
+   "source": "Google"
+  },
+  "Nefza": {
+   "km": 158.7,
+   "lat": 36.978542,
+   "lng": 9.07801,
+   "mesure_le": "2026-12-03 10:48:03",
+   "source": "Google"
+  },
+  "Teboursouk": {
+   "km": 113.3,
+   "lat": 36.459255,
+   "lng": 9.247085,
+   "mesure_le": "2026-12-03 10:48:03",
+   "source": "Google"
+  },
+  "Testour": {
+   "km": 90.7,
+   "lat": 36.549879,
+   "lng": 9.442285,
+   "mesure_le": "2026-12-03 10:48:03",
+   "source": "Google"
+  },
+  "Thibar": {
+   "km": 152.5,
+   "lat": 36.52301,
+   "lng": 9.103862,
+   "mesure_le": "2026-12-03 10:48:03",
+   "source": "Google"
+  }
+ },
+ "Ben Arous": {
+  "Ben Arous": {
+   "km": 22.0,
+   "lat": 36.743467,
+   "lng": 10.232007,
+   "mesure_le": "2026-12-03 10:48:03",
+   "source": "Google"
+  },
+  "Borj Cédria": {
+   "km": 37.1,
+   "lat": 36.695585,
+   "lng": 10.387187,
+   "mesure_le": "2026-12-03 10:48:03",
+   "source": "Google"
+  },
+  "BouMhel el-Bassatine": {
+   "km": 28.1,
+   "lat": 36.726953,
+   "lng": 10.299298,
+   "mesure_le": "2026-12-03 10:48:03",
+   "source": "Google"
+  },
+  "EL M'GHIRA": {
+   "km": 25.4,
+   "lat": 36.719849,
+   "lng": 10.15528,
+   "mesure_le": "2026-12-03 10:48:03",
+   "source": "Google"
+  },
+  "El Mourouj": {
+   "km": 23.3,
+   "lat": 36.713437,
+   "lng": 10.209472,
+   "mesure_le": "2026-12-03 10:48:04",
+   "source": "Google"
+  },
+  "Ezzahra": {
+   "km": 28.7,
+   "lat": 36.744876,
+   "lng": 10.307767,
+   "mesure_le": "2026-12-03 10:48:04",
+   "source": "Google"
+  },
+  "Fouchana": {
+   "km": 25.7,
+   "lat": 36.695919,
+   "lng": 10.164685,
+   "mesure_le": "2026-12-03 10:48:04",
+   "source": "Google"
+  },
+  "Hammam Chott": {
+   "km": 34.3,
+   "lat": 36.718217,
+   "lng": 10.369412,
+   "mesure_le": "2026-12-03 10:48:04",
+   "source": "Google"
+  },
+  "Hammam Lif": {
+   "km": 32.0,
+   "lat": 36.723087,
+   "lng": 10.344273,
+   "mesure_le": "2026-12-03 10:48:04",
+   "source": "Google"
+  },
+  "Medina Jedida": {
+   "km": 24.3,
+   "lat": 36.744961,
+   "lng": 10.245957,
+   "mesure_le": "2026-12-03 10:48:04",
+   "source": "Google"
+  },
+  "Megrine": {
+   "km": 17.7,
+   "lat": 36.775592,
+   "lng": 10.231808,
+   "mesure_le": "2026-12-03 10:48:04",
+   "source": "Google"
+  },
+  "Mohamedia": {
+   "km": 31.5,
+   "lat": 36.675597,
+   "lng": 10.153427,
+   "mesure_le": "2026-12-03 10:48:04",
+   "source": "Google"
+  },
+  "Mornag": {
+   "km": 31.6,
+   "lat": 36.679587,
+   "lng": 10.287955,
+   "mesure_le": "2026-12-03 10:48:05",
+   "source": "Google"
+  },
+  "Naassen": {
+   "km": 23.5,
+   "lat": 36.703842,
+   "lng": 10.233325,
+   "mesure_le": "2026-12-03 10:48:05",
+   "source": "Google"
+  },
+  "Rades": {
+   "km": 19.1,
+   "lat": 36.771519,
+   "lng": 10.276863,
+   "mesure_le": "2026-12-03 10:48:05",
+   "source": "Google"
+  }
+ },
+ "Bizerte": {
+  "Bizerte": {
+   "km": 71.8,
+   "lat": 37.276795,
+   "lng": 9.864176,
+   "mesure_le": "2026-12-03 10:48:05",
+   "source": "Google"
+  },
+  "Djoumime": {
+   "km": 109.1,
+   "lat": 36.90497,
+   "lng": 9.390165,
+   "mesure_le": "2026-12-03 10:48:05",
+   "source": "Google"
+  },
+  "El Alia": {
+   "km": 54.3,
+   "lat": 37.171907,
+   "lng": 10.02687,
+   "mesure_le": "2026-12-03 10:48:05",
+   "source": "Google"
+  },
+  "Ghar El Melh": {
+   "km": 47.5,
+   "lat": 37.168839,
+   "lng": 10.188483,
+   "mesure_le": "2026-12-03 10:48:05",
+   "source": "Google"
+  },
+  "Ghezala": {
+   "km": 87.4,
+   "lat": 37.075968,
+   "lng": 9.536765,
+   "mesure_le": "2026-12-03 10:48:05",
+   "source": "Google"
+  },
+  "Mateur": {
+   "km": 72.7,
+   "lat": 37.038864,
+   "lng": 9.663959,
+   "mesure_le": "2026-12-03 10:48:06",
+   "source": "Google"
+  },
+  "Menzel Bourguiba": {
+   "km": 72.7,
+   "lat": 37.143128,
+   "lng": 9.784481,
+   "mesure_le": "2026-12-03 10:48:06",
+   "source": "Google"
+  },
+  "Menzel Jemil": {
+   "km": 70.8,
+   "lat": 37.23826,
+   "lng": 9.918465,
+   "mesure_le": "2026-12-03 10:48:06",
+   "source": "Google"
+  },
+  "Ras Jebel": {
+   "km": 48.3,
+   "lat": 37.214524,
+   "lng": 10.124606,
+   "mesure_le": "2026-12-03 10:48:06",
+   "source": "Google"
+  },
+  "Sejenane": {
+   "km": 120.3,
+   "lat": 37.059565,
+   "lng": 9.239801,
+   "mesure_le": "2026-12-03 10:48:06",
+   "source": "Google"
+  },
+  "Tinja": {
+   "km": 75.1,
+   "lat": 37.163414,
+   "lng": 9.765114,
+   "mesure_le": "2026-12-03 10:48:06",
+   "source": "Google"
+  },
+  "Utica": {
+   "km": 71.8,
+   "lat": 37.26784,
+   "lng": 9.860997,
+   "mesure_le": "2026-12-03 10:48:06",
+   "source": "Google"
+  },
+  "Zarzouna": {
+   "km": 70.0,
+   "lat": 37.264241,
+   "lng": 9.876754,
+   "mesure_le": "2026-12-03 10:48:06",
+   "source": "Google"
+  }
+ },
+ "Gabès": {
+  "Gabes": {
+   "km": 424.9,
+   "lat": 33.887943,
+   "lng": 10.097538,
+   "mesure_le": "2026-12-03 10:48:07",
+   "source": "Google"
+  },
+  "Ghannouch": {
+   "km": 425.2,
+   "lat": 33.943055,
+   "lng": 10.066574,
+   "mesure_le": "2026-12-03 10:48:07",
+   "source": "Google"
+  },
+  "Hamma": {
+   "km": 450.2,
+   "lat": 33.856432,
+   "lng": 9.644653,
+   "mesure_le": "2026-12-03 10:48:07",
+   "source": "Google"
+  },
+  "Mareth": {
+   "km": 461.7,
+   "lat": 33.629379,
+   "lng": 10.288357,
+   "mesure_le": "2026-12-03 10:48:07",
+   "source": "Google"
+  },
+  "Matmata": {
+   "km": 480.8,
+   "lat": 33.474246,
+   "lng": 9.812017,
+   "mesure_le": "2026-12-03 10:48:07",
+   "source": "Google"
+  },
+  "Menzel Habib": {
+   "km": 410.9,
+   "lat": 34.229824,
+   "lng": 9.597421,
+   "mesure_le": "2026-12-03 10:48:07",
+   "source": "Google"
+  },
+  "Metouia": {
+   "km": 406.6,
+   "lat": 33.958792,
+   "lng": 10.001987,
+   "mesure_le": "2026-12-03 10:48:07",
+   "source": "Google"
+  }
+ },
+ "Gafsa": {
+  "Belkhir": {
+   "km": 427.7,
+   "lat": 34.367023,
+   "lng": 9.407074,
+   "mesure_le": "2026-12-03 10:48:07",
+   "source": "Google"
+  },
+  "Gafsa": {
+   "km": 374.2,
+   "lat": 34.431133,
+   "lng": 8.775459,
+   "mesure_le": "2026-12-03 10:48:08",
+   "source": "Google"
+  },
+  "Guetar": {
+   "km": 466.0,
+   "lat": 34.338714,
+   "lng": 8.949248,
+   "mesure_le": "2026-12-03 10:48:08",
+   "source": "Google"
+  },
+  "Ksar": {
+   "km": 377.1,
+   "lat": 34.380976,
+   "lng": 8.844032,
+   "mesure_le": "2026-12-03 10:48:08",
+   "source": "Google"
+  },
+  "Mdhila": {
+   "km": 384.9,
+   "lat": 34.292341,
+   "lng": 8.750987,
+   "mesure_le": "2026-12-03 10:48:08",
+   "source": "Google"
+  },
+  "Metlaoui": {
+   "km": 410.8,
+   "lat": 34.315764,
+   "lng": 8.401935,
+   "mesure_le": "2026-12-03 10:48:08",
+   "source": "Google"
+  },
+  "Oum Larais": {
+   "km": 426.2,
+   "lat": 34.532218,
+   "lng": 8.380498,
+   "mesure_le": "2026-12-03 10:48:08",
+   "source": "Google"
+  },
+  "Redeyef": {
+   "km": 443.0,
+   "lat": 34.384475,
+   "lng": 8.153923,
+   "mesure_le": "2026-12-03 10:48:09",
+   "source": "Google"
+  },
+  "Sened": {
+   "km": 442.6,
+   "lat": 34.540607,
+   "lng": 9.254001,
+   "mesure_le": "2026-12-03 10:48:09",
+   "source": "Google"
+  },
+  "Sidi Aich": {
+   "km": 348.4,
+   "lat": 34.697985,
+   "lng": 8.813748,
+   "mesure_le": "2026-12-03 10:48:09",
+   "source": "Google"
+  }
+ },
+ "Jendouba": {
+  "Ain Draham": {
+   "km": 194.4,
+   "lat": 36.773647,
+   "lng": 8.684811,
+   "mesure_le": "2026-12-03 10:48:09",
+   "source": "Google"
+  },
+  "Balta": {
+   "km": 152.8,
+   "lat": 36.706236,
+   "lng": 8.943829,
+   "mesure_le": "2026-12-03 10:48:09",
+   "source": "Google"
+  },
+  "Bou Salem": {
+   "km": 142.8,
+   "lat": 36.612569,
+   "lng": 8.977182,
+   "mesure_le": "2026-12-03 10:48:09",
+   "source": "Google"
+  },
+  "Fernana": {
+   "km": 178.1,
+   "lat": 36.661278,
+   "lng": 8.684891,
+   "mesure_le": "2026-12-03 10:48:09",
+   "source": "Google"
+  },
+  "Ghardimaou": {
+   "km": 200.6,
+   "lat": 36.450656,
+   "lng": 8.442627,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  },
+  "Jendouba": {
+   "km": 165.8,
+   "lat": 36.507226,
+   "lng": 8.774886,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  },
+  "Oued Melliz": {
+   "km": 165.8,
+   "lat": 36.507226,
+   "lng": 8.774886,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  },
+  "Tabarka": {
+   "km": 190.2,
+   "lat": 36.954648,
+   "lng": 8.757418,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  }
+ },
+ "Kairouan": {
+  "Alaâ": {
+   "km": 228.0,
+   "lat": 35.613636,
+   "lng": 9.564473,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  },
+  "Bouhajla": {
+   "km": 211.0,
+   "lat": 35.366372,
+   "lng": 10.03591,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  },
+  "Chebika": {
+   "km": 187.9,
+   "lat": 35.618123,
+   "lng": 9.925563,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  },
+  "Echrarda": {
+   "km": 237.8,
+   "lat": 35.117886,
+   "lng": 10.03175,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  },
+  "Haffouz": {
+   "km": 215.6,
+   "lat": 35.637068,
+   "lng": 9.675935,
+   "mesure_le": "2026-12-03 10:48:10",
+   "source": "Google"
+  },
+  "Hajeb El Ayoun": {
+   "km": 236.8,
+   "lat": 35.395199,
+   "lng": 9.543088,
+   "mesure_le": "2026-12-03 10:48:11",
+   "source": "Google"
+  },
+  "Kairouan": {
+   "km": 171.6,
+   "lat": 35.67127,
+   "lng": 10.100544,
+   "mesure_le": "2026-12-03 10:48:11",
+   "source": "Google"
+  },
+  "Nasrallah": {
+   "km": 219.9,
+   "lat": 35.356248,
+   "lng": 9.829266,
+   "mesure_le": "2026-12-03 10:48:11",
+   "source": "Google"
+  },
+  "Oueslatia": {
+   "km": 159.9,
+   "lat": 35.84678,
+   "lng": 9.588304,
+   "mesure_le": "2026-12-03 10:48:11",
+   "source": "Google"
+  },
+  "Sbikha": {
+   "km": 132.2,
+   "lat": 35.932839,
+   "lng": 10.022081,
+   "mesure_le": "2026-12-03 10:48:11",
+   "source": "Google"
+  }
+ },
+ "Kasserine": {
+  "Ayoun": {
+   "km": 244.8,
+   "lat": 35.523625,
+   "lng": 8.899745,
+   "mesure_le": "2026-12-03 10:48:11",
+   "source": "Google"
+  },
+  "Ezzouhour": {
+   "km": 309.6,
+   "lat": 35.158842,
+   "lng": 8.827983,
+   "mesure_le": "2026-12-03 10:48:11",
+   "source": "Google"
+  },
+  "Feriana": {
+   "km": 349.4,
+   "lat": 34.946337,
+   "lng": 8.565125,
+   "mesure_le": "2026-12-03 10:48:12",
+   "source": "Google"
+  },
+  "Foussana": {
+   "km": 278.7,
+   "lat": 35.348193,
+   "lng": 8.627097,
+   "mesure_le": "2026-12-03 10:48:12",
+   "source": "Google"
+  },
+  "Hassi El Ferid": {
+   "km": 315.5,
+   "lat": 34.978546,
+   "lng": 8.952582,
+   "mesure_le": "2026-12-03 10:48:12",
+   "source": "Google"
+  },
+  "Hidra": {
+   "km": 259.0,
+   "lat": 35.570064,
+   "lng": 8.504997,
+   "mesure_le": "2026-12-03 10:48:12",
+   "source": "Google"
+  },
+  "Jedeliane": {
+   "km": 218.8,
+   "lat": 35.59322,
+   "lng": 9.059986,
+   "mesure_le": "2026-12-03 10:48:12",
+   "source": "Google"
+  },
+  "Kasserine": {
+   "km": 308.4,
+   "lat": 35.17225,
+   "lng": 8.830784,
+   "mesure_le": "2026-12-03 10:48:12",
+   "source": "Google"
+  },
+  "Magel Bel Abbes": {
+   "km": 373.3,
+   "lat": 34.748741,
+   "lng": 8.519901,
+   "mesure_le": "2026-12-03 10:48:12",
+   "source": "Google"
+  },
+  "Sbeitla": {
+   "km": 276.5,
+   "lat": 35.228277,
+   "lng": 9.127619,
+   "mesure_le": "2026-12-03 10:48:13",
+   "source": "Google"
+  },
+  "Sbiba": {
+   "km": 224.3,
+   "lat": 35.543874,
+   "lng": 9.071253,
+   "mesure_le": "2026-12-03 10:48:13",
+   "source": "Google"
+  },
+  "Thala": {
+   "km": 243.2,
+   "lat": 35.58298,
+   "lng": 8.666897,
+   "mesure_le": "2026-12-03 10:48:13",
+   "source": "Google"
+  }
+ },
+ "Kebili": {
+  "Douz": {
+   "km": 548.6,
+   "lat": 33.457112,
+   "lng": 9.024941,
+   "mesure_le": "2026-12-03 10:48:13",
+   "source": "Google"
+  },
+  "Faouar": {
+   "km": 588.7,
+   "lat": 33.364279,
+   "lng": 8.676609,
+   "mesure_le": "2026-12-03 10:48:13",
+   "source": "Google"
+  },
+  "Kebili": {
+   "km": 519.6,
+   "lat": 33.706175,
+   "lng": 8.969757,
+   "mesure_le": "2026-12-03 10:48:13",
+   "source": "Google"
+  },
+  "Souk El Ahed": {
+   "km": 530.1,
+   "lat": 33.776049,
+   "lng": 8.861068,
+   "mesure_le": "2026-12-03 10:48:13",
+   "source": "Google"
+  }
+ },
+ "Kef": {
+  "Dahmani": {
+   "km": 188.0,
+   "lat": 35.946148,
+   "lng": 8.830821,
+   "mesure_le": "2026-12-03 10:48:13",
+   "source": "Google"
+  },
+  "Es Sers": {
+   "km": 167.7,
+   "lat": 36.075663,
+   "lng": 9.018127,
+   "mesure_le": "2026-12-03 10:48:14",
+   "source": "Google"
+  },
+  "Jerissa": {
+   "km": 211.1,
+   "lat": 35.847419,
+   "lng": 8.635124,
+   "mesure_le": "2026-12-03 10:48:14",
+   "source": "Google"
+  },
+  "Kalaa Khasbat": {
+   "km": 235.1,
+   "lat": 35.716561,
+   "lng": 8.556363,
+   "mesure_le": "2026-12-03 10:48:14",
+   "source": "Google"
+  },
+  "Kalaat Senane": {
+   "km": 245.0,
+   "lat": 35.754883,
+   "lng": 8.351836,
+   "mesure_le": "2026-12-03 10:48:14",
+   "source": "Google"
+  },
+  "Kef East": {
+   "km": 177.9,
+   "lat": 36.167597,
+   "lng": 8.709633,
+   "mesure_le": "2026-12-03 10:48:14",
+   "source": "Google"
+  },
+  "Kef West": {
+   "km": 184.7,
+   "lat": 36.151532,
+   "lng": 8.640531,
+   "mesure_le": "2026-12-03 10:48:14",
+   "source": "Google"
+  },
+  "Ksour": {
+   "km": 196.5,
+   "lat": 35.887541,
+   "lng": 8.888495,
+   "mesure_le": "2026-12-03 10:48:14",
+   "source": "Google"
+  },
+  "Nebeur": {
+   "km": 189.3,
+   "lat": 36.294986,
+   "lng": 8.767652,
+   "mesure_le": "2026-12-03 10:48:14",
+   "source": "Google"
+  },
+  "Sakiet Sidi Youssef": {
+   "km": 218.5,
+   "lat": 36.222964,
+   "lng": 8.35557,
+   "mesure_le": "2026-12-03 10:48:15",
+   "source": "Google"
+  },
+  "Tajerouine": {
+   "km": 213.4,
+   "lat": 35.890424,
+   "lng": 8.552773,
+   "mesure_le": "2026-12-03 10:48:15",
+   "source": "Google"
+  },
+  "Touiref": {
+   "km": 195.9,
+   "lat": 36.340068,
+   "lng": 8.579844,
+   "mesure_le": "2026-12-03 10:48:15",
+   "source": "Google"
+  }
+ },
+ "Mahdia": {
+  "Boumerdes": {
+   "km": 201.2,
+   "lat": 35.448056,
+   "lng": 10.721054,
+   "mesure_le": "2026-12-03 10:48:15",
+   "source": "Google"
+  },
+  "Chebba": {
+   "km": 247.1,
+   "lat": 35.233643,
+   "lng": 11.110778,
+   "mesure_le": "2026-12-03 10:48:15",
+   "source": "Google"
+  },
+  "Chorbane": {
+   "km": 226.0,
+   "lat": 35.284872,
+   "lng": 10.386483,
+   "mesure_le": "2026-12-03 10:48:15",
+   "source": "Google"
+  },
+  "El Jam": {
+   "km": 214.6,
+   "lat": 35.292331,
+   "lng": 10.704169,
+   "mesure_le": "2026-12-03 10:48:15",
+   "source": "Google"
+  },
+  "Hbira": {
+   "km": 248.5,
+   "lat": 35.168174,
+   "lng": 10.229418,
+   "mesure_le": "2026-12-03 10:48:15",
+   "source": "Google"
+  },
+  "Ksour Essef": {
+   "km": 222.5,
+   "lat": 35.417601,
+   "lng": 10.997512,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  },
+  "Mahdia": {
+   "km": 219.5,
+   "lat": 35.502456,
+   "lng": 11.045883,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  },
+  "Melloulech": {
+   "km": 249.3,
+   "lat": 35.164946,
+   "lng": 11.031404,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  },
+  "Ouled Chamekh": {
+   "km": 201.5,
+   "lat": 35.491395,
+   "lng": 10.318994,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  },
+  "Sidi Alouane": {
+   "km": 227.7,
+   "lat": 35.37697,
+   "lng": 10.938307,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  },
+  "Souassi": {
+   "km": 208.8,
+   "lat": 35.344497,
+   "lng": 10.548774,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  }
+ },
+ "Manouba": {
+  "Borj El Amri": {
+   "km": 46.1,
+   "lat": 36.711867,
+   "lng": 9.882266,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  },
+  "Den Den": {
+   "km": 17.2,
+   "lat": 36.809757,
+   "lng": 10.111559,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  },
+  "Douar Hicher": {
+   "km": 20.6,
+   "lat": 36.830552,
+   "lng": 10.086387,
+   "mesure_le": "2026-12-03 10:48:16",
+   "source": "Google"
+  },
+  "El Battan": {
+   "km": 59.7,
+   "lat": 36.791033,
+   "lng": 9.789467,
+   "mesure_le": "2026-12-03 10:48:17",
+   "source": "Google"
+  },
+  "Jedaida": {
+   "km": 37.3,
+   "lat": 36.854685,
+   "lng": 9.929266,
+   "mesure_le": "2026-12-03 10:48:17",
+   "source": "Google"
+  },
+  "Manouba": {
+   "km": 19.5,
+   "lat": 36.809451,
+   "lng": 10.08656,
+   "mesure_le": "2026-12-03 10:48:17",
+   "source": "Google"
+  },
+  "Mornaguia": {
+   "km": 32.1,
+   "lat": 36.751819,
+   "lng": 10.007975,
+   "mesure_le": "2026-12-03 10:48:17",
+   "source": "Google"
+  },
+  "Oued Ellil": {
+   "km": 25.1,
+   "lat": 36.842773,
+   "lng": 10.038802,
+   "mesure_le": "2026-12-03 10:48:17",
+   "source": "Google"
+  },
+  "Tebourba": {
+   "km": 44.8,
+   "lat": 36.830203,
+   "lng": 9.841269,
+   "mesure_le": "2026-12-03 10:48:17",
+   "source": "Google"
+  },
+  "Zahrouni": {
+   "km": 19.4,
+   "lat": 36.785073,
+   "lng": 10.11208,
+   "mesure_le": "2026-12-03 10:48:17",
+   "source": "Google"
+  }
+ },
+ "Medenine": {
+  "Ben Gardane": {
+   "km": 565.4,
+   "lat": 33.143342,
+   "lng": 11.218085,
+   "mesure_le": "2026-12-03 10:48:17",
+   "source": "Google"
+  },
+  "Beni Khedache": {
+   "km": 517.4,
+   "lat": 33.245834,
+   "lng": 10.201393,
+   "mesure_le": "2026-12-03 10:48:18",
+   "source": "Google"
+  },
+  "Djerba Ajim": {
+   "km": 518.1,
+   "lat": 33.732285,
+   "lng": 10.760813,
+   "mesure_le": "2026-12-03 10:48:18",
+   "source": "Google"
+  },
+  "Djerba Houmt Souk": {
+   "km": 537.5,
+   "lat": 33.875955,
+   "lng": 10.857273,
+   "mesure_le": "2026-12-03 10:48:18",
+   "source": "Google"
+  },
+  "Djerba Midoun": {
+   "km": 582.2,
+   "lat": 33.821915,
+   "lng": 10.997634,
+   "mesure_le": "2026-12-03 10:48:18",
+   "source": "Google"
+  },
+  "Medenine": {
+   "km": 508.8,
+   "lat": 33.34,
+   "lng": 10.49585,
+   "mesure_le": "2026-12-03 10:48:18",
+   "source": "Google"
+  },
+  "Sidi Makhlouf": {
+   "km": 485.7,
+   "lat": 33.502325,
+   "lng": 10.47955,
+   "mesure_le": "2026-12-03 10:48:18",
+   "source": "Google"
+  },
+  "Zarzis": {
+   "km": 550.8,
+   "lat": 33.504093,
+   "lng": 11.088119,
+   "mesure_le": "2026-12-03 10:48:18",
+   "source": "Google"
+  }
+ },
+ "Monastir": {
+  "Bekalta": {
+   "km": 218.9,
+   "lat": 35.618963,
+   "lng": 10.994822,
+   "mesure_le": "2026-12-03 10:48:18",
+   "source": "Google"
+  },
+  "Bembla": {
+   "km": 180.1,
+   "lat": 35.681795,
+   "lng": 10.766042,
+   "mesure_le": "2026-12-03 10:48:19",
+   "source": "Google"
+  },
+  "Beni Hassen": {
+   "km": 195.9,
+   "lat": 35.567179,
+   "lng": 10.807953,
+   "mesure_le": "2026-12-03 10:48:19",
+   "source": "Google"
+  },
+  "Jammel": {
+   "km": 188.7,
+   "lat": 35.624492,
+   "lng": 10.758603,
+   "mesure_le": "2026-12-03 10:48:19",
+   "source": "Google"
+  },
+  "Ksar Hellal": {
+   "km": 208.6,
+   "lat": 35.645392,
+   "lng": 10.873229,
+   "mesure_le": "2026-12-03 10:48:19",
+   "source": "Google"
+  },
+  "Ksibet El Mediouni": {
+   "km": 187.2,
+   "lat": 35.688543,
+   "lng": 10.842082,
+   "mesure_le": "2026-12-03 10:48:19",
+   "source": "Google"
+  },
+  "Moknine": {
+   "km": 208.6,
+   "lat": 35.632179,
+   "lng": 10.895921,
+   "mesure_le": "2026-12-03 10:48:19",
+   "source": "Google"
+  },
+  "Monastir": {
+   "km": 179.0,
+   "lat": 35.764288,
+   "lng": 10.811249,
+   "mesure_le": "2026-12-03 10:48:19",
+   "source": "Google"
+  },
+  "Ouerdanine": {
+   "km": 174.3,
+   "lat": 35.708755,
+   "lng": 10.678821,
+   "mesure_le": "2026-12-03 10:48:20",
+   "source": "Google"
+  },
+  "Sahline": {
+   "km": 168.1,
+   "lat": 35.751188,
+   "lng": 10.7117,
+   "mesure_le": "2026-12-03 10:48:20",
+   "source": "Google"
+  },
+  "Sayada-Lamta-Bou Hjar": {
+   "km": 191.2,
+   "lat": 35.674821,
+   "lng": 10.876234,
+   "mesure_le": "2026-12-03 10:48:20",
+   "source": "Google"
+  },
+  "Teboulba": {
+   "km": 200.3,
+   "lat": 35.641828,
+   "lng": 10.965988,
+   "mesure_le": "2026-12-03 10:48:20",
+   "source": "Google"
+  },
+  "Zeramdine": {
+   "km": 192.0,
+   "lat": 35.574043,
+   "lng": 10.735357,
+   "mesure_le": "2026-12-03 10:48:20",
+   "source": "Google"
+  }
+ },
+ "Nabeul": {
+  "Beni Khalled": {
+   "km": 61.7,
+   "lat": 36.6478,
+   "lng": 10.591417,
+   "mesure_le": "2026-12-03 10:48:20",
+   "source": "Google"
+  },
+  "Beni Khiar": {
+   "km": 82.4,
+   "lat": 36.46929,
+   "lng": 10.781001,
+   "mesure_le": "2026-12-03 10:48:20",
+   "source": "Google"
+  },
+  "Bou Argoub": {
+   "km": 58.4,
+   "lat": 36.530789,
+   "lng": 10.552313,
+   "mesure_le": "2026-12-03 10:48:20",
+   "source": "Google"
+  },
+  "Dar Chaabane El Fehri": {
+   "km": 76.5,
+   "lat": 36.503198,
+   "lng": 10.720577,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "El Mida": {
+   "km": 91.0,
+   "lat": 36.728197,
+   "lng": 10.853806,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "Grombalia": {
+   "km": 51.9,
+   "lat": 36.602404,
+   "lng": 10.501767,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "Hammam Ghezaz": {
+   "km": 136.2,
+   "lat": 36.9402,
+   "lng": 11.059868,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "Hammamet": {
+   "km": 76.4,
+   "lat": 36.40727,
+   "lng": 10.622466,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "Haouaria": {
+   "km": 122.2,
+   "lat": 37.049779,
+   "lng": 11.01159,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "Kelibia": {
+   "km": 120.6,
+   "lat": 36.846228,
+   "lng": 11.099608,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "Korba": {
+   "km": 97.0,
+   "lat": 36.580528,
+   "lng": 10.8622,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "Menzel Bouzelfa": {
+   "km": 60.4,
+   "lat": 36.683157,
+   "lng": 10.583059,
+   "mesure_le": "2026-12-03 10:48:21",
+   "source": "Google"
+  },
+  "Menzel Temime": {
+   "km": 105.8,
+   "lat": 36.782295,
+   "lng": 10.986348,
+   "mesure_le": "2026-12-03 10:48:22",
+   "source": "Google"
+  },
+  "Nabeul": {
+   "km": 78.0,
+   "lat": 36.451259,
+   "lng": 10.735703,
+   "mesure_le": "2026-12-03 10:48:22",
+   "source": "Google"
+  },
+  "Soliman": {
+   "km": 53.2,
+   "lat": 36.696839,
+   "lng": 10.492984,
+   "mesure_le": "2026-12-03 10:48:22",
+   "source": "Google"
+  },
+  "Takelsa": {
+   "km": 70.8,
+   "lat": 36.792384,
+   "lng": 10.629483,
+   "mesure_le": "2026-12-03 10:48:22",
+   "source": "Google"
+  },
+  "Tazarka": {
+   "km": 93.1,
+   "lat": 36.545941,
+   "lng": 10.836757,
+   "mesure_le": "2026-12-03 10:48:22",
+   "source": "Google"
+  }
+ },
+ "Sfax": {
+  "Agareb": {
+   "km": 289.4,
+   "lat": 34.74213,
+   "lng": 10.527516,
+   "mesure_le": "2026-12-03 10:48:22",
+   "source": "Google"
+  },
+  "Bir Ali Ben Khelifa": {
+   "km": 329.2,
+   "lat": 34.740581,
+   "lng": 10.095927,
+   "mesure_le": "2026-12-03 10:48:22",
+   "source": "Google"
+  },
+  "El Amra": {
+   "km": 263.7,
+   "lat": 34.984044,
+   "lng": 10.898485,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "El Ghraiba": {
+   "km": 328.1,
+   "lat": 34.496103,
+   "lng": 10.213773,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "Hencha": {
+   "km": 239.6,
+   "lat": 35.12285,
+   "lng": 10.741608,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "Jebeniana": {
+   "km": 257.8,
+   "lat": 35.034956,
+   "lng": 10.907317,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "Kerkennah": {
+   "km": 323.6,
+   "lat": 34.712068,
+   "lng": 11.172976,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "Mahres": {
+   "km": 312.8,
+   "lat": 34.525911,
+   "lng": 10.490236,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "Menzel Chaker": {
+   "km": 268.5,
+   "lat": 34.988687,
+   "lng": 10.393775,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "Sakiet Eddaier": {
+   "km": 279.2,
+   "lat": 34.795407,
+   "lng": 10.783102,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "Sakiet Ezzit": {
+   "km": 270.5,
+   "lat": 34.80239,
+   "lng": 10.761273,
+   "mesure_le": "2026-12-03 10:48:23",
+   "source": "Google"
+  },
+  "Sfax Ville": {
+   "km": 277.4,
+   "lat": 34.742939,
+   "lng": 10.760522,
+   "mesure_le": "2026-12-03 10:48:24",
+   "source": "Google"
+  },
+  "Skhira": {
+   "km": 364.1,
+   "lat": 34.297661,
+   "lng": 10.074849,
+   "mesure_le": "2026-12-03 10:48:24",
+   "source": "Google"
+  },
+  "Thyna": {
+   "km": 301.5,
+   "lat": 34.687988,
+   "lng": 10.707491,
+   "mesure_le": "2026-12-03 10:48:24",
+   "source": "Google"
+  }
+ },
+ "Sidi Bouzid": {
+  "Bir El Hfay": {
+   "km": 299.2,
+   "lat": 34.932196,
+   "lng": 9.196097,
+   "mesure_le": "2026-12-03 10:48:24",
+   "source": "Google"
+  },
+  "Jelma": {
+   "km": 255.2,
+   "lat": 35.269757,
+   "lng": 9.418707,
+   "mesure_le": "2026-12-03 10:48:24",
+   "source": "Google"
+  },
+  "Mazzouna": {
+   "km": 384.9,
+   "lat": 34.577403,
+   "lng": 9.843068,
+   "mesure_le": "2026-12-03 10:48:24",
+   "source": "Google"
+  },
+  "Meknassi": {
+   "km": 408.9,
+   "lat": 34.606368,
+   "lng": 9.607149,
+   "mesure_le": "2026-12-03 10:48:25",
+   "source": "Google"
+  },
+  "Menzel Bouzaiene": {
+   "km": 426.2,
+   "lat": 34.57318,
+   "lng": 9.424234,
+   "mesure_le": "2026-12-03 10:48:25",
+   "source": "Google"
+  },
+  "Ouled Haffouz": {
+   "km": 264.5,
+   "lat": 35.082202,
+   "lng": 9.872458,
+   "mesure_le": "2026-12-03 10:48:25",
+   "source": "Google"
+  },
+  "Regueb": {
+   "km": 284.5,
+   "lat": 34.858501,
+   "lng": 9.784564,
+   "mesure_le": "2026-12-03 10:48:25",
+   "source": "Google"
+  },
+  "Sabalat Ouled Asker": {
+   "km": 268.8,
+   "lat": 35.228467,
+   "lng": 9.29986,
+   "mesure_le": "2026-12-03 10:48:25",
+   "source": "Google"
+  },
+  "Sidi Ali Ben Aoun": {
+   "km": 309.2,
+   "lat": 34.852563,
+   "lng": 9.144536,
+   "mesure_le": "2026-12-03 10:48:25",
+   "source": "Google"
+  },
+  "Sidi Bouzid": {
+   "km": 282.7,
+   "lat": 35.035475,
+   "lng": 9.483921,
+   "mesure_le": "2026-12-03 10:48:25",
+   "source": "Google"
+  },
+  "Souk Jedid": {
+   "km": 281.7,
+   "lat": 34.941606,
+   "lng": 9.562336,
+   "mesure_le": "2026-12-03 10:48:26",
+   "source": "Google"
+  }
+ },
+ "Siliana": {
+  "Bargou": {
+   "km": 121.8,
+   "lat": 36.092818,
+   "lng": 9.568339,
+   "mesure_le": "2026-12-03 10:48:26",
+   "source": "Google"
+  },
+  "Bouarada": {
+   "km": 101.0,
+   "lat": 36.347208,
+   "lng": 9.625838,
+   "mesure_le": "2026-12-03 10:48:26",
+   "source": "Google"
+  },
+  "El Aroussa": {
+   "km": 116.7,
+   "lat": 36.37862,
+   "lng": 9.45063,
+   "mesure_le": "2026-12-03 10:48:26",
+   "source": "Google"
+  },
+  "El Krib": {
+   "km": 139.2,
+   "lat": 36.323955,
+   "lng": 9.077975,
+   "mesure_le": "2026-12-03 10:48:26",
+   "source": "Google"
+  },
+  "Gaafour": {
+   "km": 130.7,
+   "lat": 36.324361,
+   "lng": 9.321785,
+   "mesure_le": "2026-12-03 10:48:26",
+   "source": "Google"
+  },
+  "Kesra": {
+   "km": 186.7,
+   "lat": 35.814131,
+   "lng": 9.365071,
+   "mesure_le": "2026-12-03 10:48:26",
+   "source": "Google"
+  },
+  "Makthar": {
+   "km": 175.6,
+   "lat": 35.859299,
+   "lng": 9.202339,
+   "mesure_le": "2026-12-03 10:48:26",
+   "source": "Google"
+  },
+  "Rouhia": {
+   "km": 221.4,
+   "lat": 35.694055,
+   "lng": 9.137264,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  },
+  "Sidi Bourouis": {
+   "km": 154.7,
+   "lat": 36.177215,
+   "lng": 9.126237,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  },
+  "Siliana": {
+   "km": 142.4,
+   "lat": 36.089028,
+   "lng": 9.365074,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  }
+ },
+ "Sousse": {
+  "Akouda": {
+   "km": 144.4,
+   "lat": 35.874664,
+   "lng": 10.571786,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  },
+  "Bouficha": {
+   "km": 89.6,
+   "lat": 36.299076,
+   "lng": 10.453722,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  },
+  "Enfidha": {
+   "km": 116.5,
+   "lat": 36.133991,
+   "lng": 10.378047,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  },
+  "Hammam Sousse": {
+   "km": 145.3,
+   "lat": 35.886495,
+   "lng": 10.591552,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  },
+  "Hergla": {
+   "km": 132.7,
+   "lat": 36.031413,
+   "lng": 10.504306,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  },
+  "Kalaa Kebira": {
+   "km": 145.0,
+   "lat": 35.869797,
+   "lng": 10.535005,
+   "mesure_le": "2026-12-03 10:48:27",
+   "source": "Google"
+  },
+  "Kalaa Sghira": {
+   "km": 150.7,
+   "lat": 35.821781,
+   "lng": 10.560757,
+   "mesure_le": "2026-12-03 10:48:28",
+   "source": "Google"
+  },
+  "Kondar": {
+   "km": 135.5,
+   "lat": 35.932022,
+   "lng": 10.303534,
+   "mesure_le": "2026-12-03 10:48:28",
+   "source": "Google"
+  },
+  "M'Saken": {
+   "km": 164.9,
+   "lat": 35.732789,
+   "lng": 10.575131,
+   "mesure_le": "2026-12-03 10:48:28",
+   "source": "Google"
+  },
+  "Sidi Bou Ali": {
+   "km": 130.3,
+   "lat": 35.958269,
+   "lng": 10.476058,
+   "mesure_le": "2026-12-03 10:48:28",
+   "source": "Google"
+  },
+  "Sidi El Heni": {
+   "km": 180.5,
+   "lat": 35.679068,
+   "lng": 10.323155,
+   "mesure_le": "2026-12-03 10:48:28",
+   "source": "Google"
+  },
+  "Sousse Jaouhara": {
+   "km": 155.1,
+   "lat": 35.830574,
+   "lng": 10.613944,
+   "mesure_le": "2026-12-03 10:48:28",
+   "source": "Google"
+  },
+  "Sousse Medina": {
+   "km": 150.1,
+   "lat": 35.849049,
+   "lng": 10.61684,
+   "mesure_le": "2026-12-03 10:48:28",
+   "source": "Google"
+  },
+  "Sousse Riadh": {
+   "km": 160.3,
+   "lat": 35.800638,
+   "lng": 10.596254,
+   "mesure_le": "2026-12-03 10:48:28",
+   "source": "Google"
+  },
+  "Sousse Sidi Abdelhamid": {
+   "km": 159.5,
+   "lat": 35.806849,
+   "lng": 10.636594,
+   "mesure_le": "2026-12-03 10:48:29",
+   "source": "Google"
+  },
+  "Zaouiet Ksibet Thrayet": {
+   "km": 163.8,
+   "lat": 35.764207,
+   "lng": 10.630358,
+   "mesure_le": "2026-12-03 10:48:29",
+   "source": "Google"
+  }
+ },
+ "Tataouine": {
+  "Bir Lahmar": {
+   "km": 513.4,
+   "lat": 33.17914,
+   "lng": 10.441792,
+   "mesure_le": "2026-12-03 10:48:29",
+   "source": "Google"
+  },
+  "Dhiba": {
+   "km": 706.3,
+   "lat": 32.014379,
+   "lng": 10.695559,
+   "mesure_le": "2026-12-03 10:48:29",
+   "source": "Google"
+  },
+  "Ghomrassen": {
+   "km": 537.0,
+   "lat": 33.058957,
+   "lng": 10.336282,
+   "mesure_le": "2026-12-03 10:48:29",
+   "source": "Google"
+  },
+  "Remada": {
+   "km": 659.5,
+   "lat": 32.316043,
+   "lng": 10.400308,
+   "mesure_le": "2026-12-03 10:48:29",
+   "source": "Google"
+  },
+  "Samar": {
+   "km": 563.1,
+   "lat": 32.995524,
+   "lng": 10.824597,
+   "mesure_le": "2026-12-03 10:48:29",
+   "source": "Google"
+  },
+  "Tataouine": {
+   "km": 583.3,
+   "lat": 32.921723,
+   "lng": 10.451597,
+   "mesure_le": "2026-12-03 10:48:29",
+   "source": "Google"
+  }
+ },
+ "Tozeur": {
+  "Degueche": {
+   "km": 459.2,
+   "lat": 33.985944,
+   "lng": 8.218887,
+   "mesure_le": "2026-12-03 10:48:30",
+   "source": "Google"
+  },
+  "Hazoua": {
+   "km": 521.2,
+   "lat": 33.734924,
+   "lng": 7.590781,
+   "mesure_le": "2026-12-03 10:48:30",
+   "source": "Google"
+  },
+  "Nefta": {
+   "km": 487.7,
+   "lat": 33.870875,
+   "lng": 7.878974,
+   "mesure_le": "2026-12-03 10:48:30",
+   "source": "Google"
+  },
+  "Tamaghza": {
+   "km": 489.3,
+   "lat": 34.211208,
+   "lng": 7.915436,
+   "mesure_le": "2026-12-03 10:48:30",
+   "source": "Google"
+  },
+  "Tozeur": {
+   "km": 464.6,
+   "lat": 33.917929,
+   "lng": 8.123192,
+   "mesure_le": "2026-12-03 10:48:30",
+   "source": "Google"
+  }
+ },
+ "Tunis": {
+  "Ain Zaghouan": {
+   "km": 4.8,
+   "lat": 36.858848,
+   "lng": 10.28519,
+   "mesure_le": "2026-12-03 10:48:30",
+   "source": "Google"
+  },
+  "Aouina": {
+   "km": 1.6,
+   "lat": 36.855665,
+   "lng": 10.255791,
+   "mesure_le": "2026-12-03 10:48:30",
+   "source": "Google"
+  },
+  "Bab Bhar": {
+   "km": 13.1,
+   "lat": 36.796914,
+   "lng": 10.176542,
+   "mesure_le": "2026-12-03 10:48:30",
+   "source": "Google"
+  },
+  "Bab Souika": {
+   "km": 13.2,
+   "lat": 36.804683,
+   "lng": 10.165419,
+   "mesure_le": "2026-12-03 10:48:31",
+   "source": "Google"
+  },
+  "Carthage": {
+   "km": 8.7,
+   "lat": 36.862703,
+   "lng": 10.332861,
+   "mesure_le": "2026-12-03 10:48:31",
+   "source": "Google"
+  },
+  "Centre urbain nord": {
+   "km": 8.9,
+   "lat": 36.849193,
+   "lng": 10.196688,
+   "mesure_le": "2026-12-03 10:48:31",
+   "source": "Google"
+  },
+  "Cité El Khadra": {
+   "km": 10.0,
+   "lat": 36.830534,
+   "lng": 10.196869,
+   "mesure_le": "2026-12-03 10:48:31",
+   "source": "Google"
+  },
+  "El Agba": {
+   "km": 19.0,
+   "lat": 36.789974,
+   "lng": 10.110118,
+   "mesure_le": "2026-12-03 10:48:31",
+   "source": "Google"
+  },
+  "El Hrairia": {
+   "km": 18.6,
+   "lat": 36.789111,
+   "lng": 10.121308,
+   "mesure_le": "2026-12-03 10:48:31",
+   "source": "Google"
+  },
+  "El Kabaria": {
+   "km": 22.0,
+   "lat": 36.747096,
+   "lng": 10.18743,
+   "mesure_le": "2026-12-03 10:48:31",
+   "source": "Google"
+  },
+  "El Manar 2": {
+   "km": 11.7,
+   "lat": 36.839198,
+   "lng": 10.157746,
+   "mesure_le": "2026-12-03 10:48:31",
+   "source": "Google"
+  },
+  "El Menzah": {
+   "km": 11.3,
+   "lat": 36.845226,
+   "lng": 10.164799,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "El Menzah 1": {
+   "km": 10.0,
+   "lat": 36.839738,
+   "lng": 10.18294,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "El Menzah 2": {
+   "km": 16.1,
+   "lat": 36.86097,
+   "lng": 10.13377,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "El Menzah 3": {
+   "km": 11.3,
+   "lat": 36.845226,
+   "lng": 10.164799,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "El Menzah 4": {
+   "km": 11.8,
+   "lat": 36.840038,
+   "lng": 10.177378,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "El Menzah 9": {
+   "km": 3.4,
+   "lat": 36.858127,
+   "lng": 10.27796,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "El Omrane": {
+   "km": 15.9,
+   "lat": 36.816032,
+   "lng": 10.16199,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "El Omrane Supérieur": {
+   "km": 15.2,
+   "lat": 36.835028,
+   "lng": 10.12828,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "El Ouardia": {
+   "km": 15.5,
+   "lat": 36.771676,
+   "lng": 10.184205,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "Ettahrir": {
+   "km": 14.9,
+   "lat": 36.824422,
+   "lng": 10.128213,
+   "mesure_le": "2026-12-03 10:48:32",
+   "source": "Google"
+  },
+  "Ezzouhour": {
+   "km": 19.9,
+   "lat": 36.793127,
+   "lng": 10.135266,
+   "mesure_le": "2026-12-03 10:49:11",
+   "source": "Saisi à la main"
+  },
+  "Gammarth": {
+   "km": 9.8,
+   "lat": 36.917025,
+   "lng": 10.285515,
+   "mesure_le": "2026-12-03 10:48:33",
+   "source": "Google"
+  },
+  "Jardin de carthage": {
+   "km": 7.3,
+   "lat": 36.852197,
+   "lng": 10.296996,
+   "mesure_le": "2026-12-03 10:48:33",
+   "source": "Google"
+  },
+  "Jebel Jelloud": {
+   "km": 17.4,
+   "lat": 36.764267,
+   "lng": 10.206825,
+   "mesure_le": "2026-12-03 10:48:33",
+   "source": "Google"
+  },
+  "La Goulette": {
+   "km": 10.8,
+   "lat": 36.819575,
+   "lng": 10.303663,
+   "mesure_le": "2026-12-03 10:48:33",
+   "source": "Google"
+  },
+  "La Marsa": {
+   "km": 7.9,
+   "lat": 36.889104,
+   "lng": 10.322236,
+   "mesure_le": "2026-12-03 10:48:33",
+   "source": "Google"
+  },
+  "Lac 1": {
+   "km": 4.1,
+   "lat": 36.839628,
+   "lng": 10.246841,
+   "mesure_le": "2026-12-03 10:48:33",
+   "source": "Google"
+  },
+  "Lac 2": {
+   "km": 4.4,
+   "lat": 36.845312,
+   "lng": 10.272721,
+   "mesure_le": "2026-12-03 10:48:33",
+   "source": "Google"
+  },
+  "Le Bardo": {
+   "km": 17.3,
+   "lat": 36.808538,
+   "lng": 10.128329,
+   "mesure_le": "2026-12-03 10:48:34",
+   "source": "Google"
+  },
+  "Le Kram": {
+   "km": 9.9,
+   "lat": 36.833339,
+   "lng": 10.317412,
+   "mesure_le": "2026-12-03 10:48:34",
+   "source": "Google"
+  },
+  "Medina": {
+   "km": 17.2,
+   "lat": 36.799707,
+   "lng": 10.167524,
+   "mesure_le": "2026-12-03 10:48:34",
+   "source": "Google"
+  },
+  "Mutuelle Ville": {
+   "km": 11.2,
+   "lat": 36.832321,
+   "lng": 10.174383,
+   "mesure_le": "2026-12-03 10:48:34",
+   "source": "Google"
+  },
+  "Sidi Bou Said": {
+   "km": 9.9,
+   "lat": 36.869721,
+   "lng": 10.3412,
+   "mesure_le": "2026-12-03 10:48:34",
+   "source": "Google"
+  },
+  "Sidi El Béchir": {
+   "km": 13.9,
+   "lat": 36.792724,
+   "lng": 10.179392,
+   "mesure_le": "2026-12-03 10:48:34",
+   "source": "Google"
+  },
+  "Sidi Hassine": {
+   "km": 23.5,
+   "lat": 36.75767,
+   "lng": 10.109916,
+   "mesure_le": "2026-12-03 10:48:34",
+   "source": "Google"
+  },
+  "Sijoumi": {
+   "km": 17.7,
+   "lat": 36.79373,
+   "lng": 10.160484,
+   "mesure_le": "2026-12-03 10:48:34",
+   "source": "Google"
+  },
+  "Tunis": {
+   "km": 11.5,
+   "lat": 36.806517,
+   "lng": 10.181634,
+   "mesure_le": "2026-12-03 10:48:35",
+   "source": "Google"
+  }
+ },
+ "Zaghouan": {
+  "Bir Mchergua": {
+   "km": 58.2,
+   "lat": 36.518787,
+   "lng": 9.95483,
+   "mesure_le": "2026-12-03 10:48:35",
+   "source": "Google"
+  },
+  "Fahs": {
+   "km": 83.2,
+   "lat": 36.331408,
+   "lng": 9.857855,
+   "mesure_le": "2026-12-03 10:48:35",
+   "source": "Google"
+  },
+  "Nadhour": {
+   "km": 112.4,
+   "lat": 36.123782,
+   "lng": 10.093136,
+   "mesure_le": "2026-12-03 10:48:35",
+   "source": "Google"
+  },
+  "Saouaf": {
+   "km": 106.3,
+   "lat": 36.227299,
+   "lng": 10.172542,
+   "mesure_le": "2026-12-03 10:48:35",
+   "source": "Google"
+  },
+  "Zaghouan": {
+   "km": 62.1,
+   "lat": 36.408917,
+   "lng": 10.14235,
+   "mesure_le": "2026-12-03 10:48:35",
+   "source": "Google"
+  },
+  "Zriba": {
+   "km": 81.4,
+   "lat": 36.299927,
+   "lng": 10.269145,
+   "mesure_le": "2026-12-03 10:48:35",
+   "source": "Google"
+  }
+ }
+}

@@ -1,0 +1,90 @@
+{
+ "actions": [],
+ "creation": "2026-12-03 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "gouvernorat",
+  "ville",
+  "secteur",
+  "km",
+  "source",
+  "latitude",
+  "longitude",
+  "mesure_le"
+ ],
+ "fields": [
+  {
+   "fieldname": "gouvernorat",
+   "fieldtype": "Data",
+   "label": "Gouvernorat",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "ville",
+   "fieldtype": "Data",
+   "label": "Ville",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "secteur",
+   "fieldtype": "Data",
+   "label": "Secteur",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "km",
+   "fieldtype": "Float",
+   "label": "Km",
+   "in_list_view": 1,
+   "precision": "1",
+   "columns": 1
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Data",
+   "label": "Source",
+   "in_list_view": 1,
+   "read_only": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "latitude",
+   "fieldtype": "Float",
+   "label": "Latitude (point trouvé)",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "longitude",
+   "fieldtype": "Float",
+   "label": "Longitude (point trouvé)",
+   "read_only": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "mesure_le",
+   "fieldtype": "Datetime",
+   "label": "Mesuré le",
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-03 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Regle Livraison Ville",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
