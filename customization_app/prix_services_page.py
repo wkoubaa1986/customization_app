@@ -16,6 +16,7 @@ import statistics
 import frappe
 from frappe import _
 
+from customization_app import frais_livraison as FL
 from customization_app import installation_commande as IC
 from customization_app import prix_services as PS
 
@@ -175,6 +176,8 @@ def enregistrer_prix(item_code, prix) -> dict:
 	except ValueError:
 		frappe.throw(_("Prix illisible : {0}").format(prix))
 	change = PS.poser_prix_reference(item_code, p)
+	if change:
+		FL.envoyer_bientot()  # le site suit sans attendre la nuit
 	return {"prix": p, "change": change}
 
 
@@ -213,5 +216,6 @@ def enregistrer_classe(item_code, classe) -> dict:
 		"Info", _("Main d’œuvre comme : {0} (page « Prix des services »){1}.").format(
 			classe or _("effacé"), (_(", avec ses {0} variantes").format(len(codes) - 1)) if len(codes) > 1 else ""))
 	frappe.local._regles_installation = None
+	FL.envoyer_bientot()  # classe → prix d'installation au panier du site, sans attendre la nuit
 	ligne = next((l for g in appareils() for l in g["appareils"] if l["code"] == item_code), None)
 	return {"classe": classe, "paie": (ligne or {}).get("paie")}

@@ -609,6 +609,17 @@ def apercu_site():
 	return contenu_site()
 
 
+def envoyer_bientot():
+	"""Un prix de main d'œuvre / livraison ou une classe d'appareil changé hors des deux réglages (page « Prix des
+	services ») : le paquet part au site après la transaction, sans attendre la nuit (un seul envoi en file)."""
+	if frappe.flags.in_patch or frappe.flags.in_migrate or frappe.flags.in_install:
+		return
+	if not frappe.db.get_single_value(REGLAGE, "envoi_actif"):
+		return
+	frappe.enqueue("customization_app.frais_livraison.envoyer_au_site", queue="short",
+				   enqueue_after_commit=True, job_id="frais_livraison_envoi", deduplicate=True)
+
+
 @frappe.whitelist()
 def envoyer_maintenant():
 	_gerant()
