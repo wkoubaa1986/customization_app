@@ -285,8 +285,19 @@ def prix_des_articles(r: dict, liste_prix: str | None) -> dict:
 
 
 def _infos_articles(codes) -> dict:
-	champs = ["name", "item_group"] + ([CHAMP_CLASSE] if frappe.get_meta("Item").has_field(CHAMP_CLASSE) else [])
-	return {i.name: i for i in frappe.get_all("Item", filters={"name": ["in", list(set(codes)) or [""]]}, fields=champs)}
+	"""{article: {name, item_group, classe}} ; une variante sans classe prend celle de son modèle (le champ, ajouté après
+	coup, n'est pas dans les champs recopiés aux variantes)."""
+	a_classe = frappe.get_meta("Item").has_field(CHAMP_CLASSE)
+	champs = ["name", "item_group", "variant_of"] + ([CHAMP_CLASSE] if a_classe else [])
+	infos = {i.name: i for i in frappe.get_all("Item", filters={"name": ["in", list(set(codes)) or [""]]}, fields=champs)}
+	modeles = {i.variant_of for i in infos.values() if a_classe and i.variant_of and not i.get(CHAMP_CLASSE)}
+	if modeles:
+		classes = dict(frappe.get_all("Item", filters={"name": ["in", list(modeles)]}, fields=["name", CHAMP_CLASSE],
+									  as_list=True))
+		for i in infos.values():
+			if i.variant_of in classes and not i.get(CHAMP_CLASSE):
+				i[CHAMP_CLASSE] = classes[i.variant_of]
+	return infos
 
 
 def qtes_commande(doc, r: dict) -> dict:
@@ -493,8 +504,11 @@ def produits_classes() -> list:
 	if not frappe.get_meta("Item").has_field(CHAMP_CLASSE) or not frappe.db.table_exists("Item WooCommerce Server"):
 		return []
 	lignes = frappe.db.sql(
-		"""select i.name, i.{c} classe, (select s.woocommerce_id from `tabItem WooCommerce Server` s
-		   where s.parent = i.name and ifnull(s.woocommerce_id, '') != '' order by s.idx limit 1) wc
-		   from tabItem i where i.disabled = 0 and ifnull(i.{c}, '') != '' order by i.name""".format(c=CHAMP_CLASSE),
+		"""select name, classe, wc from (
+		     select i.name, coalesce(nullif(i.{c}, ''), (select t.{c} from tabItem t where t.name = i.variant_of)) classe,
+		       (select s.woocommerce_id from `tabItem WooCommerce Server` s
+		        where s.parent = i.name and ifnull(s.woocommerce_id, '') != '' order by s.idx limit 1) wc
+		     from tabItem i where i.disabled = 0) x
+		   where ifnull(classe, '') != '' order by name""".format(c=CHAMP_CLASSE),
 		as_dict=True)
 	return [{"sku": l.name, "product_id": l.wc or None, "machine": CLASSES.get(l.classe)} for l in lignes]
