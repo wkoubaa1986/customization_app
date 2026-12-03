@@ -177,6 +177,8 @@ class TestOffrePanier(unittest.TestCase):
 		self.assertEqual(o["zones"], ["team", "partner", "none"])
 		t = o["travel"]
 		self.assertEqual((t["per_km"], t["km_fee_max"], t["distance"]), (0.32, 500.0, "round_trip_from_store"))
+		self.assertFalse(t["online_booking"])  # hors secteur : le portail refuse, on appelle le client
+		self.assertTrue(t["booking_text"])
 		self.assertIn("OI", t["machines"])
 		self.assertNotIn("OD", t["machines"])
 		self.assertNotIn("PF", t["machines"])  # porte-filtre : pas d'installation hors zone (son réglage)
