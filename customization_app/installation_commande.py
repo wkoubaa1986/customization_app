@@ -582,7 +582,77 @@ def contenu_site() -> dict:
 			"general": ({"label": "Installation générale", "text": r["texte_generale"],
 						 "price": _r(prix.get(generale)) if (r["publier"] and prix.get(generale) is not None) else None}
 						if (generale and r["texte_generale"]) else None),
-			"machines": machines, "products": produits_classes()}
+			"machines": machines, "products": produits_classes(),
+			# Panier du site : « Installation à domicile » à la place de la livraison (sa demande du 03/12/2026).
+			"cart": offre_panier(r, prix) if r["publier"] else None}
+
+
+# Paniers d'exemple calculés par ERPNext : le site rejoue son calcul dessus à l'import du paquet et n'offre
+# l'installation que s'il retrouve les mêmes montants.
+EXEMPLES_PANIER = ({"OD": 1}, {"OD": 2}, {"OD": 3}, {"OD": 1, "PF": 1}, {"AD": 1, "PF": 1}, {"AD": 1, "OD": 1, "PF": 1},
+				   {"OC": 1, "PF": 2}, {"OC": 1, "OD": 1}, {"OI": 1, "OD": 1}, {"AD": 2, "PF": 2}, {"AD": 1, "OI": 1},
+				   {"AD": 1, "OI": 1, "PF": 1}, {"AD_IND": 1, "OD": 1}, {"AD_IND": 2}, {"UV": 1, "OD": 1}, {"UV_G": 1},
+				   {"FONT": 1})
+
+
+def offre_panier(r: dict, prix: dict) -> dict:
+	"""Ce qu'il faut au site pour proposer « Installation à domicile (livraison comprise) » dans le panier, avec le
+	MÊME calcul que la commande ERPNext (calculer) : réduction, combinaisons, installation générale, exemples."""
+	pg = prix.get(r["article_generale"]) if r["article_generale"] else None
+	exemples = []
+	for q in EXEMPLES_PANIER:
+		if not all(c in r["machines"] for c in q):
+			continue
+		c = calculer(dict(q), r["machines"], r["combinaisons"], prix, r["taux"], r["article_generale"])
+		if c["statut"] == "ok":
+			exemples.append({"machines": dict(q), "total": c["total"]})
+	return {
+		"method_title": _("Installation à domicile (livraison comprise)"),
+		"zones": ["team", "partner"],
+		"discount_percent": float(r["taux"] or 0),
+		"general_price": _r(pg) if pg is not None else None,
+		"combinations": [{"machines": [c for c in cle if c != AUTRES], "with_others": AUTRES in cle,
+						  "mode": "general" if mode == GENERALE else "per_appliance"}
+						 for cle, mode in r["combinaisons"].items()],
+		"examples": exemples,
+	}
+
+
+def installation_depuis_site(doc, montant_site, methode: str | None = None) -> dict:
+	"""Commande du site livrée avec « Installation à domicile » (appelé par la synchro woocommerce_fusion, avant
+	l'insertion) : les lignes de main d'œuvre du calcul ERPNext, au montant payé sur le site (un écart est porté sur la
+	première ligne et écrit dans « Calcul de l'installation ») ; règlement « A la livraison », livraison par notre
+	équipe. Calcul impossible (appareil sur devis, à classer…) : une ligne d'installation générale au montant du site.
+	Jamais de km : le site ne propose l'installation que chez nos techniciens et le partenaire."""
+	from frappe.utils import getdate
+
+	r = regles()
+	montant_site = _r(montant_site)
+	date = getdate(doc.get("delivery_date") or frappe.utils.nowdate())
+	c = calculer(qtes_commande(doc, r), r["machines"], r["combinaisons"], prix_des_articles(r, doc.get("selling_price_list")),
+				 r["taux"], r["article_generale"]) if r["machines"] else {"statut": "aucune", "detail": ""}
+	if c["statut"] == "ok":
+		lignes = [dict(l) for l in c["lignes"]]
+		ecart = _r(montant_site - c["total"])
+		detail = _("Commande du site, {0} : {1}").format(methode or _("installation à domicile"), c["detail"])
+		if abs(ecart) >= 0.001:
+			lignes[0]["prix"] = _r(lignes[0]["prix"] + ecart / float(lignes[0]["qte"] or 1))
+			detail += " " + _("Montant payé sur le site gardé : {0} DT (calcul ERPNext {1} DT) — vérifier les prix du site.").format(
+				_dt(montant_site), _dt(c["total"]))
+	else:
+		lignes = [{"article": r["article_generale"] or "M-I-OD", "qte": 1.0, "prix": montant_site}]
+		detail = _("Commande du site, {0} : calcul impossible ({1}) — montant du site sur une seule ligne, à revoir.").format(
+			methode or _("installation à domicile"), c.get("detail") or c["statut"])
+	for l in lignes:
+		doc.append("items", {"item_code": l["article"], "qty": l["qte"], "rate": l["prix"], "delivery_date": date,
+							 CHAMP_LIGNE: 1})
+	if doc.meta.has_field(CHAMP_AUTO):
+		doc.set(CHAMP_AUTO, 0)  # le montant payé sur le site fait foi : pas de recalcul aux enregistrements suivants
+	if doc.meta.has_field(CHAMP_CALCUL):
+		doc.set(CHAMP_CALCUL, detail)
+	if doc.meta.has_field("custom_livraison_equipe"):
+		doc.custom_livraison_equipe = 1
+	return {"statut": c["statut"], "lignes": lignes, "detail": detail}
 
 
 def fourchette(classes, r: dict, prix: dict, champ: str = "article_installation") -> tuple:
@@ -727,5 +797,8 @@ def produits_classes() -> list:
 	for l in lignes:
 		code = code_machine(l.item_group, l.classe, r["groupes"])
 		# 12 W : le site ne voit pas le reste de la commande → prix « toute la maison » annoncé (jamais moins que facturé).
-		out.append({"sku": l.name, "product_id": l.wc or None, "machine": UV_GRAND if code == UV_SELON else code})
+		ligne = {"sku": l.name, "product_id": l.wc or None, "machine": UV_GRAND if code == UV_SELON else code}
+		if code == UV_SELON:  # panier : avec un osmoseur domestique, c'est le prix « sur osmoseur »
+			ligne["machine_with_domestic"] = UV
+		out.append(ligne)
 	return out

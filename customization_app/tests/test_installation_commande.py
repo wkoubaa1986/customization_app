@@ -150,6 +150,22 @@ class TestReglesEnClair(unittest.TestCase):
 			self.assertIn(attendu, t)
 
 
+class TestOffrePanier(unittest.TestCase):
+	"""Panier du site : le site rejoue ces exemples calculés par ERPNext avant d'offrir l'installation."""
+
+	def test_exemples_et_combinaisons(self):
+		mm = {**M, "AD_IND": {**M["AD_IND"], "article_installation": "M-I-AdI"}}
+		r = {"machines": mm, "combinaisons": C, "taux": 10, "article_generale": "M-I-G"}
+		o = I.offre_panier(r, PUV)
+		ex = {tuple(sorted(e["machines"].items())): e["total"] for e in o["examples"]}
+		self.assertEqual(ex[(("OD", 2),)], 95.0)
+		self.assertEqual(ex[(("OD", 1), ("PF", 1))], 126.0)
+		self.assertEqual(ex[(("AD_IND", 1), ("OD", 1))], 700.0)
+		self.assertNotIn((("FONT", 1),), ex)  # fontaine à classer : pas d'exemple, pas d'offre
+		self.assertIn({"machines": ["AD_IND"], "with_others": True, "mode": "general"}, o["combinations"])
+		self.assertEqual((o["discount_percent"], o["general_price"]), (10.0, 700.0))
+
+
 class TestCasGardes(unittest.TestCase):
 	def test_aucune_machine(self):
 		self.assertEqual(calc({})["statut"], "aucune")
