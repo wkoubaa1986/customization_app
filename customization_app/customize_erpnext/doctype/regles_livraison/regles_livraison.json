@@ -176,7 +176,8 @@
    "fieldtype": "Currency",
    "label": "Livraison avec installation, sur le site (DT)",
    "default": "50",
-   "description": "Gardée telle quelle pour l'instant (osmoseurs domestiques, hors « Hors Secteur »)."
+   "hidden": 1,
+   "description": "Plus envoyée au site (03/12/2026) : l’installation se réserve après l’achat, par le portail de rendez-vous."
   },
   {
    "fieldname": "section_villes",
@@ -248,7 +249,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 18:00:00.000000",
+ "modified": "2026-12-03 21:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Livraison",

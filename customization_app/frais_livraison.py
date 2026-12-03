@@ -30,6 +30,9 @@ km de sa VILLE (table du réglage) ; à défaut, rien : les km se saisissent à 
 SITE : le réglage, la table des villes (secteur + km) et les secteurs partent au site (POST /wp-json/aqua/v1/
 delivery-config, clé WooCommerce du serveur) à chaque enregistrement et chaque nuit — seulement si l'envoi est coché
 ET la synchro du serveur WooCommerce active (la copie de dev l'a toujours éteinte : elle ne touche jamais la boutique).
+Essai depuis la copie de dev : site_config « aqua_site_essai » {url, key, secret} vise la STAGING seule (jamais un
+serveur WooCommerce : activer sa synchro importerait les commandes de la staging) ; une adresse de boutique réelle est
+refusée. « Livraison avec Installation » (50 DT) ne part plus : l'installation se réserve après l'achat (portail /rdv).
 
 Les fonctions du haut sont pures (sans base ni `flt`, qui vaut 0 hors site) : tests/test_frais_livraison.py.
 """
@@ -442,7 +445,6 @@ def contenu_site() -> dict:
 					  "per_unit": True, "other_items_free": True},
 			"bulky": {"base_fee": _r(r["volumineux_forfait"]), "per_km": _r(prix_km), "km_rounding": "nearest",
 					  "distance": "one_way_from_store", "km_fee_max": _r(r["plafond_km"]) or None},
-			"installation": {"fee": _r(r["installation_montant"])},
 		},
 		"sectors": {s: {"installation_allowed": s != Z.HORS_SECTEUR} for s in secteurs},
 		"locations": {g: {v: ville(g, v, s) for v, s in villes.items()} for g, villes in t.items()},
@@ -469,6 +471,26 @@ def _serveur_actif(nom: str | None):
 	return s, None
 
 
+def _cible(d):
+	"""(url de base, (clé, secret), None) ou (None, None, refus)."""
+	from urllib.parse import urlparse
+
+	essai = frappe.conf.get("aqua_site_essai")
+	if essai:
+		url = (essai.get("url") or "").rstrip("/") if isinstance(essai, dict) else ""
+		if not (url and essai.get("key") and essai.get("secret")):
+			return None, None, _("site_config « aqua_site_essai » incomplet (url, key, secret).")
+		hote = lambda u: (urlparse(u).hostname or "").lower().removeprefix("www.")  # noqa: E731
+		reelles = {hote(u) for u in frappe.get_all("WooCommerce Server", pluck="woocommerce_server_url") if u}
+		if hote(url) in reelles:
+			return None, None, _("« aqua_site_essai » vise la boutique réelle ({0}) : refusé.").format(hote(url))
+		return url, (essai["key"], essai["secret"]), None
+	s, refus = _serveur_actif(d.get("serveur_woocommerce"))
+	if refus:
+		return None, None, refus
+	return s.woocommerce_server_url.rstrip("/"), (s.api_consumer_key, s.api_consumer_secret), None
+
+
 def envoyer_au_site(force: bool = False) -> dict:
 	"""Envoie le réglage au site. Ne fait rien si l'envoi n'est pas coché (sauf `force`) ou si la synchro du serveur
 	WooCommerce est éteinte. Le résultat est noté dans le réglage."""
@@ -478,15 +500,14 @@ def envoyer_au_site(force: bool = False) -> dict:
 	d = frappe.get_single(REGLAGE)
 	if not (force or int(d.get("envoi_actif") or 0)):
 		return {"envoye": False, "message": _("Envoi au site non coché.")}
-	s, refus = _serveur_actif(d.get("serveur_woocommerce"))
+	base, auth, refus = _cible(d)
 	if refus:
 		res = {"envoye": False, "message": refus}
 	else:
-		url = s.woocommerce_server_url.rstrip("/") + CHEMIN_SITE
+		url = base + CHEMIN_SITE
 		contenu = contenu_avec_version(d)
 		try:
-			rep = requests.post(url, json=contenu, timeout=30,
-								auth=(s.api_consumer_key, s.api_consumer_secret))
+			rep = requests.post(url, json=contenu, timeout=30, auth=auth)
 			ok = 200 <= rep.status_code < 300
 			res = {"envoye": ok, "message": "%s %s" % (rep.status_code, rep.text[:300])}
 		except Exception as e:

@@ -5,6 +5,7 @@ standard » ; les autres listes de vente prennent le même prix (prix_services).
   installation générale, lavage adoucisseur.
 - Nouveaux articles (sur le modèle de M-I-Ad : groupe « Main d’œuvre », Unité, TVA 19 %) : adoucisseur industriel et
   filtre UV, installation / entretien / réparation ; posés sur leur machine dans « Règles d'installation ».
+- « Publier les tarifs » coché : le site affiche les prix d'INSTALLATION (sa décision, pas l'entretien ni la réparation).
 """
 import frappe
 
@@ -59,6 +60,8 @@ def execute():
 			for champ, art in zip(("article_installation", "article_entretien", "article_reparation"), arts):
 				if not m.get(champ):
 					m.set(champ, art)
+		# Sa décision (03/12/2026) : les prix d'installation s'affichent sur le site (installation seulement).
+		d.publier_tarifs = 1
 		d.flags.ignore_permissions = True
 		d.save()
 	aligner_tout()
