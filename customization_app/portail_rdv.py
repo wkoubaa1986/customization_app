@@ -165,6 +165,64 @@ def _rendez_vous_du_client(client):
     } for l in lignes]
 
 
+def _norm_lieu(texte):
+    """« Sfax » / « SFAX » / « Sfàx » → « sfax » : comparer une ville d'adresse à celle de la commande."""
+    import unicodedata
+
+    t = unicodedata.normalize("NFKD", " ".join((texte or "").split()).casefold())
+    return "".join(c for c in t if not unicodedata.combining(c))
+
+
+def _a_deplacement(commande):
+    """La commande porte-t-elle les km aller-retour d'une installation hors zone (ligne de km posée par le calcul
+    d'installation : panier du site ou commande ERPNext) ?"""
+    from customization_app.frais_livraison import regles as regles_livraison
+    from customization_app.installation_commande import CHAMP_LIGNE
+
+    if not commande or not frappe.db.has_column("Sales Order Item", CHAMP_LIGNE):
+        return False
+    return bool(frappe.db.exists("Sales Order Item", {"parent": commande, "parenttype": "Sales Order",
+                                                      "item_code": regles_livraison()["article_km"], CHAMP_LIGNE: 1}))
+
+
+def _commandes_deplacement(client, commande=None):
+    """Les commandes du client encore SANS intervention dont le déplacement hors zone est payé (sa décision du
+    03/12/2026 nuit : ce client-là choisit sa date en ligne) → [{commande, adresses, lieux}] ; `lieux` = (gouvernorat,
+    ville) normalisés des adresses de la commande."""
+    out = []
+    for so in frappe.db.sql(
+            """SELECT so.name, so.shipping_address_name, so.customer_address FROM `tabSales Order` so
+               WHERE so.customer = %(c)s AND so.docstatus < 2 AND so.status != 'Closed' {filtre}
+                 AND NOT EXISTS (SELECT 1 FROM `tabTache de travail` t
+                                 WHERE t.commande_client = so.name AND t.status != 'Cancelled')
+               ORDER BY so.transaction_date DESC LIMIT 10""".format(
+                filtre="AND so.name = %(cmd)s" if commande else ""),
+            {"c": client, "cmd": commande}, as_dict=True):
+        if not _a_deplacement(so.name):
+            continue
+        adresses = [a for a in (so.shipping_address_name, so.customer_address) if a]
+        lieux = set()
+        for a in adresses:
+            v = frappe.db.get_value("Address", a, ["custom_state_s", "state", "custom_villes_s", "city"], as_dict=True)
+            if v:
+                lieux.add((_norm_lieu(v.custom_state_s or v.state), _norm_lieu(v.custom_villes_s or v.city)))
+        out.append({"commande": so.name, "adresses": set(adresses), "lieux": lieux})
+    return out
+
+
+def _deplacement_pour(adresse, gouvernorat, ville, commandes):
+    """La commande (déplacement payé) qui ouvre la réservation en ligne à cette adresse hors secteur : la même
+    adresse que la commande, ou la même ville du même gouvernorat (les km payés valent pour cette ville). Ou None."""
+    lieu = (_norm_lieu(gouvernorat), _norm_lieu(ville))
+    return next((c["commande"] for c in commandes if adresse in c["adresses"] or lieu in c["lieux"]), None)
+
+
+def _hors_secteur(secteur, contexte):
+    from customization_app import portail_rdv_planning as planning
+
+    return not contexte and (not secteur or secteur == planning.HORS_SECTEUR)
+
+
 def _adresses_du_client(client):
     """Les adresses du client (Dynamic Link), prêtes pour l'écran."""
     lignes = frappe.db.sql(
@@ -196,6 +254,16 @@ def _adresses_du_client(client):
     # RÉSERVABLE — l'écran grisait les types avant même d'interroger `disponibilites` (constaté le 03/10/2026).
     from customization_app import portail_rdv_planning as planning
     config = _config()
+    deplacements = _commandes_deplacement(client)
+
+    def deplacement(l):
+        # Hors secteur et hors partenaire, mais une commande au déplacement payé pour cette ville : l'INSTALLATION de
+        # cette commande se réserve en ligne (une journée du technicien). Les autres types restent fermés.
+        if not deplacements or not _hors_secteur(l.custom_secteur, planning.contexte_partenaire(
+                config, l.custom_state_s or l.state)):
+            return False
+        return bool(_deplacement_pour(l.name, l.custom_state_s or l.state, l.custom_villes_s or l.city, deplacements))
+
     return [{
         "adresse": l.name,
         "ligne": l.address_line1 or "",
@@ -206,6 +274,7 @@ def _adresses_du_client(client):
         "partenaire": bool(planning.contexte_partenaire(config, l.custom_state_s or l.state)),
         "lien_maps": l.custom_lien_google_map or "",
         "rdv_en_cours": en_cours.get(l.name) or {},
+        "deplacement": deplacement(l),
     } for l in lignes]
 
 
@@ -725,6 +794,16 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
         gouvernorat = doc_adresse.get("custom_state_s") or doc_adresse.get("state")
     contexte = planning.contexte_partenaire(config, gouvernorat)
     hors = (not secteur or secteur == planning.HORS_SECTEUR) and not contexte
+    # Hors zone avec déplacement payé (installation de SA commande) : des journées entières de l'équipe.
+    if hors and type_intervention == TYPE_AVEC_COMMANDE and (
+            (doc is not None and cint(doc.get("toute_la_journée")) and _a_deplacement(doc.get("commande_client")))
+            or (doc is None and _deplacement_pour(
+                doc_adresse.name, gouvernorat, doc_adresse.get("custom_villes_s") or doc_adresse.get("city"),
+                _commandes_deplacement(session["client"])))):
+        return {"secteur": secteur or "", "hors_secteur": False, "hors_zone": True, "partenaire": False,
+                "horaires": planning.fenetres_libellees(),
+                "ouvert_le": _ouverture_a_annoncer(config, None, type_intervention),
+                "jours": planning.disponibilites_hors_zone(config, type_intervention, exclure=exclure)}
     # Un rendez-vous « Employé fixe » se déplace chez le MÊME technicien, que ce soit le client ou le magasin qui
     # le déplace ; une nouvelle réservation ne reçoit un technicien imposé que du magasin.
     employe = _employe_fixe_de(doc) if doc else _options_magasin(session, config, contexte, employe)[0]
@@ -799,10 +878,16 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
 
     ancien = str(doc.starts_on)[:16]
     type_i = doc.get("custom_type_dintervention")
+    # Installation hors zone (journée entière, déplacement payé) : elle se déplace sur une autre journée libre.
+    hors_zone = (type_i == TYPE_AVEC_COMMANDE and cint(doc.get("toute_la_journée"))
+                 and _hors_secteur(doc.get("secteur"), contexte) and _a_deplacement(doc.get("commande_client")))
+    if hors_zone:
+        demi_journee = "matin"
     # Sous verrou comme la réservation : deux clients peuvent viser le même
     # créneau au même instant (l'un en réservant, l'autre en déplaçant).
     with _verrou_placement():
-        employe, starts_on, duree = planning.placer(
+        employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_i, exclure=doc.name) if hors_zone \
+            else planning.placer(
             config, jour, demi_journee, doc.get("secteur"), type_i,
             exclure=doc.name, contexte=contexte, gouvernorat=_gouvernorat_adresse(doc.get("select_address")),
             employe=_employe_fixe_de(doc))
@@ -1151,6 +1236,17 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                     ", ".join(refus),
                     _("Appelez-nous au {0} pour l'organiser.").format(tel) if tel else _("Appelez-nous pour l'organiser.")))
 
+    # Hors zone avec déplacement payé (sa décision du 03/12/2026 nuit) : l'installation de CETTE commande se réserve
+    # en ligne, sur une journée entière d'un technicien de l'équipe (portail_rdv_planning.placer_hors_zone).
+    hors_zone = None
+    if type_intervention == TYPE_AVEC_COMMANDE and commande and _hors_secteur(doc_adresse.get("custom_secteur"), contexte):
+        hors_zone = _deplacement_pour(
+            doc_adresse.name, doc_adresse.get("custom_state_s") or doc_adresse.get("state"),
+            doc_adresse.get("custom_villes_s") or doc_adresse.get("city"),
+            _commandes_deplacement(session["client"], commande))
+        if hors_zone:
+            demi_journee, employe_fixe, heure_fixe = "matin", None, None
+
     # Le moteur applique TOUTES les règles (secteur de l'adresse, capacité avec
     # battements, journées 8/9, quota lointain, remplaçants, dimanche) et rend
     # l'employé + l'heure de début empilée.
@@ -1160,7 +1256,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
     # la même place — deux techniciens promis à la même minute. Le verrou
     # sérialise les placements du portail ; ils durent quelques millisecondes.
     with _verrou_placement():
-        employe, starts_on, duree = planning.placer(
+        employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_intervention) if hors_zone else planning.placer(
             config, jour, demi_journee,
             doc_adresse.get("custom_secteur"), type_intervention, contexte=contexte,
             gouvernorat=doc_adresse.get("custom_state_s") or doc_adresse.get("state"),
@@ -1214,6 +1310,9 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                 (" — " + str(note).strip()[:200]) if note and str(note).strip() else ""),
         })
         tache.temps = planning.TEMPS_LIBELLE.get(type_intervention)
+        if hors_zone:
+            # Journée du technicien : le moteur ne pose plus rien chez lui ce jour-là (comme un jour de récupération).
+            tache.set("toute_la_journée", 1)
         # Les deux épingles de la tâche de travail : l'optimisation des tournées ne déplacera pas l'heure promise,
         # ne changera pas le technicien imposé.
         for champ, pose in ((CHAMP_HEURE_FIXE, heure_fixe), (CHAMP_EMPLOYE_FIXE, employe_fixe)):

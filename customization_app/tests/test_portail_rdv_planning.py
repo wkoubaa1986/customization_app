@@ -156,6 +156,30 @@ class TestPlafondDuJour(unittest.TestCase):
         self.assertEqual(pool, ["B", "C", "D"])
 
 
+class TestHorsZoneJourneeEntiere(unittest.TestCase):
+    """Sa décision du 03/12/2026 (nuit) : installation hors zone au déplacement payé = la JOURNÉE d'un technicien qui
+    n'a encore rien ce jour-là, dans le plafond de personnes du jour ; jamais le dimanche."""
+
+    LUNDI = datetime(2026, 11, 2).date()
+
+    def _occupe(self):
+        return {"matin": [], "apres_midi": [], "secteurs": {"matin": set(), "apres_midi": set()}, "jour_entier": False}
+
+    def test_seuls_ceux_qui_n_ont_rien(self):
+        taches = {("A", self.LUNDI): self._occupe()}
+        self.assertEqual(PL._libres_toute_la_journee({}, ["A", "B"], taches, self.LUNDI, set()), ["B"])
+
+    def test_plafond_atteint_personne(self):
+        """A et B déjà sortis, plafond 2 : C n'est pas appelé pour un déplacement."""
+        taches = {("A", self.LUNDI): self._occupe(), ("B", self.LUNDI): self._occupe()}
+        self.assertEqual(PL._libres_toute_la_journee({"nb_employes": 2}, ["A", "B", "C"], taches, self.LUNDI, set()), [])
+
+    def test_jamais_le_dimanche(self):
+        dimanche = datetime(2026, 11, 8).date()
+        self.assertEqual(PL._libres_toute_la_journee({"autoriser_dimanche": 1, "employe_dimanche": "A"}, ["A"], {},
+                                                     dimanche, set()), [])
+
+
 class TestZonePartenaire(unittest.TestCase):
     """Zone partenaire (demandes 03/10/2026) : délai en jours OUVRÉS, un gouvernorat par journée."""
 

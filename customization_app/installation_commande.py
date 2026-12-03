@@ -637,10 +637,12 @@ def offre_panier(r: dict, prix: dict, prix_km: float = 0.0, plafond_km: float = 
 		deplacement = {"zone": "none", "machines": hors_zone, "per_km": _r(prix_km),
 					   "distance": "round_trip_from_store", "km_rounding": "one_way_nearest_then_double",
 					   "km_fee_max": _r(plafond_km) or None, "label": _("Déplacement"),
-					   # Le portail refuse les adresses hors secteur : pas de créneau en ligne, on appelle le client.
-					   # À afficher DÈS le choix dans le panier, puis au remerciement (sa demande du 03/12/2026 nuit).
-					   "online_booking": False,
-					   "booking_text": _("Hors de nos zones, nous vous appelons pour fixer ensemble la date de l’intervention."),
+					   # Sa décision du 03/12/2026 nuit : ce client choisit son jour en ligne (portail, journée entière d'un
+					   # technicien, à partir du délai d'installation). À afficher DÈS le choix dans le panier.
+					   "online_booking": True,
+					   "booking_text": _("Après votre commande, vous choisissez en ligne votre jour d’installation, à partir "
+										 "de {0} jours ouvrés, selon nos disponibilités : un technicien vous est réservé "
+										 "toute la journée.").format(r.get("delai_site") or 3),
 					   "examples": []}
 		for q, km in EXEMPLES_DEPLACEMENT:
 			if not all(c in hors_zone for c in q):
@@ -703,7 +705,7 @@ def installation_depuis_site(doc, montant_site, methode: str | None = None, km=N
 		lignes.append({"article": article_km, "qte": km, "prix": prix_km})
 		detail += "\n" + _("Hors zone : + {0} km aller-retour × {1} DT = {2} DT (distance du site).").format(
 			_q(km), _dt(prix_km), _dt(frais_km))
-		detail += "\n" + _("À APPELER : pas de rendez-vous en ligne hors secteur, le client attend notre appel pour fixer la date.")
+		detail += "\n" + _("Hors zone : le client choisit sa journée sur le portail de rendez-vous (journée entière d’un technicien).")
 	for l in lignes:
 		doc.append("items", {"item_code": l["article"], "qty": l["qte"], "rate": l["prix"], "delivery_date": date,
 							 CHAMP_LIGNE: 1})

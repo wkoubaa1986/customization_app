@@ -847,3 +847,61 @@ def placer(config, jour, demi, secteur, type_intervention, exclure=None,
             return qui, starts_on, duree
 
     frappe.throw(_("Ce créneau vient d'être pris — choisissez-en un autre."))
+
+
+# ------------------------------------------------------------------ hors zone avec déplacement payé
+#
+# Sa décision du 03/12/2026 (nuit) : le client qui a commandé l'installation HORS ZONE avec ses km aller-retour (panier
+# du site ou commande ERPNext) choisit lui-même sa date en ligne, à partir du délai d'installation, selon les
+# disponibilités. Un déplacement lointain prend la JOURNÉE d'un technicien de l'équipe : on ne propose que des jours où
+# l'un d'eux n'a encore rien, et la tâche est posée « toute la journée » (le moteur la lit déjà ainsi : rien d'autre
+# ne se réserve chez lui ce jour-là). Proposé en « matin » : départ le matin, l'heure d'arrivée se confirme la veille.
+
+
+def _libres_toute_la_journee(config, liste, taches, jour, conges):
+    """Les techniciens de l'équipe (pool du jour : plafond de personnes, congés, fériés) qui n'ont RIEN ce jour-là.
+    Jamais le dimanche."""
+    if jour.weekday() == 6:
+        return []
+    return [e for e in _pool_du_jour(config, liste, taches, jour, conges) if not taches.get((e, jour))]
+
+
+def disponibilites_hors_zone(config, type_intervention, horizon=HORIZON_PLANNING, exclure=None):
+    """La grille d'une installation hors zone avec déplacement payé. -> [{date, matin, apres_midi}] (après-midi
+    jamais proposé)."""
+    if not DUREES.get(type_intervention):
+        return []
+    liste = _liste_employes(config)
+    if not liste:
+        return []
+    debut = premier_jour(config, None, type_intervention)
+    fin = add_days(getdate(), horizon)
+    taches = _taches_periode(liste, debut, fin, exclure=exclure)
+    conges = _jours_conges(liste, debut, fin)
+    jours, jour = [], debut
+    while jour <= fin:
+        jours.append({"date": str(jour), "matin": bool(_libres_toute_la_journee(config, liste, taches, jour, conges)),
+                      "apres_midi": False})
+        jour = add_days(jour, 1)
+    return jours
+
+
+def placer_hors_zone(config, jour, type_intervention, exclure=None):
+    """Le technicien libre toute la journée (ordre de la liste) et le début de la matinée. -> (employe, starts_on,
+    duree_minutes jusqu'à la fin de l'après-midi) ou lève."""
+    if not DUREES.get(type_intervention):
+        frappe.throw(_("Type de rendez-vous inconnu."))
+    jour = getdate(jour)
+    if jour < premier_jour(config, None, type_intervention):
+        frappe.throw(_("Choisissez une date à partir du {0}.").format(
+            premier_jour(config, None, type_intervention).strftime("%d/%m/%Y")))
+    liste = _liste_employes(config)
+    taches = _taches_periode(liste, jour, jour, exclure=exclure)
+    conges = _jours_conges(liste, jour, jour)
+    libres = _libres_toute_la_journee(config, liste, taches, jour, conges)
+    if not libres:
+        frappe.throw(_("Ce jour vient d'être pris — choisissez-en un autre."))
+    f = fenetres()
+    debut = get_datetime("%s %s" % (jour, f["matin"][0]))
+    fin = get_datetime("%s %s" % (jour, f["apres_midi"][1]))
+    return libres[0], debut, int((fin - debut).total_seconds() // 60)

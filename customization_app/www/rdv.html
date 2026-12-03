@@ -1251,7 +1251,7 @@
       b.setAttribute("data-type", t);
       // Un type DÉJÀ réservé reste cliquable (décision 29/08) : le clic ouvre
       // le choix « modifier l'existant ou en prendre un autre », il ne grise plus.
-      b.disabled = hors;
+      b.disabled = hors || (deplacement_choisi() && t !== "Installation");
       if (pris) b.title = "Vous avez déjà un rendez-vous " + t + " à cette adresse";
       if (b.disabled && type_choisi === t) {
         type_choisi = null;
@@ -1338,10 +1338,19 @@
   }
   // « Hors Secteur » pour l'équipe de Tunis, mais couverte par un PARTENAIRE (Sousse, Monastir, Mahdia…) :
   // réservable — le serveur (`partenaire` dans la liste des adresses, puis `disponibilites`) a le dernier mot.
-  function hors_secteur_choisi() {
+  function hors_brut() {
     const a = (seance.adresses || []).find((x) => x.adresse === adresse_choisie);
     const sec = secteur_choisi();
     return (!sec || sec === "Hors Secteur") && !(a && a.partenaire);
+  }
+  // Hors secteur MAIS une commande au déplacement payé pour cette ville (`deplacement`, 03/12/2026) : l'installation
+  // de cette commande se réserve en ligne (journée du technicien) ; les autres types restent fermés.
+  function deplacement_choisi() {
+    const a = (seance.adresses || []).find((x) => x.adresse === adresse_choisie);
+    return hors_brut() && !!(a && a.deplacement);
+  }
+  function hors_secteur_choisi() {
+    return hors_brut() && !deplacement_choisi();
   }
 
   // Adresse hors secteur, ou adresse qui a DÉJÀ un rendez-vous en cours :
@@ -1356,8 +1365,14 @@
     const tous_pris = (seance.types || []).length > 0
       && (seance.types || []).every((t) => occupes[t]);
     const zone = $("hors-secteur");
-    zone.style.display = adresse_choisie && (hors || tous_pris) ? "block" : "none";
-    if (hors) {
+    const deplace = !!adresse_choisie && deplacement_choisi();
+    zone.style.display = adresse_choisie && (hors || tous_pris || deplace) ? "block" : "none";
+    if (deplace) {
+      zone.style.background = "#e0f2fe";
+      zone.style.color = "#075985";
+      zone.innerHTML = `🚐 Cette adresse est hors de nos secteurs : nous venons pour l'installation de votre
+        commande (déplacement compris). Choisissez votre jour, un technicien vous est réservé toute la journée.`;
+    } else if (hors) {
       zone.style.background = "#fef3c7";
       zone.style.color = "#92400e";
       zone.innerHTML = `📍 Cette adresse est hors secteur — la réservation en ligne
@@ -1593,7 +1608,13 @@
       // Zone partenaire (Sousse, Monastir…) : le délai est plus long, on le dit
       // plutôt que de laisser le client chercher pourquoi les 2 premiers jours
       // manquent.
-      const prefixe = res.partenaire
+      const prefixe = res.hors_zone
+        ? `<div style="margin:4px 0 8px;padding:8px 10px;border-radius:9px;
+               background:#e0f2fe;color:#075985;font-size:12.5px">
+             🚐 Hors de nos secteurs : le technicien part le matin de La Soukra et vous est réservé toute la
+             journée. Nous vous confirmons son heure d'arrivée la veille.
+           </div>`
+        : res.partenaire
         ? `<div style="margin:4px 0 8px;padding:8px 10px;border-radius:9px;
                background:#e0f2fe;color:#075985;font-size:12.5px">
              🚚 Votre région est desservie par notre partenaire : les rendez-vous
@@ -1616,9 +1637,9 @@
               <span class="j-date">${d.getDate()}/${String(d.getMonth() + 1).padStart(2, "0")}
                 <span class="j-sem">${JOURS_FR[d.getDay()]}</span></span>
               <button type="button" data-cren="${j.date}|matin" ${j.matin ? "" : "disabled"}>
-                ☀️ Matin<span class="j-heures">${horaires.matin}</span></button>
-              <button type="button" data-cren="${j.date}|apres_midi" ${j.apres_midi ? "" : "disabled"}>
-                🌙 Après-midi<span class="j-heures">${horaires.apres_midi}</span></button>
+                ${res.hors_zone ? "🚐 Journée réservée" : `☀️ Matin<span class="j-heures">${horaires.matin}</span>`}</button>
+              ${res.hors_zone ? "" : `<button type="button" data-cren="${j.date}|apres_midi" ${j.apres_midi ? "" : "disabled"}>
+                🌙 Après-midi<span class="j-heures">${horaires.apres_midi}</span></button>`}
             </div>`;
           }).join("")
         : bandeau_ouverture + `<div class="rdv-vide">Aucun créneau disponible sur les 3 prochaines semaines —
