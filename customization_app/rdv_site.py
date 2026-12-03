@@ -14,7 +14,8 @@ installation (il le sait seul). Après une annulation, `to_book` le lui redit.
 
 Cible : le site qui reçoit les règles de livraison (frais_livraison._cible), et SEULEMENT pour une commande venue de ce
 site (même domaine que son « WooCommerce Server »). La copie de dev ne vise que la staging (aqua_site_essai) ou rien :
-une commande de la boutique réelle n'y est jamais écrite.
+une commande de la boutique réelle n'y est jamais écrite. Même interrupteur que le paquet du site : rien ne part tant
+que « Envoi au site » n'est pas coché dans « Règles de livraison » (en prod, à cocher le jour où le site est déployé).
 
 Les fonctions du haut sont pures (sans base) : tests/test_rdv_site.py.
 """
@@ -115,6 +116,8 @@ def _commande_du_site(commande: str):
 	so = frappe.db.get_value("Sales Order", commande, ["woocommerce_id", "woocommerce_server"], as_dict=True)
 	if not so or not so.woocommerce_id or not so.woocommerce_server:
 		return None, None, "pas une commande du site"
+	if not _envoi_actif():
+		return None, None, "Envoi au site non coché (Règles de livraison)"
 	base, auth, refus = FL._cible(frappe.get_single(FL.REGLAGE))
 	if refus:
 		return None, None, refus
@@ -158,6 +161,12 @@ def envoyer(commande: str, timeout: int = 20) -> dict:
 	return {"envoye": True, "message": envoye.get("short") if envoye else ""}
 
 
+def _envoi_actif() -> bool:
+	from customization_app import frais_livraison as FL
+
+	return bool(frappe.db.get_single_value(FL.REGLAGE, "envoi_actif"))
+
+
 def _a_envoyer(commande: str | None) -> bool:
 	return bool(commande) and bool(frappe.db.get_value("Sales Order", commande, "woocommerce_id"))
 
@@ -166,6 +175,8 @@ def sur_tache(doc, method=None):
 	"""Tâche enregistrée ou supprimée (doc_events on_update, after_delete) : la commande liée — et l'ancienne si la
 	tâche en a changé — partent au site après la transaction, un envoi en file par commande."""
 	if frappe.flags.in_patch or frappe.flags.in_migrate or frappe.flags.in_install or frappe.flags.in_import:
+		return
+	if not _envoi_actif():
 		return
 	commandes = {doc.get("commande_client")}
 	avant = doc.get_doc_before_save() if hasattr(doc, "get_doc_before_save") else None
