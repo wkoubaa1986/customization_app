@@ -191,7 +191,7 @@
    "fieldtype": "Small Text",
    "label": "Phrase sous la carte du site",
    "default": "AquaWorld développe son réseau de techniciens partenaires : de nouvelles régions arrivent bientôt.",
-   "description": "Page « Zones et tarifs » du site, sous la carte des zones. Vide = rien d’affiché. Envoyée au site avec les règles."
+   "description": "Page « Zones et tarifs » du site, sous la carte des zones. 300 caractères au plus. Vide = rien d’affiché. Envoyée au site avec les règles."
   },
   {
    "fieldname": "villes",

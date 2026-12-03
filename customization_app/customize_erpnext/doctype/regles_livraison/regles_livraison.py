@@ -9,6 +9,9 @@ CHAMPS_ENVOYES = ("frais_normal", "seuil_reduction", "frais_reduit", "seuil_grat
                   "liste_prix_site", "plafond_km", "texte_carte_site")
 
 
+TEXTE_CARTE_MAX = 300
+
+
 def _empreinte(doc) -> tuple:
 	if not doc:
 		return ()
@@ -24,10 +27,18 @@ class ReglesLivraison(Document):
 		# Écrit par la calculatrice « Coût du km » seule (cout_km) : le formulaire, chargé avant, ne l'écrase pas.
 		if self.meta.has_field("calcul_cout_km"):
 			self.calcul_cout_km = frappe.db.get_single_value("Regles Livraison", "calcul_cout_km")
+		self.verifier_texte_carte()
 		self.synchroniser_villes()
 		self.poser_intervention()
 		if _empreinte(self) != _empreinte(self.get_doc_before_save()):
 			self.version = (self.version or 0) + 1
+
+	def verifier_texte_carte(self):
+		"""Le site refuse le paquet entier au-delà de 300 caractères (sa validation, 03/12/2026) : refusé ici d'abord."""
+		self.texte_carte_site = " ".join((self.get("texte_carte_site") or "").split())
+		if len(self.texte_carte_site) > TEXTE_CARTE_MAX:
+			frappe.throw(frappe._("« Phrase sous la carte du site » : {0} caractères au plus ({1} aujourd'hui).").format(
+				TEXTE_CARTE_MAX, len(self.texte_carte_site)))
 
 	def synchroniser_villes(self):
 		"""La table des villes FAIT FOI pour les secteurs depuis le 03/12/2026 (sectorisation.table) : on n'y ajoute que
