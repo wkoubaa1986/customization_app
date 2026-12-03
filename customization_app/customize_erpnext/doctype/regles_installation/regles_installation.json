@@ -1,0 +1,126 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-03 15:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "actif_commandes",
+  "section_regles",
+  "taux_reduction",
+  "column_break_regles",
+  "article_generale",
+  "section_machines",
+  "machines",
+  "section_combinaisons",
+  "combinaisons",
+  "section_site",
+  "publier_tarifs",
+  "conditions_site"
+ ],
+ "fields": [
+  {
+   "fieldname": "actif_commandes",
+   "fieldtype": "Check",
+   "label": "Calculer l’installation des commandes saisies dans ERPNext",
+   "default": "1",
+   "description": "Une commande en brouillon avec une ligne d’installation (M-I-…) et des machines : la main d’œuvre est recalculée à chaque enregistrement (article de chaque machine, réduction, installation générale, km hors zone). Case « Calcul automatique de l’installation » sur la commande pour garder une saisie à la main."
+  },
+  {
+   "fieldname": "section_regles",
+   "fieldtype": "Section Break",
+   "label": "Plusieurs machines"
+  },
+  {
+   "fieldname": "taux_reduction",
+   "fieldtype": "Percent",
+   "label": "Réduction (%)",
+   "default": "10",
+   "description": "Même machine en plusieurs unités : la 1re au prix plein, chaque unité en plus avec cette réduction. Plusieurs machines « une par appareil » : réduction sur toute la main d’œuvre, plafonnée au prix de l’installation générale."
+  },
+  {
+   "fieldname": "column_break_regles",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "article_generale",
+   "fieldtype": "Link",
+   "options": "Item",
+   "label": "Article « installation générale »",
+   "default": "M-I-G"
+  },
+  {
+   "fieldname": "section_machines",
+   "fieldtype": "Section Break",
+   "label": "Machines"
+  },
+  {
+   "fieldname": "machines",
+   "fieldtype": "Table",
+   "options": "Regle Installation Machine",
+   "label": "Machines"
+  },
+  {
+   "fieldname": "section_combinaisons",
+   "fieldtype": "Section Break",
+   "label": "Combinaisons",
+   "description": "Une combinaison absente de la table : une main d’œuvre par appareil avec la réduction, plafonnée au prix de l’installation générale."
+  },
+  {
+   "fieldname": "combinaisons",
+   "fieldtype": "Table",
+   "options": "Regle Installation Combinaison",
+   "label": "Combinaisons"
+  },
+  {
+   "fieldname": "section_site",
+   "fieldtype": "Section Break",
+   "label": "Site"
+  },
+  {
+   "fieldname": "publier_tarifs",
+   "fieldtype": "Check",
+   "label": "Publier les tarifs de main d’œuvre sur le site",
+   "default": "0",
+   "description": "Décoché : le site reçoit les zones et les machines, sans prix (prix à étudier avant publication)."
+  },
+  {
+   "fieldname": "conditions_site",
+   "fieldtype": "Small Text",
+   "label": "Conditions affichées sur le site"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-03 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Regles Installation",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Sales Manager"
+  },
+  {
+   "read": 1,
+   "role": "Sales User"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "track_changes": 1
+}

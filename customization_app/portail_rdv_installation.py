@@ -77,11 +77,38 @@ def _lignes_livraison(doc):
     return [l for l in doc.items if l.item_code == ARTICLE_LIVRAISON]
 
 
+def _installation_reglee(doc):
+    """Les règles d'installation (03/12/2026, installation_commande) : la main
+    d'œuvre de CHAQUE machine de la commande, la réduction, l'installation
+    générale, les km aller-retour hors zone. → le calcul, ou None quand le
+    réglage manque ou que la commande n'a aucune machine (l'ancien geste,
+    une installation à son prix, reprend alors). Une machine sur devis ou sans
+    article de main d'œuvre : on renvoie vers le magasin."""
+    from customization_app import installation_commande as IC
+
+    if not frappe.db.exists("DocType", IC.REGLAGE) or not IC.regles()["machines"]:
+        return None
+    doc.flags.calcul_installation = True
+    if doc.meta.has_field(IC.CHAMP_AUTO):
+        doc.set(IC.CHAMP_AUTO, 1)
+    c = IC.recalculer(doc)
+    if c["statut"] == "ok":
+        return c
+    if c["statut"] == "aucune":
+        return None
+    frappe.throw(_("L'installation de cette commande se fait sur devis — "
+                   "appelez-nous, nous la préparerons avec vous."))
+
+
 def _echanger_lignes(doc, code, prix):
     """Retire la livraison, pose l'installation. Utilisé par l'aperçu (sur une
     COPIE) et par l'application (sur le vrai document) — un seul calcul, donc
-    le montant annoncé est exactement celui qui sera enregistré."""
+    le montant annoncé est exactement celui qui sera enregistré.
+    → le calcul des règles d'installation, ou None (ancien geste)."""
     doc.items = [l for l in doc.items if l.item_code != ARTICLE_LIVRAISON]
+    calcul = _installation_reglee(doc)
+    if calcul is not None:
+        return calcul
     doc.append("items", {
         "item_code": code,
         "qty": 1,
@@ -91,7 +118,7 @@ def _echanger_lignes(doc, code, prix):
         "delivery_date": frappe.utils.getdate(
             doc.delivery_date or frappe.utils.add_days(frappe.utils.nowdate(), 7)),
     })
-    return doc
+    return None
 
 
 def apercu(session, commande):
@@ -118,16 +145,29 @@ def apercu(session, commande):
     # `ignore_permissions=self.flags.ignore_permissions`. L'appartenance de la
     # commande au client de la session est vérifiée juste au-dessus.
     simule.flags.ignore_permissions = True
-    _echanger_lignes(simule, code, prix)
+    calcul = _echanger_lignes(simule, code, prix)
     # set_missing_values AVANT le calcul, comme le fait validate() : sans lui la
     # nouvelle ligne n'a pas son modèle de taxe et le total simulé sortait HORS
     # TVA sur cette ligne (169 annoncés contre 178,5 réels).
     simule.run_method("set_missing_values")
     simule.run_method("calculate_taxes_and_totals")
+    libelle = frappe.db.get_value("Item", code, "item_name") or code
+    if calcul is not None:
+        from customization_app import installation_commande as IC
+
+        posees = [l for l in simule.items if l.get(IC.CHAMP_LIGNE)]
+        code = posees[0].item_code if posees else code
+        qtes = {}
+        for l in posees:
+            q = qtes.setdefault(l.item_code, [l.item_name or l.item_code, 0.0])
+            q[1] += flt(l.qty)
+        libelle = ", ".join("%s%s" % (nom, (" × %s" % IC._q(q)) if q != 1 else "")
+                            for nom, q in qtes.values()) or libelle
+        prix = flt(sum(flt(l.amount) for l in posees), 3)
     return {
         "commande": doc.name,
         "article_installation": code,
-        "libelle_installation": frappe.db.get_value("Item", code, "item_name") or code,
+        "libelle_installation": libelle,
         "prix_installation": prix,
         "livraison_retiree": retire,
         "ancien_total": flt(doc.grand_total, 3),

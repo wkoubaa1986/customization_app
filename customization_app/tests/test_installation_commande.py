@@ -1,0 +1,129 @@
+"""Installation des commandes (installation_commande, 03/12/2026) : le calcul seul, sans site. Les exemples sont les siens."""
+import unittest
+
+from customization_app import installation_commande as I
+from customization_app import zones_intervention as Z
+
+M = {m["code"]: dict(m) for m in I.DEFAUT_MACHINES}
+M["AD_IND"]["article_installation"] = ""
+C = {I.cle_combinaison(c["codes"]): c["mode"] for c in I.DEFAUT_COMBINAISONS}
+P = {"M-I-OD": 50.0, "M-I-Ad": 180.0, "M-I-OC": 150.0, "M-I-OI": 450.0, "M-I-PF": 90.0, "M-I-G": 420.0}
+
+
+def calc(qtes, machines=M, prix=P, taux=10, generale="M-I-G"):
+	return I.calculer(qtes, machines, C, prix, taux, generale)
+
+
+class TestUneMachine(unittest.TestCase):
+	def test_un_osmoseur_domestique(self):
+		c = calc({"OD": 1})
+		self.assertEqual((c["statut"], c["total"], c["lignes"]), ("ok", 50.0, [{"article": "M-I-OD", "qte": 1.0, "prix": 50.0}]))
+
+	def test_deux_osmoseurs_95(self):
+		self.assertEqual(calc({"OD": 2})["total"], 95.0)
+
+	def test_trois_osmoseurs_140(self):
+		# Sa réponse : chaque osmoseur en plus à −10 % (50 + 45 + 45).
+		c = calc({"OD": 3})
+		self.assertEqual(c["total"], 140.0)
+		self.assertEqual(c["lignes"][1], {"article": "M-I-OD", "qte": 2.0, "prix": 45.0})
+
+	def test_trois_osmoseurs_industriels_jamais_plafonnes(self):
+		self.assertEqual(calc({"OI": 3})["total"], 450 + 2 * 405.0)
+
+
+class TestPlusieursMachines(unittest.TestCase):
+	def test_osmoseur_et_porte_filtre_126(self):
+		c = calc({"OD": 1, "PF": 1})
+		self.assertEqual((c["mode"], c["total"]), (I.PAR_APPAREIL, 126.0))
+
+	def test_adoucisseur_et_porte_filtre_243(self):
+		self.assertEqual(calc({"AD": 1, "PF": 1})["total"], 243.0)
+
+	def test_adoucisseur_et_osmoseur_207(self):
+		self.assertEqual(calc({"AD": 1, "OD": 1})["total"], 207.0)
+
+	def test_commercial_et_domestique_180(self):
+		self.assertEqual(calc({"OC": 1, "OD": 1})["total"], 180.0)
+
+	def test_commercial_et_porte_filtre_generale(self):
+		c = calc({"OC": 1, "PF": 2})
+		self.assertEqual((c["mode"], c["lignes"]), (I.GENERALE, [{"article": "M-I-G", "qte": 1.0, "prix": 420.0}]))
+
+	def test_adoucisseur_osmoseur_industriel_avec_ou_sans_porte_filtre(self):
+		self.assertEqual(calc({"AD": 1, "OI": 1})["mode"], I.GENERALE)
+		self.assertEqual(calc({"AD": 1, "OI": 1, "PF": 3})["mode"], I.GENERALE)
+
+	def test_combinaison_absente_une_par_appareil(self):
+		c = calc({"OI": 1, "OD": 1})  # absente de la table : (450 + 50) − 10 % = 450 > 420 → plafond
+		self.assertEqual((c["mode"], c["total"]), (I.GENERALE, 420.0))
+		self.assertIn("plafonnée", c["detail"])
+
+	def test_combinaison_absente_sous_le_plafond(self):
+		c = I.calculer({"OD": 1, "PF": 1}, M, {}, P, 10, "M-I-G")
+		self.assertEqual(c["total"], 126.0)
+		self.assertIn("règle par défaut", c["detail"])
+
+	def test_par_appareil_plafonne_meme_dans_la_table(self):
+		# 2 adoucisseurs + 2 porte-filtres : (360 + 180) − 10 % = 486 > 420.
+		self.assertEqual(calc({"AD": 2, "PF": 2})["total"], 420.0)
+
+	def test_l_ordre_des_codes_ne_compte_pas(self):
+		self.assertEqual(I.cle_combinaison("pf+ OD"), ("OD", "PF"))
+		self.assertEqual(I.cle_combinaison("AD + OD + PF"), ("AD", "OD", "PF"))
+
+
+class TestCasGardes(unittest.TestCase):
+	def test_aucune_machine(self):
+		self.assertEqual(calc({})["statut"], "aucune")
+
+	def test_vanne_seule_pas_d_installation(self):
+		self.assertEqual(calc({"VANNE": 1})["statut"], "aucune")
+
+	def test_vanne_ignoree_avec_un_adoucisseur(self):
+		self.assertEqual(calc({"AD": 1, "VANNE": 1})["total"], 180.0)
+
+	def test_bouteille_frp_sur_devis(self):
+		self.assertEqual(calc({"OD": 1, "FRP": 1})["statut"], "devis")
+
+	def test_article_a_creer(self):
+		c = calc({"BIO": 1})
+		self.assertEqual(c["statut"], "article")
+		self.assertIn("Bi-osmose", c["detail"])
+
+	def test_generale_sans_prix(self):
+		self.assertEqual(calc({"OC": 1, "PF": 1}, prix={k: v for k, v in P.items() if k != "M-I-G"})["statut"], "article")
+
+
+class TestZones(unittest.TestCase):
+	def test_statut(self):
+		p = {"Sousse", "Monastir", "Mahdia"}
+		self.assertEqual(Z.statut("Secteur 9", "Nabeul", p), Z.TECHNICIENS)
+		self.assertEqual(Z.statut("Hors Secteur", "Sousse", p), Z.PARTENAIRE)
+		self.assertEqual(Z.statut("Hors Secteur", "Sfax", p), Z.LIVRAISON_SEULE)
+		self.assertEqual(Z.statut(None, None, p), Z.LIVRAISON_SEULE)
+
+	def test_alertes(self):
+		self.assertEqual(I.alertes_zone({"statut": Z.LIVRAISON_SEULE}, ["OD"], M), ["Osmoseur domestique : pas d’installation hors zone."])
+		self.assertEqual(I.alertes_zone({"statut": Z.LIVRAISON_SEULE}, ["OI"], M), [])
+		self.assertEqual(len(I.alertes_zone({"statut": Z.TECHNICIENS, "secteur": "Secteur 8"}, ["UV"], M)), 1)
+		self.assertEqual(I.alertes_zone({"statut": Z.TECHNICIENS, "secteur": "Secteur 7"}, ["UV"], M), [])
+		self.assertEqual(len(I.alertes_zone({"statut": Z.PARTENAIRE}, ["UV", "OD"], M)), 1)
+
+	def test_km_aller_retour(self):
+		self.assertEqual(I.km_aller_retour(277.4), 554)
+		self.assertEqual(I.km_aller_retour(62.5), 126)
+		self.assertIsNone(I.km_aller_retour(None))
+
+
+class TestContenuSite(unittest.TestCase):
+	def test_empreinte_ignore_version_et_date(self):
+		from customization_app.frais_livraison import empreinte_contenu
+
+		a = {"version": 1, "updated_at": "x", "tariff": {"a": 1}}
+		self.assertEqual(empreinte_contenu(a), empreinte_contenu({**a, "version": 9, "updated_at": "y"}))
+		self.assertNotEqual(empreinte_contenu(a), empreinte_contenu({**a, "tariff": {"a": 2}}))
+
+
+if __name__ == "__main__":
+	unittest.main()

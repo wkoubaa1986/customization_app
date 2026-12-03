@@ -402,7 +402,9 @@ doc_events = {
         # la sortie principale de l'article ne s'applique pas. Voir aramex_stock.
         # Frais de livraison (03/12/2026) : EN PREMIER, la ligne Livraison d'une commande à livrer est calculée selon
         # les « Regles Livraison » — ERPNext refait ensuite totaux et échéancier, la marge et la carte passent après.
-        "before_validate": ["customization_app.frais_livraison.appliquer_sur_commande",
+        # L'installation (« Regles Installation ») passe AVANT la livraison : elle la remplace quand il y en a une.
+        "before_validate": ["customization_app.installation_commande.appliquer_sur_commande",
+                            "customization_app.frais_livraison.appliquer_sur_commande",
                             "customization_app.aramex_stock.sales_order_before_validate",
                             # Majoration carte : les échéances telles qu'elles arrivent de l'écran, gardées de
                             # côté avant qu'ERPNext ne les recalcule depuis leurs parts (majoration_carte).

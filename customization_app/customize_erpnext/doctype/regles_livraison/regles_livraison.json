@@ -36,7 +36,8 @@
   "column_break_envoi",
   "version",
   "dernier_envoi",
-  "dernier_envoi_resultat"
+  "dernier_envoi_resultat",
+  "empreinte_contenu"
  ],
  "fields": [
   {
@@ -171,8 +172,8 @@
   {
    "fieldname": "section_villes",
    "fieldtype": "Section Break",
-   "label": "Distance par ville",
-   "description": "Km aller simple du Magasin, mesurés par Google. Sur le site : les km de la ville du client. Sur une commande ERPNext : l'adresse localisée fait foi, la ville sert de repli. Une ville corrigée à la main (source « Saisi à la main ») n'est jamais remesurée."
+   "label": "Villes : secteur, zone d’intervention, distance",
+   "description": "Cette table fait foi pour les secteurs (adresses, portail, site). « Changer une zone » pour étendre ou réduire la zone ; à l’enregistrement, les adresses suivent."
   },
   {
    "fieldname": "villes",
@@ -219,12 +220,19 @@
    "fieldtype": "Small Text",
    "label": "Résultat du dernier envoi",
    "read_only": 1
+  },
+  {
+   "fieldname": "empreinte_contenu",
+   "fieldtype": "Data",
+   "label": "Empreinte du contenu envoyé",
+   "hidden": 1,
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 12:00:00.000000",
+ "modified": "2026-12-03 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Livraison",

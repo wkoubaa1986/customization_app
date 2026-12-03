@@ -347,6 +347,8 @@ def appliquer_sur_commande(doc, method=None):
 		return
 	if not doc.meta.has_field("custom_livraison_auto"):
 		return
+	if any((l.item_code or "").startswith("M-I-") for l in doc.get("items") or []):
+		return  # L'installation remplace la livraison (installation_commande, 03/12/2026).
 	r = regles()
 	codes = [l.item_code for l in (doc.get("items") or [])]
 	if not int(r["actif_commandes"] or 0) or not est_livree(doc.get("payment_terms_template"),
@@ -383,15 +385,30 @@ def appliquer_sur_commande(doc, method=None):
 # ── Le site ──────────────────────────────────────────────────────────────────
 
 def contenu_site() -> dict:
-	"""Ce que le site reçoit : la règle, les secteurs, chaque ville (secteur + km). Le site lit le poids et la classe
-	« volumineux » de chaque produit, déjà synchronisés depuis ERPNext (SEO Weight → poids, Is Volumineux → classe)."""
-	from customization_app.sectorisation import VILLES_PAR_GOUVERNORAT
+	"""Ce que le site reçoit : la règle de livraison, les secteurs, chaque ville (secteur, km, zone d'intervention, ouverture
+	prévue), et les machines installables (installation_commande.contenu_site). Le site lit le poids et la classe
+	« volumineux » de chaque produit, déjà synchronisés depuis ERPNext (SEO Weight → poids, Is Volumineux → classe), et
+	reconnaît une machine par la catégorie PRINCIPALE du produit (= son groupe d'article ERPNext)."""
+	from customization_app import zones_intervention as Z
+	from customization_app.installation_commande import contenu_site as contenu_installation
+	from customization_app.sectorisation import table
 
 	r = regles()
 	d = frappe.get_single(REGLAGE)
-	km = {(v.gouvernorat, v.ville): v.km for v in (d.get("villes") or [])}
+	lignes = {(v.gouvernorat, v.ville): v for v in (d.get("villes") or [])}
 	prix_km = prix_article(r["article_km"], r["liste_prix_site"])
-	secteurs = sorted({s for villes in VILLES_PAR_GOUVERNORAT.values() for s in villes.values()})
+	t = table()
+	secteurs = sorted({s for villes in t.values() for s in villes.values()})
+	partenaires = Z.gouvernorats_partenaires()
+	config_rdv = frappe.get_single("Config Portail RDV") if frappe.db.exists("DocType", "Config Portail RDV") else {}
+
+	def ville(g, v, s):
+		l = lignes.get((g, v))
+		km = l.km if l else None
+		return {"sector": s, "km": arrondir_km(km) if km else None,
+				"service": Z.CODE_SITE[Z.statut(s, g, partenaires)],
+				"opening": str(l.ouverture_prevue) if l and l.ouverture_prevue else None}
+
 	return {
 		"version": int(d.get("version") or 0),
 		"updated_at": str(d.get("modified") or ""),
@@ -408,10 +425,17 @@ def contenu_site() -> dict:
 					  "distance": "one_way_from_store"},
 			"installation": {"fee": _r(r["installation_montant"])},
 		},
-		"sectors": {s: {"installation_allowed": s != "Hors Secteur"} for s in secteurs},
-		"locations": {g: {v: {"sector": s, "km": arrondir_km(km.get((g, v))) if km.get((g, v)) else None}
-						  for v, s in villes.items()}
-					  for g, villes in VILLES_PAR_GOUVERNORAT.items()},
+		"sectors": {s: {"installation_allowed": s != Z.HORS_SECTEUR} for s in secteurs},
+		"locations": {g: {v: ville(g, v, s) for v, s in villes.items()} for g, villes in t.items()},
+		"service_area": {
+			"team": {"label": Z.TECHNICIENS},
+			"partner": {"label": Z.PARTENAIRE, "delay_days": Z.delai_partenaire()},
+			"none": {"label": Z.LIVRAISON_SEULE},
+		},
+		"installation": contenu_installation(),
+		"booking_url": frappe.utils.get_url("/rdv"),
+		"contact": {"phone": (config_rdv.get("tel_commercial") or None) if config_rdv else None,
+					"whatsapp": (config_rdv.get("whatsapp") or None) if config_rdv else None},
 	}
 
 
@@ -440,8 +464,9 @@ def envoyer_au_site(force: bool = False) -> dict:
 		res = {"envoye": False, "message": refus}
 	else:
 		url = s.woocommerce_server_url.rstrip("/") + CHEMIN_SITE
+		contenu = contenu_avec_version(d)
 		try:
-			rep = requests.post(url, json=contenu_site(), timeout=30,
+			rep = requests.post(url, json=contenu, timeout=30,
 								auth=(s.api_consumer_key, s.api_consumer_secret))
 			ok = 200 <= rep.status_code < 300
 			res = {"envoye": ok, "message": "%s %s" % (rep.status_code, rep.text[:300])}
@@ -451,6 +476,28 @@ def envoyer_au_site(force: bool = False) -> dict:
 										 "dernier_envoi_resultat": ("✅ " if res["envoye"] else "⚠️ ") + res["message"]},
 							   update_modified=False)
 	return res
+
+
+def empreinte_contenu(contenu: dict) -> str:
+	"""Empreinte du contenu hors version / date : ce qui change pour le site. PURE."""
+	import hashlib
+	import json
+
+	sans = {k: v for k, v in contenu.items() if k not in ("version", "updated_at")}
+	return hashlib.sha256(json.dumps(sans, sort_keys=True, ensure_ascii=False, default=str).encode()).hexdigest()
+
+
+def contenu_avec_version(d=None) -> dict:
+	"""Le contenu du site ; la version monte si le contenu a changé depuis le dernier calcul (un prix d'article, une
+	règle d'installation, un partenaire… ne passent pas par l'enregistrement du réglage)."""
+	d = d or frappe.get_single(REGLAGE)
+	contenu = contenu_site()
+	e = empreinte_contenu(contenu)
+	if d.meta.has_field("empreinte_contenu") and d.get("empreinte_contenu") != e:
+		version = int(d.get("version") or 0) + (1 if d.get("empreinte_contenu") else 0)
+		frappe.db.set_single_value(REGLAGE, {"version": version, "empreinte_contenu": e}, update_modified=False)
+		contenu["version"] = version
+	return contenu
 
 
 def envoi_quotidien():

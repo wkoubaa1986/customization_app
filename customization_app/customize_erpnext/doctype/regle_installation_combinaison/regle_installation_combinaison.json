@@ -1,0 +1,49 @@
+{
+ "actions": [],
+ "creation": "2026-12-03 15:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "codes",
+  "mode",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "codes",
+   "fieldtype": "Data",
+   "label": "Machines (codes)",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 3,
+   "description": "Les codes de la table des machines, séparés par « + » (ex. OC + PF). L’ordre ne compte pas."
+  },
+  {
+   "fieldname": "mode",
+   "fieldtype": "Select",
+   "label": "Main d’œuvre",
+   "options": "Installation générale\nUne par appareil, avec réduction",
+   "in_list_view": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Data",
+   "label": "Note",
+   "in_list_view": 1,
+   "columns": 4
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-03 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Regle Installation Combinaison",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

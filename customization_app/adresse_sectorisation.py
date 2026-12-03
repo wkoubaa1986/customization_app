@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import frappe
 
-from customization_app.sectorisation import VILLES_PAR_GOUVERNORAT, normaliser_nom
+from customization_app.sectorisation import VILLES_PAR_GOUVERNORAT, normaliser_nom, table
 
 TUNISIE = "Tunisia"
 HORS_SECTEUR = "Hors Secteur"
@@ -64,7 +64,7 @@ def secteur_attendu(gouvernorat, ville):
     """Le secteur de la table pour ce couple, graphies approximatives comprises ; None si inconnu. PURE."""
     g = gouvernorat_officiel(gouvernorat)
     v = ville_officielle(g, ville) if g else None
-    return VILLES_PAR_GOUVERNORAT[g][v] if g and v else None
+    return (table().get(g) or {}).get(v) if g and v else None
 
 
 def champs_actifs(pays) -> tuple:
@@ -161,5 +161,6 @@ def valider(doc, method=None):
 
 @frappe.whitelist()
 def referentiel():
-    """La table de la fiche Adresse : {gouvernorat: {ville: secteur}}, dans l'ordre de sectorisation.py."""
-    return VILLES_PAR_GOUVERNORAT
+    """La table de la fiche Adresse et du quick entry client : {gouvernorat: {ville: secteur}}, celle du réglage
+    « Règles de livraison » (sectorisation.table)."""
+    return table()

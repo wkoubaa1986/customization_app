@@ -891,8 +891,8 @@ def referentiel_adresses(jeton):
     adresse avant d'avoir une session)."""
     if not _cache().get_value("rdv_inscription:%s" % (jeton or "")):
         _session(jeton)
-    from customization_app.sectorisation import VILLES_PAR_GOUVERNORAT
-    return VILLES_PAR_GOUVERNORAT
+    from customization_app.sectorisation import table
+    return table()
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])

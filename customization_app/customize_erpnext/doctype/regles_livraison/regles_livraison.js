@@ -9,6 +9,7 @@ frappe.ui.form.on("Regles Livraison", {
 				__("{0} ville(s) sans km, {1} à vérifier (point trouvé hors de Tunisie).", [sans_km, a_verifier]),
 				sans_km ? "orange" : "yellow");
 		}
+		frm.add_custom_button(__("Changer une zone"), () => changer_zone(frm));
 		frm.add_custom_button(__("Essayer un panier"), () => essayer(frm));
 		frm.add_custom_button(__("Mesurer les villes sans km"), () =>
 			frappe.call("customization_app.frais_livraison.lancer_mesure_villes").then((r) =>
@@ -55,6 +56,47 @@ function essayer(frm) {
 				d.fields_dict.resultat.$wrapper.html(
 					`<div class="alert alert-info" style="margin-top:10px"><b>${format_currency(c.total)}</b> — ${frappe.utils.escape_html(c.detail)}</div>`);
 			});
+		},
+	});
+	d.show();
+}
+
+// Étendre ou réduire la zone (03/12/2026) : un gouvernorat entier ou quelques villes changent de secteur et/ou reçoivent
+// une date d'ouverture prévue (« bientôt » sur le site). Rien n'est enregistré avant « Enregistrer » ; à l'enregistrement,
+// les adresses de ces villes suivent leur nouveau secteur.
+function changer_zone(frm) {
+	const lignes = frm.doc.villes || [];
+	const gouvernorats = [...new Set(lignes.map((v) => v.gouvernorat))];
+	const d = new frappe.ui.Dialog({
+		title: __("Changer une zone"),
+		fields: [
+			{ fieldname: "gouvernorat", fieldtype: "Select", label: __("Gouvernorat"), options: [""].concat(gouvernorats), reqd: 1,
+				onchange() {
+					const g = d.get_value("gouvernorat");
+					const villes = lignes.filter((v) => v.gouvernorat === g);
+					d.fields_dict.villes.df.options = villes.map((v) => ({ label: `${v.ville} — ${v.secteur || "?"}`, value: v.ville, checked: 1 }));
+					d.fields_dict.villes.refresh();
+				} },
+			{ fieldname: "villes", fieldtype: "MultiCheck", label: __("Villes (toutes cochées)"), columns: 2, options: [] },
+			{ fieldname: "secteur", fieldtype: "Link", options: "Secteur geographique", label: __("Nouveau secteur (vide = inchangé)") },
+			{ fieldname: "ouverture", fieldtype: "Date", label: __("Ouverture prévue le (vide = inchangée)") },
+			{ fieldname: "effacer", fieldtype: "Check", label: __("Effacer la date d'ouverture prévue") },
+		],
+		primary_action_label: __("Appliquer"),
+		primary_action(v) {
+			const choisies = d.fields_dict.villes.get_checked_options();
+			if (!choisies.length) { frappe.msgprint(__("Cochez au moins une ville.")); return; }
+			if (!v.secteur && !v.ouverture && !v.effacer) { frappe.msgprint(__("Rien à changer.")); return; }
+			let n = 0;
+			lignes.filter((l) => l.gouvernorat === v.gouvernorat && choisies.includes(l.ville)).forEach((l) => {
+				if (v.secteur) frappe.model.set_value(l.doctype, l.name, "secteur", v.secteur);
+				if (v.ouverture) frappe.model.set_value(l.doctype, l.name, "ouverture_prevue", v.ouverture);
+				else if (v.effacer) frappe.model.set_value(l.doctype, l.name, "ouverture_prevue", null);
+				n += 1;
+			});
+			d.hide();
+			frm.refresh_field("villes");
+			frappe.show_alert({ message: __("{0} ville(s) changée(s) : enregistrez pour appliquer.", [n]), indicator: "orange" }, 8);
 		},
 	});
 	d.show();

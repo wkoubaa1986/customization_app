@@ -1,0 +1,415 @@
+"""Main d'œuvre d'installation des commandes (ses règles du 03/12/2026, réglage « Règles d'installation »).
+
+- Chaque machine (groupe d'article → ligne de la table « Machines ») a son article de main d'œuvre (M-I-…) ; le prix est
+  celui de l'article dans ERPNext, jamais recopié ici.
+- Une seule machine en N unités : la 1re au prix plein, chacune en plus avec la réduction (10 %).
+- Plusieurs machines : la table « Combinaisons » dit « installation générale » (article M-I-G) ou « une par appareil,
+  avec réduction » ; une combinaison absente = une par appareil avec réduction. Une par appareil avec réduction est
+  plafonnée au prix de l'installation générale.
+- Zone (zones_intervention) : secteurs 1 à 9 et zone partenaire sans km ; hors zone, + km ALLER-RETOUR (article F-km).
+  Une machine non prévue dans la zone de l'adresse n'empêche pas le calcul (le magasin a décidé) : une alerte le dit.
+- L'installation remplace la livraison : les lignes Livraison / km posées par le calcul de livraison sont retirées.
+
+Hook Sales Order `before_validate` (AVANT frais_livraison) : brouillon enregistré, au moins une ligne d'installation
+(M-I-… ou l'article « installation générale »), commande saisie dans ERPNext (le portail force le calcul sur une commande
+du site qu'il convertit en installation). Case « Calcul automatique de l'installation » décochée = saisie gardée.
+Machine « sur devis », article manquant, aucune machine dans la commande : lignes gardées, la raison est écrite.
+
+Le calcul (`calculer`) et la clé des combinaisons sont purs : tests/test_installation_commande.py.
+"""
+from __future__ import annotations
+
+import re
+from collections import OrderedDict
+
+import frappe
+from frappe import _
+
+REGLAGE = "Regles Installation"
+CHAMP_AUTO = "custom_installation_auto"
+CHAMP_CALCUL = "custom_installation_calcul"
+CHAMP_LIGNE = "custom_ligne_installation_auto"
+PREFIXE = "M-I-"
+MODE_INSTALLATION, MODE_AUCUNE, MODE_DEVIS = "Installation", "Pas d'installation", "Sur devis"
+GENERALE, PAR_APPAREIL = "Installation générale", "Une par appareil, avec réduction"
+
+DEFAUT_CONDITIONS = ("Prix de main d’œuvre, pièces non comprises. L’installation comprend la pose de l’appareil et des "
+					 "accessoires de son pack (robinet, réservoir, citerne…). L’arrivée et l’évacuation d’eau doivent être "
+					 "prêtes ; nous n’ajoutons ni ne modifions de prise électrique. Autres travaux : sur devis, "
+					 "envoyez-nous des photos.")
+
+# Ses choix du 03/12/2026 (page « Main d'œuvre : tes choix »). Article vide = à créer (prix au pricing).
+_S1_7 = "\n".join("Secteur %d" % i for i in range(1, 8))
+DEFAUT_MACHINES = [
+	{"code": "OD", "libelle": "Osmoseur domestique", "mode": MODE_INSTALLATION, "article_installation": "M-I-OD",
+	 "partenaire": 1, "hors_zone": 0, "groupes": "RO domestique avec pompe\nRO domestique sans pompe\nRO flux direct"},
+	{"code": "AD", "libelle": "Adoucisseur", "mode": MODE_INSTALLATION, "article_installation": "M-I-Ad",
+	 "partenaire": 1, "hors_zone": 1, "groupes": "Adoucisseurs Domestiques\nAdoucisseurs Commerciaux"},
+	{"code": "AD_IND", "libelle": "Adoucisseur industriel", "mode": MODE_INSTALLATION, "article_installation": "",
+	 "partenaire": 1, "hors_zone": 1, "groupes": "Adoucisseurs Industriels"},
+	{"code": "OC", "libelle": "Osmoseur commercial", "mode": MODE_INSTALLATION, "article_installation": "M-I-OC",
+	 "partenaire": 1, "hors_zone": 1, "groupes": "Appareils commerciaux"},
+	{"code": "OI", "libelle": "Osmoseur industriel", "mode": MODE_INSTALLATION, "article_installation": "M-I-OI",
+	 "partenaire": 1, "hors_zone": 1, "groupes": "Osmoseurs Industriels"},
+	{"code": "BIO", "libelle": "Bi-osmose", "mode": MODE_INSTALLATION, "article_installation": "",
+	 "partenaire": 1, "hors_zone": 1, "groupes": "Bi-osmose"},
+	{"code": "FONT", "libelle": "Fontaine", "mode": MODE_INSTALLATION, "article_installation": "",
+	 "partenaire": 1, "hors_zone": 1, "groupes": "Fontaines"},
+	{"code": "UV", "libelle": "Filtre UV", "mode": MODE_INSTALLATION, "article_installation": "",
+	 "partenaire": 0, "hors_zone": 0, "secteurs": _S1_7, "groupes": "Filtres UV"},
+	{"code": "PF", "libelle": "Porte-filtre", "mode": MODE_INSTALLATION, "article_installation": "M-I-PF",
+	 "partenaire": 1, "hors_zone": 0, "groupes": "Porte-filtres"},
+	{"code": "VANNE", "libelle": "Vanne d’adoucisseur", "mode": MODE_AUCUNE, "article_installation": "",
+	 "partenaire": 0, "hors_zone": 0, "groupes": "Vannes adoucisseurs automatiques\nVannes adoucisseurs manuelles"},
+	{"code": "FRP", "libelle": "Bouteille FRP", "mode": MODE_DEVIS, "article_installation": "",
+	 "partenaire": 0, "hors_zone": 0, "groupes": "Bouteilles FRP"},
+]
+DEFAUT_COMBINAISONS = [
+	{"codes": "OD + PF", "mode": PAR_APPAREIL}, {"codes": "AD + PF", "mode": PAR_APPAREIL},
+	{"codes": "AD + OD", "mode": PAR_APPAREIL}, {"codes": "OC + OD", "mode": PAR_APPAREIL},
+	{"codes": "OC + PF", "mode": GENERALE}, {"codes": "OI + PF", "mode": GENERALE},
+	{"codes": "AD + OD + PF", "mode": GENERALE},
+	{"codes": "AD + OI", "mode": GENERALE}, {"codes": "AD + OI + PF", "mode": GENERALE},
+	{"codes": "AD + OC", "mode": GENERALE}, {"codes": "AD + OC + PF", "mode": GENERALE},
+]
+
+
+# ── Pur ──────────────────────────────────────────────────────────────────────
+
+def _r(v) -> float:
+	return round(float(v or 0) + 1e-9, 3)
+
+
+def _dt(v) -> str:
+	return ("%.3f" % _r(v)).replace(".", ",")
+
+
+def _q(v) -> str:
+	v = float(v or 0)
+	return str(int(v)) if v == int(v) else ("%g" % v).replace(".", ",")
+
+
+def liste(texte) -> list:
+	out = []
+	for morceau in re.split(r"[\n,]", texte or ""):
+		m = morceau.strip()
+		if m and m not in out:
+			out.append(m)
+	return out
+
+
+def cle_combinaison(texte) -> tuple:
+	"""« oc + PF », « PF+OC » → ("OC", "PF"). PURE."""
+	return tuple(sorted({c.strip().upper() for c in re.split(r"[+,;]", texte or "") if c.strip()}))
+
+
+def calculer(qtes: dict, machines: dict, combinaisons: dict, prix: dict, taux: float, article_generale: str | None) -> dict:
+	"""La main d'œuvre d'installation. PURE.
+
+	qtes {code: quantité de machines} ; machines {code: {libelle, mode, article_installation}} ;
+	combinaisons {cle_combinaison: mode} ; prix {article: prix ou None} ; taux en % ; article_generale (M-I-G).
+	→ {statut: ok | aucune | devis | article, lignes: [{article, qte, prix}], total, detail, mode}."""
+	t = float(taux or 0) / 100
+	pres = OrderedDict((c, float(q)) for c, q in sorted(qtes.items()) if float(q or 0) > 0 and c in machines
+					   and machines[c].get("mode") != MODE_AUCUNE)
+	lib = lambda c: machines[c].get("libelle") or c  # noqa: E731
+	vide = {"lignes": [], "total": 0.0, "mode": None}
+	if not pres:
+		return {**vide, "statut": "aucune",
+				"detail": _("Aucune machine à installer dans la commande : main d’œuvre saisie à la main gardée.")}
+	devis = [lib(c) for c in pres if machines[c].get("mode") == MODE_DEVIS]
+	if devis:
+		return {**vide, "statut": "devis",
+				"detail": _("Installation sur devis ({0}) : main d’œuvre saisie à la main gardée.").format(", ".join(devis))}
+	manque = [lib(c) for c in pres if not machines[c].get("article_installation")
+			  or prix.get(machines[c]["article_installation"]) is None]
+	if manque:
+		return {**vide, "statut": "article",
+				"detail": _("Pas encore d’article de main d’œuvre (ou pas de prix) pour : {0}. Saisie gardée.").format(", ".join(manque))}
+	codes = tuple(pres)
+	art = lambda c: machines[c]["article_installation"]  # noqa: E731
+	pg = prix.get(article_generale) if article_generale else None
+	noms = " + ".join(lib(c) + (" × %s" % _q(pres[c]) if pres[c] != 1 else "") for c in codes)
+
+	def generale(raison):
+		if pg is None:
+			return {**vide, "statut": "article",
+					"detail": _("{0} : installation générale, mais l’article {1} n’a pas de prix. Saisie gardée.").format(
+						noms, article_generale or "—")}
+		return {"statut": "ok", "mode": GENERALE, "lignes": [{"article": article_generale, "qte": 1.0, "prix": _r(pg)}],
+				"total": _r(pg), "detail": _("{0} : installation générale {1} DT ({2}).").format(noms, _dt(pg), raison)}
+
+	if len(codes) == 1:
+		c = codes[0]
+		n, p = pres[c], float(prix[art(c)])
+		lignes = [{"article": art(c), "qte": 1.0, "prix": _r(p)}]
+		if n > 1:
+			lignes.append({"article": art(c), "qte": n - 1, "prix": _r(p * (1 - t))})
+		total = _r(sum(l["qte"] * l["prix"] for l in lignes))
+		detail = _("{0} : {1} DT").format(lib(c), _dt(p))
+		if n > 1:
+			detail += _(" + {0} × {1} DT (−{2} % par appareil en plus)").format(_q(n - 1), _dt(p * (1 - t)), _q(taux))
+		return {"statut": "ok", "mode": "unique", "lignes": lignes, "total": total, "detail": detail + " = " + _dt(total) + " DT."}
+
+	mode = combinaisons.get(codes)
+	if mode == GENERALE:
+		return generale(_("combinaison de la table"))
+	lignes = [{"article": art(c), "qte": pres[c], "prix": _r(float(prix[art(c)]) * (1 - t))} for c in codes]
+	brut = _r(sum(pres[c] * float(prix[art(c)]) for c in codes))
+	total = _r(sum(l["qte"] * l["prix"] for l in lignes))
+	if pg is not None and total > _r(pg) + 0.0005:
+		return generale(_("une par appareil −{0} % = {1} DT, plafonnée au prix de l’installation générale").format(
+			_q(taux), _dt(total)))
+	detail = _("{0} : une main d’œuvre par appareil ({1} DT) − {2} % = {3} DT").format(noms, _dt(brut), _q(taux), _dt(total))
+	if mode is None:
+		detail += _(" (combinaison absente de la table : règle par défaut)")
+	return {"statut": "ok", "mode": PAR_APPAREIL, "lignes": lignes, "total": total, "detail": detail + "."}
+
+
+def alertes_zone(zone: dict, codes, machines: dict) -> list:
+	"""Les machines non prévues dans la zone de l'adresse (le calcul se fait quand même). PURE."""
+	from customization_app.zones_intervention import LIVRAISON_SEULE, PARTENAIRE, TECHNICIENS
+
+	out = []
+	for c in codes:
+		m = machines.get(c) or {}
+		lib = m.get("libelle") or c
+		if zone.get("statut") == TECHNICIENS:
+			permis = liste(m.get("secteurs"))
+			if permis and zone.get("secteur") not in permis:
+				out.append(_("{0} : installation prévue seulement en {1}.").format(lib, ", ".join(permis)))
+		elif zone.get("statut") == PARTENAIRE and not int(m.get("partenaire") or 0):
+			out.append(_("{0} : pas d’installation par le technicien partenaire.").format(lib))
+		elif zone.get("statut") == LIVRAISON_SEULE and not int(m.get("hors_zone") or 0):
+			out.append(_("{0} : pas d’installation hors zone.").format(lib))
+	return out
+
+
+def km_aller_retour(km_aller) -> int | None:
+	from customization_app.frais_livraison import arrondir_km
+
+	k = arrondir_km(km_aller)
+	return None if k is None else 2 * k
+
+
+# ── Réglage ──────────────────────────────────────────────────────────────────
+
+def regles() -> dict:
+	memo = getattr(frappe.local, "_regles_installation", None)
+	if memo is not None:
+		return memo
+	d = frappe.get_cached_doc(REGLAGE)
+	machines, groupes = OrderedDict(), {}
+	for m in d.get("machines") or []:
+		code = (m.code or "").strip().upper()
+		if not code:
+			continue
+		machines[code] = {"code": code, "libelle": m.libelle or code, "mode": m.mode or MODE_INSTALLATION,
+						  "article_installation": (m.article_installation or "").strip(), "partenaire": int(m.partenaire or 0),
+						  "hors_zone": int(m.hors_zone or 0), "secteurs": m.secteurs or "", "groupes": liste(m.groupes)}
+		for g in machines[code]["groupes"]:
+			groupes.setdefault(g, code)
+	out = {"actif": int(d.get("actif_commandes") or 0), "taux": float(d.get("taux_reduction") or 0),
+		   "article_generale": (d.get("article_generale") or "").strip() or None, "machines": machines, "groupes": groupes,
+		   "combinaisons": {cle_combinaison(c.codes): c.mode for c in d.get("combinaisons") or [] if c.codes},
+		   "publier": int(d.get("publier_tarifs") or 0), "conditions": d.get("conditions_site") or DEFAUT_CONDITIONS}
+	frappe.local._regles_installation = out
+	return out
+
+
+def est_installation(code: str | None, r: dict) -> bool:
+	"""Une ligne gérée par ce calcul : l'article d'une machine ou l'installation générale. Les autres mains d'œuvre
+	(M-I-Mit3 d'un mitigeur…) ne sont ni retirées ni déclencheuses."""
+	return bool(code) and (code == r.get("article_generale")
+						   or code in {m["article_installation"] for m in r["machines"].values() if m["article_installation"]})
+
+
+def prix_des_articles(r: dict, liste_prix: str | None) -> dict:
+	from customization_app.frais_livraison import prix_article, regles as regles_livraison
+
+	codes = {m["article_installation"] for m in r["machines"].values() if m["article_installation"]}
+	if r["article_generale"]:
+		codes.add(r["article_generale"])
+	listes = [x for x in (liste_prix, regles_livraison().get("liste_prix_site")) if x]
+	out = {}
+	for c in codes:
+		p = None
+		for l in listes:
+			if frappe.db.exists("Item Price", {"item_code": c, "price_list": l, "selling": 1}):
+				p = prix_article(c, l)
+				break
+		out[c] = p
+	return out
+
+
+def qtes_commande(doc, r: dict) -> dict:
+	lignes = [l for l in (doc.get("items") or []) if l.item_code and not est_installation(l.item_code, r)]
+	groupes = dict(frappe.get_all("Item", filters={"name": ["in", list({l.item_code for l in lignes}) or [""]]},
+								  fields=["name", "item_group"], as_list=True))
+	q = {}
+	for l in lignes:
+		code = r["groupes"].get(groupes.get(l.item_code))
+		if code:
+			q[code] = q.get(code, 0.0) + float(l.qty or 0)
+	return q
+
+
+# ── Commande ─────────────────────────────────────────────────────────────────
+
+def _nouvelle_ligne(doc, code: str, qte: float):
+	from frappe.utils import nowdate
+
+	date = next((l.delivery_date for l in doc.items if l.get("delivery_date")), None) or doc.get("delivery_date") or nowdate()
+	return doc.append("items", {"item_code": code, "qty": qte, CHAMP_LIGNE: 1, "delivery_date": date})
+
+
+def _retirer(doc, lignes) -> bool:
+	if not lignes:
+		return False
+	ids = {id(l) for l in lignes}
+	doc.items = [l for l in doc.items if id(l) not in ids]
+	for i, l in enumerate(doc.items, 1):
+		l.idx = i
+	return True
+
+
+def poser_lignes(doc, c: dict, km: int | None, prix_km: float, r: dict, article_km: str) -> bool:
+	"""Met les lignes d'installation (et les km hors zone posés par ce calcul) d'accord avec `c`. → True si changé."""
+	from customization_app import frais_livraison as FL
+
+	change = False
+	# L'installation remplace la livraison : les lignes posées par le calcul de livraison s'en vont.
+	change |= _retirer(doc, [l for l in doc.items if l.get(FL.CHAMP_LIGNE)
+							 and l.item_code in (FL.regles()["article_livraison"], article_km)])
+	actuelles = [l for l in doc.items if est_installation(l.item_code, r)]
+	voulu = sorted((l["article"], float(l["qte"]), _r(l["prix"])) for l in c["lignes"])
+	etat = sorted((l.item_code, float(l.qty or 0), FL._prix_de_base_ligne(l)) for l in actuelles)
+	if etat != voulu:
+		restantes = list(actuelles)
+		for a, q, p in [(l["article"], float(l["qte"]), _r(l["prix"])) for l in c["lignes"]]:
+			l = next((x for x in restantes if x.item_code == a), None)
+			if l is not None:
+				restantes.remove(l)
+			else:
+				l = _nouvelle_ligne(doc, a, q)
+			l.qty = q
+			FL._poser_prix(doc, l, p)
+			l.set(CHAMP_LIGNE, 1)
+		_retirer(doc, restantes)
+		change = True
+	nos_km = [l for l in doc.items if l.item_code == article_km and l.get(CHAMP_LIGNE)]
+	if km:
+		l = nos_km[0] if nos_km else None
+		neuve = l is None
+		if neuve:
+			l, change = _nouvelle_ligne(doc, article_km, km), True
+		if neuve or float(l.qty or 0) != km or abs(FL._prix_de_base_ligne(l) - _r(prix_km)) > 0.0005:
+			l.qty = km
+			FL._poser_prix(doc, l, prix_km)
+			change = True
+		change |= _retirer(doc, nos_km[1:])
+	else:
+		change |= _retirer(doc, nos_km)
+	return change
+
+
+def recalculer(doc) -> dict:
+	"""Calcule et pose l'installation sur `doc` (sans condition d'enregistrement : le hook et le portail l'appellent).
+	→ le calcul, avec `detail` complet (zone, km, alertes)."""
+	from customization_app import frais_livraison as FL
+	from customization_app.zones_intervention import LIVRAISON_SEULE, zone_adresse
+
+	r = regles()
+	prix = prix_des_articles(r, doc.get("selling_price_list"))
+	c = calculer(qtes_commande(doc, r), r["machines"], r["combinaisons"], prix, r["taux"], r["article_generale"])
+	if c["statut"] != "ok":
+		doc.set(CHAMP_CALCUL, c["detail"])
+		return c
+	adresse = doc.get("shipping_address_name") or doc.get("customer_address")
+	zone = zone_adresse(adresse)
+	codes = [k for k, v in qtes_commande(doc, r).items() if v > 0]
+	article_km = FL.regles()["article_km"]
+	km, prix_km, morceaux = None, 0.0, [c["detail"]]
+	if zone["statut"] == LIVRAISON_SEULE:
+		km_main = [l for l in doc.items if l.item_code == article_km and not l.get(CHAMP_LIGNE) and not l.get(FL.CHAMP_LIGNE)]
+		if km_main:
+			morceaux.append(_("Hors zone : km saisis à la main sur la ligne {0} ({1} km), gardés.").format(
+				article_km, _q(sum(float(l.qty or 0) for l in km_main))))
+		else:
+			d = FL.km_adresse(adresse)
+			km = km_aller_retour(d["km"]) if d else None
+			prix_km = FL.prix_article(article_km, doc.get("selling_price_list")) or \
+				FL.prix_article(article_km, FL.regles()["liste_prix_site"])
+			if km:
+				morceaux.append(_("Hors zone : + {0} km aller-retour × {1} DT = {2} DT ({3}).").format(
+					km, _dt(prix_km), _dt(km * prix_km), d["source"]))
+			else:
+				morceaux.append(_("Hors zone : km aller-retour à saisir (adresse sans position ni ville connue)."))
+	elif zone["statut"]:
+		morceaux.append(_("Zone : {0}{1}.").format(zone["statut"], (" (" + zone["secteur"] + ")") if zone.get("secteur") and
+												   zone["secteur"] != "Hors Secteur" else ""))
+	morceaux += alertes_zone(zone, codes, r["machines"])
+	detail = "\n".join(morceaux)
+	c = {**c, "detail": detail, "km": km, "prix_km": prix_km, "zone": zone["statut"]}
+	if not int(doc.get(CHAMP_AUTO) if doc.get(CHAMP_AUTO) is not None else 1):
+		doc.set(CHAMP_CALCUL, detail + "\n" + _("Calcul automatique décoché : la saisie est gardée."))
+		return {**c, "change": False}
+	c["change"] = poser_lignes(doc, c, km, prix_km, r, article_km)
+	doc.set(CHAMP_CALCUL, detail)
+	return c
+
+
+def appliquer_sur_commande(doc, method=None):
+	"""Hook Sales Order `before_validate` (voir le module)."""
+	if doc.doctype != "Sales Order" or doc.docstatus != 0:
+		return
+	force = bool(doc.flags.get("calcul_installation"))
+	if not force and doc.get("_action") != "save":
+		return
+	if frappe.flags.in_patch or frappe.flags.in_import or frappe.flags.in_migrate:
+		return
+	if (doc.get("woocommerce_id") and not force) or not doc.meta.has_field(CHAMP_AUTO):
+		return
+	if not frappe.db.exists("DocType", REGLAGE):
+		return
+	r = regles()
+	if not (force or r["actif"]) or not r["machines"]:
+		return
+	if not force and not any(est_installation(l.item_code, r) for l in doc.get("items") or []):
+		return
+	c = recalculer(doc)
+	if c.get("change") and not frappe.flags.in_test:
+		frappe.msgprint(_("Installation recalculée — {0}").format(c["detail"].replace("\n", " ")), alert=True, indicator="blue")
+
+
+# ── Le site ──────────────────────────────────────────────────────────────────
+
+def contenu_site() -> dict:
+	"""Les machines installables pour le site (frais_livraison.contenu_site) : le site reconnaît une machine par la
+	catégorie PRINCIPALE du produit (= son groupe d'article, catégorie posée par la synchro des articles). Les prix de
+	main d'œuvre ne partent que si « Publier les tarifs » est coché. Hors zone : aucun prix de déplacement affiché (sa
+	décision), le client appelle."""
+	from customization_app.frais_livraison import regles as regles_livraison
+
+	if not frappe.db.exists("DocType", REGLAGE):
+		return {}
+	r = regles()
+	prix = prix_des_articles(r, regles_livraison().get("liste_prix_site"))
+	machines = []
+	for m in r["machines"].values():
+		if m["mode"] == MODE_AUCUNE:
+			continue
+		article = m["article_installation"]
+		dispo = m["mode"] == MODE_INSTALLATION and bool(article) and prix.get(article) is not None
+		machines.append({
+			"code": m["code"], "label": m["libelle"],
+			"installation": "quote" if m["mode"] == MODE_DEVIS else ("available" if dispo else "not_yet"),
+			"price": _r(prix[article]) if (dispo and r["publier"]) else None,
+			"partner_zone": bool(m["partenaire"]), "out_of_zone": bool(m["hors_zone"]),
+			"sectors": liste(m["secteurs"]) or None,
+			"categories": [{"item_group": g, "category_id": frappe.db.get_value("Item Group", g, "custom_woocommerce_id") or None}
+						   for g in m["groupes"]],
+		})
+	return {"conditions": r["conditions"], "prices_published": bool(r["publier"]), "labour_only": True,
+			"detection": "primary_category", "out_of_zone": {"services": ["installation"], "show_travel_price": False},
+			"machines": machines}

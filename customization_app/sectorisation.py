@@ -1,8 +1,9 @@
 """Sectorisation géographique : gouvernorat -> ville -> secteur.
 
-GÉNÉRÉ depuis public/js/customer_quick_entry.js (villes_par_gouvernorat)
-le 27/08/2026 — les deux doivent rester en phase : le quick entry client
-et le portail /rdv sectorisent avec la même table.
+Depuis le 03/12/2026, la table qui FAIT FOI est celle du réglage « Règles de livraison » (villes : secteur,
+intervention, ouverture prévue) — lue par `table()` / `secteur_de()`. Le dictionnaire ci-dessous (généré le 27/08/2026
+depuis l'ancien quick entry client) n'est plus que la liste de départ et le secours sans site. La fiche Adresse, le
+quick entry client, le portail /rdv et le site WooCommerce lisent tous `table()`.
 """
 
 VILLES_PAR_GOUVERNORAT = {
@@ -344,9 +345,77 @@ VILLES_PAR_GOUVERNORAT = {
 }
 
 
+TABLE_DOCTYPE = "Regle Livraison Ville"
+TABLE_PARENT = "Regles Livraison"
+CLE_CACHE = "sectorisation:table"
+
+
+def _table_du_reglage():
+    """{gouvernorat: {ville: secteur}} lu dans le réglage « Regles Livraison » (table des villes), dans l'ordre de la
+    table ; {} sans site, sans table ou sans ligne."""
+    import frappe
+
+    if not getattr(frappe.local, "db", None):
+        return {}
+    try:
+        lignes = frappe.db.sql(
+            "select gouvernorat, ville, secteur from `tabRegle Livraison Ville` where parent = %s and parenttype = %s"
+            " order by idx", (TABLE_PARENT, TABLE_PARENT))
+    except Exception:
+        return {}
+    out = {}
+    for g, v, s in lignes:
+        if g and v and s:
+            out.setdefault(g, {})[v] = s
+    return out
+
+
+def table():
+    """LA table gouvernorat → ville → secteur (décision 03/12/2026) : celle du réglage « Règles de livraison », où l'on
+    change le secteur d'une ville pour étendre la zone ; VILLES_PAR_GOUVERNORAT (ci-dessus) n'est plus que la liste de
+    départ et le secours (sans site, réglage vide). Mémo par requête + cache redis, vidé à l'enregistrement du réglage."""
+    import frappe
+
+    memo = getattr(frappe.local, "_sectorisation_table", None)
+    if memo is not None:
+        return memo
+    t = None
+    try:
+        if getattr(frappe.local, "db", None):
+            t = frappe.cache().get_value(CLE_CACHE)
+    except Exception:
+        t = None
+    if not t:
+        t = _table_du_reglage()
+        if t:
+            try:
+                frappe.cache().set_value(CLE_CACHE, t)
+            except Exception:
+                pass
+    t = t or VILLES_PAR_GOUVERNORAT
+    try:
+        frappe.local._sectorisation_table = t
+    except Exception:
+        pass
+    return t
+
+
+def vider_cache():
+    import frappe
+
+    try:
+        frappe.cache().delete_value(CLE_CACHE)
+    except Exception:
+        pass
+    try:
+        frappe.local._sectorisation_table = None
+    except Exception:
+        pass
+
+
 def secteur_de(gouvernorat, ville):
     """Le secteur d'une ville, ou None si le couple est inconnu."""
-    return (VILLES_PAR_GOUVERNORAT.get(gouvernorat) or {}).get(ville)
+    return (table().get(gouvernorat) or {}).get(ville)
 
 
 # ------------------------------------------------------------------ noms
