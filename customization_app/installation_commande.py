@@ -563,8 +563,10 @@ def contenu_site() -> dict:
 	prix = prix_des_articles(r, rl.get("liste_prix_site"))
 	offre = offre_panier(r, prix, prix_article(rl["article_km"], rl["liste_prix_site"]) or 0.0,
 						 rl.get("plafond_km") or 0.0) if r["publier"] else None
-	fourchettes = {m["code"]: fourchette(classes_des_groupes(m["groupes"]), r, prix)
-				   for m in r["machines"].values() if m["mode"] == MODE_SELON}
+	classes_selon = {m["code"]: classes_des_groupes(m["groupes"]) for m in r["machines"].values() if m["mode"] == MODE_SELON}
+	fourchettes = {k: fourchette(v, r, prix) for k, v in classes_selon.items()}
+	# Hors zone : seulement les classes dont la machine se déplace (bi-osmose 10" = osmoseur domestique : non).
+	fourchettes_hz = {k: fourchette(classes_hors_zone(v, r["machines"]), r, prix) for k, v in classes_selon.items()}
 	generale = r["article_generale"]
 	machines = []
 	for m in r["machines"].values():
@@ -590,6 +592,9 @@ def contenu_site() -> dict:
 		# Absents (jamais null) hors fourchette : le site les veut numériques s'ils sont là.
 		if de is not None and jusqu is not None and r["publier"]:
 			machines[-1].update({"price_from": _r(de), "price_to": _r(jusqu)})
+		de, jusqu = fourchettes_hz.get(m["code"], (None, None))
+		if de is not None and jusqu is not None and r["publier"] and m["hors_zone"]:
+			machines[-1].update({"out_of_zone_price_from": _r(de), "out_of_zone_price_to": _r(jusqu)})
 	return {"conditions": r["conditions"], "prices_published": bool(r["publier"]), "labour_only": True,
 			"detection": "product_class_then_primary_category",
 			"out_of_zone": {"services": ["installation"], "show_travel_price": bool(offre and offre.get("travel"))},
@@ -813,6 +818,11 @@ def zone_installation_refusee(commande: str, adresse: str | None) -> list:
 	zone = zone_adresse(adresse)
 	return [r["machines"][c]["libelle"] for c, q in qtes_commande(so, r).items()
 			if q > 0 and c in r["machines"] and alertes_zone(zone, [c], r["machines"])]
+
+
+def classes_hors_zone(classes, machines: dict) -> set:
+	"""Les classes (Domestique / Commercial / Industriel) dont la machine s'installe hors zone. PURE."""
+	return {c for c in classes or () if int((machines.get(CLASSES.get(c) or "") or {}).get("hors_zone") or 0)}
 
 
 def classes_des_groupes(groupes) -> set:

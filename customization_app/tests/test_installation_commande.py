@@ -188,6 +188,13 @@ class TestOffrePanier(unittest.TestCase):
 		self.assertEqual((ex[(("AD", 2),)]["travel_km"], ex[(("AD", 2),)]["travel_fee"]), (1562.5, 500.0))  # plafond
 
 
+class TestClassesHorsZone(unittest.TestCase):
+	def test_seules_les_classes_qui_se_deplacent(self):
+		"""Bi-osmose 10" = osmoseur domestique : pas hors zone ; 20" et industrielle : oui."""
+		self.assertEqual(I.classes_hors_zone({"Domestique", "Commercial", "Industriel"}, M), {"Commercial", "Industriel"})
+		self.assertEqual(I.classes_hors_zone(None, M), set())
+
+
 class TestFraisDeplacement(unittest.TestCase):
 	def test_aller_retour_au_prix_du_km(self):
 		self.assertEqual(I.frais_deplacement(364.1, 0.32, 500), (728, 232.96))
