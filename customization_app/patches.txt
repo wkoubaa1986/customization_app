@@ -198,3 +198,6 @@ customization_app.patches.whatsapp_portail_rdv
 customization_app.patches.texte_carte_site
 # Tableau « Prix d’installation » du site : ordre, UV et FRP retirés, installation générale, délai annoncé (03/12/2026).
 customization_app.patches.tableau_installation_site
+# Filtres UV (30 DT sur osmoseur / 150 DT toute la maison / 12 W selon la commande) et installation générale
+# réservée à adoucisseur + osmoseur industriel ou adoucisseur industriel avec d’autres appareils (03/12/2026).
+customization_app.patches.uv_et_installation_generale

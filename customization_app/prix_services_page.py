@@ -148,6 +148,9 @@ def appareils(r=None) -> list:
 			m = r["machines"].get(code) if code else None
 			if not code:
 				paie = _("pas de main d’œuvre")
+			elif code == IC.UV_SELON:
+				paie = _("selon la commande : {0} avec un appareil domestique, sinon {1}").format(
+					*[(r["machines"].get(c) or {}).get("libelle", c).lower() for c in (IC.UV, IC.UV_GRAND)])
 			elif m and m["mode"] == IC.MODE_SELON:
 				paie = _("à classer")
 			else:

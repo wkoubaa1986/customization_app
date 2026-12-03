@@ -96,8 +96,8 @@
    "fieldname": "groupes",
    "fieldtype": "Small Text",
    "label": "Groupes d’articles « machine »",
-   "reqd": 1,
-   "description": "Un par ligne : un article de ces groupes est une machine de cette ligne."
+   "reqd": 0,
+   "description": "Un par ligne : un article de ces groupes est une machine de cette ligne. Vide : machine atteinte seulement par la classe de ses articles (UV_G, filtre UV toute la maison)."
   },
   {
    "fieldname": "site_tableau",

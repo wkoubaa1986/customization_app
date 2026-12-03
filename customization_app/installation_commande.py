@@ -49,8 +49,18 @@ CHOIX_CLASSES = {
 				  ("Industriel", "Membranes 4021 et plus", "prix industriel")],
 	"Fontaines": [("Domestique", "Mini", "prix domestique"), ("Commercial", "Grande", "prix commercial"),
 				  (PAS_MACHINE, "Pièce", "pas de main d’œuvre")],
+	"Filtres UV": [("Domestique", "Sur osmoseur (6 W)", "prix filtre UV sur osmoseur"),
+				   ("", "Selon la commande (12 W)", "sur osmoseur avec un appareil domestique, sinon toute la maison"),
+				   ("Commercial", "Toute la maison (16 W et plus)", "prix filtre UV toute la maison"),
+				   (PAS_MACHINE, "Pièce", "pas de main d’œuvre")],
 }
 GENERALE, PAR_APPAREIL = "Installation générale", "Une par appareil, avec réduction"
+# Combinaison « AD_IND + AUTRES » : ces machines-là, avec n'importe quels autres appareils (sa règle du 03/12/2026).
+AUTRES = "AUTRES"
+# Filtres UV (sa règle du 03/12/2026) : 6 W sur osmoseur = « UV » (30 DT) ; 16 W et plus = toute la maison, « UV_G »
+# (150 DT) ; 12 W = « selon la commande » : 30 DT avec un appareil domestique (OD) dans la commande, sinon 150 DT.
+UV, UV_GRAND, UV_SELON = "UV", "UV_G", "UV_SELON"
+CLASSES_UV = {"Domestique": UV, "Commercial": UV_GRAND, "Industriel": UV_GRAND}
 
 DEFAUT_CONDITIONS = ("Prix de main d’œuvre, pièces non comprises. L’installation comprend la pose de l’appareil et des "
 					 "accessoires de son pack (robinet, réservoir, citerne…). L’arrivée et l’évacuation d’eau doivent être "
@@ -75,9 +85,11 @@ DEFAUT_MACHINES = [
 	 "partenaire": 1, "hors_zone": 1, "groupes": "Bi-osmose"},
 	{"code": "FONT", "libelle": "Fontaine", "mode": MODE_SELON, "article_installation": "",
 	 "partenaire": 1, "hors_zone": 1, "groupes": "Fontaines"},
-	{"code": "UV", "libelle": "Filtre UV", "mode": MODE_INSTALLATION, "article_installation": "M-I-UV",
+	{"code": "UV", "libelle": "Filtre UV sur osmoseur", "mode": MODE_INSTALLATION, "article_installation": "M-I-UV",
 	 "article_entretien": "M-E-UV", "article_reparation": "M-R-UV",
 	 "partenaire": 0, "hors_zone": 0, "secteurs": _S1_7, "groupes": "Filtres UV"},
+	{"code": UV_GRAND, "libelle": "Filtre UV toute la maison", "mode": MODE_INSTALLATION, "article_installation": "M-I-UV-G",
+	 "partenaire": 0, "hors_zone": 0, "secteurs": _S1_7, "groupes": "", "site_tableau": 0},
 	{"code": "PF", "libelle": "Porte-filtre", "mode": MODE_INSTALLATION, "article_installation": "M-I-PF",
 	 "article_entretien": "M-E-PF", "article_reparation": "M-R-PF", "partenaire": 1, "hors_zone": 0, "groupes": "Porte-filtres"},
 	{"code": "VANNE", "libelle": "Vanne d’adoucisseur", "mode": MODE_AUCUNE, "article_installation": "",
@@ -88,10 +100,12 @@ DEFAUT_MACHINES = [
 DEFAUT_COMBINAISONS = [
 	{"codes": "OD + PF", "mode": PAR_APPAREIL}, {"codes": "AD + PF", "mode": PAR_APPAREIL},
 	{"codes": "AD + OD", "mode": PAR_APPAREIL}, {"codes": "OC + OD", "mode": PAR_APPAREIL},
-	{"codes": "OC + PF", "mode": GENERALE}, {"codes": "OI + PF", "mode": GENERALE},
-	{"codes": "AD + OD + PF", "mode": GENERALE},
-	{"codes": "AD + OI", "mode": GENERALE}, {"codes": "AD + OI + PF", "mode": GENERALE},
-	{"codes": "AD + OC", "mode": GENERALE}, {"codes": "AD + OC + PF", "mode": GENERALE},
+	{"codes": "OC + PF", "mode": PAR_APPAREIL}, {"codes": "OI + PF", "mode": PAR_APPAREIL},
+	{"codes": "AD + OD + PF", "mode": PAR_APPAREIL},
+	{"codes": "AD + OC", "mode": PAR_APPAREIL}, {"codes": "AD + OC + PF", "mode": PAR_APPAREIL},
+	# Sa règle du 03/12/2026 : installation générale = adoucisseur + osmoseur industriel, ou adoucisseur industriel avec
+	# d'autres appareils.
+	{"codes": "AD + OI + AUTRES", "mode": GENERALE}, {"codes": "AD_IND + AUTRES", "mode": GENERALE},
 ]
 
 
@@ -121,7 +135,8 @@ def liste(texte) -> list:
 
 def cle_combinaison(texte) -> tuple:
 	"""« oc + PF », « PF+OC » → ("OC", "PF"). PURE."""
-	return tuple(sorted({c.strip().upper() for c in re.split(r"[+,;]", texte or "") if c.strip()}))
+	return tuple(sorted({c.strip().upper() for c in re.split(r"[+,;]", texte or "") if c.strip()},
+						key=lambda c: (c == AUTRES, c)))  # « AD + OI + AUTRES » : AUTRES toujours à la fin
 
 
 def proposer_classe(groupe: str | None, nom: str | None, description: str | None = None) -> str | None:
@@ -160,7 +175,29 @@ def code_machine(groupe: str | None, classe: str | None, groupes: dict) -> str |
 	machine. PURE."""
 	if classe == PAS_MACHINE:
 		return None
+	if groupes.get(groupe) == UV:  # filtres UV : leur classe choisit entre sur osmoseur, toute la maison, selon la commande
+		return CLASSES_UV.get(classe or "", UV_SELON)
 	return CLASSES.get(classe or "") or groupes.get(groupe)
+
+
+def resoudre_uv(q: dict) -> dict:
+	"""Filtre UV « selon la commande » (12 W) : sur osmoseur s'il y a un appareil domestique (OD) dans la commande, sinon
+	toute la maison. PURE (modifie et rend q)."""
+	n = q.pop(UV_SELON, 0)
+	if n:
+		cible = UV if q.get("OD") else UV_GRAND
+		q[cible] = q.get(cible, 0.0) + n
+	return q
+
+
+def mode_avec_autres(codes, combinaisons: dict):
+	"""Une combinaison « … + AUTRES » de la table : ses machines présentes, avec ou sans autres appareils ; la première
+	de la table qui convient → (mode, clé), sinon (None, None). PURE."""
+	pres = set(codes)
+	for cle, mode in combinaisons.items():
+		if AUTRES in cle and set(cle) - {AUTRES} <= pres:
+			return mode, cle
+	return None, None
 
 
 def calculer(qtes: dict, machines: dict, combinaisons: dict, prix: dict, taux: float, article_generale: str | None) -> dict:
@@ -216,9 +253,13 @@ def calculer(qtes: dict, machines: dict, combinaisons: dict, prix: dict, taux: f
 			detail += _(" + {0} × {1} DT (−{2} % par appareil en plus)").format(_q(n - 1), _dt(p * (1 - t)), _q(taux))
 		return {"statut": "ok", "mode": "unique", "lignes": lignes, "total": total, "detail": detail + " = " + _dt(total) + " DT."}
 
-	mode = combinaisons.get(codes)
+	mode, raison = combinaisons.get(codes), _("combinaison de la table")
+	if mode is None:
+		mode, cle = mode_avec_autres(codes, combinaisons)
+		if cle:
+			raison = _("règle « {0} »").format(" + ".join(c if c != AUTRES else _("autres appareils") for c in cle))
 	if mode == GENERALE:
-		return generale(_("combinaison de la table"))
+		return generale(raison)
 	lignes = [{"article": art(c), "qte": pres[c], "prix": _r(float(prix[art(c)]) * (1 - t))} for c in codes]
 	brut = _r(sum(pres[c] * float(prix[art(c)]) for c in codes))
 	total = _r(sum(l["qte"] * l["prix"] for l in lignes))
@@ -338,7 +379,7 @@ def qtes_commande(doc, r: dict) -> dict:
 		code = code_machine(i.get("item_group"), i.get(CHAMP_CLASSE), r["groupes"])
 		if code:
 			q[code] = q.get(code, 0.0) + float(l.qty or 0)
-	return q
+	return resoudre_uv(q)
 
 
 def article_main_oeuvre(item_code: str, service: str = "installation", r: dict | None = None) -> str | None:
@@ -347,6 +388,8 @@ def article_main_oeuvre(item_code: str, service: str = "installation", r: dict |
 	r = r or regles()
 	i = _infos_articles([item_code]).get(item_code) or {}
 	code = code_machine(i.get("item_group"), i.get(CHAMP_CLASSE), r["groupes"])
+	if code == UV_SELON:  # 12 W hors commande : toute la maison
+		code = UV_GRAND
 	m = r["machines"].get(code) if code else None
 	return (m or {}).get(SERVICES.get(service, "article_installation")) or None
 
@@ -571,12 +614,20 @@ def produits_classes() -> list:
 	— machine None = pas une machine (pièce) : le site n'y propose aucune installation."""
 	if not frappe.get_meta("Item").has_field(CHAMP_CLASSE) or not frappe.db.table_exists("Item WooCommerce Server"):
 		return []
+	r = regles()
+	uv = tuple(g for g, code in r["groupes"].items() if code == UV) or ("",)
 	lignes = frappe.db.sql(
-		"""select name, classe, wc from (
-		     select i.name, coalesce(nullif(i.{c}, ''), (select t.{c} from tabItem t where t.name = i.variant_of)) classe,
+		"""select name, item_group, classe, wc from (
+		     select i.name, i.item_group,
+		       coalesce(nullif(i.{c}, ''), (select t.{c} from tabItem t where t.name = i.variant_of)) classe,
 		       (select s.woocommerce_id from `tabItem WooCommerce Server` s
 		        where s.parent = i.name and ifnull(s.woocommerce_id, '') != '' order by s.idx limit 1) wc
 		     from tabItem i where i.disabled = 0) x
-		   where ifnull(classe, '') != '' order by name""".format(c=CHAMP_CLASSE),
-		as_dict=True)
-	return [{"sku": l.name, "product_id": l.wc or None, "machine": CLASSES.get(l.classe)} for l in lignes]
+		   where ifnull(classe, '') != '' or item_group in %(uv)s order by name""".format(c=CHAMP_CLASSE),
+		{"uv": uv}, as_dict=True)
+	out = []
+	for l in lignes:
+		code = code_machine(l.item_group, l.classe, r["groupes"])
+		# 12 W : le site ne voit pas le reste de la commande → prix « toute la maison » annoncé (jamais moins que facturé).
+		out.append({"sku": l.name, "product_id": l.wc or None, "machine": UV_GRAND if code == UV_SELON else code})
+	return out

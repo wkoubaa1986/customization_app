@@ -8,6 +8,7 @@ M = {m["code"]: dict(m) for m in I.DEFAUT_MACHINES}
 M["AD_IND"]["article_installation"] = ""
 C = {I.cle_combinaison(c["codes"]): c["mode"] for c in I.DEFAUT_COMBINAISONS}
 P = {"M-I-OD": 50.0, "M-I-Ad": 180.0, "M-I-OC": 150.0, "M-I-OI": 450.0, "M-I-PF": 90.0, "M-I-G": 420.0}
+PUV = {**P, "M-I-UV": 30.0, "M-I-UV-G": 150.0, "M-I-AdI": 500.0, "M-I-G": 700.0}
 
 
 def calc(qtes, machines=M, prix=P, taux=10, generale="M-I-G"):
@@ -46,9 +47,10 @@ class TestPlusieursMachines(unittest.TestCase):
 	def test_commercial_et_domestique_180(self):
 		self.assertEqual(calc({"OC": 1, "OD": 1})["total"], 180.0)
 
-	def test_commercial_et_porte_filtre_generale(self):
+	def test_commercial_et_porte_filtre_une_par_appareil(self):
+		# Sa règle du 03/12/2026 (soir) : plus d'installation générale pour osmoseur commercial + porte-filtre.
 		c = calc({"OC": 1, "PF": 2})
-		self.assertEqual((c["mode"], c["lignes"]), (I.GENERALE, [{"article": "M-I-G", "qte": 1.0, "prix": 420.0}]))
+		self.assertEqual((c["mode"], c["total"]), (I.PAR_APPAREIL, 297.0))  # (150 + 2 × 90) − 10 %
 
 	def test_adoucisseur_osmoseur_industriel_avec_ou_sans_porte_filtre(self):
 		self.assertEqual(calc({"AD": 1, "OI": 1})["mode"], I.GENERALE)
@@ -73,6 +75,67 @@ class TestPlusieursMachines(unittest.TestCase):
 		self.assertEqual(I.cle_combinaison("AD + OD + PF"), ("AD", "OD", "PF"))
 
 
+class TestInstallationGenerale(unittest.TestCase):
+	"""Sa règle du 03/12/2026 (soir) : générale = adoucisseur + osmoseur industriel, ou adoucisseur industriel avec
+	d'autres appareils ; le reste : une par appareil −10 %."""
+
+	MM = {**M, "AD_IND": {**M["AD_IND"], "article_installation": "M-I-AdI"}}
+
+	def calc(self, qtes):
+		return I.calculer(qtes, self.MM, C, PUV, 10, "M-I-G")
+
+	def test_adoucisseur_osmoseur_industriel_et_plus(self):
+		for q in ({"AD": 1, "OI": 1}, {"AD": 1, "OI": 1, "PF": 2}, {"AD": 1, "OI": 1, "OD": 1}):
+			c = self.calc(q)
+			self.assertEqual((c["mode"], c["total"]), (I.GENERALE, 700.0), q)
+		self.assertIn("autres appareils", self.calc({"AD": 1, "OI": 1, "OD": 1})["detail"])
+
+	def test_adoucisseur_industriel_avec_un_autre_appareil(self):
+		for q in ({"AD_IND": 1, "OD": 1}, {"AD_IND": 1, "PF": 1}, {"AD_IND": 1, "AD": 1, "UV": 1}):
+			self.assertEqual(self.calc(q)["mode"], I.GENERALE, q)
+
+	def test_adoucisseur_industriel_seul_pas_generale(self):
+		self.assertEqual(self.calc({"AD_IND": 2})["total"], 950.0)  # 500 + 450
+
+	def test_plus_de_generale_pour_les_combinaisons_simples(self):
+		self.assertEqual(self.calc({"AD": 1, "OD": 1, "PF": 1})["total"], 288.0)  # (180 + 50 + 90) − 10 %
+		self.assertEqual(self.calc({"AD": 1, "OC": 1})["mode"], I.PAR_APPAREIL)
+		self.assertEqual(self.calc({"OI": 1, "PF": 1})["mode"], I.PAR_APPAREIL)
+
+	def test_combinaison_exacte_avant_autres(self):
+		combis = {I.cle_combinaison("AD_IND + OD"): I.PAR_APPAREIL, I.cle_combinaison("AD_IND + AUTRES"): I.GENERALE}
+		self.assertEqual(I.calculer({"AD_IND": 1, "OD": 1}, self.MM, combis, PUV, 10, "M-I-G")["mode"], I.PAR_APPAREIL)
+		self.assertEqual(I.mode_avec_autres(("AD_IND", "PF"), combis), (I.GENERALE, ("AD_IND", "AUTRES")))
+		self.assertEqual(I.mode_avec_autres(("OD", "PF"), combis), (None, None))
+
+
+class TestFiltresUV(unittest.TestCase):
+	"""Sa règle du 03/12/2026 (soir) : 6 W = 30 DT, 16 W et plus = 150 DT, 12 W = 30 DT avec un appareil domestique."""
+
+	G = {"Filtres UV": "UV", "RO domestique avec pompe": "OD", "Appareils commerciaux": "OC"}
+
+	def test_classe_du_filtre(self):
+		self.assertEqual(I.code_machine("Filtres UV", "Domestique", self.G), I.UV)
+		self.assertEqual(I.code_machine("Filtres UV", "Commercial", self.G), I.UV_GRAND)
+		self.assertEqual(I.code_machine("Filtres UV", "", self.G), I.UV_SELON)
+		self.assertIsNone(I.code_machine("Filtres UV", I.PAS_MACHINE, self.G))
+		self.assertEqual(I.code_machine("Appareils commerciaux", "Domestique", self.G), "OD")  # les autres groupes : inchangé
+
+	def test_12w_selon_la_commande(self):
+		self.assertEqual(I.resoudre_uv({"UV_SELON": 1.0, "OD": 1.0}), {"OD": 1.0, "UV": 1.0})
+		self.assertEqual(I.resoudre_uv({"UV_SELON": 1.0, "AD": 1.0}), {"AD": 1.0, "UV_G": 1.0})
+		self.assertEqual(I.resoudre_uv({"UV_SELON": 1.0, "UV_G": 1.0}), {"UV_G": 2.0})
+		self.assertEqual(I.resoudre_uv({"OD": 1.0}), {"OD": 1.0})
+
+	def test_prix(self):
+		self.assertEqual(I.calculer({"UV": 1}, M, C, PUV, 10, "M-I-G")["total"], 30.0)
+		self.assertEqual(I.calculer({"UV_G": 1}, M, C, PUV, 10, "M-I-G")["total"], 150.0)
+		self.assertEqual(I.calculer(I.resoudre_uv({"UV_SELON": 1, "OD": 1}), M, C, PUV, 10, "M-I-G")["total"], 72.0)
+
+	def test_choix_de_la_page(self):
+		self.assertEqual([c for c, _b, _a in I.choix_classes("Filtres UV")], ["Domestique", "", "Commercial", I.PAS_MACHINE])
+
+
 class TestCasGardes(unittest.TestCase):
 	def test_aucune_machine(self):
 		self.assertEqual(calc({})["statut"], "aucune")
@@ -92,7 +155,7 @@ class TestCasGardes(unittest.TestCase):
 		self.assertIn("Filtre UV", c["detail"])
 
 	def test_generale_sans_prix(self):
-		self.assertEqual(calc({"OC": 1, "PF": 1}, prix={k: v for k, v in P.items() if k != "M-I-G"})["statut"], "article")
+		self.assertEqual(calc({"AD": 1, "OI": 1}, prix={k: v for k, v in P.items() if k != "M-I-G"})["statut"], "article")
 
 
 class TestZones(unittest.TestCase):

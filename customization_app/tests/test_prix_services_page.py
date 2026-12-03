@@ -27,7 +27,7 @@ class TestMediane(unittest.TestCase):
 
 class TestChoix(unittest.TestCase):
 	def test_les_choix_sont_des_classes(self):
-		permis = set(IC.CLASSES) | {IC.PAS_MACHINE}
+		permis = set(IC.CLASSES) | {IC.PAS_MACHINE, ""}  # "" = la machine du groupe (filtre UV : selon la commande)
 		for groupe, choix in IC.CHOIX_CLASSES.items():
 			self.assertTrue({c for c, _b, _a in choix} <= permis, groupe)
 

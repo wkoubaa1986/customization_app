@@ -37,8 +37,10 @@ def execute():
 	if not d.get("machines"):
 		for m in IC.DEFAUT_MACHINES:
 			ligne = dict(m)
-			if ligne.get("article_installation") and not frappe.db.exists("Item", ligne["article_installation"]):
-				ligne["article_installation"] = ""
+			# Articles créés par des patchs plus loin (AdI, UV…) : vides ici, sinon le lien refuse l'enregistrement.
+			for champ in ("article_installation", "article_entretien", "article_reparation"):
+				if ligne.get(champ) and not frappe.db.exists("Item", ligne[champ]):
+					ligne[champ] = ""
 			d.append("machines", ligne)
 	if not d.get("combinaisons"):
 		for c in IC.DEFAUT_COMBINAISONS:

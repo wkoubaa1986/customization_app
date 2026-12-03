@@ -7,7 +7,7 @@ from frappe.model.document import Document
 
 class ReglesInstallation(Document):
 	def validate(self):
-		from customization_app.installation_commande import cle_combinaison
+		from customization_app.installation_commande import AUTRES, cle_combinaison
 
 		codes = set()
 		for m in self.get("machines") or []:
@@ -18,7 +18,7 @@ class ReglesInstallation(Document):
 		vues = set()
 		for c in self.get("combinaisons") or []:
 			cle = cle_combinaison(c.codes)
-			inconnus = [x for x in cle if x not in codes]
+			inconnus = [x for x in cle if x not in codes and x != AUTRES]
 			if len(cle) < 2 or inconnus:
 				frappe.throw(frappe._("Combinaison « {0} » : au moins deux codes de la table des machines{1}.").format(
 					c.codes, (" (inconnu : " + ", ".join(inconnus) + ")") if inconnus else ""))
