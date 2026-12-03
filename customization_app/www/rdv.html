@@ -475,6 +475,8 @@
   let jeton = null, seance = null, type_choisi = null, creneau_choisi = null;
   // Mode magasin : jeton d'agent lu dans l'URL. Nul pour un vrai client.
   let jeton_agent = null, agent_commande = null;
+  // Lien du site (« Choisissez votre jour d'installation ») : la séance ne voit que CETTE commande.
+  let commande_lien = null;
   // Options du magasin : technicien imposé et heure promise (vides = l'app décide, comme pour un client).
   let employe_fixe = "", heure_fixe = "";
 
@@ -683,6 +685,40 @@
       // Jeton périmé, ou personne n'est connecté au Desk dans ce navigateur :
       // on retombe sur le parcours client normal plutôt que sur une page morte.
       jeton_agent = null;
+      montrer("etape-tel");
+      message(e.message);
+    }
+  }
+
+  // ── Lien du site : ouverture directe sur la commande, sans code SMS (03/12/2026) ─────────────────────────────
+  // La clé de la commande WooCommerce (dans le lien) est vérifiée par le serveur auprès du site. La commande arrive
+  // chez nous quelques secondes après sa validation : tant qu'elle n'est pas là, on réessaie (2 minutes au plus).
+  async function demarrer_lien(wc, cle, essai) {
+    montrer("etape-tel");
+    info("Ouverture de votre commande…");
+    try {
+      const res = await appeler("ouvrir_commande_site", { wc, cle }, null);
+      if (res.attente) {
+        if (essai < 8) {
+          info("Votre commande arrive chez nous… encore quelques secondes.");
+          setTimeout(() => demarrer_lien(wc, cle, essai + 1), 15000);
+        } else {
+          info(null);
+          message("Votre commande n'est pas encore arrivée chez nous. Réessayez dans quelques minutes, "
+            + "ou identifiez-vous avec votre numéro de téléphone.");
+        }
+        return;
+      }
+      commande_lien = res.commande_lien || null;
+      ouvrir_seance(res);
+      // Une seule adresse et un seul type possibles : déjà choisis, le client n'a plus qu'à prendre son jour.
+      const adr = (seance.adresses || [])[0];
+      const el = adr && document.querySelector('[data-adr="' + CSS.escape(adr.adresse) + '"]');
+      if (el) el.click();
+      const bt = document.querySelector('#rdv-types [data-type="Installation"]');
+      if (bt && !bt.disabled) bt.click();
+    } catch (e) {
+      info(null);
       montrer("etape-tel");
       message(e.message);
     }
@@ -1194,8 +1230,9 @@
     // Mode magasin ouvert DEPUIS une commande : c'est elle qu'on vient
     // planifier — la présélectionner évite de la chercher dans la liste, et
     // surtout de se tromper de commande sur un client qui en a plusieurs.
-    if (agent_commande && liste.some((c) => c.name === agent_commande)) {
-      commande_choisie = agent_commande;
+    const pre = agent_commande || commande_lien;
+    if (pre && liste.some((c) => c.name === pre)) {
+      commande_choisie = pre;
       marquer();
     }
     zone.querySelectorAll("[data-detail-inst]").forEach((b) =>
@@ -1933,13 +1970,13 @@
   // après celui-ci. Amorcer tout de suite, c'est appeler le serveur avant que
   // le jeton n'existe : la requête part sans en-tête CSRF et, l'utilisateur
   // étant connecté au Desk, Frappe la rejette en « Requête Invalide ».
-  const _agent_url = new URLSearchParams(location.search).get("agent");
+  const _params = new URLSearchParams(location.search);
+  const _agent_url = _params.get("agent");
+  const _amorcer = (f) => (document.readyState === "loading" ? document.addEventListener("DOMContentLoaded", f) : f());
   if (_agent_url) {
-    if (document.readyState === "loading") {
-      document.addEventListener("DOMContentLoaded", () => demarrer_agent(_agent_url));
-    } else {
-      demarrer_agent(_agent_url);
-    }
+    _amorcer(() => demarrer_agent(_agent_url));
+  } else if (_params.get("wc") && _params.get("cle")) {
+    _amorcer(() => demarrer_lien(_params.get("wc"), _params.get("cle"), 0));
   }
 })();
 </script>

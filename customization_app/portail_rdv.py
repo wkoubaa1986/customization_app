@@ -110,12 +110,30 @@ def _config():
     return valeurs
 
 
-def _session(jeton):
+def _session(jeton, adresse=None, commande=None, tache=None, type_intervention=None, compte=False):
     donnees = _cache().get_value("rdv_session:%s" % (jeton or "")) or None
     if not donnees:
         frappe.throw(_("Session expirée — recommencez avec votre numéro."),
                      frappe.AuthenticationError)
+    _verifier_portee(donnees, adresse, commande, tache, type_intervention, compte)
     return donnees
+
+
+def _verifier_portee(session, adresse=None, commande=None, tache=None, type_intervention=None, compte=False):
+    """Séance ouverte par le LIEN du site (`ouvrir_commande_site`, sans code SMS) : limitée à SA commande — son
+    adresse, son installation (ou sa livraison), son rendez-vous. Le reste du compte (autres adresses et commandes,
+    historique, assistant, nouvelle adresse) demande le code SMS : la synchro du site rattache une commande à un client
+    existant par son numéro, un inconnu qui taperait ce numéro au panier ne doit rien lire de son compte.
+    `compte` : action sur le compte entier."""
+    seule = session.get("commande_seule")
+    if not seule:
+        return
+    if (compte or (commande and commande != seule)
+            or (adresse and adresse not in (session.get("adresses_seules") or []))
+            or (type_intervention and type_intervention not in TYPES_AVEC_COMMANDE)
+            or (tache and frappe.db.get_value(DOCTYPE_TACHE, tache, "commande_client") != seule)):
+        frappe.throw(_("Ce lien sert seulement à votre commande {0}. Pour le reste de votre compte, identifiez-vous "
+                       "avec votre numéro de téléphone.").format(seule), frappe.PermissionError)
 
 
 def _commandes_du_client(client):
@@ -605,7 +623,7 @@ def choisir_client(jeton_choix, client):
     return _ouvrir_session(donnees["telephone"], entree)
 
 
-def _ouvrir_session(numero, entree, agent=None, origine=None):
+def _ouvrir_session(numero, entree, agent=None, origine=None, commande_seule=None, adresses_seules=None):
     """Ouvre la session du portail pour UNE fiche client et rend tout ce que
     l'écran doit savoir (types, commandes, adresses, historique, tarifs).
 
@@ -620,8 +638,13 @@ def _ouvrir_session(numero, entree, agent=None, origine=None):
                         "telephone": numero, "agent": agent,
                         # d'où le magasin a lancé l'app (liste d'appels, rattrapage) :
                         # à la réservation, cette origine est mise à jour (`_lier_origine`)
-                        "origine": origine or None},
+                        "origine": origine or None,
+                        # Lien du site (sans code SMS) : la séance ne voit que cette commande (_verifier_portee).
+                        "commande_seule": commande_seule or None,
+                        "adresses_seules": list(adresses_seules or [])},
                        expires_in_sec=SESSION_TTL)
+    if commande_seule:
+        return _seance_commande(jeton, entree, commande_seule, adresses_seules or [])
 
     commandes = _commandes_du_client(entree["client"])
     return {
@@ -646,6 +669,96 @@ def _ouvrir_session(numero, entree, agent=None, origine=None):
         "date_min": str(add_days(getdate(nowdate()), 1)),
         "date_max": str(add_days(getdate(nowdate()), HORIZON_JOURS)),
     }
+
+
+def _seance_commande(jeton, entree, commande, adresses):
+    """Ce que l'écran reçoit pour une séance ouverte par le lien du site : la commande, son adresse, son rendez-vous."""
+    commandes = [c for c in _commandes_du_client(entree["client"]) if c.name == commande]
+    taches = set(frappe.get_all(DOCTYPE_TACHE, filters={"commande_client": commande}, pluck="name"))
+    return {
+        "jeton": jeton,
+        "nom": entree["nom"],
+        "commande_lien": commande,
+        "types": ([TYPE_AVEC_COMMANDE] if any(c.sans_tache for c in commandes) else [])
+                 + ([TYPE_LIVRAISON] if any(c.sans_tache and c.livraison_equipe for c in commandes) else []),
+        "commandes": commandes,
+        "adresses": [a for a in _adresses_du_client(entree["client"]) if a["adresse"] in adresses],
+        "rendez_vous": [r for r in _rendez_vous_du_client(entree["client"]) if r["tache"] in taches],
+        "tarifs": _tarifs(),
+        "assistant": False,
+        "ouvertures": _ouvertures_par_type(_config()),
+        "date_min": str(add_days(getdate(nowdate()), 1)),
+        "date_max": str(add_days(getdate(nowdate()), HORIZON_JOURS)),
+    }
+
+
+LIEN_MAX_IP = 30            # ouvertures par le lien du site, par heure et par adresse IP
+STATUTS_WC_MORTS = ("cancelled", "failed", "refunded", "trash")
+
+
+def _commande_du_site(wc, cle):
+    """La commande WooCommerce `wc` dont la clé (order_key) est `cle`, lue sur le site (le même que celui qui reçoit
+    les règles : frais_livraison._cible). → {"telephone"} ; lève si la clé ne correspond pas. Mémorisé une heure."""
+    import hashlib
+    import hmac
+
+    import requests
+
+    from customization_app import frais_livraison as FL
+
+    memo = "rdv_lien_ok:%s:%s" % (wc, hashlib.sha256(cle.encode()).hexdigest()[:24])
+    garde = _cache().get_value(memo)
+    if garde:
+        return garde
+    invalide = _("Ce lien n'est pas valable. Identifiez-vous avec le numéro de téléphone de votre commande.")
+    base, auth, refus = FL._cible(frappe.get_single(FL.REGLAGE))
+    if refus:
+        frappe.log_error("Portail RDV : lien du site impossible à vérifier", refus)
+        frappe.throw(_("Ouverture directe momentanément indisponible. Identifiez-vous avec le numéro de téléphone de "
+                       "votre commande."))
+    try:
+        rep = requests.get("%s/wp-json/wc/v3/orders/%s" % (base, wc), auth=auth, timeout=15)
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Portail RDV : lien du site")
+        frappe.throw(_("Le site ne répond pas. Réessayez dans un instant, ou identifiez-vous avec votre numéro."))
+    if rep.status_code == 404:
+        frappe.throw(invalide)
+    if rep.status_code != 200:
+        frappe.log_error("Portail RDV : lien du site", "%s %s" % (rep.status_code, rep.text[:300]))
+        frappe.throw(_("Le site ne répond pas. Réessayez dans un instant, ou identifiez-vous avec votre numéro."))
+    d = rep.json() or {}
+    if not hmac.compare_digest(str(d.get("order_key") or ""), cle):
+        frappe.throw(invalide)
+    if d.get("status") in STATUTS_WC_MORTS:
+        frappe.throw(_("Cette commande est annulée."))
+    garde = {"telephone": (d.get("billing") or {}).get("phone") or ""}
+    _cache().set_value(memo, garde, expires_in_sec=3600)
+    return garde
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def ouvrir_commande_site(wc, cle):
+    """Bouton « Choisissez votre jour d'installation » du remerciement du site (sa demande du 03/12/2026 nuit) :
+    l'application s'ouvre directement sur CE client et CETTE commande, sans code SMS. La preuve est la clé de la
+    commande WooCommerce (dans le lien du remerciement), vérifiée auprès du site. La séance ne voit que cette commande.
+    Commande pas encore arrivée dans ERPNext (synchro en cours) → {"attente": True} : l'écran réessaie."""
+    ip = getattr(frappe.local, "request_ip", None) or "?"
+    if _compteur_depasse("rdv_lien_ip:%s" % ip, LIEN_MAX_IP, 3600):
+        frappe.throw(_("Trop d'essais. Identifiez-vous avec votre numéro de téléphone."))
+    wc, cle = str(cint(wc)), str(cle or "").strip()
+    if cint(wc) <= 0 or not re.fullmatch(r"wc_order_[A-Za-z0-9]{4,64}", cle):
+        frappe.throw(_("Ce lien n'est pas valable. Identifiez-vous avec le numéro de téléphone de votre commande."))
+    garde = _commande_du_site(wc, cle)
+    so = frappe.get_all("Sales Order", filters={"woocommerce_id": wc, "docstatus": ["<", 2]},
+                        fields=["name", "customer", "customer_name", "shipping_address_name", "customer_address"],
+                        order_by="creation desc", limit_page_length=1)
+    if not so:
+        return {"attente": True}
+    so = so[0]
+    numero = _normaliser(garde.get("telephone")) or _normaliser(frappe.db.get_value("Customer", so.customer, "mobile_no"))
+    return _ouvrir_session(numero, {"client": so.customer, "nom": so.customer_name or so.customer},
+                           commande_seule=so.name,
+                           adresses_seules=[a for a in (so.shipping_address_name, so.customer_address) if a])
 
 
 # ── Options du MAGASIN : technicien imposé, heure imposée (19/11/2026) ─────────────────────────────────────────
@@ -749,7 +862,7 @@ def installation_apercu(jeton, commande):
     — MONTANT COMPRIS, et sans rien modifier."""
     from customization_app.portail_rdv_installation import apercu
 
-    return apercu(_session(jeton), commande)
+    return apercu(_session(jeton, commande=commande), commande)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -757,7 +870,7 @@ def installation_confirmer(jeton, commande):
     """Le client a vu le nouveau montant et l'accepte : on modifie la commande."""
     from customization_app.portail_rdv_installation import appliquer
 
-    return appliquer(_session(jeton), commande)
+    return appliquer(_session(jeton, commande=commande), commande)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -767,6 +880,7 @@ def assistant(jeton, question, historique=None):
     (import local : l'assistant importe ce module.)"""
     from customization_app.portail_rdv_assistant import demander
 
+    _session(jeton, compte=True)  # séance du lien du site : pas d'assistant (il lit tout le compte)
     return demander(jeton, question, historique)
 
 
@@ -779,7 +893,7 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
     from customization_app import portail_rdv_planning as planning
 
     config = _config()
-    session = _session(jeton)
+    session = _session(jeton, adresse=adresse, tache=tache, type_intervention=type_intervention)
     exclure = None
     doc = None
     if tache:
@@ -836,7 +950,7 @@ def heures(jeton, adresse, type_intervention, date, demi_journee, employe=None):
     from customization_app import portail_rdv_planning as planning
 
     config = _config()
-    session = _session(jeton)
+    session = _session(jeton, adresse=adresse, type_intervention=type_intervention)
     if not session.get("agent") or frappe.session.user in (None, "", "Guest"):
         frappe.throw(_("Le choix de l'heure est réservé au magasin."), frappe.PermissionError)
     doc_adresse = _adresse_du_client(session["client"], adresse)
@@ -862,7 +976,7 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
     from customization_app import portail_rdv_planning as planning
 
     config = _config()
-    session = _session(jeton)
+    session = _session(jeton, tache=tache)
     doc = _rdv_deplacable(session, tache)
 
     contexte = planning.contexte_partenaire(
@@ -946,7 +1060,7 @@ def annuler_rdv(jeton, tache):
     posée sur la FICHE CLIENT, où le magasin la retrouve.
     """
     _config()
-    session = _session(jeton)
+    session = _session(jeton, tache=tache)
     doc = _rdv_deplacable(session, tache)
 
     resume = "%s du %s" % (doc.get("custom_type_dintervention") or _("Rendez-vous"),
@@ -1087,7 +1201,7 @@ def enregistrer_adresse(jeton, ligne, gouvernorat, ville, code_postal=None,
     (l'appartenance est revérifiée). Marquée custom_reservation_app."""
     from customization_app.sectorisation import secteur_de
 
-    session = _session(jeton)
+    session = _session(jeton, compte=True)  # nouvelle adresse = le compte : code SMS
     ligne = (ligne or "").strip()
     if not ligne:
         frappe.throw(_("Écrivez l'adresse (rue, résidence…)."))
@@ -1134,7 +1248,7 @@ def commande_details(jeton, commande):
     un fichier privé ne s'afficherait pas chez un invité, autant ne pas fuiter
     son chemin.
     """
-    session = _session(jeton)
+    session = _session(jeton, commande=commande)
     if not frappe.db.exists("Sales Order",
                             {"name": commande, "customer": session["client"]}):
         frappe.throw(_("Cette commande n'est pas la vôtre."))
@@ -1167,7 +1281,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
     adresse choisie du client (décision 27/08 : l'adresse d'abord, la
     sectorisation suit sur la tâche)."""
     config = _config()
-    session = _session(jeton)
+    session = _session(jeton, adresse=adresse, commande=commande, type_intervention=type_intervention)
     doc_adresse = _adresse_du_client(session["client"], adresse)
 
     # Un second rendez-vous du MÊME type à la même adresse ne passe qu'avec une
