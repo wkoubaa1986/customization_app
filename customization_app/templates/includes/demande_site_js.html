@@ -5,6 +5,7 @@
     erreur.style.display = "none";
     bouton.disabled = true;
     try {
+      if (typeof corps === "function") corps = await corps();
       const entetes = { "Content-Type": "application/json", "Accept": "application/json" };
       if (window.frappe && frappe.csrf_token && frappe.csrf_token !== "None") entetes["X-Frappe-CSRF-Token"] = frappe.csrf_token;
       const r = await fetch("/api/method/customization_app.demandes_site." + methode,
@@ -24,4 +25,22 @@
     } finally { bouton.disabled = false; }
   }
   const ds_val = (id) => (document.getElementById(id).value || "").trim();
+  // WhatsApp : « même numéro » coché d’office ; décoché, un autre numéro (vide = pas de WhatsApp).
+  const ds_wa_meme = document.getElementById("wa_meme");
+  if (ds_wa_meme) ds_wa_meme.addEventListener("change", () => {
+    document.getElementById("bloc_wa").style.display = ds_wa_meme.checked ? "none" : "block";
+  });
+  const ds_whatsapp = () => (ds_wa_meme && ds_wa_meme.checked) ? ds_val("telephone") : ds_val("whatsapp");
+  // Document joint (PDF ou photo, 5 Mo au plus) → base64 pour le serveur, qui revérifie tout.
+  async function ds_fichier(id) {
+    const f = (document.getElementById(id).files || [])[0];
+    if (!f) return "";
+    if (f.size > 5 * 1024 * 1024) throw new Error("Le document dépasse 5 Mo : envoyez un PDF plus léger ou une photo.");
+    return await new Promise((ok, ko) => {
+      const r = new FileReader();
+      r.onload = () => ok(r.result);
+      r.onerror = () => ko(new Error("Document illisible : choisissez-le à nouveau."));
+      r.readAsDataURL(f);
+    });
+  }
 </script>

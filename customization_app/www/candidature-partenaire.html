@@ -10,8 +10,12 @@
       <p class="ds-intro">Plombier ou technicien, vous installez des appareils de traitement de l’eau ? Rejoignez notre
         réseau et intervenez chez nos clients de votre région. Notre responsable technico-commercial vous rappelle.</p>
       <label for="nom">Nom et prénom *</label><input id="nom" maxlength="140" autocomplete="name">
-      <label for="telephone">Téléphone (8 chiffres, appel et WhatsApp) *</label>
+      <label for="telephone">Téléphone (8 chiffres) *</label>
       <input id="telephone" inputmode="tel" maxlength="16" placeholder="98 000 000" autocomplete="tel">
+      <label class="case"><input type="checkbox" id="wa_meme" checked> Même numéro sur WhatsApp</label>
+      <div id="bloc_wa" style="display:none"><label for="whatsapp">Numéro WhatsApp</label>
+        <input id="whatsapp" inputmode="tel" maxlength="16" placeholder="98 000 000">
+        <p class="ds-aide">Laissez vide si vous n’avez pas WhatsApp.</p></div>
       <label for="metier">Votre métier *</label>
       <select id="metier"><option value="">— Choisir —</option>
         {% for m in metiers %}<option>{{ m }}</option>{% endfor %}</select>
@@ -46,7 +50,7 @@
 {% include "templates/includes/demande_site_js.html" %}
 <script>
   document.getElementById("ds-bouton").addEventListener("click", (ev) => ds_envoyer("candidature_partenaire", {
-    nom: ds_val("nom"), telephone: ds_val("telephone"), metier: ds_val("metier"), gouvernorat: ds_val("gouvernorat"),
+    nom: ds_val("nom"), telephone: ds_val("telephone"), whatsapp: ds_whatsapp(), metier: ds_val("metier"), gouvernorat: ds_val("gouvernorat"),
     villes: ds_val("villes"), experience: ds_val("experience"),
     appareils: [...document.querySelectorAll(".ds-appareil:checked")].map((x) => x.value),
     vehicule: document.getElementById("vehicule").checked ? 1 : 0,

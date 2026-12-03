@@ -34,6 +34,39 @@ METIERS = ("Plombier", "Technicien en traitement de l'eau", "Électricien", "Aut
 EXPERIENCES = ("Moins de 2 ans", "2 à 5 ans", "Plus de 5 ans")
 APPAREILS = ("Osmoseurs domestiques", "Adoucisseurs", "Osmoseurs commerciaux / industriels", "Pompes",
 			 "Filtres et porte-filtres")
+# Chiffre d'affaires annuel prévu avec nous, par paliers (sa demande du 03/12/2026) : bornes reprises des paliers de
+# ristourne (Palier ristourne : 5 000 / 15 000 / 50 000 / 100 000 DT HT). Le seuil n'est jamais présenté comme une règle.
+CHIFFRES_AFFAIRES = ("Moins de 5 000 DT", "5 000 à 15 000 DT", "15 000 à 50 000 DT", "50 000 à 100 000 DT",
+					 "Plus de 100 000 DT")
+# Matricule fiscal joint (sa demande du 03/12/2026) : PDF, ou photo prise au téléphone ; fichier PRIVÉ sur la piste.
+FICHIER_MAX_OCTETS = 5 * 1024 * 1024
+SIGNATURES = ((b"%PDF-", "pdf"), (b"\xff\xd8\xff", "jpg"), (b"\x89PNG\r\n\x1a\n", "png"))
+
+
+def fichier_matricule(contenu, tel: str = "") -> tuple | None:
+	"""(nom de fichier, octets) d'un fichier envoyé en base64 (« data:…;base64, » accepté), ou None s'il n'y en a pas.
+	Refuse (ValueError) : base64 illisible, plus de 5 Mo, autre chose qu'un PDF / JPEG / PNG (lu dans les octets, pas
+	dans le nom). PURE."""
+	import base64
+	import binascii
+
+	contenu = str(contenu or "").strip()
+	if not contenu:
+		return None
+	if contenu.startswith("data:") and "," in contenu:
+		contenu = contenu.split(",", 1)[1]
+	if len(contenu) > FICHIER_MAX_OCTETS * 4 // 3 + 8:
+		raise ValueError("trop lourd")
+	try:
+		octets = base64.b64decode(contenu, validate=True)
+	except (binascii.Error, ValueError):
+		raise ValueError("illisible")
+	if len(octets) > FICHIER_MAX_OCTETS:
+		raise ValueError("trop lourd")
+	ext = next((e for sig, e in SIGNATURES if octets.startswith(sig)), None)
+	if not ext:
+		raise ValueError("type")
+	return "matricule-fiscal-%s.%s" % (tel or "site", ext), octets
 
 
 def numero(brut) -> str:
@@ -89,6 +122,16 @@ def contact_pro() -> dict | None:
 	return {"label": "Responsable technico-commercial", "phone": r["telephone"], "whatsapp": r["telephone"]}
 
 
+def _whatsapp(brut) -> str:
+	"""Numéro WhatsApp facultatif : vide = pas de WhatsApp ; sinon 8 chiffres, comme le téléphone."""
+	if not texte(brut):
+		return ""
+	wa = numero(brut)
+	if not wa:
+		frappe.throw(_("Le numéro WhatsApp doit avoir 8 chiffres (ou décochez « Même numéro » et laissez-le vide)."))
+	return wa
+
+
 def _garde_fous(piege):
 	from customization_app.portail_rdv import _compteur_depasse
 
@@ -124,6 +167,33 @@ def _assigner(doctype: str, nom: str, resp: dict | None, description: str):
 		frappe.log_error("Demande du site : assignation", frappe.get_traceback())
 
 
+def _verifier_pdf(fichier: tuple | None):
+	"""AVANT de créer la piste : un PDF que Frappe refuserait (illisible, ou avec du JavaScript) est signalé au visiteur."""
+	if not fichier or not fichier[0].endswith(".pdf"):
+		return
+	from frappe.utils.pdf import pdf_contains_js
+
+	try:
+		code = pdf_contains_js(fichier[1])
+	except Exception:
+		frappe.throw(_("Ce PDF est illisible : enregistrez-le à nouveau ou envoyez une photo du document."))
+	if code:
+		frappe.throw(_("Ce PDF contient du code : envoyez un PDF simple ou une photo du document."))
+
+
+def _joindre(doctype: str, nom: str, fichier: tuple | None):
+	"""Le matricule fiscal envoyé devient un fichier PRIVÉ attaché à la piste (visible des seuls utilisateurs du Desk).
+	Un échec d'enregistrement ne fait pas perdre la demande : il est noté sur la piste et dans le journal des erreurs."""
+	if not fichier:
+		return
+	try:
+		frappe.get_doc({"doctype": "File", "file_name": fichier[0], "content": fichier[1], "is_private": 1,
+						"attached_to_doctype": doctype, "attached_to_name": nom}).insert(ignore_permissions=True)
+	except Exception:
+		frappe.log_error("Demande du site : document joint", frappe.get_traceback())
+		_commenter(doctype, nom, ["⚠️ Le document du matricule fiscal envoyé n'a pas pu être enregistré : le redemander."])
+
+
 def _commenter(doctype: str, nom: str, lignes: list):
 	frappe.get_doc({"doctype": "Comment", "comment_type": "Comment", "reference_doctype": doctype,
 					"reference_name": nom, "content": "<br>".join(lignes)}).insert(ignore_permissions=True)
@@ -131,20 +201,31 @@ def _commenter(doctype: str, nom: str, lignes: list):
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def demande_client_pro(entreprise, nom, telephone, activite, gouvernorat=None, ville=None, matricule=None,
-					   message=None, site_web=None):
-	"""Formulaire « Devenir client pro ». `site_web` = champ piège (invisible)."""
+					   message=None, site_web=None, chiffre_affaires=None, fichier=None, whatsapp=None):
+	"""Formulaire « Devenir client pro ». `site_web` = champ piège (invisible) ; `fichier` = matricule fiscal en base64
+	(PDF ou photo), joint à la piste en fichier privé ; `whatsapp` = numéro WhatsApp (vide : pas de WhatsApp)."""
 	if _garde_fous(site_web):
 		return {"ok": True}
 	tel = numero(telephone)
+	wa = _whatsapp(whatsapp)
 	entreprise, nom = texte(entreprise), texte(nom)
 	activite = choix(activite, ACTIVITES_PRO)
 	if not (entreprise and nom and tel and activite):
 		frappe.throw(_("Indiquez votre entreprise, votre nom, votre activité et un numéro à 8 chiffres."))
+	try:
+		piece = fichier_matricule(fichier, tel)
+	except ValueError:
+		frappe.throw(_("Le matricule fiscal doit être un PDF ou une photo (JPEG, PNG) de 5 Mo au plus."))
+	_verifier_pdf(piece)
 	gouv = choix(gouvernorat, gouvernorats())
+	ca = choix(chiffre_affaires, CHIFFRES_AFFAIRES)
 	details = ["🧾 <b>Demande « Devenir client pro » du site</b>",
 			   "Activité : %s" % escape_html(activite),
+			   "WhatsApp : %s" % (wa or "—"),
+			   "Chiffre d'affaires annuel prévu avec nous (HT) : %s" % escape_html(ca or "—"),
 			   "Lieu : %s" % escape_html(", ".join(filter(None, [texte(ville), gouv])) or "—"),
-			   "Matricule fiscal : %s" % escape_html(texte(matricule, 40) or "—"),
+			   "Matricule fiscal : %s%s" % (escape_html(texte(matricule, 40) or "—"),
+											" — 📎 document joint" if piece else ""),
 			   "Message : %s" % escape_html(texte(message, 1000) or "—")]
 	deja = _client_existant(tel)
 	if deja:
@@ -153,11 +234,12 @@ def demande_client_pro(entreprise, nom, telephone, activite, gouvernorat=None, v
 	existant = frappe.db.get_value("Lead", {"mobile_no": tel, "creation": [">=", add_days(nowdate(), -30)]}, "name")
 	if existant:
 		_commenter("Lead", existant, ["🔁 Nouvelle demande du même numéro"] + details)
+		_joindre("Lead", existant, piece)
 		return {"ok": True}
 	if not frappe.db.exists("Lead Source", SOURCE_LEAD):
 		frappe.get_doc({"doctype": "Lead Source", "source_name": SOURCE_LEAD}).insert(ignore_permissions=True)
 	lead = frappe.get_doc({
-		"doctype": "Lead", "first_name": nom, "company_name": entreprise, "mobile_no": tel, "whatsapp_no": tel,
+		"doctype": "Lead", "first_name": nom, "company_name": entreprise, "mobile_no": tel, "whatsapp_no": wa,
 		"city": texte(ville), "state": gouv, "country": "Tunisia" if frappe.db.exists("Country", "Tunisia") else None,
 		"source": SOURCE_LEAD, "lead_owner": (resp or {}).get("user"),
 	})
@@ -165,17 +247,20 @@ def demande_client_pro(entreprise, nom, telephone, activite, gouvernorat=None, v
 	lead.flags.ignore_mandatory = True
 	lead.insert()
 	_commenter("Lead", lead.name, details)
-	_assigner("Lead", lead.name, resp, "Client pro (site) : %s — %s — %s" % (entreprise, activite, tel))
+	_joindre("Lead", lead.name, piece)
+	_assigner("Lead", lead.name, resp, "Client pro (site) : %s — %s — %s%s" % (
+		entreprise, activite, tel, (" — CA prévu : %s" % ca) if ca else ""))
 	return {"ok": True}
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def candidature_partenaire(nom, telephone, gouvernorat, metier, villes=None, experience=None, appareils=None,
-						   vehicule=0, client_pro=0, message=None, site_web=None):
+						   vehicule=0, client_pro=0, message=None, site_web=None, whatsapp=None):
 	"""Formulaire « Proposer ma candidature » (technicien partenaire). `site_web` = champ piège (invisible)."""
 	if _garde_fous(site_web):
 		return {"ok": True}
 	tel = numero(telephone)
+	wa = _whatsapp(whatsapp)
 	nom = texte(nom)
 	gouv = choix(gouvernorat, gouvernorats())
 	metier = choix(metier, METIERS)
@@ -184,7 +269,7 @@ def candidature_partenaire(nom, telephone, gouvernorat, metier, villes=None, exp
 	if isinstance(appareils, str):
 		appareils = frappe.parse_json(appareils) if appareils.startswith("[") else [appareils]
 	appareils = [a for a in (appareils or []) if a in APPAREILS]
-	valeurs = {"nom": nom, "telephone": tel, "gouvernorat": gouv, "villes": texte(villes, 300), "metier": metier,
+	valeurs = {"nom": nom, "telephone": tel, "whatsapp": wa, "gouvernorat": gouv, "villes": texte(villes, 300), "metier": metier,
 			   "experience": choix(experience, EXPERIENCES), "appareils": "\n".join(appareils),
 			   "vehicule": 1 if cint(vehicule) else 0, "aussi_client_pro": 1 if cint(client_pro) else 0,
 			   "message": texte(message, 1000), "source": SOURCE_LEAD}

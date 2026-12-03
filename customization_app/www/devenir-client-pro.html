@@ -14,14 +14,24 @@
       <label for="nom">Votre nom *</label><input id="nom" maxlength="140" autocomplete="name">
       <label for="telephone">Téléphone (8 chiffres) *</label>
       <input id="telephone" inputmode="tel" maxlength="16" placeholder="98 000 000" autocomplete="tel">
+      <label class="case"><input type="checkbox" id="wa_meme" checked> Même numéro sur WhatsApp</label>
+      <div id="bloc_wa" style="display:none"><label for="whatsapp">Numéro WhatsApp</label>
+        <input id="whatsapp" inputmode="tel" maxlength="16" placeholder="98 000 000">
+        <p class="ds-aide">Laissez vide si vous n’avez pas WhatsApp.</p></div>
       <label for="activite">Votre activité *</label>
       <select id="activite"><option value="">— Choisir —</option>
         {% for a in activites %}<option>{{ a }}</option>{% endfor %}</select>
+      <label for="chiffre_affaires">Chiffre d’affaires annuel prévu avec nous (HT)</label>
+      <select id="chiffre_affaires"><option value="">— Choisir —</option>
+        {% for c in chiffres_affaires %}<option>{{ c }}</option>{% endfor %}</select>
       <label for="gouvernorat">Gouvernorat</label>
       <select id="gouvernorat"><option value="">— Choisir —</option>
         {% for g, nom in gouvernorats %}<option value="{{ g }}">{{ nom }}</option>{% endfor %}</select>
       <label for="ville">Ville</label><input id="ville" maxlength="140">
       <label for="matricule">Matricule fiscal (facultatif)</label><input id="matricule" maxlength="40">
+      <label for="fichier">Document du matricule fiscal (facultatif)</label>
+      <input type="file" id="fichier" accept="application/pdf,image/jpeg,image/png">
+      <p class="ds-aide">PDF ou photo de votre carte d’identification fiscale, 5 Mo au plus.</p>
       <label for="message">Vos besoins (facultatif)</label>
       <textarea id="message" rows="3" maxlength="1000" placeholder="Produits, quantités, fréquence…"></textarea>
       <div class="ds-piege" aria-hidden="true"><label for="site_web">Site web</label>
@@ -40,10 +50,11 @@
 </div>
 {% include "templates/includes/demande_site_js.html" %}
 <script>
-  document.getElementById("ds-bouton").addEventListener("click", (ev) => ds_envoyer("demande_client_pro", {
-    entreprise: ds_val("entreprise"), nom: ds_val("nom"), telephone: ds_val("telephone"), activite: ds_val("activite"),
+  document.getElementById("ds-bouton").addEventListener("click", (ev) => ds_envoyer("demande_client_pro", async () => ({
+    entreprise: ds_val("entreprise"), nom: ds_val("nom"), telephone: ds_val("telephone"), whatsapp: ds_whatsapp(),
+    activite: ds_val("activite"), chiffre_affaires: ds_val("chiffre_affaires"),
     gouvernorat: ds_val("gouvernorat"), ville: ds_val("ville"), matricule: ds_val("matricule"),
-    message: ds_val("message"), site_web: ds_val("site_web"),
-  }, ev.currentTarget));
+    fichier: await ds_fichier("fichier"), message: ds_val("message"), site_web: ds_val("site_web"),
+  }), ev.currentTarget));
 </script>
 {% endblock %}
