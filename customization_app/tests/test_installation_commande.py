@@ -165,6 +165,40 @@ class TestOffrePanier(unittest.TestCase):
 		self.assertIn({"machines": ["AD_IND"], "with_others": True, "mode": "general"}, o["combinations"])
 		self.assertEqual((o["discount_percent"], o["general_price"]), (10.0, 700.0))
 
+	def test_sans_prix_du_km_pas_d_offre_hors_zone(self):
+		r = {"machines": M, "combinaisons": C, "taux": 10, "article_generale": "M-I-G"}
+		o = I.offre_panier(r, PUV)
+		self.assertEqual((o["zones"], o["travel"]), (["team", "partner"], None))
+
+	def test_hors_zone_avec_km_aller_retour(self):
+		"""Sa demande du 03/12/2026 nuit : osmoseur industriel à Skhira (364,1 km) → installation + km aller-retour."""
+		r = {"machines": M, "combinaisons": C, "taux": 10, "article_generale": "M-I-G"}
+		o = I.offre_panier(r, PUV, 0.32, 500)
+		self.assertEqual(o["zones"], ["team", "partner", "none"])
+		t = o["travel"]
+		self.assertEqual((t["per_km"], t["km_fee_max"], t["distance"]), (0.32, 500.0, "round_trip_from_store"))
+		self.assertIn("OI", t["machines"])
+		self.assertNotIn("OD", t["machines"])
+		self.assertNotIn("PF", t["machines"])  # porte-filtre : pas d'installation hors zone (son réglage)
+		ex = {tuple(sorted(e["machines"].items())): e for e in t["examples"]}
+		self.assertEqual({k: ex[(("OI", 1),)][k] for k in ("travel_km", "travel_fee", "labour", "total")},
+						 {"travel_km": 728, "travel_fee": 232.96, "labour": 450.0, "total": 682.96})
+		self.assertEqual(ex[(("AD", 1), ("OI", 1))]["total"], 776.8)  # générale 700 + 240 km
+		self.assertEqual(ex[(("OC", 1),)]["total"], 190.32)  # 62,5 km aller → 63 → 126 km
+		self.assertEqual((ex[(("AD", 2),)]["travel_km"], ex[(("AD", 2),)]["travel_fee"]), (1562.5, 500.0))  # plafond
+
+
+class TestFraisDeplacement(unittest.TestCase):
+	def test_aller_retour_au_prix_du_km(self):
+		self.assertEqual(I.frais_deplacement(364.1, 0.32, 500), (728, 232.96))
+
+	def test_plafond(self):
+		self.assertEqual(I.frais_deplacement(800, 0.32, 500), (1562.5, 500.0))
+
+	def test_distance_ou_prix_manquant(self):
+		self.assertEqual(I.frais_deplacement(None, 0.32, 500), (None, None))
+		self.assertEqual(I.frais_deplacement(100, 0, 500), (None, None))
+
 
 class TestCasGardes(unittest.TestCase):
 	def test_aucune_machine(self):

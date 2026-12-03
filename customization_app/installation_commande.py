@@ -298,6 +298,19 @@ def km_aller_retour(km_aller) -> int | None:
 	return None if k is None else 2 * k
 
 
+def frais_deplacement(km_aller, prix_km: float, plafond: float = 0.0) -> tuple:
+	"""Installation hors zone : km ALLER-RETOUR (aller arrondi au km le plus proche, × 2) au prix du km, frais plafonnés
+	(« Règles de livraison », 0 = sans plafond) — même règle que la commande ERPNext (recalculer). → (km facturés,
+	montant) ; (None, None) si la distance ou le prix du km manque. PURE."""
+	from customization_app.frais_livraison import km_factures
+
+	k = km_aller_retour(km_aller)
+	if k is None or not prix_km:
+		return None, None
+	kf = km_factures(k, prix_km, plafond)
+	return kf, _r(kf * float(prix_km))
+
+
 # ── Réglage ──────────────────────────────────────────────────────────────────
 
 def regles() -> dict:
@@ -539,14 +552,17 @@ def appliquer_sur_commande(doc, method=None):
 def contenu_site() -> dict:
 	"""Les machines installables pour le site (frais_livraison.contenu_site) : le site reconnaît une machine par la
 	catégorie PRINCIPALE du produit (= son groupe d'article, catégorie posée par la synchro des articles). Les prix de
-	main d'œuvre ne partent que si « Publier les tarifs » est coché. Hors zone : aucun prix de déplacement affiché (sa
-	décision), le client appelle."""
-	from customization_app.frais_livraison import regles as regles_livraison
+	main d'œuvre ne partent que si « Publier les tarifs » est coché. Hors zone (sa demande du 03/12/2026 nuit) :
+	installation proposée au panier pour les machines « hors zone », avec les km aller-retour (cart.travel)."""
+	from customization_app.frais_livraison import prix_article, regles as regles_livraison
 
 	if not frappe.db.exists("DocType", REGLAGE):
 		return {}
 	r = regles()
-	prix = prix_des_articles(r, regles_livraison().get("liste_prix_site"))
+	rl = regles_livraison()
+	prix = prix_des_articles(r, rl.get("liste_prix_site"))
+	offre = offre_panier(r, prix, prix_article(rl["article_km"], rl["liste_prix_site"]) or 0.0,
+						 rl.get("plafond_km") or 0.0) if r["publier"] else None
 	fourchettes = {m["code"]: fourchette(classes_des_groupes(m["groupes"]), r, prix)
 				   for m in r["machines"].values() if m["mode"] == MODE_SELON}
 	generale = r["article_generale"]
@@ -576,7 +592,7 @@ def contenu_site() -> dict:
 			machines[-1].update({"price_from": _r(de), "price_to": _r(jusqu)})
 	return {"conditions": r["conditions"], "prices_published": bool(r["publier"]), "labour_only": True,
 			"detection": "product_class_then_primary_category",
-			"out_of_zone": {"services": ["installation"], "show_travel_price": False},
+			"out_of_zone": {"services": ["installation"], "show_travel_price": bool(offre and offre.get("travel"))},
 			# Délai ANNONCÉ (sa règle du 03/12/2026 : techniciens et partenaire, au moins N jours ouvrés).
 			"min_delay_working_days": r["delai_site"],
 			"general": ({"label": "Installation générale", "text": r["texte_generale"],
@@ -584,7 +600,7 @@ def contenu_site() -> dict:
 						if (generale and r["texte_generale"]) else None),
 			"machines": machines, "products": produits_classes(),
 			# Panier du site : « Installation à domicile » à la place de la livraison (sa demande du 03/12/2026).
-			"cart": offre_panier(r, prix) if r["publier"] else None}
+			"cart": offre}
 
 
 # Paniers d'exemple calculés par ERPNext : le site rejoue son calcul dessus à l'import du paquet et n'offre
@@ -593,11 +609,15 @@ EXEMPLES_PANIER = ({"OD": 1}, {"OD": 2}, {"OD": 3}, {"OD": 1, "PF": 1}, {"AD": 1
 				   {"OC": 1, "PF": 2}, {"OC": 1, "OD": 1}, {"OI": 1, "OD": 1}, {"AD": 2, "PF": 2}, {"AD": 1, "OI": 1},
 				   {"AD": 1, "OI": 1, "PF": 1}, {"AD_IND": 1, "OD": 1}, {"AD_IND": 2}, {"UV": 1, "OD": 1}, {"UV_G": 1},
 				   {"FONT": 1})
+# Hors zone : (machines, km ALLER de la ville). 800 km : plafond des frais km atteint.
+EXEMPLES_DEPLACEMENT = (({"OI": 1}, 364.1), ({"AD": 1, "OI": 1}, 120.4), ({"OC": 1}, 62.5), ({"AD": 2}, 800))
 
 
-def offre_panier(r: dict, prix: dict) -> dict:
+def offre_panier(r: dict, prix: dict, prix_km: float = 0.0, plafond_km: float = 0.0) -> dict:
 	"""Ce qu'il faut au site pour proposer « Installation à domicile (livraison comprise) » dans le panier, avec le
-	MÊME calcul que la commande ERPNext (calculer) : réduction, combinaisons, installation générale, exemples."""
+	MÊME calcul que la commande ERPNext (calculer) : réduction, combinaisons, installation générale, exemples. Hors zone
+	(zone « none », sa demande du 03/12/2026 nuit) : seulement si chaque machine est « hors zone », + km aller-retour
+	(frais_deplacement) ; sans prix du km, pas d'offre hors zone. PURE."""
 	pg = prix.get(r["article_generale"]) if r["article_generale"] else None
 	exemples = []
 	for q in EXEMPLES_PANIER:
@@ -606,9 +626,25 @@ def offre_panier(r: dict, prix: dict) -> dict:
 		c = calculer(dict(q), r["machines"], r["combinaisons"], prix, r["taux"], r["article_generale"])
 		if c["statut"] == "ok":
 			exemples.append({"machines": dict(q), "total": c["total"]})
+	hors_zone = [k for k, m in r["machines"].items() if int(m.get("hors_zone") or 0)]
+	deplacement = None
+	if prix_km and hors_zone:
+		deplacement = {"zone": "none", "machines": hors_zone, "per_km": _r(prix_km),
+					   "distance": "round_trip_from_store", "km_rounding": "one_way_nearest_then_double",
+					   "km_fee_max": _r(plafond_km) or None, "label": _("Déplacement"), "examples": []}
+		for q, km in EXEMPLES_DEPLACEMENT:
+			if not all(c in hors_zone for c in q):
+				continue
+			c = calculer(dict(q), r["machines"], r["combinaisons"], prix, r["taux"], r["article_generale"])
+			kf, frais = frais_deplacement(km, prix_km, plafond_km)
+			if c["statut"] == "ok" and kf:
+				deplacement["examples"].append({"machines": dict(q), "km_one_way": km, "travel_km": kf,
+												"travel_fee": frais, "labour": c["total"],
+												"total": _r(c["total"] + frais)})
 	return {
 		"method_title": _("Installation à domicile (livraison comprise)"),
-		"zones": ["team", "partner"],
+		"zones": ["team", "partner"] + (["none"] if deplacement else []),
+		"travel": deplacement,
 		"discount_percent": float(r["taux"] or 0),
 		"general_price": _r(pg) if pg is not None else None,
 		"combinations": [{"machines": [c for c in cle if c != AUTRES], "with_others": AUTRES in cle,
@@ -618,31 +654,45 @@ def offre_panier(r: dict, prix: dict) -> dict:
 	}
 
 
-def installation_depuis_site(doc, montant_site, methode: str | None = None) -> dict:
+def installation_depuis_site(doc, montant_site, methode: str | None = None, km=None) -> dict:
 	"""Commande du site livrée avec « Installation à domicile » (appelé par la synchro woocommerce_fusion, avant
 	l'insertion) : les lignes de main d'œuvre du calcul ERPNext, au montant payé sur le site (un écart est porté sur la
 	première ligne et écrit dans « Calcul de l'installation ») ; règlement « A la livraison », livraison par notre
 	équipe. Calcul impossible (appareil sur devis, à classer…) : une ligne d'installation générale au montant du site.
-	Jamais de km : le site ne propose l'installation que chez nos techniciens et le partenaire."""
+	Hors zone (`km` : km aller-retour facturés par le site, méta `_aqua_install_km`) : + une ligne de km (F-km) au prix
+	du km ; l'écart éventuel reste sur la première ligne de main d'œuvre."""
 	from frappe.utils import getdate
+
+	from customization_app import frais_livraison as FL
 
 	r = regles()
 	montant_site = _r(montant_site)
 	date = getdate(doc.get("delivery_date") or frappe.utils.nowdate())
+	km = _r(km) if km and float(km) > 0 else 0.0
+	article_km = FL.regles()["article_km"] if km else None
+	prix_km = (FL.prix_article(article_km, FL.regles()["liste_prix_site"]) or 0.0) if km else 0.0
+	frais_km = _r(km * prix_km) if km and prix_km else 0.0
+	if km and not (prix_km and frais_km < montant_site):
+		km = frais_km = 0.0  # pas de prix du km (ou km plus chers que le tout) : tout reste sur la main d'œuvre
 	c = calculer(qtes_commande(doc, r), r["machines"], r["combinaisons"], prix_des_articles(r, doc.get("selling_price_list")),
 				 r["taux"], r["article_generale"]) if r["machines"] else {"statut": "aucune", "detail": ""}
 	if c["statut"] == "ok":
 		lignes = [dict(l) for l in c["lignes"]]
-		ecart = _r(montant_site - c["total"])
+		attendu = _r(c["total"] + frais_km)
+		ecart = _r(montant_site - attendu)
 		detail = _("Commande du site, {0} : {1}").format(methode or _("installation à domicile"), c["detail"])
 		if abs(ecart) >= 0.001:
 			lignes[0]["prix"] = _r(lignes[0]["prix"] + ecart / float(lignes[0]["qte"] or 1))
 			detail += " " + _("Montant payé sur le site gardé : {0} DT (calcul ERPNext {1} DT) — vérifier les prix du site.").format(
-				_dt(montant_site), _dt(c["total"]))
+				_dt(montant_site), _dt(attendu))
 	else:
-		lignes = [{"article": r["article_generale"] or "M-I-OD", "qte": 1.0, "prix": montant_site}]
+		lignes = [{"article": r["article_generale"] or "M-I-OD", "qte": 1.0, "prix": _r(montant_site - frais_km)}]
 		detail = _("Commande du site, {0} : calcul impossible ({1}) — montant du site sur une seule ligne, à revoir.").format(
 			methode or _("installation à domicile"), c.get("detail") or c["statut"])
+	if km:
+		lignes.append({"article": article_km, "qte": km, "prix": prix_km})
+		detail += "\n" + _("Hors zone : + {0} km aller-retour × {1} DT = {2} DT (distance du site).").format(
+			_q(km), _dt(prix_km), _dt(frais_km))
 	for l in lignes:
 		doc.append("items", {"item_code": l["article"], "qty": l["qte"], "rate": l["prix"], "delivery_date": date,
 							 CHAMP_LIGNE: 1})
