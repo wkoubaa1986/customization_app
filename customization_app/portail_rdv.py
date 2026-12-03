@@ -1045,7 +1045,8 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
         doc.save()
         frappe.db.commit()
 
-    libelle_demi = _("matin") if demi_journee == "matin" else _("après-midi")
+    # Hors zone : la journée entière du technicien, pas « matin » (le SMS le disait, vu le 03/12/2026).
+    libelle_demi = _("journée réservée") if hors_zone else _("matin") if demi_journee == "matin" else _("après-midi")
     frappe.get_doc({
         "doctype": "Comment", "comment_type": "Info",
         "reference_doctype": DOCTYPE_TACHE, "reference_name": doc.name,
@@ -1399,7 +1400,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
             gouvernorat=doc_adresse.get("custom_state_s") or doc_adresse.get("state"),
             employe=employe_fixe, heure=heure_fixe)
 
-        libelle_demi = _("matin") if demi_journee == "matin" else _("après-midi")
+        libelle_demi = _("journée réservée") if hors_zone else _("matin") if demi_journee == "matin" else _("après-midi")
         # Le TITRE du calendrier est composé côté FICHE par le Client Script
         # (update_title_and_color) — une tâche insérée par API resterait « null »
         # au calendrier. On le compose donc ici, même gabarit que la fiche.
