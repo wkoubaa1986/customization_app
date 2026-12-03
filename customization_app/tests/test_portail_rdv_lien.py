@@ -23,5 +23,26 @@ class TestPorteeDuLien(unittest.TestCase):
                 P._verifier_portee(LIEN, **kw)
 
 
+class TestRetourValide(unittest.TestCase):
+    """« Revenir à ma commande » : seulement une page https du site qui a confirmé la clé."""
+    SITE = "dev.aquaworldservicing.com"
+
+    def test_page_du_site(self):
+        for url in ("https://dev.aquaworldservicing.com/mon-compte/view-order/8624/",
+                    "https://www.dev.aquaworldservicing.com/commande/order-received/8624/?key=wc_order_x"):
+            with self.subTest(url=url):
+                self.assertEqual(P._retour_valide(url, self.SITE), url)
+
+    def test_ailleurs_refuse(self):
+        for url in (None, "", "http://dev.aquaworldservicing.com/mon-compte/", "https://aquaworldservicing.com/",
+                    "https://dev.aquaworldservicing.com.pirate.tn/", "javascript:alert(1)", "//pirate.tn/",
+                    "https://pirate.tn/?u=https://dev.aquaworldservicing.com/",
+                    "https://dev.aquaworldservicing.com/" + "x" * 600):
+            with self.subTest(url=url):
+                self.assertIsNone(P._retour_valide(url, self.SITE))
+        self.assertIsNone(P._retour_valide("https://dev.aquaworldservicing.com/", None))
+
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -125,7 +125,7 @@ def _commande_du_site(commande: str):
 	return base, auth, str(so.woocommerce_id)
 
 
-def envoyer(commande: str) -> dict:
+def envoyer(commande: str, timeout: int = 20) -> dict:
 	"""Écrit l'état du rendez-vous de `commande` sur sa commande du site. Relit après l'envoi : si une tâche a changé
 	entre-temps (deux envois croisés), renvoie le nouvel état — au plus trois fois."""
 	import requests
@@ -142,7 +142,8 @@ def envoyer(commande: str) -> dict:
 			break
 		valeur = dict(e, updated_at=frappe.utils.now_datetime().strftime("%Y-%m-%dT%H:%M:%S"), order=commande)
 		try:
-			rep = requests.put(url, json={"meta_data": [{"key": META, "value": valeur}]}, auth=auth, timeout=20)
+			rep = requests.put(url, json={"meta_data": [{"key": META, "value": valeur}]}, auth=auth,
+								timeout=timeout)
 		except Exception as ex:
 			frappe.log_error("Rendez-vous → site : %s" % commande, str(ex)[:500])
 			return {"envoye": False, "message": str(ex)[:300]}

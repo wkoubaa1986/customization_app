@@ -22,6 +22,8 @@
       width: 100%; box-sizing: border-box; padding: 11px 12px; font-size: 16px;
       border: 1px solid #cbd5e1; border-radius: 9px; background: #f8fafc; }
   .rdv-page input:focus { outline: 2px solid #0e7490; background: #fff; }
+  .rdv-retour { display: block; margin: 0 0 12px; font-size: 14px; font-weight: 600; color: #0e7490;
+                text-decoration: none; }
   .rdv-btn { display: block; width: 100%; max-width: 320px; margin: 16px auto 0;
              padding: 12px; font-size: 16px;
              font-weight: 700; color: #fff; background: #0e7490; border: 0;
@@ -227,6 +229,8 @@
   <div class="rdv-sous">Prise de rendez-vous en ligne</div>
 
   <div class="rdv-carte">
+    <!-- Ouvert depuis le site (lien de la commande) : le chemin du retour reste visible pendant toute la séance. -->
+    <a class="rdv-retour" id="lien-retour-site" style="display:none">↩ Revenir à ma commande sur le site</a>
     <!-- Mode magasin : le rendez-vous est pris PAR un employé POUR un client.
          Le bandeau reste visible partout — on ne doit jamais croire qu'on
          regarde l'écran d'un client. -->
@@ -459,6 +463,7 @@
         <p style="color:#64748b;font-size:13.5px;margin-top:14px" id="fin-texte">
           Un SMS de confirmation vous a été envoyé.<br>
           Notre équipe vous confirmera l'heure exacte.</p>
+        <button class="rdv-btn" id="fin-retour-site" style="display:none">↩ Revenir à ma commande</button>
         <button class="rdv-btn secondaire" onclick="location.reload()">Prendre un autre rendez-vous</button>
       </div>
     </div>
@@ -477,6 +482,16 @@
   let jeton_agent = null, agent_commande = null;
   // Lien du site (« Choisissez votre jour d'installation ») : la séance ne voit que CETTE commande.
   let commande_lien = null;
+  // Page du site d'où vient le client (validée par le serveur : https, même site) — le rendez-vous y est déjà écrit
+  // quand le serveur répond, la page rouverte le montre.
+  let retour_site = null;
+  function montrer_retour_site() {
+    if (!retour_site) return;
+    $("lien-retour-site").href = retour_site;
+    $("lien-retour-site").style.display = "block";
+    $("fin-retour-site").style.display = "block";
+    $("fin-retour-site").onclick = () => { location.href = retour_site; };
+  }
   // Options du magasin : technicien imposé et heure promise (vides = l'app décide, comme pour un client).
   let employe_fixe = "", heure_fixe = "";
 
@@ -693,15 +708,17 @@
   // ── Lien du site : ouverture directe sur la commande, sans code SMS (03/12/2026) ─────────────────────────────
   // La clé de la commande WooCommerce (dans le lien) est vérifiée par le serveur auprès du site. La commande arrive
   // chez nous quelques secondes après sa validation : tant qu'elle n'est pas là, on réessaie (2 minutes au plus).
-  async function demarrer_lien(wc, cle, essai) {
+  async function demarrer_lien(wc, cle, essai, retour) {
     montrer("etape-tel");
     info("Ouverture de votre commande…");
     try {
-      const res = await appeler("ouvrir_commande_site", { wc, cle }, null);
+      const args = { wc, cle };
+      if (retour) args.retour = retour;
+      const res = await appeler("ouvrir_commande_site", args, null);
       if (res.attente) {
         if (essai < 8) {
           info("Votre commande arrive chez nous… encore quelques secondes.");
-          setTimeout(() => demarrer_lien(wc, cle, essai + 1), 15000);
+          setTimeout(() => demarrer_lien(wc, cle, essai + 1, retour), 15000);
         } else {
           info(null);
           message("Votre commande n'est pas encore arrivée chez nous. Réessayez dans quelques minutes, "
@@ -710,7 +727,9 @@
         return;
       }
       commande_lien = res.commande_lien || null;
+      retour_site = res.retour || null;
       ouvrir_seance(res);
+      montrer_retour_site();
       // Une seule adresse et un seul type possibles : déjà choisis, le client n'a plus qu'à prendre son jour.
       const adr = (seance.adresses || [])[0];
       const el = adr && document.querySelector('[data-adr="' + CSS.escape(adr.adresse) + '"]');
@@ -1986,7 +2005,7 @@
   if (_agent_url) {
     _amorcer(() => demarrer_agent(_agent_url));
   } else if (_params.get("wc") && _params.get("cle")) {
-    _amorcer(() => demarrer_lien(_params.get("wc"), _params.get("cle"), 0));
+    _amorcer(() => demarrer_lien(_params.get("wc"), _params.get("cle"), 0, _params.get("retour")));
   }
 })();
 </script>

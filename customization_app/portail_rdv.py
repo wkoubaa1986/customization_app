@@ -754,11 +754,13 @@ def _commande_du_site(wc, cle):
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-def ouvrir_commande_site(wc, cle):
+def ouvrir_commande_site(wc, cle, retour=None):
     """Bouton « Choisissez votre jour d'installation » du remerciement du site (sa demande du 03/12/2026 nuit) :
     l'application s'ouvre directement sur CE client et CETTE commande, sans code SMS. La preuve est la clé de la
     commande WooCommerce (dans le lien du remerciement), vérifiée auprès du site. La séance ne voit que cette commande.
-    Commande pas encore arrivée dans ERPNext (synchro en cours) → {"attente": True} : l'écran réessaie."""
+    Commande pas encore arrivée dans ERPNext (synchro en cours) → {"attente": True} : l'écran réessaie.
+    `retour` : la page du site d'où vient le client (commande, remerciement) → bouton « Revenir à ma commande »,
+    seulement si c'est une page https de CE site (_retour_valide)."""
     ip = getattr(frappe.local, "request_ip", None) or "?"
     if _compteur_depasse("rdv_lien_ip:%s" % ip, LIEN_MAX_IP, 3600):
         frappe.throw(_("Trop d'essais. Identifiez-vous avec votre numéro de téléphone."))
@@ -776,9 +778,39 @@ def ouvrir_commande_site(wc, cle):
         return {"attente": True}
     so = so[0]
     numero = _normaliser(garde.get("telephone")) or _normaliser(frappe.db.get_value("Customer", so.customer, "mobile_no"))
-    return _ouvrir_session(numero, {"client": so.customer, "nom": so.customer_name or so.customer},
-                           commande_seule=so.name,
-                           adresses_seules=[a for a in (so.shipping_address_name, so.customer_address) if a])
+    res = _ouvrir_session(numero, {"client": so.customer, "nom": so.customer_name or so.customer},
+                          commande_seule=so.name,
+                          adresses_seules=[a for a in (so.shipping_address_name, so.customer_address) if a])
+    res["retour"] = _retour_valide(retour, garde.get("serveur"))
+    return res
+
+
+def _retour_valide(retour, serveur):
+    """L'adresse de retour vers le site, ou None : une page https du site qui vient de confirmer la clé (www ou non),
+    jamais un autre domaine — le lien est public, il ne doit pas servir à rediriger ailleurs."""
+    from urllib.parse import urlparse
+
+    if not retour or not serveur or len(str(retour)) > 500:
+        return None
+    u = urlparse(str(retour).strip())
+    hote = lambda h: (h or "").lower().split(":")[0].removeprefix("www.")  # noqa: E731
+    if u.scheme != "https" or not u.hostname or hote(u.hostname) != hote(serveur):
+        return None
+    return u.geturl()
+
+
+def _rdv_au_site(session, timeout=8):
+    """Séance du lien du site : l'état du rendez-vous part AVANT la réponse (rdv_site.envoyer), pour que la page de la
+    commande rouverte par « Revenir à ma commande » le montre déjà ; la tâche de fond du hook le renvoie aussi.
+    Une panne du site ne fait jamais échouer la réservation."""
+    if not session.get("commande_seule"):
+        return
+    try:
+        from customization_app import rdv_site
+
+        rdv_site.envoyer(session["commande_seule"], timeout=timeout)
+    except Exception:
+        frappe.log_error("Rendez-vous → site (portail)", frappe.get_traceback())
 
 
 # ── Options du MAGASIN : technicien imposé, heure imposée (19/11/2026) ─────────────────────────────────────────
@@ -1068,6 +1100,7 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
             "Nouvelle date : <b>%s</b> — %s" % (jour.strftime("%d/%m/%Y"), libelle_demi),
         ]))
 
+    _rdv_au_site(session)
     return {"tache": doc.name, "date": str(jour), "demi_journee": libelle_demi,
             "type": type_i}
 
@@ -1108,6 +1141,7 @@ def annuler_rdv(jeton, tache):
             "Vous pouvez en reprendre un quand vous le souhaitez.",
         ]))
 
+    _rdv_au_site(session)
     return {"annule": tache,
             "rendez_vous": _rendez_vous_du_client(session["client"])}
 
@@ -1484,6 +1518,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                 doc_adresse.address_line1, doc_adresse.city]))),
         ] + ([] if heure_fixe else ["Nous vous confirmerons l'heure exacte la veille."])))
 
+    _rdv_au_site(session)
     retour = {"tache": tache.name, "date": str(jour), "demi_journee": libelle_demi,
               "type": type_intervention, "origine": _lier_origine(session, tache.name)}
     if session.get("agent"):
