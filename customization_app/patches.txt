@@ -194,3 +194,5 @@ customization_app.patches.classe_main_oeuvre
 customization_app.patches.prix_services_decembre_2026
 # WhatsApp de Salma sur le portail de rendez-vous et le site (03/12/2026).
 customization_app.patches.whatsapp_portail_rdv
+# Phrase sous la carte des zones du site, modifiable dans « Règles de livraison » (03/12/2026).
+customization_app.patches.texte_carte_site

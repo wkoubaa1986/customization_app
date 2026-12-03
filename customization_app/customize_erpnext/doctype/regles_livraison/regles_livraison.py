@@ -6,7 +6,7 @@ from frappe.model.document import Document
 # Ce que le site reçoit : un changement de l'un d'eux fait monter la version.
 CHAMPS_ENVOYES = ("frais_normal", "seuil_reduction", "frais_reduit", "seuil_gratuite", "seuil_lourd_kg", "lourd_forfait",
                   "lourd_kg_inclus", "lourd_prix_kg_sup", "volumineux_forfait", "article_km", "article_livraison",
-                  "liste_prix_site", "plafond_km")
+                  "liste_prix_site", "plafond_km", "texte_carte_site")
 
 
 def _empreinte(doc) -> tuple:

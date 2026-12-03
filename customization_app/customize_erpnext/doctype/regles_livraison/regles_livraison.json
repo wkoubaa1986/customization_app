@@ -30,6 +30,7 @@
   "column_break_articles",
   "installation_montant",
   "section_villes",
+  "texte_carte_site",
   "villes",
   "section_envoi",
   "envoi_actif",
@@ -186,6 +187,13 @@
    "description": "Cette table fait foi pour les secteurs (adresses, portail, site). « Changer une zone » pour étendre ou réduire la zone ; à l’enregistrement, les adresses suivent."
   },
   {
+   "fieldname": "texte_carte_site",
+   "fieldtype": "Small Text",
+   "label": "Phrase sous la carte du site",
+   "default": "AquaWorld développe son réseau de techniciens partenaires : de nouvelles régions arrivent bientôt.",
+   "description": "Page « Zones et tarifs » du site, sous la carte des zones. Vide = rien d’affiché. Envoyée au site avec les règles."
+  },
+  {
    "fieldname": "villes",
    "fieldtype": "Table",
    "label": "Villes",
@@ -249,7 +257,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 21:00:00.000000",
+ "modified": "2026-12-03 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Livraison",

@@ -460,6 +460,8 @@ def contenu_site() -> dict:
 		# les contacts du site suivront plus tard les responsabilités des employés (CRM).
 		"contact": {"phone": ((config_rdv.get("tel_support") or config_rdv.get("tel_commercial")) or None) if config_rdv else None,
 					"whatsapp": (config_rdv.get("whatsapp") or None) if config_rdv else None},
+		# Phrase sous la carte des zones (« Règles de livraison », sa demande du 03/12/2026) ; None = rien d'affiché.
+		"map_note": (d.get("texte_carte_site") or "").strip() or None,
 	}
 
 
