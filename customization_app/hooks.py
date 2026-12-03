@@ -1055,6 +1055,8 @@ after_migrate = [
     "customization_app.patches.ensure_onglet_relances.execute",
     # Bloc « Rendez-vous pris » en tête de cet onglet : calendrier à la main / app par un utilisateur / app par le client.
     "customization_app.patches.ensure_bloc_rdv_pris.execute",
+    # Section « Livraison et secteurs » de cet onglet : Règles de livraison + secteurs géographiques (03/12/2026).
+    "customization_app.patches.ensure_raccourcis_livraison.execute",
     # Onglet « Appels » (poste de Salma) : réservé au rôle « Appels » (attribué par patch attribuer_onglet_appels).
     "customization_app.patches.ensure_onglet_appels.execute",
     # « Tableau des appels » (appels et rendez-vous par utilisateur et par jour) dans l'onglet Appels.
