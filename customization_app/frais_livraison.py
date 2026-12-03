@@ -446,7 +446,8 @@ def contenu_site() -> dict:
 			"bulky": {"base_fee": _r(r["volumineux_forfait"]), "per_km": _r(prix_km), "km_rounding": "nearest",
 					  "distance": "one_way_from_store", "km_fee_max": _r(r["plafond_km"]) or None},
 		},
-		"sectors": {s: {"installation_allowed": s != Z.HORS_SECTEUR} for s in secteurs},
+		# Liste seule : la zone d'intervention se lit par ville (locations[…].service) — la zone partenaire est hors secteur.
+		"sectors": secteurs,
 		"locations": {g: {v: ville(g, v, s) for v, s in villes.items()} for g, villes in t.items()},
 		"service_area": {
 			"team": {"label": Z.TECHNICIENS},
