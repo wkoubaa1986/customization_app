@@ -136,6 +136,20 @@ class TestFiltresUV(unittest.TestCase):
 		self.assertEqual([c for c, _b, _a in I.choix_classes("Filtres UV")], ["Domestique", "", "Commercial", I.PAS_MACHINE])
 
 
+class TestReglesEnClair(unittest.TestCase):
+	"""Ce que l'assistant du portail sait des prix : les mêmes règles, en phrases."""
+
+	def test_phrases(self):
+		mm = {**M, "UV_G": {**M.get("UV_G", {}), "code": "UV_G", "libelle": "Filtre UV toute la maison",
+							 "mode": I.MODE_INSTALLATION, "article_installation": "M-I-UV-G", "partenaire": 0,
+							 "secteurs": "Secteur 1", "groupes": []}}
+		r = {"machines": mm, "taux": 10, "article_generale": "M-I-G", "texte_generale": "Gros ensemble.", "delai_site": 3}
+		t = " ".join(I.regles_en_clair(r, PUV))
+		for attendu in ("−10 %", "Installation générale (700 DT) : Gros ensemble.", "30 DT sur un osmoseur domestique",
+						"sinon 150 DT", "au plus tôt 3 jours ouvrés", "Filtre UV toute la maison"):
+			self.assertIn(attendu, t)
+
+
 class TestCasGardes(unittest.TestCase):
 	def test_aucune_machine(self):
 		self.assertEqual(calc({})["statut"], "aucune")

@@ -107,10 +107,16 @@ INTERDITS ABSOLUS :
 
 DIS TOUJOURS LA VÉRITÉ SUR LE PRIX : l'entretien, la réparation et
 l'installation sont des prestations PAYANTES. Le montant annoncé est celui de
-la main d'œuvre, « à partir de », à régler au technicien ; les pièces
-remplacées sont facturées en plus. Un client qui découvre le prix à l'arrivée
-du technicien, c'est un litige : annonce-le dès qu'il est question de réserver
-l'un de ces types.
+la main d'œuvre, à régler au technicien ; les pièces remplacées sont facturées
+en plus. Un client qui découvre le prix à l'arrivée du technicien, c'est un
+litige : annonce-le dès qu'il est question de réserver l'un de ces types.
+LE PRIX DÉPEND DE L'APPAREIL : prends-le dans « prix_main_oeuvre_par_appareil »
+(si le client ne dit pas lequel, regarde « appareils_a_installer » de sa
+commande, sinon donne le plus bas « à partir de » et demande-lui son appareil).
+Les règles qui font varier le montant (plusieurs appareils, installation
+générale, filtre UV, délai, zones) sont dans « regles_de_prix_et_de_zone » :
+explique-les, mais ne calcule JAMAIS toi-même le total de plusieurs appareils —
+l'écran le calcule.
 
 TU PEUX PRÉ-REMPLIR l'écran pour lui faire gagner du temps. Réponds
 EXCLUSIVEMENT en JSON, sans texte autour :
@@ -229,10 +235,18 @@ def _contexte(session):
     """Les FAITS que le modèle a le droit d'utiliser. Rien d'autre."""
     from customization_app import portail_rdv_planning as planning
 
+    from customization_app import installation_commande as IC
+    from customization_app.frais_livraison import prix_article
+
     config = _config()
     commandes = _commandes_du_client(session["client"])
     adresses = _adresses_du_client(session["client"])
     tarifs = _tarifs()
+    regles = IC.regles()
+    prix_regles = {c: prix_article(c, "Vente standard") or None
+                   for m in regles["machines"].values() for c in (m.get("article_installation"),) if c}
+    if regles["article_generale"]:
+        prix_regles[regles["article_generale"]] = prix_article(regles["article_generale"], "Vente standard") or None
 
     # Le rendez-vous éventuellement déjà posé sur chaque commande : « une tâche
     # existe » ne veut pas dire « c'est fait », et le modèle confondait les deux.
@@ -269,7 +283,14 @@ def _contexte(session):
         "types_possibles": types,
         "monnaie": "DT (dinar tunisien)",
         "horaires_demi_journees": planning.fenetres_libellees(),
-        "delai_minimum_jours": planning.delai_standard(config),
+        # Entretien / réparation avec nos techniciens ; l'installation a son propre délai (regles_de_prix_et_de_zone).
+        "delai_minimum_jours_entretien_reparation": planning.delai_standard(config),
+        # Les MÊMES prix et règles que les commandes ERPNext et la page « Zones et tarifs » du site (Règles
+        # d'installation, 03/12/2026) : par appareil, et ce qui fait varier le montant.
+        "prix_main_oeuvre_par_appareil": {
+            t: [{"appareil": l["nom"], "prix_dt": l["prix"]} for l in v.get("liste") or []]
+            for t, v in tarifs.items()},
+        "regles_de_prix_et_de_zone": IC.regles_en_clair(regles, prix_regles),
         "secteurs_non_desservis": "Les adresses « Hors Secteur » ne sont pas "
                                   "réservables en ligne, sauf zones partenaires.",
         "adresses_du_client": [
@@ -302,6 +323,8 @@ def _contexte(session):
         "commandes_sans_intervention": [
             {"numero": c.name, "date": str(c.transaction_date),
              "total": c.grand_total,
+             # Ce qu'il y a à installer : pour répondre « combien pour installer ma commande ? » appareil par appareil.
+             "appareils_a_installer": IC.appareils_de_la_commande(c.name),
              "livraison_par_notre_equipe": bool(c.get("livraison_equipe"))}
             for c in commandes if c.sans_tache],
         "rendez_vous_a_venir": [

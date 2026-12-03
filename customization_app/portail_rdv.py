@@ -1148,7 +1148,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
             if refus:
                 tel = config.get("tel_support") or config.get("tel_commercial")
                 frappe.throw(_("Nous n'installons pas en ligne à cette adresse : {0}. {1}").format(
-                    ", ".join(refus).lower(),
+                    ", ".join(refus),
                     _("Appelez-nous au {0} pour l'organiser.").format(tel) if tel else _("Appelez-nous pour l'organiser.")))
 
     # Le moteur applique TOUTES les règles (secteur de l'adresse, capacité avec

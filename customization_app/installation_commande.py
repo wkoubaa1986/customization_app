@@ -632,6 +632,50 @@ def tarifs_par_service(liste_prix: str) -> dict:
 	return out
 
 
+def regles_en_clair(r: dict, prix: dict) -> list:
+	"""Les règles de prix et de zone de la main d'œuvre, en phrases courtes, pour l'assistant du portail (il ne
+	calcule rien : le montant exact d'une commande vient de l'écran). PURE."""
+	out = [_("Prix de main d’œuvre seule, à régler au technicien ; les pièces sont facturées en plus.")]
+	if r.get("taux"):
+		t = _nombre(r["taux"])
+		out.append(_("Le même appareil en plusieurs exemplaires : le premier plein prix, chacun des suivants −{0} %.").format(t))
+		out.append(_("Plusieurs appareils différents installés ensemble : chacun à son prix, −{0} % sur le total, jamais "
+					 "plus que l’installation générale.").format(t))
+	pg = prix.get(r.get("article_generale"))
+	if pg and r.get("texte_generale"):
+		out.append(_("Installation générale ({0} DT) : {1}").format(_nombre(pg), r["texte_generale"]))
+	m = r["machines"]
+	p_uv = prix.get((m.get(UV) or {}).get("article_installation"))
+	p_uvg = prix.get((m.get(UV_GRAND) or {}).get("article_installation"))
+	if p_uv and p_uvg:
+		out.append(_("Filtre UV : {0} DT sur un osmoseur domestique (6 W) ; {1} DT pour un filtre de toute la maison "
+					 "(16 W et plus) ; 12 W : {0} DT avec un osmoseur domestique, sinon {1} DT.").format(
+			_nombre(p_uv), _nombre(p_uvg)))
+	if any(x["mode"] == MODE_SELON for x in m.values()):
+		out.append(_("Bi-osmose et fontaine : le prix dépend du modèle (osmoseur domestique, commercial ou industriel)."))
+	if r.get("delai_site"):
+		out.append(_("Installation au plus tôt {0} jours ouvrés après la demande (samedi et dimanche non comptés), "
+					 "avec nos techniciens comme avec le technicien partenaire.").format(r["delai_site"]))
+	sans_partenaire = [x["libelle"] for x in m.values() if x["mode"] == MODE_INSTALLATION and not x.get("partenaire")]
+	if sans_partenaire:
+		out.append(_("Pas d’installation par le technicien partenaire pour : {0}.").format(", ".join(sans_partenaire)))
+	limites = [x["libelle"] for x in m.values() if x["mode"] == MODE_INSTALLATION and liste(x.get("secteurs"))]
+	if limites:
+		out.append(_("Installé seulement dans une partie de la zone de nos techniciens : {0} (le portail le dit ; sinon, "
+					 "appeler le magasin).").format(", ".join(limites)))
+	return out
+
+
+def appareils_de_la_commande(commande: str) -> list:
+	"""Les appareils à installer d'une commande, en clair (« Osmoseur domestique × 2 »)."""
+	r = regles()
+	if not r["machines"]:
+		return []
+	q = qtes_commande(frappe.get_doc("Sales Order", commande), r)
+	return [r["machines"][c]["libelle"] + (" × %s" % _q(n) if n != 1 else "") for c, n in q.items()
+			if n > 0 and c in r["machines"]]
+
+
 def _nombre(v) -> str:
 	"""50.0 → « 50 », 7.5 → « 7,5 »."""
 	return ("%.3f" % float(v)).rstrip("0").rstrip(".").replace(".", ",")
