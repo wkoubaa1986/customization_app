@@ -698,7 +698,11 @@ STATUTS_WC_MORTS = ("cancelled", "failed", "refunded", "trash")
 
 def _commande_du_site(wc, cle):
     """La commande WooCommerce `wc` dont la clé (order_key) est `cle`, lue sur le site (le même que celui qui reçoit
-    les règles : frais_livraison._cible). → {"telephone"} ; lève si la clé ne correspond pas. Mémorisé une heure."""
+    les règles : frais_livraison._cible). → {"telephone", "serveur"} ; `serveur` = le domaine du site qui a confirmé la
+    clé, c'est-à-dire le « WooCommerce Server » de la commande ERPNext. Lève si la clé ne correspond pas. Mémorisé
+    une heure."""
+    from urllib.parse import urlparse
+
     import hashlib
     import hmac
 
@@ -731,7 +735,7 @@ def _commande_du_site(wc, cle):
         frappe.throw(invalide)
     if d.get("status") in STATUTS_WC_MORTS:
         frappe.throw(_("Cette commande est annulée."))
-    garde = {"telephone": (d.get("billing") or {}).get("phone") or ""}
+    garde = {"telephone": (d.get("billing") or {}).get("phone") or "", "serveur": urlparse(base).netloc}
     _cache().set_value(memo, garde, expires_in_sec=3600)
     return garde
 
@@ -749,7 +753,10 @@ def ouvrir_commande_site(wc, cle):
     if cint(wc) <= 0 or not re.fullmatch(r"wc_order_[A-Za-z0-9]{4,64}", cle):
         frappe.throw(_("Ce lien n'est pas valable. Identifiez-vous avec le numéro de téléphone de votre commande."))
     garde = _commande_du_site(wc, cle)
-    so = frappe.get_all("Sales Order", filters={"woocommerce_id": wc, "docstatus": ["<", 2]},
+    # Le numéro seul ne suffit pas : une copie de la boutique (staging) reprend les numéros de la vraie. La commande
+    # doit venir du site qui vient de confirmer la clé (constaté le 03/12/2026 : 8624 = un vrai client sur le dev).
+    so = frappe.get_all("Sales Order", filters={"woocommerce_id": wc, "docstatus": ["<", 2],
+                                                "woocommerce_server": garde.get("serveur") or "?"},
                         fields=["name", "customer", "customer_name", "shipping_address_name", "customer_address"],
                         order_by="creation desc", limit_page_length=1)
     if not so:
