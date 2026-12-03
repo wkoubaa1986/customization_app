@@ -144,6 +144,10 @@ def _commandes_du_client(client):
         """SELECT so.name, so.transaction_date, so.grand_total, so.status,
                   so.docstatus,
                   IFNULL(so.custom_livraison_equipe, 0) AS livraison_equipe,
+                  EXISTS (
+                      SELECT 1 FROM `tabSales Order Item` i
+                      WHERE i.parent = so.name AND i.parenttype = 'Sales Order'
+                        AND i.item_code LIKE 'M-I-%%') AS avec_installation,
                   NOT EXISTS (
                       SELECT 1 FROM `tabTache de travail` t
                       WHERE t.commande_client = so.name
@@ -181,6 +185,14 @@ def _rendez_vous_du_client(client):
         "modifiable": l.status == "Open" and bool(l.starts_on)
                       and not _rdv_verrouille(l.starts_on),
     } for l in lignes]
+
+
+def _livraison_a_reserver(c):
+    """Livraison réservable en ligne sur cette commande : autorisée par le magasin, encore sans intervention, et SANS
+    installation — une commande avec installation (ligne M-I-…) se livre avec l'installation : proposer aussi
+    « Livraison » piégeait le client (livraison prise, l'installation ne se réserve plus en ligne), vu le 03/12/2026
+    sur une commande du site."""
+    return bool(c.sans_tache and c.livraison_equipe and not c.get("avec_installation"))
 
 
 def _norm_lieu(texte):
@@ -241,8 +253,9 @@ def _hors_secteur(secteur, contexte):
     return not contexte and (not secteur or secteur == planning.HORS_SECTEUR)
 
 
-def _adresses_du_client(client):
-    """Les adresses du client (Dynamic Link), prêtes pour l'écran."""
+def _adresses_du_client(client, commande=None):
+    """Les adresses du client (Dynamic Link), prêtes pour l'écran. `commande` (séance du lien du site) : seul le
+    déplacement payé de CETTE commande ouvre la réservation hors zone."""
     lignes = frappe.db.sql(
         """SELECT a.name, a.address_line1, a.city, a.state, a.pincode, a.country,
                   a.custom_state_s, a.custom_villes_s, a.custom_secteur,
@@ -272,7 +285,7 @@ def _adresses_du_client(client):
     # RÉSERVABLE — l'écran grisait les types avant même d'interroger `disponibilites` (constaté le 03/10/2026).
     from customization_app import portail_rdv_planning as planning
     config = _config()
-    deplacements = _commandes_deplacement(client)
+    deplacements = _commandes_deplacement(client, commande)
 
     def deplacement(l):
         # Hors secteur et hors partenaire, mais une commande au déplacement payé pour cette ville : l'INSTALLATION de
@@ -656,7 +669,7 @@ def _ouvrir_session(numero, entree, agent=None, origine=None, commande_seule=Non
                  + ([TYPE_AVEC_COMMANDE]
                     if any(c.sans_tache for c in commandes) else [])
                  + ([TYPE_LIVRAISON]
-                    if any(c.sans_tache and c.livraison_equipe for c in commandes)
+                    if any(_livraison_a_reserver(c) for c in commandes)
                     else []),
         "commandes": commandes,
         "adresses": _adresses_du_client(entree["client"]),
@@ -680,9 +693,9 @@ def _seance_commande(jeton, entree, commande, adresses):
         "nom": entree["nom"],
         "commande_lien": commande,
         "types": ([TYPE_AVEC_COMMANDE] if any(c.sans_tache for c in commandes) else [])
-                 + ([TYPE_LIVRAISON] if any(c.sans_tache and c.livraison_equipe for c in commandes) else []),
+                 + ([TYPE_LIVRAISON] if any(_livraison_a_reserver(c) for c in commandes) else []),
         "commandes": commandes,
-        "adresses": [a for a in _adresses_du_client(entree["client"]) if a["adresse"] in adresses],
+        "adresses": [a for a in _adresses_du_client(entree["client"], commande) if a["adresse"] in adresses],
         "rendez_vous": [r for r in _rendez_vous_du_client(entree["client"]) if r["tache"] in taches],
         "tarifs": _tarifs(),
         "assistant": False,
@@ -920,7 +933,7 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
             (doc is not None and cint(doc.get("toute_la_journée")) and _a_deplacement(doc.get("commande_client")))
             or (doc is None and _deplacement_pour(
                 doc_adresse.name, gouvernorat, doc_adresse.get("custom_villes_s") or doc_adresse.get("city"),
-                _commandes_deplacement(session["client"])))):
+                _commandes_deplacement(session["client"], session.get("commande_seule"))))):
         return {"secteur": secteur or "", "hors_secteur": False, "hors_zone": True, "partenaire": False,
                 "horaires": planning.fenetres_libellees(),
                 "ouvert_le": _ouverture_a_annoncer(config, None, type_intervention),
@@ -1344,6 +1357,9 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                 "Sales Order", commande, "custom_livraison_equipe"):
             frappe.throw(_("Cette commande n'est pas livrée par notre équipe — "
                            "appelez-nous pour organiser la livraison."))
+        if type_intervention == TYPE_LIVRAISON and frappe.db.exists(
+                "Sales Order Item", {"parent": commande, "parenttype": "Sales Order", "item_code": ["like", "M-I-%"]}):
+            frappe.throw(_("Cette commande comprend l'installation, livraison comprise : choisissez « Installation »."))
 
         if type_intervention == TYPE_AVEC_COMMANDE and commande:
             # Mêmes règles que la commande ERPNext et le site : un appareil qu'on n'installe pas dans cette zone (filtre

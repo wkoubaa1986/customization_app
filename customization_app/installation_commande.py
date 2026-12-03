@@ -673,13 +673,14 @@ def installation_depuis_site(doc, montant_site, methode: str | None = None, km=N
 	équipe. Calcul impossible (appareil sur devis, à classer…) : une ligne d'installation générale au montant du site.
 	Hors zone (`km` : km aller-retour facturés par le site, méta `_aqua_install_km`) : + une ligne de km (F-km) au prix
 	du km ; l'écart éventuel reste sur la première ligne de main d'œuvre."""
-	from frappe.utils import getdate
-
 	from customization_app import frais_livraison as FL
 
 	r = regles()
 	montant_site = _r(montant_site)
-	date = getdate(doc.get("delivery_date") or frappe.utils.nowdate())
+	# Même date, et même TYPE, que les lignes déjà posées : la synchro les date en texte (add_days d'une chaîne) ; une
+	# date Python à côté fait planter validate_delivery_date d'ERPNext (max() entre date et str) — vu à l'import réel.
+	date = next((l.delivery_date for l in doc.items if l.get("delivery_date")), None) or doc.get("delivery_date") \
+		or frappe.utils.nowdate()
 	km = _r(km) if km and float(km) > 0 else 0.0
 	article_km = FL.regles()["article_km"] if km else None
 	prix_km = (FL.prix_article(article_km, FL.regles()["liste_prix_site"]) or 0.0) if km else 0.0

@@ -1202,7 +1202,7 @@
   function rendre_commandes_installables() {
     const zone = $("rdv-commandes-instal");
     const liste = (seance.commandes || []).filter((c) => c.sans_tache
-      && (type_choisi !== "Livraison" || c.livraison_equipe));
+      && (type_choisi !== "Livraison" || (c.livraison_equipe && !c.avec_installation)));
     commande_choisie = null;
     zone.innerHTML = liste.length
       ? liste.map((c) => `<div class="rdv-adr" data-cmd-inst="${echapper(c.name)}">
@@ -1226,6 +1226,7 @@
         if (ev.target.closest(".rdv-fleche")) return;
         commande_choisie = el.getAttribute("data-cmd-inst");
         marquer();
+        rendre_avis_cout(type_choisi);
       }));
     // Mode magasin ouvert DEPUIS une commande : c'est elle qu'on vient
     // planifier — la présélectionner évite de la chercher dans la liste, et
@@ -1323,6 +1324,15 @@
   // celui de la main d'œuvre (liste de prix réelle) ; les pièces s'ajoutent.
   function rendre_avis_cout(t) {
     const zone = $("avis-cout");
+    // Commande qui comprend déjà l'installation (ligne M-I-…, ex. panier du site) : elle est payée avec la commande,
+    // pas « à partir de … à régler au technicien » (vu le 03/12/2026 sur une commande du site).
+    const cmd = (seance.commandes || []).find((c) => c.name === commande_choisie);
+    if (t === "Installation" && cmd && cmd.avec_installation) {
+      zone.style.display = "block";
+      zone.innerHTML = `✅ <b>Installation comprise dans votre commande</b> — elle est déjà comptée
+        dans son total : rien de plus à régler pour l’installation.`;
+      return;
+    }
     const prix = ((seance.tarifs || {})[t] || {}).principal;
     if (!prix) { zone.style.display = "none"; zone.innerHTML = ""; return; }
     zone.style.display = "block";
