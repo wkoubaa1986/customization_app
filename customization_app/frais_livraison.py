@@ -486,7 +486,11 @@ def _cible(d):
 		if not (url and essai.get("key") and essai.get("secret")):
 			return None, None, _("site_config « aqua_site_essai » incomplet (url, key, secret).")
 		hote = lambda u: (urlparse(u).hostname or "").lower().removeprefix("www.")  # noqa: E731
-		reelles = {hote(u) for u in frappe.get_all("WooCommerce Server", pluck="woocommerce_server_url") if u}
+		# La boutique réelle = le serveur choisi dans ce réglage. Un « WooCommerce Server » de la staging sur le dev (pour
+		# importer ses commandes d'essai, 03/12/2026) n'en est pas une ; sans serveur choisi, tous comptent.
+		reel = d.get("serveur_woocommerce")
+		reelles = {hote(u) for u in frappe.get_all("WooCommerce Server", filters={"name": reel} if reel else {},
+												   pluck="woocommerce_server_url") if u}
 		if hote(url) in reelles:
 			return None, None, _("« aqua_site_essai » vise la boutique réelle ({0}) : refusé.").format(hote(url))
 		return url, (essai["key"], essai["secret"]), None
