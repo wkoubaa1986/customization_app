@@ -86,6 +86,24 @@ def _kg(v) -> str:
 	return ("%d" % v) if v == int(v) else ("%.1f" % v).replace(".", ",")
 
 
+def forcer_https(url: str) -> str:
+	"""http:// → https:// sauf sur le poste de dev (localhost, *.localhost, 127.0.0.1). PURE."""
+	from urllib.parse import urlsplit, urlunsplit
+
+	p = urlsplit(url or "")
+	hote = (p.hostname or "").lower()
+	if p.scheme == "http" and hote and hote not in ("localhost", "127.0.0.1") and not hote.endswith(".localhost"):
+		p = p._replace(scheme="https")
+	return urlunsplit(p)
+
+
+def url_publique(chemin: str) -> str:
+	"""Adresse d'une page d'ERPNext donnée au site. Derrière le proxy de la prod, get_url() rend http:// (en requête comme
+	en tâche de nuit) : le lien de rendez-vous, qui porte la clé de commande, ferait son premier passage en clair
+	(signalé par la session du site le 03/12/2026, 23:50 UTC)."""
+	return forcer_https(frappe.utils.get_url(chemin))
+
+
 def arrondir_km(km) -> int | None:
 	"""Km facturés : au km le plus proche (62,4 → 62 ; 62,5 → 63). None reste None."""
 	return None if km is None else int(math.floor(float(km) + 0.5))
@@ -456,14 +474,14 @@ def contenu_site() -> dict:
 			"none": {"label": Z.LIVRAISON_SEULE},
 		},
 		"installation": contenu_installation(),
-		"booking_url": frappe.utils.get_url("/rdv"),
+		"booking_url": url_publique("/rdv"),
 		# Espace professionnel (fiche client B2B de booking_ristourne : connexion par code SMS) — bouton « Se connecter »
 		# du bloc B2B de l'accueil du site (sa demande du 03/12/2026 nuit).
-		"pro_url": frappe.utils.get_url("/client_login"),
+		"pro_url": url_publique("/client_login"),
 		# Formulaires « Devenir client pro » et « Proposer ma candidature » (demandes_site) : tout arrive chez le
 		# responsable technico-commercial.
-		"prospect_url": frappe.utils.get_url("/devenir-client-pro"),
-		"partner_url": frappe.utils.get_url("/candidature-partenaire"),
+		"prospect_url": url_publique("/devenir-client-pro"),
+		"partner_url": url_publique("/candidature-partenaire"),
 		# Sa décision (03/12/2026) : Salma, 25 511 119, pour appeler ET WhatsApp (« téléphone support » du portail) ;
 		# les contacts du site suivront plus tard les responsabilités des employés (CRM).
 		"contact": {"phone": ((config_rdv.get("tel_support") or config_rdv.get("tel_commercial")) or None) if config_rdv else None,

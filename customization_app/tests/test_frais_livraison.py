@@ -105,5 +105,16 @@ class TestAffichage(unittest.TestCase):
 		self.assertIsNone(F.arrondir_km(None))
 
 
+class TestForcerHttps(unittest.TestCase):
+	def test_prod_en_https(self):
+		self.assertEqual(F.forcer_https("http://aquaworldservicing.opssync.pro/rdv"), "https://aquaworldservicing.opssync.pro/rdv")
+		self.assertEqual(F.forcer_https("https://aquaworldservicing.opssync.pro/rdv"), "https://aquaworldservicing.opssync.pro/rdv")
+
+	def test_dev_inchange(self):
+		for u in ("http://localhost:8000/rdv", "http://mysite.localhost:8000/rdv", "http://127.0.0.1:8000/rdv"):
+			with self.subTest(u=u):
+				self.assertEqual(F.forcer_https(u), u)
+
+
 if __name__ == "__main__":
 	unittest.main()
