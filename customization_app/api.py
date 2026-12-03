@@ -161,6 +161,8 @@ def partner_finalize_order(task):
         dn.set_posting_time = 1
         dn.posting_date = last_bl.posting_date
         dn.posting_time = last_bl.posting_time
+        # Il remplace un BL déjà validé : il en garde la date (exception à date_bl, « date = jour de validation »).
+        dn.flags.garder_date = True
         dn.selling_price_list = last_bl.selling_price_list
     else:
         dn.customer = so.customer

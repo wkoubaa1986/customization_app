@@ -341,6 +341,9 @@ doc_events = {
         # Échange « E-… » : la pièce remise sort par sa propre ligne à 0 DT,
         # posée avant la validation ERPNext (qui la complète) …
         "before_validate": [
+            # Date du BL = jour de sa validation (03/12/2026, date_bl) : en premier, pour que tout ce qui suit
+            # (et les contrôles d'ERPNext) voie la vraie date.
+            "customization_app.date_bl.dater_a_la_validation",
             "customization_app.retour_echange.poser_composants",
             # Commande Aramex : chaque ligne sort (ou rentre, BL de retour) du Magasin,
             # quelle que soit la sortie principale de l'article. Après poser_composants,
