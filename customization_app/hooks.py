@@ -199,8 +199,13 @@ doc_events = {
                              "customization_app.geocodage_adresses.adresse_modifiee"]},
     # Prix des ensembles : quand un composant change de prix, l'ensemble suit SI le réglage de la page Analyse
     # Articles le demande (« Config Analyse Articles », recalcul automatique). Jamais bloquant.
-    "Item Price": {"after_insert": "customization_app.analyse_articles.prix_change",
-                   "on_update": "customization_app.analyse_articles.prix_change"},
+    # Main d'œuvre et livraison (prix_services, 03/12/2026) : un seul prix, celui de « Vente standard », recopié dans
+    # les autres listes ; un autre prix ailleurs, un prix client ou une promotion sur ces articles sont refusés.
+    "Item Price": {"validate": "customization_app.prix_services.verifier_prix",
+                   "after_insert": "customization_app.analyse_articles.prix_change",
+                   "on_update": ["customization_app.analyse_articles.prix_change",
+                                 "customization_app.prix_services.recopier"]},
+    "Pricing Rule": {"validate": "customization_app.prix_services.verifier_promotion"},
     # Domicile des employés : la fiche Employé et « Points de départ particuliers » (Config Optimisation Tournees) sont
     # une seule valeur, synchronisée dans les deux sens. Voir domicile_employe.py.
     "Employee": {"on_update": ["customization_app.domicile_employe.depuis_employe",

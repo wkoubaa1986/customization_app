@@ -186,3 +186,5 @@ customization_app.patches.redater_bl_mat_dn_2026_05980
 # Règles de livraison (03/12/2026) : champs de la commande, réglage initial, km des villes mesurés sur le dev.
 customization_app.patches.regles_livraison_initiales
 customization_app.patches.regles_installation_initiales
+# Main d'œuvre et livraison : même prix dans toutes les listes (« Vente standard » recopié), contrats désactivés.
+customization_app.patches.prix_services_uniques

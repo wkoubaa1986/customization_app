@@ -230,7 +230,8 @@ def prix_des_articles(r: dict, liste_prix: str | None) -> dict:
 	codes = {m["article_installation"] for m in r["machines"].values() if m["article_installation"]}
 	if r["article_generale"]:
 		codes.add(r["article_generale"])
-	listes = [x for x in (liste_prix, regles_livraison().get("liste_prix_site")) if x]
+	# Main d'œuvre : un seul prix, celui de « Vente standard » (prix_services) — la liste de la commande en secours.
+	listes = [x for x in (regles_livraison().get("liste_prix_site"), liste_prix) if x]
 	out = {}
 	for c in codes:
 		p = None
@@ -338,8 +339,8 @@ def recalculer(doc) -> dict:
 		else:
 			d = FL.km_adresse(adresse)
 			km_reels = km_aller_retour(d["km"]) if d else None
-			prix_km = FL.prix_article(article_km, doc.get("selling_price_list")) or \
-				FL.prix_article(article_km, FL.regles()["liste_prix_site"])
+			prix_km = FL.prix_article(article_km, FL.regles()["liste_prix_site"]) or \
+				FL.prix_article(article_km, doc.get("selling_price_list"))
 			# Frais km plafonnés (réglage « Règles de livraison », 500 DT) : moins de km facturés.
 			plafond = FL.regles().get("plafond_km") or 0
 			km = FL.km_factures(km_reels, prix_km, plafond)

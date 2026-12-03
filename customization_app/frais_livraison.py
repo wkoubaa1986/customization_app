@@ -378,8 +378,9 @@ def appliquer_sur_commande(doc, method=None):
 	distance, prix_km = None, 0.0
 	if any(a["volumineux"] and a["qte"] > 0 for a in articles) and not km_main:
 		distance = km_adresse(doc.get("shipping_address_name") or doc.get("customer_address"))
-		prix_km = prix_article(r["article_km"], doc.get("selling_price_list")) or \
-			prix_article(r["article_km"], r["liste_prix_site"])
+		# Le km a un seul prix, celui de « Vente standard » (prix_services) ; la liste de la commande en secours.
+		prix_km = prix_article(r["article_km"], r["liste_prix_site"]) or \
+			prix_article(r["article_km"], doc.get("selling_price_list"))
 	c = calculer(articles, r, km=distance and distance["km"], prix_km=prix_km)
 	detail = c["detail"] + (" — " + _("distance : {0}").format(distance["source"]) if distance else "")
 	if c["cas"] == "volumineux" and km_main:
