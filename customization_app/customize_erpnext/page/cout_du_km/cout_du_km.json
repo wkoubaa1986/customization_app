@@ -1,0 +1,27 @@
+{
+ "content": null,
+ "creation": "2026-12-03 15:30:00.000000",
+ "docstatus": 0,
+ "doctype": "Page",
+ "icon": "calculator",
+ "idx": 0,
+ "modified": "2026-12-03 15:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "cout-du-km",
+ "owner": "Administrator",
+ "page_name": "cout-du-km",
+ "roles": [
+  {
+   "role": "Relances"
+  },
+  {
+   "role": "System Manager"
+  }
+ ],
+ "script": null,
+ "standard": "Yes",
+ "style": null,
+ "system_page": 0,
+ "title": "Coût du km"
+}

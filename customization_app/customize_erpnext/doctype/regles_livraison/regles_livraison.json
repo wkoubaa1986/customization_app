@@ -38,7 +38,8 @@
   "version",
   "dernier_envoi",
   "dernier_envoi_resultat",
-  "empreinte_contenu"
+  "empreinte_contenu",
+  "calcul_cout_km"
  ],
  "fields": [
   {
@@ -235,12 +236,19 @@
    "label": "Empreinte du contenu envoyé",
    "hidden": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "calcul_cout_km",
+   "fieldtype": "Long Text",
+   "label": "Valeurs de la calculatrice « Coût du km »",
+   "hidden": 1,
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 17:00:00.000000",
+ "modified": "2026-12-03 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Livraison",

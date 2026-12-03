@@ -10,6 +10,7 @@ frappe.ui.form.on("Regles Livraison", {
 				sans_km ? "orange" : "yellow");
 		}
 		frm.add_custom_button(__("Changer une zone"), () => changer_zone(frm));
+		frm.add_custom_button(__("Coût du km"), () => frappe.set_route("cout-du-km"));
 		frm.add_custom_button(__("Essayer un panier"), () => essayer(frm));
 		frm.add_custom_button(__("Mesurer les villes sans km"), () =>
 			frappe.call("customization_app.frais_livraison.lancer_mesure_villes").then((r) =>

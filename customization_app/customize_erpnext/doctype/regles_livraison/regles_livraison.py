@@ -21,6 +21,9 @@ class ReglesLivraison(Document):
 		self.poser_intervention()
 
 	def validate(self):
+		# Écrit par la calculatrice « Coût du km » seule (cout_km) : le formulaire, chargé avant, ne l'écrase pas.
+		if self.meta.has_field("calcul_cout_km"):
+			self.calcul_cout_km = frappe.db.get_single_value("Regles Livraison", "calcul_cout_km")
 		self.synchroniser_villes()
 		self.poser_intervention()
 		if _empreinte(self) != _empreinte(self.get_doc_before_save()):
