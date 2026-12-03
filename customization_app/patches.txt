@@ -192,3 +192,5 @@ customization_app.patches.prix_services_uniques
 customization_app.patches.classe_main_oeuvre
 # Ses prix de main d'œuvre du 03/12/2026 : prix changés, adoucisseur industriel et filtre UV créés.
 customization_app.patches.prix_services_decembre_2026
+# WhatsApp de Salma sur le portail de rendez-vous et le site (03/12/2026).
+customization_app.patches.whatsapp_portail_rdv
