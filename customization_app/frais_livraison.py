@@ -304,9 +304,12 @@ def poser_lignes(doc, c: dict, r: dict) -> bool:
 	change = False
 	livs = [l for l in doc.items if l.item_code == code_liv]
 	liv = livs[0] if livs else None
-	if liv is None:
+	neuve = liv is None
+	if neuve:
 		liv, change = _nouvelle_ligne(doc, code_liv, 1), True
-	if float(liv.qty or 0) != 1 or abs(_prix_de_base_ligne(liv) - _r(c["liv"])) > 0.0005:
+	# Une ligne neuve est TOUJOURS tarifée : sans prix, elle « vaut » 0 et une livraison gratuite passerait pour déjà
+	# posée — ERPNext y mettrait ensuite le prix de liste (10 DT au premier enregistrement d'une commande gratuite).
+	if neuve or float(liv.qty or 0) != 1 or abs(_prix_de_base_ligne(liv) - _r(c["liv"])) > 0.0005:
 		liv.qty = 1
 		_poser_prix(doc, liv, c["liv"])
 		change = True
@@ -317,9 +320,10 @@ def poser_lignes(doc, c: dict, r: dict) -> bool:
 	a_retirer = []
 	if c["cas"] == "volumineux" and c.get("km") and not km_main:
 		km_l = nos_km[0] if nos_km else None
-		if km_l is None:
+		neuve = km_l is None
+		if neuve:
 			km_l, change = _nouvelle_ligne(doc, code_km, c["km"]), True
-		if float(km_l.qty or 0) != c["km"] or abs(_prix_de_base_ligne(km_l) - _r(c["prix_km"])) > 0.0005:
+		if neuve or float(km_l.qty or 0) != c["km"] or abs(_prix_de_base_ligne(km_l) - _r(c["prix_km"])) > 0.0005:
 			km_l.qty = c["km"]
 			_poser_prix(doc, km_l, c["prix_km"])
 			change = True
