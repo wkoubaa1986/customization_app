@@ -191,6 +191,20 @@ class TestClasseAppareil(unittest.TestCase):
 		self.assertEqual(calc({"OD": 1, "PF": 1})["total"], 126.0)
 
 
+class TestFourchette(unittest.TestCase):
+	"""Tableau du site : un appareil « selon le modèle » affiche la fourchette des prix des classes de ses produits."""
+
+	def test_bi_osmose_trois_classes(self):
+		self.assertEqual(I.fourchette({"Domestique", "Commercial", "Industriel"}, {"machines": M}, P), (50.0, 450.0))
+
+	def test_fontaine_deux_classes_et_piece_ignoree(self):
+		self.assertEqual(I.fourchette({"Domestique", "Commercial", I.PAS_MACHINE}, {"machines": M}, P), (50.0, 150.0))
+
+	def test_aucune_classe_ou_sans_prix(self):
+		self.assertEqual(I.fourchette(set(), {"machines": M}, P), (None, None))
+		self.assertEqual(I.fourchette({"Industriel"}, {"machines": M}, {}), (None, None))
+
+
 class TestContenuSite(unittest.TestCase):
 	def test_empreinte_ignore_version_et_date(self):
 		from customization_app.frais_livraison import empreinte_contenu

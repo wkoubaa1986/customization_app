@@ -17,7 +17,9 @@
   "combinaisons",
   "section_site",
   "publier_tarifs",
-  "conditions_site"
+  "conditions_site",
+  "delai_site_jours",
+  "texte_generale_site"
  ],
  "fields": [
   {
@@ -89,12 +91,26 @@
    "fieldname": "conditions_site",
    "fieldtype": "Small Text",
    "label": "Conditions affichées sur le site"
+  },
+  {
+   "fieldname": "delai_site_jours",
+   "fieldtype": "Int",
+   "label": "Délai annoncé sur le site (jours ouvrés, minimum)",
+   "default": "3",
+   "description": "« Intervention à partir de N jours ouvrés », pour nos techniciens et le partenaire. Le portail de rendez-vous garde ses propres délais."
+  },
+  {
+   "fieldname": "texte_generale_site",
+   "fieldtype": "Small Text",
+   "label": "Installation générale : explication sur le site",
+   "default": "Installation complète de traitement d’eau : plusieurs appareils posés ensemble, par exemple osmoseur, adoucisseur, pompe doseuse et citerne. Un seul prix pour l’ensemble.",
+   "description": "Ligne « Installation générale » du tableau de la page Zones et tarifs, avec le prix de l’article ci-dessus. Vide = ligne absente."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 15:00:00.000000",
+ "modified": "2026-12-03 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Installation",

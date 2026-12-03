@@ -273,13 +273,16 @@ def regles() -> dict:
 						  "article_installation": (m.article_installation or "").strip(),
 						  "article_entretien": (m.get("article_entretien") or "").strip(),
 						  "article_reparation": (m.get("article_reparation") or "").strip(), "partenaire": int(m.partenaire or 0),
-						  "hors_zone": int(m.hors_zone or 0), "secteurs": m.secteurs or "", "groupes": liste(m.groupes)}
+						  "hors_zone": int(m.hors_zone or 0), "secteurs": m.secteurs or "", "groupes": liste(m.groupes),
+						  "site_tableau": int(m.site_tableau if m.get("site_tableau") is not None else 1)}
 		for g in machines[code]["groupes"]:
 			groupes.setdefault(g, code)
 	out = {"actif": int(d.get("actif_commandes") or 0), "taux": float(d.get("taux_reduction") or 0),
 		   "article_generale": (d.get("article_generale") or "").strip() or None, "machines": machines, "groupes": groupes,
 		   "combinaisons": {cle_combinaison(c.codes): c.mode for c in d.get("combinaisons") or [] if c.codes},
-		   "publier": int(d.get("publier_tarifs") or 0), "conditions": d.get("conditions_site") or DEFAUT_CONDITIONS}
+		   "publier": int(d.get("publier_tarifs") or 0), "conditions": d.get("conditions_site") or DEFAUT_CONDITIONS,
+		   "delai_site": int(d.get("delai_site_jours") or 0) or None,
+		   "texte_generale": " ".join((d.get("texte_generale_site") or "").split()) or None}
 	frappe.local._regles_installation = out
 	return out
 
@@ -501,6 +504,9 @@ def contenu_site() -> dict:
 		return {}
 	r = regles()
 	prix = prix_des_articles(r, regles_livraison().get("liste_prix_site"))
+	fourchettes = {m["code"]: fourchette(classes_des_groupes(m["groupes"]), r, prix)
+				   for m in r["machines"].values() if m["mode"] == MODE_SELON}
+	generale = r["article_generale"]
 	machines = []
 	for m in r["machines"].values():
 		if m["mode"] == MODE_AUCUNE:
@@ -509,10 +515,16 @@ def contenu_site() -> dict:
 		dispo = m["mode"] == MODE_INSTALLATION and bool(article) and prix.get(article) is not None
 		etat = ("quote" if m["mode"] == MODE_DEVIS else "by_product" if m["mode"] == MODE_SELON
 				else "available" if dispo else "not_yet")
+		de, jusqu = fourchettes.get(m["code"], (None, None))
 		machines.append({
 			"code": m["code"], "label": m["libelle"],
 			"installation": etat,
 			"price": _r(prix[article]) if (dispo and r["publier"]) else None,
+			# Page « Zones et tarifs » : ligne du tableau (dans l'ordre du réglage) ; « selon l'appareil » = fourchette
+			# des prix des classes de ses produits (bi-osmose 50 à 500…).
+			"table": bool(m["site_tableau"]),
+			"price_from": _r(de) if (de is not None and r["publier"]) else None,
+			"price_to": _r(jusqu) if (jusqu is not None and r["publier"]) else None,
 			"partner_zone": bool(m["partenaire"]), "out_of_zone": bool(m["hors_zone"]),
 			"sectors": liste(m["secteurs"]) or None,
 			"categories": [{"item_group": g, "category_id": frappe.db.get_value("Item Group", g, "custom_woocommerce_id") or None}
@@ -521,7 +533,36 @@ def contenu_site() -> dict:
 	return {"conditions": r["conditions"], "prices_published": bool(r["publier"]), "labour_only": True,
 			"detection": "product_class_then_primary_category",
 			"out_of_zone": {"services": ["installation"], "show_travel_price": False},
+			# Délai ANNONCÉ (sa règle du 03/12/2026 : techniciens et partenaire, au moins N jours ouvrés).
+			"min_delay_working_days": r["delai_site"],
+			"general": ({"label": "Installation générale", "text": r["texte_generale"],
+						 "price": _r(prix.get(generale)) if (r["publier"] and prix.get(generale) is not None) else None}
+						if (generale and r["texte_generale"]) else None),
 			"machines": machines, "products": produits_classes()}
+
+
+def fourchette(classes, r: dict, prix: dict) -> tuple:
+	"""(prix le plus bas, le plus haut) des classes données (Domestique / Commercial / Industriel), au prix de
+	l'installation de la machine de chaque classe ; (None, None) si aucune n'a de prix."""
+	valeurs = []
+	for c in classes or ():
+		m = r["machines"].get(CLASSES.get(c) or "")
+		p = prix.get(m["article_installation"]) if m and m["article_installation"] else None
+		if p is not None:
+			valeurs.append(p)
+	return (min(valeurs), max(valeurs)) if valeurs else (None, None)
+
+
+def classes_des_groupes(groupes) -> set:
+	"""Les classes (« Main d'œuvre comme ») des articles actifs de ces groupes ; une variante sans classe prend celle de
+	son modèle. « Pas une machine » et les articles non classés ne comptent pas."""
+	if not groupes or not frappe.get_meta("Item").has_field(CHAMP_CLASSE):
+		return set()
+	lignes = frappe.db.sql(
+		"""select distinct coalesce(nullif(i.{c}, ''), (select t.{c} from tabItem t where t.name = i.variant_of)) classe
+		   from tabItem i where i.disabled = 0 and i.has_variants = 0 and i.item_group in %(g)s""".format(c=CHAMP_CLASSE),
+		{"g": tuple(groupes)})
+	return {l[0] for l in lignes if l[0] in CLASSES}
 
 
 def produits_classes() -> list:

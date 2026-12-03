@@ -196,3 +196,5 @@ customization_app.patches.prix_services_decembre_2026
 customization_app.patches.whatsapp_portail_rdv
 # Phrase sous la carte des zones du site, modifiable dans « Règles de livraison » (03/12/2026).
 customization_app.patches.texte_carte_site
+# Tableau « Prix d’installation » du site : ordre, UV et FRP retirés, installation générale, délai annoncé (03/12/2026).
+customization_app.patches.tableau_installation_site
