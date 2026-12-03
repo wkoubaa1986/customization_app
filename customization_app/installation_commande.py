@@ -523,13 +523,14 @@ def contenu_site() -> dict:
 			# Page « Zones et tarifs » : ligne du tableau (dans l'ordre du réglage) ; « selon l'appareil » = fourchette
 			# des prix des classes de ses produits (bi-osmose 50 à 500…).
 			"table": bool(m["site_tableau"]),
-			"price_from": _r(de) if (de is not None and r["publier"]) else None,
-			"price_to": _r(jusqu) if (jusqu is not None and r["publier"]) else None,
 			"partner_zone": bool(m["partenaire"]), "out_of_zone": bool(m["hors_zone"]),
 			"sectors": liste(m["secteurs"]) or None,
 			"categories": [{"item_group": g, "category_id": frappe.db.get_value("Item Group", g, "custom_woocommerce_id") or None}
 						   for g in m["groupes"]],
 		})
+		# Absents (jamais null) hors fourchette : le site les veut numériques s'ils sont là.
+		if de is not None and jusqu is not None and r["publier"]:
+			machines[-1].update({"price_from": _r(de), "price_to": _r(jusqu)})
 	return {"conditions": r["conditions"], "prices_published": bool(r["publier"]), "labour_only": True,
 			"detection": "product_class_then_primary_category",
 			"out_of_zone": {"services": ["installation"], "show_travel_price": False},
