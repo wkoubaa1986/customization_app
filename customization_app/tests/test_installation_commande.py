@@ -87,9 +87,9 @@ class TestCasGardes(unittest.TestCase):
 		self.assertEqual(calc({"OD": 1, "FRP": 1})["statut"], "devis")
 
 	def test_article_a_creer(self):
-		c = calc({"BIO": 1})
+		c = calc({"UV": 1})
 		self.assertEqual(c["statut"], "article")
-		self.assertIn("Bi-osmose", c["detail"])
+		self.assertIn("Filtre UV", c["detail"])
 
 	def test_generale_sans_prix(self):
 		self.assertEqual(calc({"OC": 1, "PF": 1}, prix={k: v for k, v in P.items() if k != "M-I-G"})["statut"], "article")
@@ -146,6 +146,37 @@ class TestPlafondKm(unittest.TestCase):
 		self.assertIn("plafonnés", c["detail"])
 		self.assertEqual(F.calculer([{"code": "V", "qte": 1, "montant": 900, "volumineux": True}], F.DEFAUTS, km=600,
 									prix_km=0.32)["total"], 232.0)
+
+
+class TestClasseAppareil(unittest.TestCase):
+	"""Sa règle du 03/12/2026 : la classe de l'article passe avant son groupe."""
+
+	def test_fontaines(self):
+		self.assertEqual(I.proposer_classe("Fontaines", "Mini Fontaine à eau fraîche osmosée - Osmoseur Intégré, noir"), "Domestique")
+		self.assertEqual(I.proposer_classe("Fontaines", "Fontaine à eau fraîche Inox-304 , débit : 90 L/h"), "Commercial")
+		self.assertEqual(I.proposer_classe("Fontaines", "Compresseur de refroidissement pour fontaine à eau"), I.PAS_MACHINE)
+		self.assertEqual(I.proposer_classe("Fontaines", "Robinet à poussoir pour distributeur"), I.PAS_MACHINE)
+
+	def test_bi_osmose(self):
+		self.assertEqual(I.proposer_classe("Bi-osmose", "Osmoseur Bi-Osmose 800 GPD", "<p>membranes 4021 et 4040</p>"), "Industriel")
+		self.assertIsNone(I.proposer_classe("Bi-osmose", "Osmoseur Bi-osmose 200GPD", "membrane 3012-200"))
+		self.assertIsNone(I.proposer_classe("Appareils commerciaux", "Osmoseur Commercial 400GPD"))
+
+	def test_code_machine(self):
+		g = {"Fontaines": "FONT", "Appareils commerciaux": "OC", "Bi-osmose": "BIO"}
+		self.assertEqual(I.code_machine("Appareils commerciaux", "Domestique", g), "OD")
+		self.assertEqual(I.code_machine("Appareils commerciaux", None, g), "OC")
+		self.assertEqual(I.code_machine("Bi-osmose", "Industriel", g), "OI")
+		self.assertIsNone(I.code_machine("Fontaines", I.PAS_MACHINE, g))
+		self.assertEqual(I.code_machine("Fontaines", "", g), "FONT")
+
+	def test_fontaine_non_classee_a_classer(self):
+		c = calc({"FONT": 1})
+		self.assertEqual(c["statut"], "classer")
+		self.assertIn("Main d’œuvre comme", c["detail"])
+
+	def test_mini_fontaine_et_porte_filtre_comme_od_pf(self):
+		self.assertEqual(calc({"OD": 1, "PF": 1})["total"], 126.0)
 
 
 class TestContenuSite(unittest.TestCase):

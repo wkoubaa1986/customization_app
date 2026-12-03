@@ -188,3 +188,5 @@ customization_app.patches.regles_livraison_initiales
 customization_app.patches.regles_installation_initiales
 # Main d'œuvre et livraison : même prix dans toutes les listes (« Vente standard » recopié), contrats désactivés.
 customization_app.patches.prix_services_uniques
+# Classe de main d'œuvre des appareils (fontaines, osmoseurs commerciaux, bi-osmose) et articles d'entretien / réparation.
+customization_app.patches.classe_main_oeuvre

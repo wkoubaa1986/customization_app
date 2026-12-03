@@ -1,7 +1,12 @@
 """Main d'œuvre d'installation des commandes (ses règles du 03/12/2026, réglage « Règles d'installation »).
 
-- Chaque machine (groupe d'article → ligne de la table « Machines ») a son article de main d'œuvre (M-I-…) ; le prix est
-  celui de l'article dans ERPNext, jamais recopié ici.
+- Chaque machine (groupe d'article → ligne de la table « Machines ») a ses articles de main d'œuvre (installation M-I-…,
+  entretien M-E-…, réparation M-R-…) ; le prix est celui de l'article dans ERPNext, jamais recopié ici.
+- Classe d'un appareil (sa règle du 03/12/2026) : le champ « Main d'œuvre comme » de l'article (Domestique, Commercial,
+  Industriel, Pas une machine) passe avant le groupe. Mini fontaine = domestique, grande = commercial ; osmoseur
+  commercial à filtres 10" = domestique ; bi-osmose 10" = domestique, 20" = commercial, membranes 4021 et plus =
+  industriel ; les pièces du groupe Fontaines ne sont pas des machines. Machine « Selon l'appareil » (fontaine,
+  bi-osmose) sans classe sur l'article : à classer, saisie gardée.
 - Une seule machine en N unités : la 1re au prix plein, chacune en plus avec la réduction (10 %).
 - Plusieurs machines : la table « Combinaisons » dit « installation générale » (article M-I-G) ou « une par appareil,
   avec réduction » ; une combinaison absente = une par appareil avec réduction. Une par appareil avec réduction est
@@ -31,6 +36,11 @@ CHAMP_CALCUL = "custom_installation_calcul"
 CHAMP_LIGNE = "custom_ligne_installation_auto"
 PREFIXE = "M-I-"
 MODE_INSTALLATION, MODE_AUCUNE, MODE_DEVIS = "Installation", "Pas d'installation", "Sur devis"
+MODE_SELON = "Selon l'appareil"
+CHAMP_CLASSE = "custom_main_oeuvre_comme"
+CLASSES = {"Domestique": "OD", "Commercial": "OC", "Industriel": "OI"}
+PAS_MACHINE = "Pas une machine"
+SERVICES = {"installation": "article_installation", "entretien": "article_entretien", "réparation": "article_reparation"}
 GENERALE, PAR_APPAREIL = "Installation générale", "Une par appareil, avec réduction"
 
 DEFAUT_CONDITIONS = ("Prix de main d’œuvre, pièces non comprises. L’installation comprend la pose de l’appareil et des "
@@ -42,23 +52,23 @@ DEFAUT_CONDITIONS = ("Prix de main d’œuvre, pièces non comprises. L’instal
 _S1_7 = "\n".join("Secteur %d" % i for i in range(1, 8))
 DEFAUT_MACHINES = [
 	{"code": "OD", "libelle": "Osmoseur domestique", "mode": MODE_INSTALLATION, "article_installation": "M-I-OD",
-	 "partenaire": 1, "hors_zone": 0, "groupes": "RO domestique avec pompe\nRO domestique sans pompe\nRO flux direct"},
+	 "article_entretien": "M-E-OD", "article_reparation": "M-R-OD", "partenaire": 1, "hors_zone": 0, "groupes": "RO domestique avec pompe\nRO domestique sans pompe\nRO flux direct"},
 	{"code": "AD", "libelle": "Adoucisseur", "mode": MODE_INSTALLATION, "article_installation": "M-I-Ad",
-	 "partenaire": 1, "hors_zone": 1, "groupes": "Adoucisseurs Domestiques\nAdoucisseurs Commerciaux"},
+	 "article_entretien": "M-E-Ad", "article_reparation": "M-R-Ad", "partenaire": 1, "hors_zone": 1, "groupes": "Adoucisseurs Domestiques\nAdoucisseurs Commerciaux"},
 	{"code": "AD_IND", "libelle": "Adoucisseur industriel", "mode": MODE_INSTALLATION, "article_installation": "",
 	 "partenaire": 1, "hors_zone": 1, "groupes": "Adoucisseurs Industriels"},
 	{"code": "OC", "libelle": "Osmoseur commercial", "mode": MODE_INSTALLATION, "article_installation": "M-I-OC",
-	 "partenaire": 1, "hors_zone": 1, "groupes": "Appareils commerciaux"},
+	 "article_entretien": "M-E-OC", "article_reparation": "M-R-OC", "partenaire": 1, "hors_zone": 1, "groupes": "Appareils commerciaux"},
 	{"code": "OI", "libelle": "Osmoseur industriel", "mode": MODE_INSTALLATION, "article_installation": "M-I-OI",
-	 "partenaire": 1, "hors_zone": 1, "groupes": "Osmoseurs Industriels"},
-	{"code": "BIO", "libelle": "Bi-osmose", "mode": MODE_INSTALLATION, "article_installation": "",
+	 "article_entretien": "M-E-OI", "article_reparation": "M-R-OI", "partenaire": 1, "hors_zone": 1, "groupes": "Osmoseurs Industriels"},
+	{"code": "BIO", "libelle": "Bi-osmose", "mode": MODE_SELON, "article_installation": "",
 	 "partenaire": 1, "hors_zone": 1, "groupes": "Bi-osmose"},
-	{"code": "FONT", "libelle": "Fontaine", "mode": MODE_INSTALLATION, "article_installation": "",
+	{"code": "FONT", "libelle": "Fontaine", "mode": MODE_SELON, "article_installation": "",
 	 "partenaire": 1, "hors_zone": 1, "groupes": "Fontaines"},
 	{"code": "UV", "libelle": "Filtre UV", "mode": MODE_INSTALLATION, "article_installation": "",
 	 "partenaire": 0, "hors_zone": 0, "secteurs": _S1_7, "groupes": "Filtres UV"},
 	{"code": "PF", "libelle": "Porte-filtre", "mode": MODE_INSTALLATION, "article_installation": "M-I-PF",
-	 "partenaire": 1, "hors_zone": 0, "groupes": "Porte-filtres"},
+	 "article_entretien": "M-E-PF", "article_reparation": "M-R-PF", "partenaire": 1, "hors_zone": 0, "groupes": "Porte-filtres"},
 	{"code": "VANNE", "libelle": "Vanne d’adoucisseur", "mode": MODE_AUCUNE, "article_installation": "",
 	 "partenaire": 0, "hors_zone": 0, "groupes": "Vannes adoucisseurs automatiques\nVannes adoucisseurs manuelles"},
 	{"code": "FRP", "libelle": "Bouteille FRP", "mode": MODE_DEVIS, "article_installation": "",
@@ -103,6 +113,30 @@ def cle_combinaison(texte) -> tuple:
 	return tuple(sorted({c.strip().upper() for c in re.split(r"[+,;]", texte or "") if c.strip()}))
 
 
+def proposer_classe(groupe: str | None, nom: str | None, description: str | None = None) -> str | None:
+	"""La classe de main d'œuvre qu'on peut déduire de l'article, ou None (à classer à la main). PURE.
+	Fontaines : « mini » = domestique, une fontaine = commercial (une grande), le reste = pièce. Bi-osmose : membranes
+	4021, 4040 ou 8040 = industriel ; 10" ou 20" ne se lit nulle part (à classer)."""
+	texte = "%s %s" % (nom or "", re.sub(r"<[^>]+>", " ", description or ""))
+	if groupe == "Fontaines":
+		if re.search(r"\bmini\b", nom or "", re.I):
+			return "Domestique"
+		if re.match(r"\s*fontaine", nom or "", re.I):
+			return "Commercial"
+		return PAS_MACHINE
+	if groupe == "Bi-osmose" and re.search(r"\b(4021|4040|8040)\b", texte):
+		return "Industriel"
+	return None
+
+
+def code_machine(groupe: str | None, classe: str | None, groupes: dict) -> str | None:
+	"""Le code machine d'un article : sa classe d'abord (Domestique → OD…), sinon son groupe ; None si ce n'est pas une
+	machine. PURE."""
+	if classe == PAS_MACHINE:
+		return None
+	return CLASSES.get(classe or "") or groupes.get(groupe)
+
+
 def calculer(qtes: dict, machines: dict, combinaisons: dict, prix: dict, taux: float, article_generale: str | None) -> dict:
 	"""La main d'œuvre d'installation. PURE.
 
@@ -117,6 +151,11 @@ def calculer(qtes: dict, machines: dict, combinaisons: dict, prix: dict, taux: f
 	if not pres:
 		return {**vide, "statut": "aucune",
 				"detail": _("Aucune machine à installer dans la commande : main d’œuvre saisie à la main gardée.")}
+	classer = [lib(c) for c in pres if machines[c].get("mode") == MODE_SELON]
+	if classer:
+		return {**vide, "statut": "classer",
+				"detail": _("{0} : appareil à classer (champ « Main d’œuvre comme » de l’article : domestique, commercial "
+							"ou industriel). Saisie gardée.").format(", ".join(classer))}
 	devis = [lib(c) for c in pres if machines[c].get("mode") == MODE_DEVIS]
 	if devis:
 		return {**vide, "statut": "devis",
@@ -205,7 +244,9 @@ def regles() -> dict:
 		if not code:
 			continue
 		machines[code] = {"code": code, "libelle": m.libelle or code, "mode": m.mode or MODE_INSTALLATION,
-						  "article_installation": (m.article_installation or "").strip(), "partenaire": int(m.partenaire or 0),
+						  "article_installation": (m.article_installation or "").strip(),
+						  "article_entretien": (m.get("article_entretien") or "").strip(),
+						  "article_reparation": (m.get("article_reparation") or "").strip(), "partenaire": int(m.partenaire or 0),
 						  "hors_zone": int(m.hors_zone or 0), "secteurs": m.secteurs or "", "groupes": liste(m.groupes)}
 		for g in machines[code]["groupes"]:
 			groupes.setdefault(g, code)
@@ -243,16 +284,31 @@ def prix_des_articles(r: dict, liste_prix: str | None) -> dict:
 	return out
 
 
+def _infos_articles(codes) -> dict:
+	champs = ["name", "item_group"] + ([CHAMP_CLASSE] if frappe.get_meta("Item").has_field(CHAMP_CLASSE) else [])
+	return {i.name: i for i in frappe.get_all("Item", filters={"name": ["in", list(set(codes)) or [""]]}, fields=champs)}
+
+
 def qtes_commande(doc, r: dict) -> dict:
 	lignes = [l for l in (doc.get("items") or []) if l.item_code and not est_installation(l.item_code, r)]
-	groupes = dict(frappe.get_all("Item", filters={"name": ["in", list({l.item_code for l in lignes}) or [""]]},
-								  fields=["name", "item_group"], as_list=True))
+	infos = _infos_articles([l.item_code for l in lignes])
 	q = {}
 	for l in lignes:
-		code = r["groupes"].get(groupes.get(l.item_code))
+		i = infos.get(l.item_code) or {}
+		code = code_machine(i.get("item_group"), i.get(CHAMP_CLASSE), r["groupes"])
 		if code:
 			q[code] = q.get(code, 0.0) + float(l.qty or 0)
 	return q
+
+
+def article_main_oeuvre(item_code: str, service: str = "installation", r: dict | None = None) -> str | None:
+	"""L'article de main d'œuvre d'un appareil pour un service (installation, entretien, réparation), selon sa classe
+	ou son groupe ; None si ce n'est pas une machine ou si l'article manque (à créer)."""
+	r = r or regles()
+	i = _infos_articles([item_code]).get(item_code) or {}
+	code = code_machine(i.get("item_group"), i.get(CHAMP_CLASSE), r["groupes"])
+	m = r["machines"].get(code) if code else None
+	return (m or {}).get(SERVICES.get(service, "article_installation")) or None
 
 
 # ── Commande ─────────────────────────────────────────────────────────────────
@@ -323,6 +379,12 @@ def recalculer(doc) -> dict:
 	r = regles()
 	prix = prix_des_articles(r, doc.get("selling_price_list"))
 	c = calculer(qtes_commande(doc, r), r["machines"], r["combinaisons"], prix, r["taux"], r["article_generale"])
+	if c["statut"] == "classer":
+		infos = _infos_articles([l.item_code for l in doc.items if l.item_code])
+		selon = {k for k, m in r["machines"].items() if m["mode"] == MODE_SELON}
+		a_classer = sorted({l.item_code for l in doc.items if l.item_code in infos and code_machine(
+			infos[l.item_code].get("item_group"), infos[l.item_code].get(CHAMP_CLASSE), r["groupes"]) in selon})
+		c = {**c, "detail": c["detail"] + " " + _("Articles : {0}.").format(", ".join(a_classer))}
 	if c["statut"] != "ok":
 		doc.set(CHAMP_CALCUL, c["detail"])
 		return c
@@ -408,9 +470,11 @@ def contenu_site() -> dict:
 			continue
 		article = m["article_installation"]
 		dispo = m["mode"] == MODE_INSTALLATION and bool(article) and prix.get(article) is not None
+		etat = ("quote" if m["mode"] == MODE_DEVIS else "by_product" if m["mode"] == MODE_SELON
+				else "available" if dispo else "not_yet")
 		machines.append({
 			"code": m["code"], "label": m["libelle"],
-			"installation": "quote" if m["mode"] == MODE_DEVIS else ("available" if dispo else "not_yet"),
+			"installation": etat,
 			"price": _r(prix[article]) if (dispo and r["publier"]) else None,
 			"partner_zone": bool(m["partenaire"]), "out_of_zone": bool(m["hors_zone"]),
 			"sectors": liste(m["secteurs"]) or None,
@@ -418,5 +482,19 @@ def contenu_site() -> dict:
 						   for g in m["groupes"]],
 		})
 	return {"conditions": r["conditions"], "prices_published": bool(r["publier"]), "labour_only": True,
-			"detection": "primary_category", "out_of_zone": {"services": ["installation"], "show_travel_price": False},
-			"machines": machines}
+			"detection": "product_class_then_primary_category",
+			"out_of_zone": {"services": ["installation"], "show_travel_price": False},
+			"machines": machines, "products": produits_classes()}
+
+
+def produits_classes() -> list:
+	"""Les produits dont la classe passe avant la catégorie (champ « Main d'œuvre comme ») : {sku, product_id, machine}
+	— machine None = pas une machine (pièce) : le site n'y propose aucune installation."""
+	if not frappe.get_meta("Item").has_field(CHAMP_CLASSE) or not frappe.db.table_exists("Item WooCommerce Server"):
+		return []
+	lignes = frappe.db.sql(
+		"""select i.name, i.{c} classe, (select s.woocommerce_id from `tabItem WooCommerce Server` s
+		   where s.parent = i.name and ifnull(s.woocommerce_id, '') != '' order by s.idx limit 1) wc
+		   from tabItem i where i.disabled = 0 and ifnull(i.{c}, '') != '' order by i.name""".format(c=CHAMP_CLASSE),
+		as_dict=True)
+	return [{"sku": l.name, "product_id": l.wc or None, "machine": CLASSES.get(l.classe)} for l in lignes]
