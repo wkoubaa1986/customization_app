@@ -331,6 +331,8 @@ doc_events = {
             "customization_app.partage_commande_partenaire.on_tache_update",
             # Suivi terrain : employé, heure, statut ou position changés → la page se recharge tout de suite.
             "customization_app.flotte_gps.on_tache_change",
+            # Commande du site : l'état du rendez-vous part sur sa commande WooCommerce (« Mon compte »).
+            "customization_app.rdv_site.sur_tache",
         ],
         # Tâche supprimée : les simples renvois (ligne d'appel, message GPS, tournée,
         # visite) sont vidés AVANT le contrôle des liens — sinon une liste d'appels
@@ -340,6 +342,7 @@ doc_events = {
             "customization_app.commande_alertes.on_tache_change",
             "customization_app.reparation_osmoseur.on_tache_change",
             "customization_app.flotte_gps.on_tache_change",
+            "customization_app.rdv_site.sur_tache",
         ],
     },
     "Delivery Note": {
