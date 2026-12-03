@@ -2,9 +2,9 @@
 
 - Article : champ « Main d'œuvre comme » (Domestique, Commercial, Industriel, Pas une machine), après le groupe.
 - Proposé là où ça se lit (seulement s'il est vide) : fontaines « mini » = domestique, autres fontaines = commercial,
-  pièces du groupe Fontaines = pas une machine ; bi-osmose à membranes 4021 / 4040 / 8040 = industriel. Les osmoseurs
-  commerciaux (10" = domestique, sinon commercial) et les bi-osmoses 10" / 20" restent à classer par lui : la taille
-  des filtres n'est écrite nulle part.
+  pièces du groupe Fontaines = pas une machine ; bi-osmose à membranes 4021 / 4040 / 8040 = industriel.
+- Puis SES réponses (CHOIX, taille des filtres, écrite nulle part) : osmoseurs commerciaux 10" = domestique, sinon
+  commercial ; bi-osmoses 10" = domestique, 20" = commercial.
 - Réglage « Règles d'installation » : fontaine et bi-osmose en « Selon l'appareil » ; articles d'entretien et de
   réparation de chaque machine posés là où ils sont vides.
 """
@@ -12,6 +12,15 @@ import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
 GROUPES_CLASSES = ("Fontaines", "Appareils commerciaux", "Bi-osmose")
+# Ses réponses du 03/12/2026 (page « Prix de main d'œuvre et de livraison », taille des filtres) : elles priment.
+CHOIX = {
+	"AP-SM-5-200GPD": "Domestique", "AP-SM-5-300GPD": "Domestique", "AP-SM-5-400GPD": "Domestique",
+	"AP-SM-5-600GPD": "Domestique", "AP-STDS-5-400GPD": "Commercial", "AP-STDS-5-800GPD": "Commercial",
+	"AP-BF-TDS-5-800GPD": "Commercial", "AP-BF-TDS-5-1200GPD": "Commercial", "AP-BF-TDS2-5-1500GPD": "Commercial",
+	"AP-SM-6-Bi2-75GPD": "Domestique", "AP-SM-6-Bi2-200GPD": "Commercial", "AP-SM-6-Bi2-300GPD": "Commercial",
+	"AP-SM-6-Bi2-400GPD": "Commercial", "AP-SM-6-Bi2-600GPD": "Commercial",
+	"FF-5-75GPD": "Commercial",  # grande fontaine, confirmé
+}
 
 
 def execute():
@@ -34,6 +43,9 @@ def execute():
 		classe = IC.proposer_classe(i.item_group, i.item_name, i.description)
 		if classe:
 			frappe.db.set_value("Item", i.name, IC.CHAMP_CLASSE, classe, update_modified=False)
+	for code, classe in CHOIX.items():
+		if frappe.db.exists("Item", code):
+			frappe.db.set_value("Item", code, IC.CHAMP_CLASSE, classe, update_modified=False)
 
 	if frappe.db.exists("DocType", IC.REGLAGE):
 		defauts = {m["code"]: m for m in IC.DEFAUT_MACHINES}
