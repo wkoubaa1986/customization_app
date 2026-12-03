@@ -140,6 +140,26 @@ def aligner_article(item_code: str, uom: str | None = None) -> int:
 	return len(listes)
 
 
+def poser_prix_reference(item_code: str, prix: float) -> bool:
+	"""Pose le prix de l'article dans la liste de référence (créé s'il manque) ; les autres listes suivent (recopier).
+	→ True si changé."""
+	liste = liste_reference()
+	nom = frappe.db.get_value("Item Price", {"item_code": item_code, "price_list": liste, "selling": 1,
+											 "customer": ["is", "not set"]}, "name")
+	if nom:
+		d = frappe.get_doc("Item Price", nom)
+		if abs(float(d.price_list_rate or 0) - prix) <= TOLERANCE:
+			return False
+		d.price_list_rate = prix
+	else:
+		d = frappe.new_doc("Item Price")
+		d.update({"item_code": item_code, "price_list": liste, "price_list_rate": prix, "selling": 1,
+				  "uom": frappe.db.get_value("Item", item_code, "stock_uom")})
+	d.flags.ignore_permissions = True
+	d.save()
+	return True
+
+
 def aligner_tout() -> dict:
 	"""Tous les articles de la règle (actifs) : {article: listes changées}, seulement ceux qui ont changé."""
 	groupes = list(groupes_services())

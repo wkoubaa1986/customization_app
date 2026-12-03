@@ -37,35 +37,18 @@ def _creer_article(code, nom):
 		frappe.rename_doc("Item", d.name, code, force=True)
 
 
-def _poser_prix(code, prix, liste):
-	nom = frappe.db.get_value("Item Price", {"item_code": code, "price_list": liste, "selling": 1,
-											 "customer": ["is", "not set"]}, "name")
-	if nom:
-		d = frappe.get_doc("Item Price", nom)
-		if abs(float(d.price_list_rate or 0) - prix) < 0.0005:
-			return
-		d.price_list_rate = prix
-	else:
-		d = frappe.new_doc("Item Price")
-		d.update({"item_code": code, "price_list": liste, "price_list_rate": prix, "selling": 1,
-				  "uom": frappe.db.get_value("Item", code, "stock_uom")})
-	d.flags.ignore_permissions = True
-	d.save()  # on_update : prix_services.recopier aligne les autres listes
-
-
 def execute():
 	from customization_app import installation_commande as IC
-	from customization_app.prix_services import aligner_tout, liste_reference
+	from customization_app.prix_services import aligner_tout, poser_prix_reference
 
 	if not frappe.db.exists("Item", MODELE):
 		return
 	for code, (nom, _p) in NOUVEAUX.items():
 		if not frappe.db.exists("Item", code):
 			_creer_article(code, nom)
-	liste = liste_reference()
 	for code, prix in list(PRIX.items()) + [(c, p) for c, (_n, p) in NOUVEAUX.items()]:
 		if frappe.db.exists("Item", code):
-			_poser_prix(code, float(prix), liste)
+			poser_prix_reference(code, float(prix))  # on_update : prix_services.recopier aligne les autres listes
 
 	if frappe.db.exists("DocType", IC.REGLAGE):
 		d = frappe.get_single(IC.REGLAGE)

@@ -41,6 +41,15 @@ CHAMP_CLASSE = "custom_main_oeuvre_comme"
 CLASSES = {"Domestique": "OD", "Commercial": "OC", "Industriel": "OI"}
 PAS_MACHINE = "Pas une machine"
 SERVICES = {"installation": "article_installation", "entretien": "article_entretien", "réparation": "article_reparation"}
+# Les groupes dont les appareils se classent, et les choix proposés (page « Prix des services ») : (classe, bouton, aide).
+CHOIX_CLASSES = {
+	"Appareils commerciaux": [("Domestique", "Filtres 10\"", "prix domestique"),
+							  ("Commercial", "Filtres 20\" et plus", "prix commercial")],
+	"Bi-osmose": [("Domestique", "Filtres 10\"", "prix domestique"), ("Commercial", "Filtres 20\"", "prix commercial"),
+				  ("Industriel", "Membranes 4021 et plus", "prix industriel")],
+	"Fontaines": [("Domestique", "Mini", "prix domestique"), ("Commercial", "Grande", "prix commercial"),
+				  (PAS_MACHINE, "Pièce", "pas de main d’œuvre")],
+}
 GENERALE, PAR_APPAREIL = "Installation générale", "Une par appareil, avec réduction"
 
 DEFAUT_CONDITIONS = ("Prix de main d’œuvre, pièces non comprises. L’installation comprend la pose de l’appareil et des "

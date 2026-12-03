@@ -1,6 +1,7 @@
 """Section « Livraison et secteurs » dans l'onglet « Relances, partenaires et réglages » (demande du 03/12/2026) :
-les Règles de livraison (tarifs, km des villes, envoi au site — frais_livraison), les secteurs géographiques et la
-calculatrice « Coût du km » (page cout-du-km, cout_km).
+les Règles de livraison (tarifs, km des villes, envoi au site — frais_livraison), les secteurs géographiques, la
+calculatrice « Coût du km » (page cout-du-km, cout_km), la page « Prix des services » (prix-des-services,
+prix_services_page) et les Règles d'installation.
 
 Rejoué à chaque migrate (after_migrate), idempotent — même mécanique que ensure_raccourci_tableau_appels. La section
 se place avant « Codes superviseur » (à la fin de l'onglet à défaut). La fixture de l'onglet n'est pas touchée.
@@ -18,6 +19,8 @@ RACCOURCIS = (
     ("Règles de livraison (tarifs, km)", "DocType", "Regles Livraison", "livraisonRegles"),
     ("Secteurs géographiques", "DocType", "Secteur geographique", "livraisonSecteurs"),
     ("Coût du km (calculatrice)", "Page", "cout-du-km", "livraisonCoutKm"),
+    ("Prix des services (main d’œuvre, livraison)", "Page", "prix-des-services", "livraisonPrixServices"),
+    ("Règles d’installation", "DocType", "Regles Installation", "livraisonReglesInstallation"),
 )
 AVANT = "Codes superviseur"
 
