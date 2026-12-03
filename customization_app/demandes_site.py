@@ -55,10 +55,19 @@ def choix(v, permis) -> str:
 	return v if v in permis else ""
 
 
+# Noms de la base (adresses, table des villes) écrits sans accent : on ne les change pas, on les AFFICHE accentués.
+NOMS_AFFICHES = {"Beja": "Béja", "Kef": "Le Kef", "Medenine": "Médenine", "Kebili": "Kébili"}
+
+
 def gouvernorats() -> list:
 	from customization_app.sectorisation import VILLES_PAR_GOUVERNORAT
 
 	return sorted(VILLES_PAR_GOUVERNORAT)
+
+
+def gouvernorats_affiches() -> list:
+	"""[(valeur enregistrée, nom affiché)], triés comme on les lit (Béja avec les B, Le Kef avec les K)."""
+	return sorted(((g, NOMS_AFFICHES.get(g, g)) for g in gouvernorats()), key=lambda p: p[0])
 
 
 def responsable() -> dict | None:
@@ -207,7 +216,7 @@ def contexte_page(context):
 	context.site_web = (portail.get("site_web") or "").strip().rstrip("/")
 	context.lien_maps = (portail.get("lien_google_maps") or "").strip() or (
 		"https://www.google.com/maps/search/?api=1&query=" + quote(context.adresse) if context.adresse else "")
-	context.gouvernorats = gouvernorats()
+	context.gouvernorats = gouvernorats_affiches()
 	r = contact_pro()
 	context.tel_pro = r["phone"] if r else ""
 	return context

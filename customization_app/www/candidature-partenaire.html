@@ -17,7 +17,7 @@
         {% for m in metiers %}<option>{{ m }}</option>{% endfor %}</select>
       <label for="gouvernorat">Votre gouvernorat *</label>
       <select id="gouvernorat"><option value="">— Choisir —</option>
-        {% for g in gouvernorats %}<option>{{ g }}</option>{% endfor %}</select>
+        {% for g, nom in gouvernorats %}<option value="{{ g }}">{{ nom }}</option>{% endfor %}</select>
       <label for="villes">Villes où vous pouvez intervenir</label>
       <input id="villes" maxlength="300" placeholder="Ex. : Sfax, Sakiet Ezzit, Thyna">
       <label for="experience">Expérience</label>

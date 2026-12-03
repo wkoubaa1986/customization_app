@@ -29,5 +29,16 @@ class TestChoix(unittest.TestCase):
 		self.assertEqual(len(D.texte("x" * 500, 140)), 140)
 
 
+class TestGouvernorats(unittest.TestCase):
+	def test_valeur_de_la_base_nom_accentue(self):
+		paires = dict(D.gouvernorats_affiches())
+		self.assertEqual(set(paires), set(D.gouvernorats()))
+		self.assertEqual(paires["Beja"], "Béja")
+		self.assertEqual(paires["Kef"], "Le Kef")
+		self.assertEqual(paires["Medenine"], "Médenine")
+		self.assertEqual(paires["Kebili"], "Kébili")
+		self.assertEqual(paires["Sfax"], "Sfax")
+
+
 if __name__ == "__main__":
 	unittest.main()

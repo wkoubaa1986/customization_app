@@ -19,7 +19,7 @@
         {% for a in activites %}<option>{{ a }}</option>{% endfor %}</select>
       <label for="gouvernorat">Gouvernorat</label>
       <select id="gouvernorat"><option value="">— Choisir —</option>
-        {% for g in gouvernorats %}<option>{{ g }}</option>{% endfor %}</select>
+        {% for g, nom in gouvernorats %}<option value="{{ g }}">{{ nom }}</option>{% endfor %}</select>
       <label for="ville">Ville</label><input id="ville" maxlength="140">
       <label for="matricule">Matricule fiscal (facultatif)</label><input id="matricule" maxlength="40">
       <label for="message">Vos besoins (facultatif)</label>
