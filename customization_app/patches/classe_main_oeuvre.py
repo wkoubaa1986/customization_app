@@ -26,17 +26,21 @@ CHOIX = {
 def execute():
 	from customization_app import installation_commande as IC
 
+	r = IC.regles() if frappe.db.exists("DocType", IC.REGLAGE) else {"groupes": {}, "machines": {}}
+	groupes = sorted(set(GROUPES_CLASSES) | {g for g, c in r["groupes"].items()
+											  if (r["machines"].get(c) or {}).get("mode") != IC.MODE_AUCUNE})
 	create_custom_fields({"Item": [{
 		"fieldname": IC.CHAMP_CLASSE, "fieldtype": "Select", "label": "Main d’œuvre comme",
 		"options": "\n" + "\n".join(list(IC.CLASSES) + [IC.PAS_MACHINE]), "insert_after": "item_group",
 		"module": "Customize erpnext", "translatable": 0,
-		"depends_on": "eval:%s.includes(doc.item_group) || doc.%s" % (list(GROUPES_CLASSES), IC.CHAMP_CLASSE),
+		"depends_on": "eval:%s.includes(doc.item_group) || doc.%s" % (groupes, IC.CHAMP_CLASSE),
 		"description": "Installation, entretien et réparation au prix de l’osmoseur domestique, commercial ou "
-					   "industriel. Vide = selon le groupe de l’article.",
+					   "industriel. « Pas une machine » : une pièce, sans main d’œuvre. Vide = selon le groupe de "
+					   "l’article.",
 	}]}, ignore_validate=True)
 	frappe.clear_cache(doctype="Item")
 
-	for i in frappe.get_all("Item", filters={"item_group": ["in", ["Fontaines", "Bi-osmose"]]},
+	for i in frappe.get_all("Item", filters={"item_group": ["in", groupes or [""]]},
 							fields=["name", "item_group", "item_name", "description", IC.CHAMP_CLASSE]):
 		if i.get(IC.CHAMP_CLASSE):
 			continue

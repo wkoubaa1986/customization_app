@@ -129,6 +129,8 @@ def proposer_classe(groupe: str | None, nom: str | None, description: str | None
 	Fontaines : « mini » = domestique, une fontaine = commercial (une grande), le reste = pièce. Bi-osmose : membranes
 	4021, 4040 ou 8040 = industriel ; 10" ou 20" ne se lit nulle part (à classer)."""
 	texte = "%s %s" % (nom or "", re.sub(r"<[^>]+>", " ", description or ""))
+	if re.match(r"\s*cr[ée]pine", nom or "", re.I):  # crépine de réservoir FRP : une pièce, quel que soit le groupe
+		return PAS_MACHINE
 	if groupe == "Fontaines":
 		if re.search(r"\bmini\b", nom or "", re.I):
 			return "Domestique"
@@ -138,6 +140,19 @@ def proposer_classe(groupe: str | None, nom: str | None, description: str | None
 	if groupe == "Bi-osmose" and re.search(r"\b(4021|4040|8040)\b", texte):
 		return "Industriel"
 	return None
+
+
+def choix_classes(groupe: str | None, r: dict | None = None) -> list:
+	"""Les choix de classe d'un groupe : [(classe, bouton, aide)]. Les groupes de CHOIX_CLASSES ont les leurs ; tout
+	autre groupe de machine : « Appareil » (classe vide = la machine du groupe) ou « Pièce » (pas de main d'œuvre)."""
+	if groupe in CHOIX_CLASSES:
+		return CHOIX_CLASSES[groupe]
+	r = r or regles()
+	m = r["machines"].get(r["groupes"].get(groupe)) if groupe else None
+	if not m or m["mode"] == MODE_AUCUNE:
+		return []
+	aide = _("sur devis") if m["mode"] == MODE_DEVIS else _("prix {0}").format(m["libelle"].lower())
+	return [("", _("Appareil"), aide), (PAS_MACHINE, _("Pièce"), _("pas de main d’œuvre"))]
 
 
 def code_machine(groupe: str | None, classe: str | None, groupes: dict) -> str | None:

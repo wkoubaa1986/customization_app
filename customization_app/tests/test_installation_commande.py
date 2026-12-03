@@ -157,6 +157,18 @@ class TestClasseAppareil(unittest.TestCase):
 		self.assertEqual(I.proposer_classe("Fontaines", "Compresseur de refroidissement pour fontaine à eau"), I.PAS_MACHINE)
 		self.assertEqual(I.proposer_classe("Fontaines", "Robinet à poussoir pour distributeur"), I.PAS_MACHINE)
 
+	def test_crepine_toujours_une_piece(self):
+		self.assertEqual(I.proposer_classe("Bouteilles FRP", "Crépine inférieure 3/4\" pour réservoir FRP"), I.PAS_MACHINE)
+		self.assertEqual(I.proposer_classe("Porte-filtres", "crepine supérieure 1\""), I.PAS_MACHINE)
+		self.assertIsNone(I.proposer_classe("Bouteilles FRP", "Réservoir FRP 1054 – ouverture supérieure"))
+
+	def test_choix_d_un_groupe_ordinaire(self):
+		r = {"groupes": {"Porte-filtres": "PF", "Vannes": "VANNE"}, "machines": {"PF": M["PF"], "VANNE": M["VANNE"]}}
+		self.assertEqual([c for c, _b, _a in I.choix_classes("Porte-filtres", r)], ["", I.PAS_MACHINE])
+		self.assertEqual(I.choix_classes("Vannes", r), [])
+		self.assertEqual(I.choix_classes("Inconnu", r), [])
+		self.assertEqual(len(I.choix_classes("Bi-osmose", r)), 3)
+
 	def test_bi_osmose(self):
 		self.assertEqual(I.proposer_classe("Bi-osmose", "Osmoseur Bi-Osmose 800 GPD", "<p>membranes 4021 et 4040</p>"), "Industriel")
 		self.assertIsNone(I.proposer_classe("Bi-osmose", "Osmoseur Bi-osmose 200GPD", "membrane 3012-200"))

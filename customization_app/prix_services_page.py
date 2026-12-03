@@ -133,7 +133,12 @@ def appareils(r=None) -> list:
 	if not frappe.get_meta("Item").has_field(IC.CHAMP_CLASSE):
 		return []
 	out = []
-	for groupe, choix in IC.CHOIX_CLASSES.items():
+	autres = [g for g, code in r["groupes"].items() if g not in IC.CHOIX_CLASSES
+			  and (r["machines"].get(code) or {}).get("mode") != IC.MODE_AUCUNE]
+	ordre = {code: i for i, code in enumerate(r["machines"])}
+	autres.sort(key=lambda g: (ordre.get(r["groupes"][g], 99), g))
+	for groupe in list(IC.CHOIX_CLASSES) + autres:
+		choix = IC.choix_classes(groupe, r)
 		items = frappe.get_all("Item", filters={"item_group": groupe, "disabled": 0, "variant_of": ["is", "not set"]},
 							   fields=["name", "item_name", "image", "has_variants", IC.CHAMP_CLASSE + " as classe"],
 							   order_by="name")
@@ -149,10 +154,11 @@ def appareils(r=None) -> list:
 				paie = _("prix {0}").format((m or {}).get("libelle", code).lower())
 			lignes.append({"code": i.name, "nom": i.item_name, "image": i.image, "classe": i.classe or "",
 						   "variantes": frappe.db.count("Item", {"variant_of": i.name, "disabled": 0}) if i.has_variants else 0,
-						   "paie": paie})
-		lignes.sort(key=lambda x: (bool(x["classe"]), x["code"]))
+						   "paie": paie, "a_classer": bool(m and m["mode"] == IC.MODE_SELON)})
+		lignes.sort(key=lambda x: (not x["a_classer"], x["code"]))
 		out.append({"groupe": groupe, "choix": [{"classe": c, "bouton": b, "aide": a} for c, b, a in choix],
-					"appareils": lignes})
+					"appareils": lignes, "replie": groupe not in IC.CHOIX_CLASSES,
+					"pieces": sum(1 for l in lignes if l["classe"] == IC.PAS_MACHINE)})
 	return out
 
 
@@ -192,7 +198,7 @@ def enregistrer_classe(item_code, classe) -> dict:
 	"""La classe de l'appareil et de ses variantes (une variante suit son modèle). Classe vide = effacée."""
 	_verifier()
 	groupe = frappe.db.get_value("Item", item_code, "item_group")
-	choix = [c for c, _b, _a in IC.CHOIX_CLASSES.get(groupe) or []]
+	choix = [c for c, _b, _a in IC.choix_classes(groupe)]
 	classe = classe or ""
 	if not choix or (classe and classe not in choix):
 		frappe.throw(_("Classe impossible pour {0}.").format(item_code))

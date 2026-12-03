@@ -79,11 +79,11 @@ function ps_machine(m, annee) {
 
 function ps_appareil(g, a) {
 	const img = a.image ? `<button type="button" class="ps-ph" title="${__("Agrandir")}"><img src="${ps_e(a.image)}" alt="" loading="lazy"></button>` : `<div class="ps-ph ps-ph-vide"></div>`;
-	return `<div class="ps-app${a.classe ? "" : " ps-need"}" data-code="${ps_e(a.code)}">${img}
+	return `<div class="ps-app${a.a_classer ? " ps-need" : ""}" data-code="${ps_e(a.code)}">${img}
 		<div class="ps-nm">${ps_e(a.nom)} <a class="ps-code" href="/app/item/${encodeURIComponent(a.code)}">${ps_e(a.code)}</a>
 			${a.variantes ? `<span class="ps-code">· ${__("et ses {0} variantes", [a.variantes])}</span>` : ""}</div>
 		<div class="ps-seg">${g.choix.map((c) => `<button type="button" class="ps-choix" data-code="${ps_e(a.code)}" data-classe="${ps_e(c.classe)}"
-			aria-pressed="${a.classe === c.classe ? "true" : "false"}">${ps_e(c.bouton)}<small>${ps_e(c.aide)}</small></button>`).join("")}</div>
+			aria-pressed="${(a.classe || "") === c.classe ? "true" : "false"}">${ps_e(c.bouton)}<small>${ps_e(c.aide)}</small></button>`).join("")}</div>
 		<div class="ps-now ps-paie">${__("Aujourd’hui")} : ${ps_e(a.paie)}</div></div>`;
 }
 
@@ -102,7 +102,9 @@ function ps_rendre($main, d) {
 			ps_carte(__("Volumineux et km"), __("Volumineux : forfait + km aller simple. Installation hors zone : km aller-retour."),
 				d.reglages.volumineux.map(ps_reglage).join("") + ps_cellule(__("Prix du km"), d.km, annee, "DT/km"))],
 		["ps-classes", __("Classement des appareils"), __("Leur main d’œuvre (installation, entretien, réparation) suit leur classe. Une variante suit son modèle. Un point rouge : à classer."),
-			d.appareils.map((g) => `<div class="ps-card ps-card-large"><h4>${ps_e(g.groupe)}</h4>${g.appareils.map((a) => ps_appareil(g, a)).join("")}</div>`).join("")],
+			d.appareils.map((g) => g.replie
+				? `<details class="ps-card ps-card-large"><summary><b>${ps_e(g.groupe)}</b> <span class="ps-code">${__("{0} articles", [g.appareils.length])}${g.pieces ? " · " + __("{0} pièce(s)", [g.pieces]) : ""} — ${__("une pièce n’a pas de main d’œuvre")}</span></summary>${g.appareils.map((a) => ps_appareil(g, a)).join("")}</details>`
+				: `<div class="ps-card ps-card-large"><h4>${ps_e(g.groupe)}</h4>${g.appareils.map((a) => ps_appareil(g, a)).join("")}</div>`).join("")],
 	];
 	const liens = `<div class="ps-liens">
 		<button class="btn btn-xs btn-default" data-route="cout-du-km">${__("Calculatrice du coût du km")}</button>
@@ -145,7 +147,7 @@ function ps_brancher($main) {
 			.then((r) => {
 				$app.find(".ps-choix").attr("aria-pressed", "false");
 				b.setAttribute("aria-pressed", "true");
-				$app.removeClass("ps-need").find(".ps-paie").text(__("Aujourd’hui") + " : " + ((r.message || {}).paie || ""));
+				$app.toggleClass("ps-need", (r.message || {}).paie === __("à classer")).find(".ps-paie").text(__("Aujourd’hui") + " : " + ((r.message || {}).paie || ""));
 				frappe.show_alert({ message: __("{0} : {1}", [b.dataset.code, b.dataset.classe]), indicator: "green" });
 			});
 	});
@@ -178,7 +180,8 @@ function ps_style() {
 .ps-ok.ps-err{color:var(--red-600)}
 .ps-now{font-size:11.5px;color:var(--text-muted);margin-top:4px}
 .ps-app{display:grid;grid-template-columns:88px minmax(0,1fr);gap:4px 14px;padding:10px 0;border-top:1px solid var(--border-color)}
-.ps-card h4+.ps-app{border-top:0}
+.ps-card h4+.ps-app,.ps-card summary+.ps-app{border-top:0}
+.ps-card summary{cursor:pointer;min-height:28px}
 .ps-app>:not(.ps-ph){grid-column:2}
 .ps-ph{grid-row:span 3;width:88px;height:88px;padding:0;border:1px solid var(--border-color);border-radius:8px;background:#fff;overflow:hidden;cursor:zoom-in}
 .ps-ph img{width:100%;height:100%;object-fit:contain}
