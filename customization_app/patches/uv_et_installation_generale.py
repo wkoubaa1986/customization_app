@@ -72,8 +72,11 @@ def execute():
 		if c and c.mode == IC.GENERALE:
 			d.remove(c)
 	for codes in NOUVELLES:
-		if IC.cle_combinaison(codes) not in combis:
+		c = combis.get(IC.cle_combinaison(codes))
+		if not c:
 			d.append("combinaisons", {"codes": codes, "mode": IC.GENERALE, "note": "Sa règle du 03/12/2026"})
+		elif not c.note:  # déjà posée par le réglage initial (prod) : même note que sur le dev
+			c.note = "Sa règle du 03/12/2026"
 	d.flags.ignore_permissions = True
 	d.save()
 

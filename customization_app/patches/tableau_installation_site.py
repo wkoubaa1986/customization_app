@@ -4,8 +4,10 @@ bouteille FRP retirés du tableau ; ligne « Installation générale » expliqu�
 Rien ne change dans le calcul des commandes. Un texte déjà saisi n'est jamais écrasé."""
 import frappe
 
-ORDRE = ("OD", "OC", "OI", "AD", "AD_IND", "BIO", "FONT", "PF", "UV", "VANNE", "FRP")
-HORS_TABLEAU = {"UV", "VANNE", "FRP"}
+# UV_G (filtre UV toute la maison, 03/12/2026 soir) : en prod, la ligne existe déjà quand ce patch passe (réglage
+# initial) — même place et même retrait du tableau que sur le dev (essai de migration sur copie de prod du 03/12/2026).
+ORDRE = ("OD", "OC", "OI", "AD", "AD_IND", "BIO", "FONT", "PF", "UV", "UV_G", "VANNE", "FRP")
+HORS_TABLEAU = {"UV", "UV_G", "VANNE", "FRP"}
 TEXTE_GENERALE = ("Installation complète de traitement d’eau : plusieurs appareils posés ensemble, par exemple osmoseur, "
 				  "adoucisseur, pompe doseuse et citerne. Un seul prix pour l’ensemble.")
 

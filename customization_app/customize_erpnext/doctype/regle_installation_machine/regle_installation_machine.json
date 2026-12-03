@@ -106,12 +106,12 @@
    "default": "1",
    "in_list_view": 1,
    "columns": 1,
-   "description": "Ligne du tableau « Prix d’installation » de la page Zones et tarifs. Ordre du tableau = ordre des lignes ici."
+   "description": "Ligne du tableau « Prix d’installation » de la page « Nos services près de chez vous ». Ordre du tableau = ordre des lignes ici."
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-12-03 23:30:00.000000",
+ "modified": "2026-12-03 23:14:01.775864",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regle Installation Machine",

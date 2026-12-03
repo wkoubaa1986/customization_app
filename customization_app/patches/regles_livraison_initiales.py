@@ -13,6 +13,10 @@ import os
 import frappe
 from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
 
+# Espaces fines insécables (U+202F) comme la calculatrice les enregistre.
+CALCUL_COUT_KM = {"prix": "40000", "apport": "0", "taux": "12", "duree": "5", "garde": "5", "revente": "0",
+                  "kman": "30\u202f000", "conso": "9", "carbu": "essence", "litre": "2,525", "entretien": "2000",
+                  "assurance": "3\u202f000", "salaire": "0", "heures": "208", "vitesse": "80"}
 COMMANDE_LIVREE = ("eval:doc.custom_livraison_calcul || doc.payment_terms_template == 'Livraison Aramex' "
                    "|| doc.custom_livraison_equipe")
 
@@ -55,4 +59,8 @@ def execute():
                           "source": m.get("source") or "Google", "mesure_le": m.get("mesure_le")})
     d.flags.ignore_permissions = True
     d.save()
+    # Ses valeurs de la calculatrice « Coût du km » saisies sur le dev le 03/12/2026 (gardées en base, relues au validate :
+    # posées APRÈS l'enregistrement), seulement si la prod n'en a pas.
+    if not frappe.db.get_single_value("Regles Livraison", "calcul_cout_km"):
+        frappe.db.set_single_value("Regles Livraison", "calcul_cout_km", json.dumps(CALCUL_COUT_KM, ensure_ascii=False))
     frappe.db.commit()

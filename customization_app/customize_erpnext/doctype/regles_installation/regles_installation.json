@@ -104,13 +104,13 @@
    "fieldtype": "Small Text",
    "label": "Installation générale : explication sur le site",
    "default": "Installation complète de traitement d’eau : plusieurs appareils posés ensemble, par exemple osmoseur, adoucisseur, pompe doseuse et citerne. Un seul prix pour l’ensemble.",
-   "description": "Ligne « Installation générale » du tableau de la page Zones et tarifs, avec le prix de l’article ci-dessus. Vide = ligne absente."
+   "description": "Ligne « Installation générale » du tableau de la page « Nos services près de chez vous », avec le prix de l’article ci-dessus. Vide = ligne absente."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 23:55:00.000000",
+ "modified": "2026-12-03 23:14:01.775864",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Installation",
