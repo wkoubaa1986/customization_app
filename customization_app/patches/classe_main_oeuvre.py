@@ -20,6 +20,8 @@ CHOIX = {
 	"AP-SM-6-Bi2-75GPD": "Domestique", "AP-SM-6-Bi2-200GPD": "Commercial", "AP-SM-6-Bi2-300GPD": "Commercial",
 	"AP-SM-6-Bi2-400GPD": "Commercial", "AP-SM-6-Bi2-600GPD": "Commercial",
 	"FF-5-75GPD": "Commercial",  # grande fontaine, confirmé
+	# Porte-filtres d'osmoseur domestique : achetés comme pièces de rechange (sa précision) — pas de main d'œuvre.
+	"P-F-10'-O": "Pas une machine", "P-F-10'-T": "Pas une machine",
 }
 
 
