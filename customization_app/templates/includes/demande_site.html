@@ -1,0 +1,39 @@
+{# En-tête et style communs de /devenir-client-pro et /candidature-partenaire (demandes_site.py) — même allure que /rdv. #}
+<style>
+  body { background: #f1f5f9; }
+  .ds-page { max-width: 460px; margin: 24px auto 60px; padding: 0 14px;
+             font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .ds-carte { background: #fff; border-radius: 14px; padding: 22px 18px; box-shadow: 0 4px 18px rgba(15,23,42,.08); }
+  .ds-logo { text-align: center; margin-bottom: 6px; }
+  .ds-coordonnees { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; font-size: 12.5px;
+                    color: #475569; margin-bottom: 6px; text-align: center; }
+  .ds-coordonnees a { color: #0e7490; text-decoration: none; font-weight: 600; }
+  .ds-sous { text-align: center; color: #64748b; font-size: 13px; margin-bottom: 18px; }
+  .ds-page h1 { font-size: 19px; font-weight: 800; margin: 0 0 6px; color: #0f172a; }
+  .ds-intro { font-size: 14px; color: #475569; margin: 0 0 6px; line-height: 1.45; }
+  .ds-page label { display: block; font-size: 13px; font-weight: 600; color: #334155; margin: 12px 0 4px; }
+  .ds-page label.case { display: flex; gap: 8px; align-items: center; font-weight: 500; margin: 8px 0; }
+  .ds-page label.case input { width: auto; }
+  .ds-page input, .ds-page select, .ds-page textarea { width: 100%; box-sizing: border-box; padding: 11px 12px;
+      font-size: 16px; border: 1px solid #cbd5e1; border-radius: 9px; background: #f8fafc; }
+  .ds-page input:focus, .ds-page select:focus, .ds-page textarea:focus { outline: 2px solid #0e7490; background: #fff; }
+  .ds-piege { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
+  .ds-btn { display: block; width: 100%; margin: 18px 0 0; padding: 13px; font-size: 16px; font-weight: 700;
+            color: #fff; background: #0e7490; border: 0; border-radius: 9px; cursor: pointer; }
+  .ds-btn:disabled { opacity: .55; cursor: wait; }
+  .ds-erreur { margin-top: 12px; padding: 10px 12px; border-radius: 9px; background: #fee2e2; color: #991b1b;
+               font-size: 13.5px; display: none; }
+  .ds-appel { margin-top: 14px; font-size: 13.5px; color: #475569; text-align: center; }
+  .ds-appel a { color: #0e7490; font-weight: 700; text-decoration: none; }
+  .ds-succes { text-align: center; padding: 10px 0; display: none; }
+  .ds-succes .coche { font-size: 52px; }
+  .ds-succes p { font-size: 15px; color: #334155; }
+</style>
+<div class="ds-logo">
+  <img src="/files/Logo-AquaWorld-2.png" alt="Aqua World &amp; Servicing" style="max-width:320px;width:88%;height:auto">
+</div>
+<div class="ds-coordonnees">
+  {% if adresse %}<a href="{{ lien_maps }}" target="_blank" rel="noopener">📍 {{ adresse }}</a>{% endif %}
+  {% if site_web %}<a href="{{ site_web if site_web.startswith('http') else 'https://' + site_web }}"
+      target="_blank" rel="noopener">🌐 {{ site_web.replace('https://','').replace('http://','') }}</a>{% endif %}
+</div>

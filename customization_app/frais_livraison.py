@@ -412,6 +412,7 @@ def contenu_site() -> dict:
 	« volumineux » de chaque produit, déjà synchronisés depuis ERPNext (SEO Weight → poids, Is Volumineux → classe), et
 	reconnaît une machine par la catégorie PRINCIPALE du produit (= son groupe d'article ERPNext)."""
 	from customization_app import zones_intervention as Z
+	from customization_app.demandes_site import contact_pro
 	from customization_app.installation_commande import contenu_site as contenu_installation
 	from customization_app.sectorisation import table
 
@@ -459,10 +460,17 @@ def contenu_site() -> dict:
 		# Espace professionnel (fiche client B2B de booking_ristourne : connexion par code SMS) — bouton « Se connecter »
 		# du bloc B2B de l'accueil du site (sa demande du 03/12/2026 nuit).
 		"pro_url": frappe.utils.get_url("/client_login"),
+		# Formulaires « Devenir client pro » et « Proposer ma candidature » (demandes_site) : tout arrive chez le
+		# responsable technico-commercial.
+		"prospect_url": frappe.utils.get_url("/devenir-client-pro"),
+		"partner_url": frappe.utils.get_url("/candidature-partenaire"),
 		# Sa décision (03/12/2026) : Salma, 25 511 119, pour appeler ET WhatsApp (« téléphone support » du portail) ;
 		# les contacts du site suivront plus tard les responsabilités des employés (CRM).
 		"contact": {"phone": ((config_rdv.get("tel_support") or config_rdv.get("tel_commercial")) or None) if config_rdv else None,
-					"whatsapp": (config_rdv.get("whatsapp") or None) if config_rdv else None},
+					"whatsapp": (config_rdv.get("whatsapp") or None) if config_rdv else None,
+					# Pages Espace pro et Devenir partenaire (sa décision du 03/12/2026 nuit) : le responsable
+					# technico-commercial, son numéro tel qu'il est dans sa fiche Employé (appel et WhatsApp).
+					"pro": contact_pro()},
 		# Phrase sous la carte des zones (« Règles de livraison », sa demande du 03/12/2026) ; None = rien d'affiché.
 		"map_note": (d.get("texte_carte_site") or "").strip() or None,
 	}

@@ -1,0 +1,49 @@
+{% extends "templates/base.html" %}
+{% block title %}Devenir client pro — Aqua World & Servicing{% endblock %}
+{% block content %}
+<div class="ds-page">
+  {% include "templates/includes/demande_site.html" %}
+  <div class="ds-sous">Espace professionnel</div>
+  <div class="ds-carte">
+    <div id="ds-formulaire">
+      <h1>Devenir client pro</h1>
+      <p class="ds-intro">Quincailleries et revendeurs en traitement de l’eau, plombiers et installateurs, entreprises
+        aux achats réguliers : laissez-nous vos coordonnées, notre responsable technico-commercial vous rappelle pour
+        vous présenter les conditions (prix pro, ristourne).</p>
+      <label for="entreprise">Entreprise *</label><input id="entreprise" maxlength="140" autocomplete="organization">
+      <label for="nom">Votre nom *</label><input id="nom" maxlength="140" autocomplete="name">
+      <label for="telephone">Téléphone (8 chiffres) *</label>
+      <input id="telephone" inputmode="tel" maxlength="16" placeholder="98 000 000" autocomplete="tel">
+      <label for="activite">Votre activité *</label>
+      <select id="activite"><option value="">— Choisir —</option>
+        {% for a in activites %}<option>{{ a }}</option>{% endfor %}</select>
+      <label for="gouvernorat">Gouvernorat</label>
+      <select id="gouvernorat"><option value="">— Choisir —</option>
+        {% for g in gouvernorats %}<option>{{ g }}</option>{% endfor %}</select>
+      <label for="ville">Ville</label><input id="ville" maxlength="140">
+      <label for="matricule">Matricule fiscal (facultatif)</label><input id="matricule" maxlength="40">
+      <label for="message">Vos besoins (facultatif)</label>
+      <textarea id="message" rows="3" maxlength="1000" placeholder="Produits, quantités, fréquence…"></textarea>
+      <div class="ds-piege" aria-hidden="true"><label for="site_web">Site web</label>
+        <input id="site_web" tabindex="-1" autocomplete="off"></div>
+      <button class="ds-btn" id="ds-bouton">Envoyer ma demande</button>
+      <div class="ds-erreur" id="ds-erreur"></div>
+      {% if tel_pro %}<div class="ds-appel">Une question sur les tarifs ? Notre responsable technico-commercial :
+        <a href="tel:{{ tel_pro }}">📞 {{ tel_pro }}</a> · <a href="https://wa.me/216{{ tel_pro }}" target="_blank" rel="noopener">💬 WhatsApp</a></div>{% endif %}
+    </div>
+    <div class="ds-succes" id="ds-succes">
+      <div class="coche">✅</div>
+      <p><b>Demande envoyée.</b><br>Notre responsable technico-commercial vous rappelle pour vous présenter les
+        conditions.</p>
+    </div>
+  </div>
+</div>
+{% include "templates/includes/demande_site_js.html" %}
+<script>
+  document.getElementById("ds-bouton").addEventListener("click", (ev) => ds_envoyer("demande_client_pro", {
+    entreprise: ds_val("entreprise"), nom: ds_val("nom"), telephone: ds_val("telephone"), activite: ds_val("activite"),
+    gouvernorat: ds_val("gouvernorat"), ville: ds_val("ville"), matricule: ds_val("matricule"),
+    message: ds_val("message"), site_web: ds_val("site_web"),
+  }, ev.currentTarget));
+</script>
+{% endblock %}

@@ -1,0 +1,57 @@
+{% extends "templates/base.html" %}
+{% block title %}Devenir technicien partenaire — Aqua World & Servicing{% endblock %}
+{% block content %}
+<div class="ds-page">
+  {% include "templates/includes/demande_site.html" %}
+  <div class="ds-sous">Réseau de techniciens partenaires</div>
+  <div class="ds-carte">
+    <div id="ds-formulaire">
+      <h1>Proposer ma candidature</h1>
+      <p class="ds-intro">Plombier ou technicien, vous installez des appareils de traitement de l’eau ? Rejoignez notre
+        réseau et intervenez chez nos clients de votre région. Notre responsable technico-commercial vous rappelle.</p>
+      <label for="nom">Nom et prénom *</label><input id="nom" maxlength="140" autocomplete="name">
+      <label for="telephone">Téléphone (8 chiffres, appel et WhatsApp) *</label>
+      <input id="telephone" inputmode="tel" maxlength="16" placeholder="98 000 000" autocomplete="tel">
+      <label for="metier">Votre métier *</label>
+      <select id="metier"><option value="">— Choisir —</option>
+        {% for m in metiers %}<option>{{ m }}</option>{% endfor %}</select>
+      <label for="gouvernorat">Votre gouvernorat *</label>
+      <select id="gouvernorat"><option value="">— Choisir —</option>
+        {% for g in gouvernorats %}<option>{{ g }}</option>{% endfor %}</select>
+      <label for="villes">Villes où vous pouvez intervenir</label>
+      <input id="villes" maxlength="300" placeholder="Ex. : Sfax, Sakiet Ezzit, Thyna">
+      <label for="experience">Expérience</label>
+      <select id="experience"><option value="">— Choisir —</option>
+        {% for e in experiences %}<option>{{ e }}</option>{% endfor %}</select>
+      <label>Appareils que vous installez</label>
+      {% for a in appareils %}<label class="case"><input type="checkbox" class="ds-appareil" value="{{ a }}"> {{ a }}</label>{% endfor %}
+      <label class="case"><input type="checkbox" id="vehicule"> J’ai un véhicule pour me déplacer</label>
+      <label class="case"><input type="checkbox" id="client_pro"> Je veux aussi un compte pro (prix pro, et vos
+        techniciens installent pour moi dans votre zone)</label>
+      <label for="message">Un mot sur vous (facultatif)</label>
+      <textarea id="message" rows="3" maxlength="1000"></textarea>
+      <div class="ds-piege" aria-hidden="true"><label for="site_web">Site web</label>
+        <input id="site_web" tabindex="-1" autocomplete="off"></div>
+      <button class="ds-btn" id="ds-bouton">Envoyer ma candidature</button>
+      <div class="ds-erreur" id="ds-erreur"></div>
+      {% if tel_pro %}<div class="ds-appel">Une question ? Notre responsable technico-commercial :
+        <a href="tel:{{ tel_pro }}">📞 {{ tel_pro }}</a> · <a href="https://wa.me/216{{ tel_pro }}" target="_blank" rel="noopener">💬 WhatsApp</a></div>{% endif %}
+    </div>
+    <div class="ds-succes" id="ds-succes">
+      <div class="coche">✅</div>
+      <p><b>Candidature envoyée.</b><br>Notre responsable technico-commercial vous rappelle pour faire connaissance.</p>
+    </div>
+  </div>
+</div>
+{% include "templates/includes/demande_site_js.html" %}
+<script>
+  document.getElementById("ds-bouton").addEventListener("click", (ev) => ds_envoyer("candidature_partenaire", {
+    nom: ds_val("nom"), telephone: ds_val("telephone"), metier: ds_val("metier"), gouvernorat: ds_val("gouvernorat"),
+    villes: ds_val("villes"), experience: ds_val("experience"),
+    appareils: [...document.querySelectorAll(".ds-appareil:checked")].map((x) => x.value),
+    vehicule: document.getElementById("vehicule").checked ? 1 : 0,
+    client_pro: document.getElementById("client_pro").checked ? 1 : 0,
+    message: ds_val("message"), site_web: ds_val("site_web"),
+  }, ev.currentTarget));
+</script>
+{% endblock %}

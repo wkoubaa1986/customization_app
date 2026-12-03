@@ -1,0 +1,27 @@
+{# Envoi commun des deux formulaires : POST JSON + jeton CSRF si le navigateur est aussi connecté au Desk (cf. rdv.html). #}
+<script>
+  async function ds_envoyer(methode, corps, bouton) {
+    const erreur = document.getElementById("ds-erreur");
+    erreur.style.display = "none";
+    bouton.disabled = true;
+    try {
+      const entetes = { "Content-Type": "application/json", "Accept": "application/json" };
+      if (window.frappe && frappe.csrf_token && frappe.csrf_token !== "None") entetes["X-Frappe-CSRF-Token"] = frappe.csrf_token;
+      const r = await fetch("/api/method/customization_app.demandes_site." + methode,
+                            { method: "POST", headers: entetes, body: JSON.stringify(corps) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        let texte = "Une erreur est survenue — réessayez ou appelez-nous.";
+        try { const m = JSON.parse(d._server_messages || "[]"); if (m.length) texte = JSON.parse(m[0]).message.replace(/<[^>]+>/g, ""); } catch (e) {}
+        throw new Error(texte);
+      }
+      document.getElementById("ds-formulaire").style.display = "none";
+      document.getElementById("ds-succes").style.display = "block";
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) {
+      erreur.textContent = e.message;
+      erreur.style.display = "block";
+    } finally { bouton.disabled = false; }
+  }
+  const ds_val = (id) => (document.getElementById(id).value || "").trim();
+</script>

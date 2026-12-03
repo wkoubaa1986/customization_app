@@ -561,6 +561,10 @@ def contenu_site() -> dict:
 	r = regles()
 	rl = regles_livraison()
 	prix = prix_des_articles(r, rl.get("liste_prix_site"))
+	# Entretien / réparation (sa demande du 03/12/2026 nuit) : affichés SEULEMENT dans le tableau de la page « Zones et
+	# tarifs » (ni panier ni fiche produit) ; zones de nos techniciens et du partenaire — hors zone : installation seule.
+	codes_er = {m.get(SERVICES[s]) for m in r["machines"].values() for s in ("entretien", "réparation") if m.get(SERVICES[s])}
+	prix_er = dict(prix, **{c: (prix_article(c, rl.get("liste_prix_site")) or None) for c in codes_er})
 	offre = offre_panier(r, prix, prix_article(rl["article_km"], rl["liste_prix_site"]) or 0.0,
 						 rl.get("plafond_km") or 0.0) if r["publier"] else None
 	classes_selon = {m["code"]: classes_des_groupes(m["groupes"]) for m in r["machines"].values() if m["mode"] == MODE_SELON}
@@ -595,9 +599,21 @@ def contenu_site() -> dict:
 		de, jusqu = fourchettes_hz.get(m["code"], (None, None))
 		if de is not None and jusqu is not None and r["publier"] and m["hors_zone"]:
 			machines[-1].update({"out_of_zone_price_from": _r(de), "out_of_zone_price_to": _r(jusqu)})
+		for service, cle in (("entretien", "maintenance"), ("réparation", "repair")):
+			if not r["publier"]:
+				break
+			champ = SERVICES[service]
+			if m["mode"] == MODE_SELON:
+				de, jusqu = fourchette(classes_selon.get(m["code"]), r, prix_er, champ)
+				if de is not None and jusqu is not None:
+					machines[-1].update({cle + "_price_from": _r(de), cle + "_price_to": _r(jusqu)})
+			elif m.get(champ) and prix_er.get(m[champ]) is not None:
+				machines[-1][cle + "_price"] = _r(prix_er[m[champ]])
 	return {"conditions": r["conditions"], "prices_published": bool(r["publier"]), "labour_only": True,
 			"detection": "product_class_then_primary_category",
 			"out_of_zone": {"services": ["installation"], "show_travel_price": bool(offre and offre.get("travel"))},
+			# maintenance_price / repair_price (ou _from / _to) des machines : tableau de « Zones et tarifs » seulement.
+			"maintenance_repair": {"zones": ["team", "partner"], "shown_on": "zones_page_table"},
 			# Délai ANNONCÉ (sa règle du 03/12/2026 : techniciens et partenaire, au moins N jours ouvrés).
 			"min_delay_working_days": r["delai_site"],
 			"general": ({"label": "Installation générale", "text": r["texte_generale"],

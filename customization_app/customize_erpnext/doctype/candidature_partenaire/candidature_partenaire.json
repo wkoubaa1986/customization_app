@@ -1,0 +1,206 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "CAND-PART-.#####",
+ "creation": "2026-12-03 22:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "statut",
+  "responsable",
+  "column_break_statut",
+  "source",
+  "section_candidat",
+  "nom",
+  "telephone",
+  "metier",
+  "experience",
+  "column_break_candidat",
+  "gouvernorat",
+  "villes",
+  "vehicule",
+  "aussi_client_pro",
+  "section_activite",
+  "appareils",
+  "message",
+  "notes_internes"
+ ],
+ "fields": [
+  {
+   "fieldname": "statut",
+   "fieldtype": "Select",
+   "label": "Statut",
+   "options": "Nouvelle\nAppelé\nEn essai\nPartenaire\nRefusée",
+   "default": "Nouvelle",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "responsable",
+   "fieldtype": "Link",
+   "label": "Responsable",
+   "options": "User",
+   "in_standard_filter": 1,
+   "description": "Le Responsable Technico-Commercial (rempli à la réception)"
+  },
+  {
+   "fieldname": "column_break_statut",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Data",
+   "label": "Source",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_candidat",
+   "fieldtype": "Section Break",
+   "label": "Candidat"
+  },
+  {
+   "fieldname": "nom",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "telephone",
+   "fieldtype": "Data",
+   "label": "Téléphone (appel et WhatsApp)",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "metier",
+   "fieldtype": "Select",
+   "label": "Métier",
+   "options": "\nPlombier\nTechnicien en traitement de l'eau\nÉlectricien\nAutre",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "experience",
+   "fieldtype": "Select",
+   "label": "Expérience",
+   "options": "\nMoins de 2 ans\n2 à 5 ans\nPlus de 5 ans"
+  },
+  {
+   "fieldname": "column_break_candidat",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "gouvernorat",
+   "fieldtype": "Data",
+   "label": "Gouvernorat",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "villes",
+   "fieldtype": "Small Text",
+   "label": "Villes couvertes"
+  },
+  {
+   "fieldname": "vehicule",
+   "fieldtype": "Check",
+   "label": "A un véhicule"
+  },
+  {
+   "fieldname": "aussi_client_pro",
+   "fieldtype": "Check",
+   "label": "Intéressé aussi par un compte pro",
+   "description": "Prix pro, et nos techniciens installent pour lui dans notre zone d'intervention"
+  },
+  {
+   "fieldname": "section_activite",
+   "fieldtype": "Section Break",
+   "label": "Activité"
+  },
+  {
+   "fieldname": "appareils",
+   "fieldtype": "Small Text",
+   "label": "Appareils qu'il installe"
+  },
+  {
+   "fieldname": "message",
+   "fieldtype": "Small Text",
+   "label": "Son message"
+  },
+  {
+   "fieldname": "notes_internes",
+   "fieldtype": "Small Text",
+   "label": "Notes internes (appel, essai, décision)"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-03 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Candidature Partenaire",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Sales Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Sales User",
+   "write": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Orange",
+   "title": "Nouvelle"
+  },
+  {
+   "color": "Blue",
+   "title": "Appelé"
+  },
+  {
+   "color": "Purple",
+   "title": "En essai"
+  },
+  {
+   "color": "Green",
+   "title": "Partenaire"
+  },
+  {
+   "color": "Gray",
+   "title": "Refusée"
+  }
+ ],
+ "title_field": "nom",
+ "track_changes": 1
+}
