@@ -13,10 +13,10 @@
   .ds-intro { font-size: 14px; color: #475569; margin: 0 0 6px; line-height: 1.45; }
   .ds-page label { display: block; font-size: 13px; font-weight: 600; color: #334155; margin: 12px 0 4px; }
   .ds-page label.case { display: flex; gap: 8px; align-items: center; font-weight: 500; margin: 8px 0; }
-  .ds-page label.case input { width: auto; }
-  .ds-page input, .ds-page select, .ds-page textarea { width: 100%; box-sizing: border-box; padding: 11px 12px;
+  .ds-page label.case input { width: 18px; height: 18px; padding: 0; margin: 0; flex: none; accent-color: #0e7490; }
+  .ds-page input:not([type=checkbox]), .ds-page select, .ds-page textarea { width: 100%; box-sizing: border-box; padding: 11px 12px;
       font-size: 16px; border: 1px solid #cbd5e1; border-radius: 9px; background: #f8fafc; }
-  .ds-page input:focus, .ds-page select:focus, .ds-page textarea:focus { outline: 2px solid #0e7490; background: #fff; }
+  .ds-page input:not([type=checkbox]):focus, .ds-page select:focus, .ds-page textarea:focus { outline: 2px solid #0e7490; background: #fff; }
   .ds-aide { font-size: 12px; color: #64748b; margin: 4px 0 0; }
   .ds-page input[type=file] { padding: 9px; background: #fff; }
   .ds-piege { position: absolute; left: -9999px; width: 1px; height: 1px; overflow: hidden; }
