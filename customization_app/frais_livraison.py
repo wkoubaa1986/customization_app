@@ -456,6 +456,9 @@ def contenu_site() -> dict:
 		},
 		"installation": contenu_installation(),
 		"booking_url": frappe.utils.get_url("/rdv"),
+		# Espace professionnel (fiche client B2B de booking_ristourne : connexion par code SMS) — bouton « Se connecter »
+		# du bloc B2B de l'accueil du site (sa demande du 03/12/2026 nuit).
+		"pro_url": frappe.utils.get_url("/client_login"),
 		# Sa décision (03/12/2026) : Salma, 25 511 119, pour appeler ET WhatsApp (« téléphone support » du portail) ;
 		# les contacts du site suivront plus tard les responsabilités des employés (CRM).
 		"contact": {"phone": ((config_rdv.get("tel_support") or config_rdv.get("tel_commercial")) or None) if config_rdv else None,
