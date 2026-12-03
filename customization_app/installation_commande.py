@@ -585,16 +585,70 @@ def contenu_site() -> dict:
 			"machines": machines, "products": produits_classes()}
 
 
-def fourchette(classes, r: dict, prix: dict) -> tuple:
-	"""(prix le plus bas, le plus haut) des classes données (Domestique / Commercial / Industriel), au prix de
-	l'installation de la machine de chaque classe ; (None, None) si aucune n'a de prix."""
+def fourchette(classes, r: dict, prix: dict, champ: str = "article_installation") -> tuple:
+	"""(prix le plus bas, le plus haut) des classes données (Domestique / Commercial / Industriel), au prix du service
+	(`champ` : article d'installation, d'entretien, de réparation) de la machine de chaque classe ; (None, None) si
+	aucune n'a de prix."""
 	valeurs = []
 	for c in classes or ():
 		m = r["machines"].get(CLASSES.get(c) or "")
-		p = prix.get(m["article_installation"]) if m and m["article_installation"] else None
+		p = prix.get(m.get(champ)) if m and m.get(champ) else None
 		if p is not None:
 			valeurs.append(p)
 	return (min(valeurs), max(valeurs)) if valeurs else (None, None)
+
+
+def tarifs_par_service(liste_prix: str) -> dict:
+	"""Les prix de main d'œuvre par appareil pour le portail de rendez-vous, les MÊMES que le site : {service: [{nom,
+	prix}]}, service = « Installation », « Entretien », « Réparation ». Installation : les lignes du tableau du site,
+	dans son ordre, puis l'installation générale ; « selon le modèle » (bi-osmose, fontaine) = fourchette « 50 à 500 ».
+	Prix de la liste donnée (celle du site)."""
+	from customization_app.frais_livraison import prix_article
+
+	r = regles()
+	if not r["machines"]:
+		return {}
+	codes = {m.get(c) for m in r["machines"].values() for c in SERVICES.values() if m.get(c)} | {r["article_generale"]}
+	prix = {c: (prix_article(c, liste_prix) or None) for c in codes if c}
+	classes = {k: classes_des_groupes(m["groupes"]) for k, m in r["machines"].items() if m["mode"] == MODE_SELON}
+	out = {}
+	for service, champ in (("Installation", "article_installation"), ("Entretien", "article_entretien"),
+						   ("Réparation", "article_reparation")):
+		lignes = []
+		for k, m in r["machines"].items():
+			if m["mode"] in (MODE_AUCUNE, MODE_DEVIS) or (champ == "article_installation" and not m["site_tableau"]):
+				continue
+			if m["mode"] == MODE_SELON:
+				de, jusqu = fourchette(classes.get(k), r, prix, champ)
+				if de is not None:
+					lignes.append({"nom": m["libelle"], "prix": _nombre(de) if de == jusqu else
+								   _("{0} à {1}").format(_nombre(de), _nombre(jusqu)), "min": de})
+			elif prix.get(m.get(champ)):
+				lignes.append({"nom": m["libelle"], "prix": _nombre(prix[m[champ]]), "min": prix[m[champ]]})
+		if champ == "article_installation" and r["texte_generale"] and prix.get(r["article_generale"]):
+			lignes.append({"nom": _("Installation générale"), "prix": _nombre(prix[r["article_generale"]]),
+						   "min": prix[r["article_generale"]], "aide": r["texte_generale"]})
+		out[service] = lignes
+	return out
+
+
+def _nombre(v) -> str:
+	"""50.0 → « 50 », 7.5 → « 7,5 »."""
+	return ("%.3f" % float(v)).rstrip("0").rstrip(".").replace(".", ",")
+
+
+def zone_installation_refusee(commande: str, adresse: str | None) -> list:
+	"""Les appareils de la commande qu'on n'installe pas à cette adresse (partenaire, secteurs permis), d'après les
+	mêmes règles que la commande ERPNext (alertes_zone) : leurs libellés, [] = tout est installable."""
+	from customization_app.zones_intervention import zone_adresse
+
+	r = regles()
+	if not r["machines"] or not commande:
+		return []
+	so = frappe.get_doc("Sales Order", commande)
+	zone = zone_adresse(adresse)
+	return [r["machines"][c]["libelle"] for c, q in qtes_commande(so, r).items()
+			if q > 0 and c in r["machines"] and alertes_zone(zone, [c], r["machines"])]
 
 
 def classes_des_groupes(groupes) -> set:

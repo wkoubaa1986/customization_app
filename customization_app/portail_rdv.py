@@ -400,6 +400,15 @@ LISTE_PRIX = "Vente standard"
 
 
 def _tarifs():
+    """Les prix de main d'œuvre par appareil, tirés des « Règles d'installation » (les mêmes que la page « Zones et
+    tarifs » du site, 03/12/2026) : « à partir de » = le plus bas de la liste. Sans réglage : l'ancienne liste brute."""
+    from customization_app import installation_commande as IC
+
+    regles = IC.tarifs_par_service(LISTE_PRIX)
+    if regles:
+        return {t: {"principal": min((l["min"] for l in lignes), default=None),
+                    "liste": [{k: v for k, v in l.items() if k != "min"} for l in lignes]}
+                for t, lignes in regles.items()}
     lignes = frappe.db.sql(
         """SELECT i.name, i.item_name, ip.price_list_rate
            FROM tabItem i
@@ -1129,6 +1138,18 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                 "Sales Order", commande, "custom_livraison_equipe"):
             frappe.throw(_("Cette commande n'est pas livrée par notre équipe — "
                            "appelez-nous pour organiser la livraison."))
+
+        if type_intervention == TYPE_AVEC_COMMANDE and commande:
+            # Mêmes règles que la commande ERPNext et le site : un appareil qu'on n'installe pas dans cette zone (filtre
+            # UV hors secteurs 1 à 7, appareil sans partenaire…) ne se réserve pas en ligne.
+            from customization_app.installation_commande import zone_installation_refusee
+
+            refus = zone_installation_refusee(commande, doc_adresse.name)
+            if refus:
+                tel = config.get("tel_support") or config.get("tel_commercial")
+                frappe.throw(_("Nous n'installons pas en ligne à cette adresse : {0}. {1}").format(
+                    ", ".join(refus).lower(),
+                    _("Appelez-nous au {0} pour l'organiser.").format(tel) if tel else _("Appelez-nous pour l'organiser.")))
 
     # Le moteur applique TOUTES les règles (secteur de l'adresse, capacité avec
     # battements, journées 8/9, quota lointain, remplaçants, dimanche) et rend

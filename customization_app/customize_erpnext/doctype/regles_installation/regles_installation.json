@@ -95,9 +95,9 @@
   {
    "fieldname": "delai_site_jours",
    "fieldtype": "Int",
-   "label": "Délai annoncé sur le site (jours ouvrés, minimum)",
+   "label": "Délai minimum d’installation (jours ouvrés)",
    "default": "3",
-   "description": "« Intervention à partir de N jours ouvrés », pour nos techniciens et le partenaire. Le portail de rendez-vous garde ses propres délais."
+   "description": "Nos techniciens et le partenaire installent au plus tôt N jours ouvrés après la demande (samedi et dimanche non comptés) : le portail de rendez-vous ne propose pas de créneau avant, et le site l’annonce. 0 = pas de délai en plus de ceux du portail."
   },
   {
    "fieldname": "texte_generale_site",
@@ -110,7 +110,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 23:30:00.000000",
+ "modified": "2026-12-03 23:55:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Installation",

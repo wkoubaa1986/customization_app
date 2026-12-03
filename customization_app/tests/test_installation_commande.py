@@ -263,6 +263,14 @@ class TestFourchette(unittest.TestCase):
 	def test_fontaine_deux_classes_et_piece_ignoree(self):
 		self.assertEqual(I.fourchette({"Domestique", "Commercial", I.PAS_MACHINE}, {"machines": M}, P), (50.0, 150.0))
 
+	def test_fourchette_d_un_autre_service(self):
+		mm = {k: {**v, "article_entretien": "M-E-" + k} for k, v in M.items()}
+		prix = {"M-E-OD": 30.0, "M-E-OC": 50.0, "M-E-OI": 100.0}
+		self.assertEqual(I.fourchette({"Domestique", "Industriel"}, {"machines": mm}, prix, "article_entretien"), (30.0, 100.0))
+
+	def test_nombre_affiche(self):
+		self.assertEqual((I._nombre(50.0), I._nombre(7.5), I._nombre(0.32)), ("50", "7,5", "0,32"))
+
 	def test_aucune_classe_ou_sans_prix(self):
 		self.assertEqual(I.fourchette(set(), {"machines": M}, P), (None, None))
 		self.assertEqual(I.fourchette({"Industriel"}, {"machines": M}, {}), (None, None))

@@ -172,6 +172,14 @@ def premier_jour(config, contexte, type_intervention):
         debut = ajouter_jours_ouvres(getdate(), contexte.get("delai_jours") or delai_standard(config))
     else:
         debut = add_days(getdate(), delai_standard(config))
+    if type_intervention == "Installation":
+        # Sa règle du 03/12/2026 : nos techniciens ET le partenaire installent au plus tôt N jours ouvrés après la
+        # demande (« Règles d'installation », le même délai que celui annoncé sur le site).
+        from customization_app.installation_commande import regles
+
+        n = regles().get("delai_site")
+        if n:
+            debut = max(debut, ajouter_jours_ouvres(getdate(), n))
     ouverture = ouverture_type(config, type_intervention)
     return max(debut, ouverture) if ouverture else debut
 
