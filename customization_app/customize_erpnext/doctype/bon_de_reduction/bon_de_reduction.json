@@ -1,0 +1,263 @@
+{
+ "actions": [],
+ "creation": "2026-12-04 17:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-04 17:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Bon de reduction",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [
+  {
+   "color": "Green",
+   "title": "Émis"
+  },
+  {
+   "color": "Blue",
+   "title": "Utilisé"
+  },
+  {
+   "color": "Gray",
+   "title": "Expiré"
+  },
+  {
+   "color": "Red",
+   "title": "Annulé"
+  }
+ ],
+ "allow_rename": 0,
+ "autoname": "field:code",
+ "naming_rule": "By fieldname",
+ "editable_grid": 1,
+ "title_field": "nom_client",
+ "track_changes": 1,
+ "field_order": [
+  "statut",
+  "code",
+  "col_1",
+  "client",
+  "nom_client",
+  "sec_reduction",
+  "motif",
+  "type_reduction",
+  "montant",
+  "col_2",
+  "valable_jusquau",
+  "offert_par",
+  "note",
+  "sec_origine",
+  "tache",
+  "liste_appel",
+  "col_3",
+  "sms_envoye_le",
+  "sms_texte",
+  "sec_usage",
+  "commande",
+  "utilise_le",
+  "col_4",
+  "montant_applique"
+ ],
+ "fields": [
+  {
+   "fieldname": "statut",
+   "fieldtype": "Select",
+   "label": "Statut",
+   "options": "Émis\nUtilisé\nExpiré\nAnnulé",
+   "default": "Émis",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "code",
+   "fieldtype": "Data",
+   "label": "Code du bon",
+   "unique": 1,
+   "read_only": 1,
+   "no_copy": 1,
+   "description": "Donné au client par SMS. Créé tout seul."
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "label": "Client",
+   "options": "Customer",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "nom_client",
+   "fieldtype": "Data",
+   "label": "Nom du client",
+   "fetch_from": "client.customer_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_reduction",
+   "fieldtype": "Section Break",
+   "label": "La réduction"
+  },
+  {
+   "fieldname": "motif",
+   "fieldtype": "Select",
+   "label": "Motif",
+   "options": "Excuse pour un retard\nRelance d’entretien\nPremier entretien\nClient décroché\nFidélité\nAvis sur le site\nCampagne\nGeste commercial",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "type_reduction",
+   "fieldtype": "Select",
+   "label": "Réduction",
+   "options": "Montant fixe\nMain d’œuvre offerte",
+   "default": "Montant fixe",
+   "reqd": 1
+  },
+  {
+   "fieldname": "montant",
+   "fieldtype": "Currency",
+   "label": "Montant (DT)",
+   "depends_on": "eval:doc.type_reduction=='Montant fixe'",
+   "mandatory_depends_on": "eval:doc.type_reduction=='Montant fixe'",
+   "in_list_view": 1,
+   "description": "Retiré de la main d’œuvre d’entretien de la prochaine commande, jamais plus que cette main d’œuvre."
+  },
+  {
+   "fieldname": "col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "valable_jusquau",
+   "fieldtype": "Date",
+   "label": "Valable jusqu’au",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "offert_par",
+   "fieldtype": "Link",
+   "label": "Offert par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note"
+  },
+  {
+   "fieldname": "sec_origine",
+   "fieldtype": "Section Break",
+   "label": "D’où vient ce bon",
+   "collapsible": 1
+  },
+  {
+   "fieldname": "tache",
+   "fieldtype": "Link",
+   "label": "Intervention",
+   "options": "Tache de travail",
+   "read_only": 1
+  },
+  {
+   "fieldname": "liste_appel",
+   "fieldtype": "Data",
+   "label": "Liste d’appel",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sms_envoye_le",
+   "fieldtype": "Datetime",
+   "label": "SMS envoyé le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sms_texte",
+   "fieldtype": "Small Text",
+   "label": "Texte du SMS",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_usage",
+   "fieldtype": "Section Break",
+   "label": "Utilisation"
+  },
+  {
+   "fieldname": "commande",
+   "fieldtype": "Link",
+   "label": "Utilisé sur la commande",
+   "options": "Sales Order",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "utilise_le",
+   "fieldtype": "Date",
+   "label": "Utilisé le",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "col_4",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "montant_applique",
+   "fieldtype": "Currency",
+   "label": "Montant retiré de la commande",
+   "read_only": 1,
+   "no_copy": 1
+  }
+ ],
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Sales Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Sales User"
+  },
+  {
+   "read": 1,
+   "role": "Technicien"
+  }
+ ]
+}

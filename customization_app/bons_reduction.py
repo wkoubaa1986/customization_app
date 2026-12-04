@@ -1,0 +1,447 @@
+"""Bons de réduction (04/12/2026) — fidélisation : excuse pour un retard, relance d’entretien, fidélité, avis…
+
+UN OBJET : le DocType « Bon de reduction » (un code, un client, un motif, un montant en DINARS ou « main d’œuvre
+offerte », une date limite, utilisable UNE fois). ERPNext décide qui reçoit quoi ; la commande l'applique.
+
+OÙ IL S'APPLIQUE : sur les lignes de MAIN D’ŒUVRE D’ENTRETIEN (articles « M-E-… ») de la commande du client, jamais
+plus que cette main d’œuvre. La ligne reste sur la commande, même à 0 : c'est elle qui solde la visite de l'échéancier.
+Le prix de la LIGNE est baissé (remise de ligne) — pas la remise globale de la commande, que la ristourne des clients
+pros possède (booking_ristourne l'efface ou la compte comme ristourne), et pas une règle de prix, que la règle des prix
+de main d’œuvre refuse (prix_services).
+
+AUTOMATIQUE : une NOUVELLE commande avec de la main d’œuvre d’entretien, pour un client qui a un bon valide, le
+reçoit toute seule (commande du technicien comprise : son aperçu montre déjà le total réduit). Personne n'a à s'en
+souvenir. Retiré à la main d'un brouillon, il n'est pas remis.
+
+USAGE : le bon passe « Utilisé » à la VALIDATION de la commande, et redevient « Émis » si elle est annulée.
+
+Fonctions PURES (testées sans base) : `nouveau_code`, `repartir`, `raison_invalide`, `texte_reduction`.
+"""
+from __future__ import annotations
+
+import json
+import random
+
+import frappe
+from frappe import _
+from frappe.utils import add_days, cint, flt, formatdate, getdate, now_datetime, nowdate
+
+DOCTYPE = "Bon de reduction"
+CONFIG = "Config Bons Reduction"
+CHAMP_BON = "custom_bon_de_reduction"
+CHAMP_MONTANT = "custom_bon_montant"
+
+MONTANT_FIXE = "Montant fixe"
+MO_OFFERTE = "Main d’œuvre offerte"
+EMIS, UTILISE, EXPIRE, ANNULE = "Émis", "Utilisé", "Expiré", "Annulé"
+MOTIF_EXCUSE = "Excuse pour un retard"
+MOTIF_RELANCE = "Relance d’entretien"
+PREFIXE_MO = "M-E-"                      # main d’œuvre d’entretien (M-E-OD, M-E-PF, M-E-Ad…)
+TOL = 0.0005
+
+# Sans 0 / O / 1 / I : un code dicté au téléphone ou recopié d'un SMS ne se trompe pas.
+ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+DEFAUTS = {
+    "montant_excuse": 10.0, "validite_excuse_jours": 365,
+    "montant_appel": 15.0, "validite_appel_jours": 15,
+    "montant_max": 30.0,
+    "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
+}
+
+
+# ── Fonctions pures ──────────────────────────────────────────────────────────
+
+def nouveau_code(existe=lambda code: False, hasard=random) -> str:
+    """« AW » + 5 caractères sans ambiguïté. `existe(code)` dit si le code est déjà pris."""
+    for _essai in range(50):
+        code = "AW" + "".join(hasard.choice(ALPHABET) for _i in range(5))
+        if not existe(code):
+            return code
+    raise RuntimeError("Aucun code de bon libre")
+
+
+def facteur_en_plus(item_tax_rate, taxes) -> float:
+    """Ce que le client PAIE pour 1 du prix d'une ligne : 1 quand la TVA est déjà dans le prix (toutes nos commandes)
+    ou absente (client exonéré) ; 1,19 quand elle s'ajoute au prix. Le bon vaut ce que le client paie en moins."""
+    try:
+        carte = json.loads(item_tax_rate) if isinstance(item_tax_rate, str) else (item_tax_rate or {})
+    except ValueError:
+        carte = {}
+    total = 0.0
+    for t in taxes or []:
+        t = t if isinstance(t, dict) else t.as_dict()
+        if t.get("included_in_print_rate") or t.get("charge_type") != "On Net Total":
+            continue
+        total += flt(carte.get(t.get("account_head"), t.get("rate")))
+    return 1 + total / 100.0
+
+
+def repartir(lignes: list[dict], type_reduction: str, montant: float) -> tuple[list[float], float]:
+    """Les prix unitaires de la main d’œuvre une fois le bon retiré, et le montant RÉELLEMENT retiré de ce que le
+    client paie.
+
+    `lignes` : [{"prix_liste", "qty", "facteur"}] dans l'ordre de la commande (`facteur` : `facteur_en_plus`, 1 par
+    défaut). « Main d’œuvre offerte » : tout à 0. Montant fixe : retiré ligne après ligne, jamais plus que la main
+    d’œuvre (le reste du bon est perdu : il sert une fois)."""
+    reste = None if type_reduction == MO_OFFERTE else max(flt(montant), 0.0)
+    prix, retire = [], 0.0
+    for l in lignes:
+        qty, plr, f = flt(l.get("qty")), flt(l.get("prix_liste")), flt(l.get("facteur")) or 1.0
+        total = plr * qty * f                                  # ce que le client paierait pour cette ligne
+        if qty <= 0 or total <= 0:
+            prix.append(plr)
+            continue
+        part = total if reste is None else min(reste, total)
+        if reste is not None:
+            reste -= part
+        retire += part
+        prix.append(round((total - part) / qty / f, 3))
+    return prix, round(retire, 3)
+
+
+def raison_invalide(bon: dict, client: str | None, jour, commande: str | None = None) -> str | None:
+    """Pourquoi ce bon ne peut pas servir sur cette commande — None s'il peut."""
+    if not bon:
+        return _("ce bon n'existe pas")
+    if client and bon.get("client") != client:
+        return _("il appartient à un autre client")
+    if bon.get("statut") == UTILISE and commande and bon.get("commande") == commande:
+        return None                                  # déjà utilisé… sur cette commande-ci
+    if bon.get("statut") == UTILISE:
+        return _("il a déjà été utilisé (commande {0})").format(bon.get("commande") or "?")
+    if bon.get("statut") in (EXPIRE, ANNULE):
+        return _("il est {0}").format(str(bon.get("statut")).lower())
+    if bon.get("valable_jusquau") and getdate(bon["valable_jusquau"]) < getdate(jour):
+        return _("il a expiré le {0}").format(formatdate(bon["valable_jusquau"], "dd/MM/yyyy"))
+    return None
+
+
+def texte_reduction(type_reduction: str, montant: float, sms: bool = False) -> str:
+    """« 15 DT de réduction » / « la main d’œuvre offerte » ; version SMS sans caractère hors GSM-7."""
+    if type_reduction == MO_OFFERTE:
+        return "la main-d'oeuvre offerte" if sms else _("la main d’œuvre offerte")
+    m = ("%.3f" % flt(montant)).rstrip("0").rstrip(".").replace(".", ",")
+    return ("%s DT de reduction" if sms else _("%s DT de réduction")) % m
+
+
+def est_main_oeuvre_entretien(item_code: str | None) -> bool:
+    return bool(item_code) and str(item_code).startswith(PREFIXE_MO)
+
+
+# ── Réglage ──────────────────────────────────────────────────────────────────
+
+def reglages() -> dict:
+    """Le réglage en vigueur, défauts compris ; ne lève jamais (sans base : les défauts)."""
+    out = dict(DEFAUTS, utilisateurs=[])
+    try:
+        for champ, valeur in frappe.db.sql("select field, value from tabSingles where doctype = %s", (CONFIG,)):
+            if champ in DEFAUTS and valeur not in (None, ""):
+                out[champ] = valeur if isinstance(DEFAUTS[champ], str) else flt(valeur)
+        out["utilisateurs"] = frappe.get_all("Config Bons Reduction Utilisateur", filters={"parent": CONFIG},
+                                             pluck="utilisateur")
+    except Exception:
+        pass
+    out["groupes_exclus_liste"] = [g.strip() for g in str(out["groupes_exclus"]).split("\n") if g.strip()]
+    return out
+
+
+def peut_offrir(utilisateur: str | None = None, cfg: dict | None = None) -> bool:
+    utilisateur = utilisateur or frappe.session.user
+    if utilisateur == "Administrator" or "System Manager" in frappe.get_roles(utilisateur):
+        return True
+    return utilisateur in ((cfg or reglages()).get("utilisateurs") or [])
+
+
+def _client_exclu(client: str, cfg: dict) -> str | None:
+    groupe = frappe.db.get_value("Customer", client, "customer_group")
+    if groupe and groupe in cfg["groupes_exclus_liste"]:
+        return _("Client du groupe « {0} » : il a déjà la ristourne, pas de bon de réduction.").format(groupe)
+    return None
+
+
+def _proposition(motif: str, cfg: dict) -> tuple[float, int]:
+    """(montant proposé, jours de validité) pour ce motif."""
+    if motif == MOTIF_EXCUSE:
+        return flt(cfg["montant_excuse"]), cint(cfg["validite_excuse_jours"]) or 365
+    return flt(cfg["montant_appel"]), cint(cfg["validite_appel_jours"]) or 15
+
+
+# ── Le document ──────────────────────────────────────────────────────────────
+
+def preparer_nouveau(doc):
+    if not doc.code:
+        doc.code = nouveau_code(lambda c: bool(frappe.db.exists(DOCTYPE, c)))
+    doc.offert_par = doc.offert_par or frappe.session.user
+    doc.statut = EMIS
+
+
+def controler(doc):
+    cfg = reglages()
+    if doc.type_reduction == MONTANT_FIXE:
+        if flt(doc.montant) <= 0:
+            frappe.throw(_("Montant du bon : un nombre de dinars plus grand que 0."), title=_("Bon de réduction"))
+        if flt(doc.montant) > flt(cfg["montant_max"]) + TOL:
+            frappe.throw(_("Montant du bon : {0} DT au maximum (réglage des bons de réduction).").format(
+                texte_reduction(MONTANT_FIXE, cfg["montant_max"]).split(" ")[0]), title=_("Bon de réduction"))
+    else:
+        doc.montant = 0
+    if doc.is_new():
+        exclu = _client_exclu(doc.client, cfg)
+        if exclu:
+            frappe.throw(exclu, title=_("Bon de réduction"))
+
+
+def bons_valides(client: str, jour=None) -> list[dict]:
+    """Les bons « Émis » du client encore valables, le plus proche de sa fin d'abord."""
+    if not client:
+        return []
+    return frappe.get_all(DOCTYPE, filters={"client": client, "statut": EMIS, "valable_jusquau": [">=", jour or nowdate()]},
+                          fields=["name", "code", "client", "statut", "motif", "type_reduction", "montant",
+                                  "valable_jusquau", "commande"],
+                          order_by="valable_jusquau asc, creation asc")
+
+
+# ── Sur la commande ──────────────────────────────────────────────────────────
+
+def _champs_presents(doc) -> bool:
+    return bool(doc.meta.has_field(CHAMP_BON))
+
+
+def _lignes_mo(doc) -> list:
+    return [l for l in (doc.get("items") or []) if est_main_oeuvre_entretien(l.item_code) and flt(l.qty) > 0]
+
+
+def _pris_ailleurs(bon: str, commande: str | None) -> str | None:
+    """Une AUTRE commande vivante (brouillon ou validée) porte déjà ce bon."""
+    filtres = {CHAMP_BON: bon, "docstatus": ["<", 2]}
+    if commande:
+        filtres["name"] = ["!=", commande]
+    return frappe.db.get_value("Sales Order", filtres, "name")
+
+
+def _base_actuelle(ligne) -> float:
+    """Le prix de la ligne AVANT la majoration carte, s'il y en a une (majoration_carte garde ce prix de base)."""
+    return flt(ligne.get("custom_prix_avant_carte")) or flt(ligne.rate)
+
+
+def _poser(ligne, prix: float):
+    from customization_app.marge_minimale import _relever
+
+    _relever(ligne, prix)
+
+
+def appliquer_sur_commande(doc, method=None):
+    """validate de la commande (brouillon), APRÈS ERPNext (prix de liste posés, règles de prix rejouées) et après la
+    marge minimale (prix HT d'un document exonéré), AVANT la majoration carte : pose, garde ou retire le bon sur la
+    main d’œuvre d’entretien, puis refait totaux et échéancier."""
+    if doc.doctype != "Sales Order" or doc.docstatus != 0 or not _champs_presents(doc):
+        return
+    lignes = _lignes_mo(doc)
+    bon_nom = doc.get(CHAMP_BON)
+
+    # Bon retiré à la main d'un brouillon : la main d’œuvre revient à son prix de liste.
+    if not bon_nom:
+        avant = doc.get_doc_before_save() if not doc.is_new() else None
+        if avant and avant.get(CHAMP_BON):
+            change = False
+            for l in lignes:
+                if flt(l.price_list_rate) > 0 and abs(_base_actuelle(l) - flt(l.price_list_rate)) > TOL:
+                    _poser(l, flt(l.price_list_rate))
+                    change = True
+            doc.set(CHAMP_MONTANT, 0)
+            _refaire_totaux(doc, change)
+            return
+        # NOUVELLE commande : le bon du client se pose tout seul.
+        if not (doc.is_new() and lignes and doc.customer):
+            return
+        libres = [b for b in bons_valides(doc.customer, doc.transaction_date) if not _pris_ailleurs(b.name, None)]
+        if not libres:
+            return
+        bon_nom = libres[0].name
+        doc.set(CHAMP_BON, bon_nom)
+
+    bon = frappe.db.get_value(DOCTYPE, bon_nom, ["name", "code", "client", "statut", "type_reduction", "montant",
+                                                 "valable_jusquau", "commande"], as_dict=True)
+    raison = raison_invalide(bon, doc.customer, doc.transaction_date or nowdate(), doc.name)
+    if not raison and _pris_ailleurs(bon_nom, None if doc.is_new() else doc.name):
+        raison = _("il est déjà posé sur une autre commande")
+    if raison:
+        frappe.throw(_("Bon de réduction {0} : {1}.").format(bon_nom, raison), title=_("Bon de réduction"))
+    if not lignes:
+        frappe.throw(_("Bon de réduction {0} : il porte sur la main d’œuvre d’entretien, et cette commande n'en a "
+                       "pas. Retirez le bon, ou ajoutez la main d’œuvre.").format(bon_nom), title=_("Bon de réduction"))
+
+    prix, retire = repartir([{"prix_liste": l.price_list_rate, "qty": l.qty,
+                              "facteur": facteur_en_plus(l.get("item_tax_rate"), doc.get("taxes"))} for l in lignes],
+                            bon.type_reduction, bon.montant)
+    change = False
+    for l, p in zip(lignes, prix):
+        if abs(_base_actuelle(l) - p) > TOL:
+            _poser(l, p)
+            change = True
+    _refaire_totaux(doc, change)
+    if change or abs(flt(doc.get(CHAMP_MONTANT)) - retire) > TOL:
+        doc.set(CHAMP_MONTANT, retire)
+        frappe.msgprint(_("Bon de réduction {0} appliqué : {1} DT retirés de la main d’œuvre d’entretien.").format(
+            bon_nom, ("%.3f" % retire).replace(".", ",")), alert=True, indicator="green")
+
+
+def _refaire_totaux(doc, change: bool):
+    """ERPNext a déjà fait totaux et échéancier sur le prix plein : ils sont refaits, la dernière échéance absorbe
+    l'écart (même règle que la marge minimale)."""
+    if not change:
+        return
+    from customization_app.marge_minimale import _realigner_echeancier
+
+    avant = flt(doc.grand_total)
+    doc.calculate_taxes_and_totals()
+    _realigner_echeancier(doc, flt(doc.grand_total) - avant)
+
+
+def marquer_utilise(doc, method=None):
+    """on_submit de la commande."""
+    bon = _champs_presents(doc) and doc.get(CHAMP_BON)
+    if not bon:
+        return
+    frappe.db.set_value(DOCTYPE, bon, {"statut": UTILISE, "commande": doc.name,
+                                       "utilise_le": doc.transaction_date or nowdate(),
+                                       "montant_applique": flt(doc.get(CHAMP_MONTANT))})
+
+
+def liberer(doc, method=None):
+    """on_cancel de la commande : le bon peut resservir (s'il n'a pas expiré entre-temps)."""
+    bon = _champs_presents(doc) and doc.get(CHAMP_BON)
+    if not bon or frappe.db.get_value(DOCTYPE, bon, "commande") != doc.name:
+        return
+    fin = frappe.db.get_value(DOCTYPE, bon, "valable_jusquau")
+    frappe.db.set_value(DOCTYPE, bon, {"statut": EMIS if getdate(fin) >= getdate(nowdate()) else EXPIRE,
+                                       "commande": None, "utilise_le": None, "montant_applique": 0})
+
+
+def expirer_les_bons():
+    """Chaque nuit : un bon « Émis » dont la date est passée devient « Expiré »."""
+    for nom in frappe.get_all(DOCTYPE, filters={"statut": EMIS, "valable_jusquau": ["<", nowdate()]}, pluck="name"):
+        frappe.db.set_value(DOCTYPE, nom, "statut", EXPIRE)
+
+
+# ── Offrir un bon ────────────────────────────────────────────────────────────
+
+def _numero(client: str) -> str | None:
+    from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import traiter_numero_tel
+
+    c = frappe.db.get_value("Customer", client, ["custom_liste_telephone", "mobile_no"], as_dict=True) or {}
+    numeros = traiter_numero_tel(c.get("custom_liste_telephone") or "") or traiter_numero_tel(c.get("mobile_no") or "")
+    return numeros[0] if numeros else None
+
+
+def message_sms(motif: str, nom_client: str, type_reduction: str, montant: float, fin, code: str, modeles=None) -> str:
+    from customization_app import modeles_sms as M
+
+    T = modeles or M.textes()
+    try:
+        lien = frappe.utils.get_url("/rdv")
+    except Exception:
+        lien = ""
+    return M.rendre(T["bon_excuse" if motif == MOTIF_EXCUSE else "bon_offert"], {
+        "nom_client": nom_client, "reduction": texte_reduction(type_reduction, montant, sms=True),
+        "date": formatdate(fin, "dd/MM/yyyy"), "code": code, "lien_rdv": lien, "signature": T["signature"]})
+
+
+@frappe.whitelist()
+def preparer(client, motif=None):
+    """Ce que la fenêtre « Offrir un bon » doit savoir : droit, montant proposé, validité, bon déjà en cours, SMS."""
+    cfg = reglages()
+    motif = motif or MOTIF_RELANCE
+    montant, jours = _proposition(motif, cfg)
+    fin = add_days(nowdate(), jours)
+    nom = frappe.db.get_value("Customer", client, "customer_name") or client
+    return {
+        "autorise": peut_offrir(cfg=cfg), "exclu": _client_exclu(client, cfg),
+        "en_cours": bons_valides(client), "montant": montant, "montant_max": flt(cfg["montant_max"]),
+        "valable_jusquau": fin, "telephone": _numero(client), "nom_client": nom,
+        "sms": message_sms(motif, nom, MONTANT_FIXE, montant, fin, "AWXXXXX"),
+        "motifs": [MOTIF_EXCUSE, MOTIF_RELANCE, "Geste commercial"],
+    }
+
+
+@frappe.whitelist()
+def apercu_sms(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusquau=None):
+    """Le SMS tel qu'il partira (code d'exemple), avec son nombre de segments."""
+    from customization_app import modeles_sms as M
+
+    nom = frappe.db.get_value("Customer", client, "customer_name") or client
+    texte = message_sms(motif, nom, MO_OFFERTE if cint(main_oeuvre_offerte) else MONTANT_FIXE, flt(montant),
+                        valable_jusquau or nowdate(), "AWXXXXX")
+    a = M.analyser(texte)
+    return {"texte": a["texte"], "segments": a["segments"], "unicode": a["unicode"]}
+
+
+@frappe.whitelist(methods=["POST"])
+def offrir(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusquau=None, tache=None, liste_appel=None,
+           sms=1, note=None):
+    """Crée le bon et prévient le client par SMS. Un seul bon en cours par client : s'il en a déjà un, on le rend."""
+    cfg = reglages()
+    if not peut_offrir(cfg=cfg):
+        frappe.throw(_("Vous n'êtes pas dans la liste des personnes qui peuvent offrir un bon de réduction."),
+                     frappe.PermissionError)
+    en_cours = bons_valides(client)
+    if en_cours:
+        frappe.throw(_("Ce client a déjà un bon en cours : {0}, valable jusqu'au {1}.").format(
+            en_cours[0].name, formatdate(en_cours[0].valable_jusquau, "dd/MM/yyyy")), title=_("Bon de réduction"))
+    propose, jours = _proposition(motif, cfg)
+    doc = frappe.new_doc(DOCTYPE)
+    doc.update({"client": client, "motif": motif,
+                "type_reduction": MO_OFFERTE if cint(main_oeuvre_offerte) else MONTANT_FIXE,
+                "montant": flt(montant) if montant not in (None, "") else propose,
+                "valable_jusquau": valable_jusquau or add_days(nowdate(), jours),
+                "tache": tache or None, "liste_appel": liste_appel or None, "note": note or None})
+    doc.insert(ignore_permissions=True)
+
+    envoi = envoyer_sms(doc) if cint(sms) else {"etat": "non demandé"}
+    frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer",
+                    "reference_name": client,
+                    "content": _("🎁 Bon de réduction {0} offert ({1}) : {2}, valable jusqu'au {3}. SMS : {4}.").format(
+                        doc.name, motif, texte_reduction(doc.type_reduction, doc.montant),
+                        formatdate(doc.valable_jusquau, "dd/MM/yyyy"), envoi["etat"])}).insert(ignore_permissions=True)
+    return {"bon": doc.name, "reduction": texte_reduction(doc.type_reduction, doc.montant),
+            "valable_jusquau": doc.valable_jusquau, "sms": envoi}
+
+
+def envoyer_sms(doc) -> dict:
+    """Le SMS du bon. Sur le dev : simulé (les vrais numéros sont dans la base). Ne lève jamais : le bon existe déjà."""
+    from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import envoyer_sms_verifie, simulation_dev
+
+    numero = _numero(doc.client)
+    texte = message_sms(doc.motif, doc.nom_client or doc.client, doc.type_reduction, doc.montant,
+                        doc.valable_jusquau, doc.name)
+    if not numero:
+        etat = "pas de numéro de mobile sur la fiche"
+    elif simulation_dev():
+        etat = "simulé (dev) vers %s" % numero
+    else:
+        try:
+            envoyer_sms_verifie(numero, texte, tentatives=2)
+            etat = "envoyé au %s" % numero
+        except Exception:
+            frappe.log_error(title="Bon de réduction — SMS non parti", message=frappe.get_traceback())
+            etat = "échec de l'envoi au %s" % numero
+    valeurs = {"sms_texte": texte}
+    if etat.startswith(("envoyé", "simulé")):
+        valeurs["sms_envoye_le"] = now_datetime()
+    frappe.db.set_value(DOCTYPE, doc.name, valeurs)
+    return {"etat": etat, "texte": texte, "numero": numero}
+
+
+@frappe.whitelist()
+def annuler(bon):
+    """Retire un bon « Émis » (offert par erreur)."""
+    if not peut_offrir():
+        frappe.throw(_("Non autorisé."), frappe.PermissionError)
+    if frappe.db.get_value(DOCTYPE, bon, "statut") != EMIS:
+        frappe.throw(_("Seul un bon « Émis » peut être annulé."), title=_("Bon de réduction"))
+    if _pris_ailleurs(bon, None):
+        frappe.throw(_("Ce bon est posé sur la commande {0} : retirez-le d'abord de la commande.").format(
+            _pris_ailleurs(bon, None)), title=_("Bon de réduction"))
+    frappe.db.set_value(DOCTYPE, bon, "statut", ANNULE)
+    return {"bon": bon, "statut": ANNULE}

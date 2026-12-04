@@ -53,6 +53,15 @@ DEFAUTS = {
                   "cela fait plus d'un an que {appareil} n'a pas ete entretenu. Un entretien regulier garantit la qualite de votre eau.\n"
                   "{suite}\n"
                   "{signature}",
+    # 04/12/2026 : bons de réduction (bons_reduction) — excuse pour un retard, bon offert (relance, geste commercial).
+    "bon_excuse": "Bonjour {nom_client},\n"
+                  "Toutes nos excuses pour le retard de notre equipe. Pour nous faire pardonner : {reduction} "
+                  "sur votre prochain entretien, jusqu'au {date}. Bon {code}.\n"
+                  "{signature}",
+    "bon_offert": "Bonjour {nom_client},\n"
+                  "Aqua World vous offre {reduction} sur votre prochain entretien, jusqu'au {date}. Bon {code}.\n"
+                  "Prenez RDV en ligne: {lien_rdv}\n"
+                  "{signature}",
 }
 
 BALISES = {
@@ -65,6 +74,8 @@ BALISES = {
     "relance_sans_lien": "{telephones}",
     "relance_hors_secteur": "{lien_boutique} {telephones}",
     "sms_reveil": "{nom_client} {appareil} {suite} {signature}",
+    "bon_excuse": "{nom_client} {reduction} {date} {code} {signature}",
+    "bon_offert": "{nom_client} {reduction} {date} {code} {lien_rdv} {signature}",
 }
 
 _BALISE = re.compile(r"\{(\w+)\}")

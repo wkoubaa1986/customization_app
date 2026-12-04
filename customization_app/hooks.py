@@ -420,6 +420,10 @@ doc_events = {
         # Marge minimale : APRÈS le validate d'ERPNext (qui ré-applique la règle de prix et recalcule
         # le prix), relève les lignes sous la marge plancher et refait les totaux (marge_minimale).
         "validate": ["customization_app.marge_minimale.sales_order_validate",
+                     # Bon de réduction (04/12/2026) : la main d’œuvre d’entretien baisse du montant du bon —
+                     # APRÈS la marge (prix HT d'un document exonéré déjà posés), AVANT la carte, qui majore
+                     # ce prix réduit (bons_reduction).
+                     "customization_app.bons_reduction.appliquer_sur_commande",
                      # Paiement par carte : la part réglée par carte est majorée du taux réglé (2 %), la
                      # majoration répartie sur les prix de tous les articles — APRÈS la marge minimale, dont
                      # le prix relevé sert de base (majoration_carte, 18/11/2026).
@@ -451,7 +455,10 @@ doc_events = {
         # références bloquantes sont retirées avant le contrôle des liens, y compris
         # celle des échéanciers annulés (commentaire 🗑️).
         "on_trash": "customization_app.annulation_commande.on_trash_sales_order",
+        # Bon de réduction : « Utilisé » à la validation de la commande, de nouveau « Émis » si elle est annulée.
+        "on_submit": "customization_app.bons_reduction.marquer_utilise",
         "on_cancel": [
+            "customization_app.bons_reduction.liberer",
             "customization_app.api.on_sales_order_cancel",
             "customization_app.commande_alertes.on_sales_order_change",
             # SMS d'annulation aux numéros du client, commandes WEB uniquement.
@@ -760,6 +767,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("sales_order_tache_details.js"),
                   # 📜 Historique client + « 🔧 À proposer » : listes d'appels, rattrapage, commandes à traiter.
                   _js("historique_client.js"),
+                  # 🎁 Bon de réduction : fenêtre « Offrir un bon » (liste d'appel, intervention, fiche client).
+                  _js("bon_reduction.js"),
                   _js("clients_b2b_onglet.js")]  # l'onglet « Clients B2B » ouvre le tableau de bord
 # Hide filter message shown in the awesomplete dropdown
 app_include_css = ["/assets/customization_app/css/hide_filter_message.css",
@@ -911,6 +920,8 @@ scheduler_events = {
         "customization_app.portail_rdv_planning.rafraichir_voisins_nuit",
     ],
     "daily": [
+        # Bons de réduction : un bon « Émis » dont la date est passée devient « Expiré ».
+        "customization_app.bons_reduction.expirer_les_bons",
         # Jours de récupération par quinzaine : crédite les quinzaines écoulées (Regle Recuperation).
         "customization_app.conges_recuperations.tache_quotidienne",
         # Suivi d'activité : la prochaine réunion d'équipe (toutes les N semaines) créée N jours avant.

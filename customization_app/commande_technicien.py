@@ -275,6 +275,11 @@ def _commande(doc, emp, lignes: list, remise=None, justifiee: bool = True):
     so.run_method("set_missing_values")
     if not so.get("taxes") and so.get("taxes_and_charges"):
         so.append_taxes_from_master()
+    # Bon de réduction du client (04/12/2026) : la main d’œuvre d’entretien baisse dès ici, pour que le total à
+    # encaisser montré au technicien soit le bon (la même règle rejoue à l'enregistrement, sans rien changer).
+    from customization_app import bons_reduction
+
+    bons_reduction.appliquer_sur_commande(so)
     so.calculate_taxes_and_totals()
     montant = round(flt((remise or {}).get("montant")), 3)
     if montant > 0:

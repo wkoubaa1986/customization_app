@@ -215,3 +215,5 @@ customization_app.patches.regles_livraison_nouveaux_reglages
 customization_app.patches.clients_pros_groupe_technicien
 # Silex Sil-Sac-25kg vendu en « Sac-25 Kg » (il l'était en « Kg » à facteur 1) (04/12/2026).
 customization_app.patches.silex_unite_de_vente
+# Bons de réduction (04/12/2026) : champs de la commande, premières personnes autorisées à en offrir.
+customization_app.patches.bons_reduction_champs

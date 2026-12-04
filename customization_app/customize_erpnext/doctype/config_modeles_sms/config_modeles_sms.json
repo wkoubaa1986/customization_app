@@ -26,7 +26,11 @@
   "sec_suivi",
   "suivi_en_route",
   "col_suivi",
-  "suivi_retard"
+  "suivi_retard",
+  "sec_bons",
+  "bon_excuse",
+  "col_bons",
+  "bon_offert"
  ],
  "fields": [
   {
@@ -147,12 +151,33 @@
    "fieldtype": "Small Text",
    "label": "SMS « retard »",
    "description": "Mêmes balises. Défaut si vide."
+  },
+  {
+   "fieldname": "sec_bons",
+   "fieldtype": "Section Break",
+   "label": "Bons de réduction"
+  },
+  {
+   "fieldname": "bon_excuse",
+   "fieldtype": "Small Text",
+   "label": "SMS « excuse pour un retard »",
+   "description": "Balises : {nom_client} {reduction} {date} {code} {signature}. Défaut si vide."
+  },
+  {
+   "fieldname": "col_bons",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bon_offert",
+   "fieldtype": "Small Text",
+   "label": "SMS « bon offert »",
+   "description": "Balises : {nom_client} {reduction} {date} {code} {lien_rdv} {signature}. Défaut si vide."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-10-08 18:00:00.000000",
+ "modified": "2026-12-04 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Modeles SMS",

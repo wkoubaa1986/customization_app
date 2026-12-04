@@ -1,0 +1,111 @@
+{
+ "actions": [],
+ "creation": "2026-12-04 17:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-04 17:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Config Bons Reduction",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "issingle": 1,
+ "field_order": [
+  "sec_qui",
+  "utilisateurs",
+  "groupes_exclus",
+  "sec_montants",
+  "montant_excuse",
+  "validite_excuse_jours",
+  "col_montants",
+  "montant_appel",
+  "validite_appel_jours",
+  "col_plafond",
+  "montant_max"
+ ],
+ "fields": [
+  {
+   "fieldname": "sec_qui",
+   "fieldtype": "Section Break",
+   "label": "Qui peut offrir un bon"
+  },
+  {
+   "fieldname": "utilisateurs",
+   "fieldtype": "Table MultiSelect",
+   "label": "Personnes autorisées",
+   "options": "Config Bons Reduction Utilisateur",
+   "description": "Elles voient le bouton « Offrir un bon ». Les administrateurs le voient toujours."
+  },
+  {
+   "fieldname": "groupes_exclus",
+   "fieldtype": "Small Text",
+   "label": "Groupes de clients sans bon",
+   "default": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
+   "description": "Un groupe par ligne. Les clients pros ont déjà la ristourne."
+  },
+  {
+   "fieldname": "sec_montants",
+   "fieldtype": "Section Break",
+   "label": "Montants proposés"
+  },
+  {
+   "fieldname": "montant_excuse",
+   "fieldtype": "Currency",
+   "label": "Excuse pour un retard (DT)",
+   "default": "10"
+  },
+  {
+   "fieldname": "validite_excuse_jours",
+   "fieldtype": "Int",
+   "label": "Validité du bon d’excuse (jours)",
+   "default": "365"
+  },
+  {
+   "fieldname": "col_montants",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "montant_appel",
+   "fieldtype": "Currency",
+   "label": "Relance d’entretien (DT)",
+   "default": "15"
+  },
+  {
+   "fieldname": "validite_appel_jours",
+   "fieldtype": "Int",
+   "label": "Validité du bon de relance (jours)",
+   "default": "15"
+  },
+  {
+   "fieldname": "col_plafond",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "montant_max",
+   "fieldtype": "Currency",
+   "label": "Montant maximum d’un bon (DT)",
+   "default": "30",
+   "description": "Aucun bon à montant fixe ne dépasse ce plafond."
+  }
+ ],
+ "track_changes": 1,
+ "permissions": [
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Sales Manager"
+  }
+ ]
+}
