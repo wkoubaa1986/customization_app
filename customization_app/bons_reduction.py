@@ -120,7 +120,8 @@ def raison_invalide(bon: dict, client: str | None, jour, commande: str | None = 
 def texte_reduction(type_reduction: str, montant: float, sms: bool = False) -> str:
     """« 15 DT de réduction » / « la main d’œuvre offerte » ; version SMS sans caractère hors GSM-7."""
     if type_reduction == MO_OFFERTE:
-        return "la main-d'oeuvre offerte" if sms else _("la main d’œuvre offerte")
+        # SMS : « gratuite », pour ne pas écrire « vous offre la main-d'oeuvre offerte ».
+        return "la main-d'oeuvre gratuite" if sms else _("la main d’œuvre offerte")
     m = ("%.3f" % flt(montant)).rstrip("0").rstrip(".").replace(".", ",")
     return ("%s DT de reduction" if sms else _("%s DT de réduction")) % m
 
@@ -344,7 +345,7 @@ def message_sms(motif: str, nom_client: str, type_reduction: str, montant: float
     except Exception:
         lien = ""
     return M.rendre(T["bon_excuse" if motif == MOTIF_EXCUSE else "bon_offert"], {
-        "nom_client": nom_client, "reduction": texte_reduction(type_reduction, montant, sms=True),
+        "nom_client": " ".join(str(nom_client or "").split()), "reduction": texte_reduction(type_reduction, montant, sms=True),
         "date": formatdate(fin, "dd/MM/yyyy"), "code": code, "lien_rdv": lien, "signature": T["signature"]})
 
 

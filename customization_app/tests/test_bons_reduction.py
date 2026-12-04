@@ -96,7 +96,7 @@ class TestTextes(unittest.TestCase):
     def test_reduction(self):
         self.assertEqual(B.texte_reduction(B.MONTANT_FIXE, 15, sms=True), "15 DT de reduction")
         self.assertEqual(B.texte_reduction(B.MONTANT_FIXE, 12.5, sms=True), "12,5 DT de reduction")
-        self.assertEqual(B.texte_reduction(B.MO_OFFERTE, 0, sms=True), "la main-d'oeuvre offerte")
+        self.assertEqual(B.texte_reduction(B.MO_OFFERTE, 0, sms=True), "la main-d'oeuvre gratuite")
 
     def test_sms_en_alphabet_gsm(self):
         # Un seul caractère hors GSM-7 ferait passer le SMS en unicode (67 caractères par segment).
