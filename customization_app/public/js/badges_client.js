@@ -1,6 +1,7 @@
 // 🏷 Badges de comportement des clients (05/12/2026) — customization_app.badges_client.
 // Deux badges : Paiement (Chèque impayé / Mauvais payeur / Dette en cours / À surveiller ; rien = il paie bien) et Entretien (Fiable /
-// À relancer / Coûteux / Nouveau / Hors service). Toute la règle est côté serveur ; ici on ne fait qu'afficher — le nom
+// À relancer / Coûteux / Nouveau / Hors service ; « Suivi par le partenaire » = une mention grise, pas un jugement).
+// Toute la règle est côté serveur ; ici on ne fait qu'afficher — le nom
 // en tunisien (écrit en arabe) d'abord, le nom français en dessous, plus petit :
 //   - en haut de la fiche client (les deux, le paiement relu en direct) ;
 //   - en haut d'une commande client (le paiement seulement, + une alerte quand on choisit le client) ;
@@ -18,7 +19,10 @@
     "Coûteux": ["🟤", "#ffedd5", "#fdba74", "#7c2d12"],
     "Nouveau": ["⚪", "#f1f5f9", "#cbd5e1", "#334155"],
     "Hors service": ["⚫", "#e5e7eb", "#9ca3af", "#1f2937"],
+    "Suivi par le partenaire": ["🤝", "#f3f4f6", "#d1d5db", "#4b5563"],
   };
+  // Une mention, pas un classement du client : elle s'écrit seule, sans « Entretien : » devant, et sans nom arabe.
+  const MENTIONS = { "Suivi par le partenaire": 1 };
   // Le nom du badge en tunisien, écrit en arabe (décision du 05/12/2026) : c'est lui qu'on lit en premier sur la
   // pastille, le nom français reste en dessous, plus petit. Les valeurs enregistrées, les filtres et le journal
   // gardent le nom français : ici on ne change que l'affichage.
@@ -38,7 +42,7 @@
   function pastille(badge, detail, prefixe) {
     const s = STYLES[badge];
     if (!s) return "";
-    const francais = `${prefixe ? esc(prefixe) + " : " : ""}${esc(__(badge))}`;
+    const francais = `${prefixe && !MENTIONS[badge] ? esc(prefixe) + " : " : ""}${esc(__(badge))}`;
     const ar = arabe(badge);
     return `<span class="aw-badge-client" title="${esc(detail || "")}" style="display:inline-flex;align-items:center;gap:6px;
       padding:2px 10px 3px;border-radius:10px;white-space:nowrap;vertical-align:middle;line-height:1.2;background:${s[1]};

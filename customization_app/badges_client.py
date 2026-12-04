@@ -15,7 +15,12 @@ DEUX badges, parce que payer et venir à l'entretien sont deux choses : un clien
   jours à le régler ou s'il a recommencé).
 
 **Badge Entretien** (clients particuliers suivis par un échéancier), sur 24 mois :
-- « Hors service » : a dit non au service d'entretien, ou perdu ;
+- « Suivi par le partenaire » : client géré par le partenaire (partenaire_clients) — c'est lui qui le relance, notre
+  badge ne le juge pas. Sa fiche porte « Intéressé par l'entretien = Non » dès la création (saisie rapide du
+  partenaire) : ce « Non » sort le client de nos relances, il ne veut PAS dire qu'il a refusé (cas Marwen Mokhtar,
+  05/12/2026 : « Hors service » affiché quatre jours après un entretien payé) ;
+- « Hors service » : a dit non au service d'entretien, ou perdu — ET aucun entretien payé depuis un an. S'il en a
+  payé un, il est revenu : il est jugé comme les autres (décision du 05/12/2026, « Perdu » compris) ;
 - « Coûteux » : 2 rendez-vous annulés de son fait ou plus, ou plus de 3 relances par entretien payé, ou 6 relances
   sans aucun entretien payé ;
 - « Nouveau » : pas encore d'historique (moins d'un cycle de relances, aucun entretien) ;
@@ -40,21 +45,23 @@ from __future__ import annotations
 import json
 
 import frappe
-from frappe.utils import add_days, cint, flt, now_datetime, nowdate
+from frappe.utils import add_days, cint, date_diff, flt, formatdate, now_datetime, nowdate
 
 from customization_app import fiabilite_paiement as FP
 from customization_app.utils.run_safely import run_safely
 
 IMPAYE, MAUVAIS, DOIT, SURVEILLER = "Chèque impayé", "Mauvais payeur", "Dette en cours", "À surveiller"
 FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS = "Fiable", "À relancer", "Coûteux", "Nouveau", "Hors service"
+PARTENAIRE = "Suivi par le partenaire"   # pas un jugement : une mention (grise) sur les clients gérés par le partenaire
 PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER)
-ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS)
+ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS, PARTENAIRE)
 
 JOURNAL = "Badge Client Journal"
 CHAMPS = ("custom_badge_paiement", "custom_badge_paiement_detail", "custom_badge_entretien",
           "custom_badge_entretien_detail")
 PERIODE_JOURS = 730                 # « sur 24 mois »
 CYCLE = 3                           # un cycle de relances : SMS 1, SMS 2, appel
+RETOUR_JOURS = 365                  # un entretien payé depuis moins d'un an : le « non » de la fiche ne tient plus
 ANNULATIONS_CLIENT = ("Client non joignable", "Client a oublié son rendez vous", "L'intervention est chère")
 RDV = ("Entretien", "Installation", "Réparation", "Livraison", "Visite")
 SEUIL = 0.009
@@ -100,17 +107,27 @@ def badge_entretien(m: dict | None, annulations_max: int = 2, relances_par_entre
                     relances_sans_entretien: int = 6) -> dict:
     """{badge, detail} à partir des mesures de 24 mois. PURE.
 
-    m : suivi (a un échéancier d'entretien, n'est pas un client pro), refus (a dit non, ou perdu), relances (SMS +
-    appels), entretiens (payés), annulations (rendez-vous annulés de son fait). Badge vide = client non suivi."""
-    if not m or not m.get("suivi"):
+    m : partenaire (client géré par le partenaire), suivi (a un échéancier d'entretien, n'est pas un client pro),
+    refus (a dit non, ou perdu), relances (SMS + appels), entretiens (payés), annulations (rendez-vous annulés de son
+    fait), dernier_jours / dernier_le (âge et date « JJ/MM/AAAA » du dernier entretien payé). Badge vide = client
+    non suivi."""
+    if not m:
         return {"badge": "", "detail": ""}
-    if m.get("refus"):
+    if m.get("partenaire"):
+        return {"badge": PARTENAIRE, "detail": "Client du partenaire : c’est lui qui le relance, pas nous."}
+    if not m.get("suivi"):
+        return {"badge": "", "detail": ""}
+    revenu = bool(m.get("refus")) and m.get("dernier_jours") is not None and 0 <= cint(m["dernier_jours"]) <= RETOUR_JOURS
+    if m.get("refus") and not revenu:
         return {"badge": HORS, "detail": "A dit non au service d’entretien, ou client perdu."}
     rel, ent, an = cint(m.get("relances")), cint(m.get("entretiens")), cint(m.get("annulations"))
     bilan = "%d entretien%s payé%s, %d relance%s" % (ent, _s(ent), _s(ent), rel, _s(rel))
     if an:
         bilan += ", %d rendez-vous annulé%s de son fait" % (an, _s(an))
     bilan += " en 2 ans."
+    if revenu:                                       # la fiche dit encore « non » : on le dit, pour qu'elle soit corrigée
+        bilan += " Dernier entretien payé%s : sa fiche le dit pourtant non intéressé ou perdu." % (
+            " le %s" % m["dernier_le"] if m.get("dernier_le") else " depuis moins d’un an")
     if an >= cint(annulations_max) > 0:
         return {"badge": COUTEUX, "detail": bilan}
     if ent and rel / ent > flt(relances_par_entretien):
@@ -118,7 +135,7 @@ def badge_entretien(m: dict | None, annulations_max: int = 2, relances_par_entre
     if not ent and rel >= cint(relances_sans_entretien):
         return {"badge": COUTEUX, "detail": "%d relances en 2 ans, aucun entretien payé." % rel}
     if not ent and rel < CYCLE and not an:
-        return {"badge": NOUVEAU, "detail": "Pas encore d’historique d’entretien."}
+        return {"badge": NOUVEAU, "detail": "Pas encore d’historique d’entretien."}   # jamais « revenu » : ent = 0
     if ent and rel <= ent and not an:
         return {"badge": FIABLE, "detail": bilan}
     return {"badge": RELANCER, "detail": bilan}
@@ -149,8 +166,9 @@ def _seuils_entretien(cfg: dict) -> tuple[int, float, int]:
 
 
 def mesures_entretien(clients: list | None = None, cfg: dict | None = None, today=None) -> dict:
-    """{client: {suivi, refus, relances, entretiens, annulations}} sur 24 mois, pour les clients particuliers suivis
-    par un échéancier d'entretien validé. `clients` : seulement ceux-là (une fiche qu'on ouvre)."""
+    """{client: {suivi, refus, relances, entretiens, annulations, dernier_jours, dernier_le}} sur 24 mois, pour les
+    clients particuliers suivis par un échéancier d'entretien validé — et {client: {partenaire: True}} pour les
+    clients gérés par le partenaire, échéancier ou non. `clients` : seulement ceux-là (une fiche qu'on ouvre)."""
     cfg = cfg or reglages()
     today = today or nowdate()
     depuis = add_days(today, -PERIODE_JOURS)
@@ -179,12 +197,13 @@ def mesures_entretien(clients: list | None = None, cfg: dict | None = None, toda
                 j[i].add(str(d))                     # plusieurs appareils relancés le même jour = une relance
     for client, (s1, s2, ap) in jours.items():
         out[client]["relances"] = len(s1) + len(s2) + len(ap)
+    du_partenaire = _clients_du_partenaire(clients)
     if not out:
-        return out
+        return {c: {"partenaire": True} for c in du_partenaire}
 
     filtre_bl = "AND dn.customer IN %(clients)s" if clients else ""
-    for client, n in frappe.db.sql(
-            f"""SELECT t.customer, COUNT(*) FROM (
+    for client, n, dernier in frappe.db.sql(
+            f"""SELECT t.customer, COUNT(*), MAX(t.posting_date) FROM (
                     SELECT dn.customer, dn.posting_date FROM `tabDelivery Note` dn
                     JOIN `tabDelivery Note Item` i ON i.parent = dn.name
                     WHERE dn.docstatus = 1 AND dn.is_return = 0 AND i.item_code LIKE 'M-E-%%'
@@ -193,6 +212,8 @@ def mesures_entretien(clients: list | None = None, cfg: dict | None = None, toda
                 GROUP BY t.customer""", p):
         if client in out:
             out[client]["entretiens"] = cint(n)
+            out[client]["dernier_jours"] = date_diff(today, dernier)
+            out[client]["dernier_le"] = formatdate(dernier, "dd/MM/yyyy")
 
     filtre_rdv = "AND custom_client IN %(clients)s" if clients else ""
     for client, n in frappe.db.sql(
@@ -202,7 +223,21 @@ def mesures_entretien(clients: list | None = None, cfg: dict | None = None, toda
                 GROUP BY custom_client""", p):
         if client in out:
             out[client]["annulations"] = cint(n)
+    for client in du_partenaire:
+        out[client] = {"partenaire": True}
     return out
+
+
+def _clients_du_partenaire(clients: list | None = None) -> set:
+    """Les clients gérés par le partenaire (parmi `clients` s'il est donné). Vide tant que le champ n'existe pas."""
+    from customization_app import partenaire_clients as PC
+
+    if not PC.champs_presents():
+        return set()
+    filtres = {PC.CHAMP: 1}
+    if clients:
+        filtres["name"] = ["in", list(clients)]
+    return set(frappe.get_all("Customer", filters=filtres, pluck="name", limit_page_length=0))
 
 
 def _candidats_paiement(deja: set | None = None) -> set:
@@ -416,7 +451,9 @@ def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_
                                          "%d relances sans aucun entretien, ou %d rendez-vous annulés de son fait."
                                          % (par, relances_sans_entretien, annulations_max)},
             {"badge": NOUVEAU, "phrase": "Pas encore d’historique : aucun entretien payé et moins de %d relances." % CYCLE},
-            {"badge": HORS, "phrase": "Il a dit non au service d’entretien, ou c’est un client perdu."},
+            {"badge": HORS, "phrase": "Il a dit non au service d’entretien, ou c’est un client perdu, et il n’a payé aucun "
+                                      "entretien depuis un an."},
+            {"badge": PARTENAIRE, "phrase": "Client du partenaire : c’est lui qui le relance, pas nous."},
         ]},
     ]
 

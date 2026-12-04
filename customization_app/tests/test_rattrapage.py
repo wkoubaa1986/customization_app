@@ -122,6 +122,65 @@ class TestAutreReponse(TestAppelSansReponse):
         self.assertEqual(ligne["technicien"], "Technicien Essai")
 
 
+class TestDernierPassage(TestAppelSansReponse):
+    """« ✅ Dernier passage » (05/12/2026, cas Marwen Mokhtar : deux appareils à deux adresses, l'un fait la veille du
+    rendez-vous manqué de l'autre) : la carte dit qu'on vient de passer chez le client, et si c'était à la même adresse."""
+
+    test_premier_appel_reste_deuxieme_sort = test_rendez_vous_repris_apres_un_premier_appel = None
+    test_refus = test_sans_droit_d_ecriture = None
+
+    def _fait(self, jours_avant, adresse_fiche="", adresse="", type_="Entretien"):
+        """Une intervention TERMINÉE chez AUTRE, `jours_avant` jours avant son rendez-vous manqué (t3, hier 11:00)."""
+        import frappe
+        jour = frappe.utils.add_days(frappe.utils.nowdate(), -1 - jours_avant)
+        frappe.get_doc({"doctype": "Tache de travail", "name": "ESSAI-RATT-FAIT-%d" % jours_avant, "custom_client": AUTRE,
+                        "nom_client": AUTRE, "subject": "Fait", "custom_type_dintervention": type_, "status": "Completed",
+                        "starts_on": f"{jour} 09:00:00", "select_address": adresse_fiche, "details_adresse": adresse,
+                        "custom_employé": "Technicien Essai"}).db_insert()
+        return "ESSAI-RATT-FAIT-%d" % jours_avant
+
+    def _manque(self, adresse_fiche="", adresse=""):
+        import frappe
+        frappe.db.set_value("Tache de travail", self.t3, {"select_address": adresse_fiche, "details_adresse": adresse},
+                            update_modified=False)
+
+    def test_sans_passage_recent_rien(self):
+        self._fait(31)                                           # trop ancien : il n'explique rien
+        ligne = self._liste()[self.t3]
+        self.assertFalse(ligne.get("dernier_tache"))
+
+    def test_autre_adresse(self):
+        self._manque("ESSAI-ADR-CENTRE", "083 av. des Essais, Tunis")
+        self._fait(9, "ESSAI-ADR-CENTRE", "083 av. des Essais, Tunis")
+        fait = self._fait(1, "ESSAI-ADR-AIN", "résidence des Essais, Ain Zaghouan", type_="Réparation")
+        ligne = self._liste()[self.t3]
+        self.assertEqual(ligne["dernier_tache"], fait)           # le plus récent, pas celui d'il y a 9 jours
+        self.assertEqual(ligne["dernier_type"], "Réparation")
+        self.assertEqual(ligne["dernier_technicien"], "Technicien Essai")
+        self.assertEqual(ligne["dernier_adresse"], "résidence des Essais, Ain Zaghouan")
+        self.assertEqual(ligne["dernier_meme_adresse"], 0)
+        self.assertEqual(str(ligne["dernier_le"])[11:16], "09:00")
+
+    def test_meme_adresse_par_la_fiche(self):
+        self._manque("ESSAI-ADR-CENTRE", "083 av. des Essais, Tunis")
+        self._fait(0, "ESSAI-ADR-CENTRE", "083 av. des Essais, Tunis, Tunisia")   # le même jour, deux heures avant
+        self.assertEqual(self._liste()[self.t3]["dernier_meme_adresse"], 1)
+
+    def test_sans_fiche_adresse_le_texte_decide(self):
+        self._manque("", "083 Av. des Essais,  Tunis")
+        self._fait(2, "", "083 av. des essais, tunis")
+        self.assertEqual(self._liste()[self.t3]["dernier_meme_adresse"], 1)
+
+    def test_sans_fiche_adresse_textes_differents(self):
+        self._manque("", "083 av. des Essais, Tunis")
+        self._fait(2, "ESSAI-ADR-AIN", "résidence des Essais, Ain Zaghouan")
+        self.assertEqual(self._liste()[self.t3]["dernier_meme_adresse"], 0)
+
+    def test_un_autre_client_ne_compte_pas(self):
+        self._fait(1)                                            # chez AUTRE : rien pour CLIENT
+        self.assertFalse(self._liste()[self.t2].get("dernier_tache"))
+
+
 class TestNoteApresRapport(unittest.TestCase):
     def test_rapport_vide_la_note_seule(self):
         self.assertEqual(api.note_apres_rapport(None, " Ne veut plus ", "Salma", "2026-12-05"), "Ne veut plus")

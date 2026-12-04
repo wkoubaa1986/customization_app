@@ -85,6 +85,9 @@
         .lae-rdvm a{color:#1565c0;text-decoration:underline dotted}
         .lae-rdvm .lae-txt{margin-top:3px;white-space:pre-wrap;color:#374151}
         .lae-faute{margin-top:4px;padding:6px 10px;border-radius:6px;background:#fef3c7;border:1px solid #fcd34d;font-size:12.5px;color:#78350f;font-weight:600}
+        .lae-passage{margin-top:4px;padding:6px 10px;border-radius:6px;background:#ecfdf5;border:1px solid #6ee7b7;font-size:12.5px;line-height:1.5;color:#064e3b}
+        .lae-passage a{color:#1565c0;text-decoration:underline dotted}
+        .lae-passage .lae-ici{margin-top:3px;color:#7c2d12}
         .lae-aide{margin-top:6px;font-size:11px;color:#6b7280}
         .lae-comptes{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:8px}
         .lae-compte{flex:1 1 120px;padding:10px 12px;border-radius:10px;background:#f8fafc;border:1px solid #e2e8f0;text-align:center}

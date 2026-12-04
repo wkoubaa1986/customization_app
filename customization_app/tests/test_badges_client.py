@@ -74,7 +74,32 @@ class TestBadgeEntretien(unittest.TestCase):
         self.assertEqual(BC.badge_entretien({"suivi": False})["badge"], "")
 
     def test_a_dit_non_hors_service(self):
+        self.assertEqual(BC.badge_entretien(m(refus=True))["badge"], BC.HORS)
+        # des entretiens payés il y a plus d'un an (ou sans date connue) ne changent rien : il n'est pas revenu
         self.assertEqual(BC.badge_entretien(m(refus=True, entretiens=3))["badge"], BC.HORS)
+        self.assertEqual(BC.badge_entretien(m(refus=True, entretiens=3, dernier_jours=366))["badge"], BC.HORS)
+
+    def test_non_mais_entretien_paye_depuis_moins_d_un_an_juge_normalement(self):
+        """Cas du 05/12/2026 : 60 clients « Hors service » avaient payé un entretien depuis juin."""
+        b = BC.badge_entretien(m(refus=True, entretiens=1, dernier_jours=5, dernier_le="30/11/2026"))
+        self.assertEqual(b["badge"], BC.FIABLE)
+        self.assertEqual(b["detail"], "1 entretien payé, 0 relance en 2 ans. Dernier entretien payé le 30/11/2026 : sa "
+                                      "fiche le dit pourtant non intéressé ou perdu.")
+        self.assertEqual(BC.badge_entretien(m(refus=True, entretiens=1, dernier_jours=365))["badge"], BC.FIABLE)
+        self.assertEqual(BC.badge_entretien(m(refus=True, entretiens=1, relances=4, dernier_jours=40))["badge"], BC.COUTEUX)
+        self.assertEqual(BC.badge_entretien(m(refus=True, entretiens=2, annulations=1, dernier_jours=40))["badge"], BC.RELANCER)
+        # un client qui n'a jamais dit non n'a pas cette remarque
+        self.assertNotIn("sa fiche", BC.badge_entretien(m(entretiens=1, dernier_jours=5, dernier_le="30/11/2026"))["detail"])
+
+    def test_client_du_partenaire_mention_et_pas_hors_service(self):
+        """Cas Marwen Mokhtar : « Non » posé d'office à la création par le partenaire, entretien payé quatre jours avant."""
+        b = BC.badge_entretien({"partenaire": True})
+        self.assertEqual(b["badge"], BC.PARTENAIRE)
+        self.assertEqual(b["detail"], "Client du partenaire : c’est lui qui le relance, pas nous.")
+        # même avec un échéancier, un « non » sur la fiche ou un historique chez nous : c'est le partenaire qui le suit
+        self.assertEqual(BC.badge_entretien(m(partenaire=True, refus=True))["badge"], BC.PARTENAIRE)
+        self.assertEqual(BC.badge_entretien(m(partenaire=True, entretiens=3, relances=9))["badge"], BC.PARTENAIRE)
+        self.assertIn(BC.PARTENAIRE, BC.ENTRETIENS)
 
     def test_nouveau_sans_historique(self):
         self.assertEqual(BC.badge_entretien(m())["badge"], BC.NOUVEAU)
@@ -139,7 +164,7 @@ class TestLegende(unittest.TestCase):
     def test_tous_les_badges_sont_expliques(self):
         vus = [b["badge"] for f in BC.legende_des_badges() for b in f["badges"]]
         self.assertEqual(vus, [BC.IMPAYE, BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
-                               BC.HORS])
+                               BC.HORS, BC.PARTENAIRE])
         self.assertTrue(all(b["phrase"] for f in BC.legende_des_badges() for b in f["badges"]))
 
     def test_les_seuils_regles_sont_dans_le_texte(self):
@@ -153,6 +178,7 @@ class TestLegende(unittest.TestCase):
         self.assertIn("plus de 2,5 relances par entretien payé", phrases[BC.COUTEUX])
         self.assertIn("8 relances sans aucun entretien", phrases[BC.COUTEUX])
         self.assertIn("3 rendez-vous annulés", phrases[BC.COUTEUX])
+        self.assertIn("aucun entretien depuis un an", phrases[BC.HORS])
 
 
 if __name__ == "__main__":
