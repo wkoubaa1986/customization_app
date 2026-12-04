@@ -428,7 +428,7 @@ class RelancePaiements {
 					return `
 					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}">
 						<td><input type="checkbox" class="rp-row-check" ${checked}></td>
-						<td><b>${this.esc(c.customer_name)}</b>${this.resume_client(c)}</td>
+						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.resume_client(c)}</td>
 						<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
 						<td>${phone}</td>
 						<td class="num rp-amt-dettes">${c.dettes > 0.009 ? this.fmt(c.dettes) : '—'}</td>
