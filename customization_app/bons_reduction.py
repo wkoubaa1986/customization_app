@@ -44,12 +44,14 @@ ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 DEFAUTS = {
     "montant_excuse": 10.0, "validite_excuse_jours": 365,
-    "montant_appel": 15.0, "validite_appel_jours": 15,
+    "montant_appel": 15.0, "validite_appel_jours": 30,   # 30 j (05/12/2026) : le planning est parfois plein
     "montant_max": 30.0,
     "seuil_dette": 5.0, "jours_retard": 60,          # mauvais payeurs (fiabilite_paiement)
     # 3e SMS de relance d'entretien (relance_bon) : éteint tant que la case n'est pas cochée
     "sms3_actif": 0, "sms3_part_bon": 50.0, "sms3_delai_jours": 14, "sms3_age_max_jours": 60, "sms3_max_par_jour": 20,
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
+    # « je voudrais commencer le service des bons à partir du 01/01/2027 » : avant ce jour, aucun bon n'est offert
+    "date_debut": "2027-01-01",
 }
 
 
@@ -78,6 +80,14 @@ def facteur_en_plus(item_tax_rate, taxes) -> float:
             continue
         total += flt(carte.get(t.get("account_head"), t.get("rate")))
     return 1 + total / 100.0
+
+
+def pas_commence(cfg: dict | None, jour) -> str | None:
+    """Les bons ne sont pas encore ouverts (`date_debut` du réglage) → la phrase à montrer ; None s'ils le sont. PURE."""
+    debut = (cfg or {}).get("date_debut")
+    if not debut or getdate(jour) >= getdate(debut):
+        return None
+    return "Les bons de réduction commencent le %s." % formatdate(getdate(debut), "dd/MM/yyyy")
 
 
 def repartir(lignes: list[dict], type_reduction: str, montant: float) -> tuple[list[float], float]:
@@ -205,7 +215,7 @@ def _proposition(motif: str, cfg: dict) -> tuple[float, int]:
     """(montant proposé, jours de validité) pour ce motif."""
     if motif == MOTIF_EXCUSE:
         return flt(cfg["montant_excuse"]), cint(cfg["validite_excuse_jours"]) or 365
-    return flt(cfg["montant_appel"]), cint(cfg["validite_appel_jours"]) or 15
+    return flt(cfg["montant_appel"]), cint(cfg["validite_appel_jours"]) or 30
 
 
 # ── Le document ──────────────────────────────────────────────────────────────
@@ -228,7 +238,8 @@ def controler(doc):
     else:
         doc.montant = 0
     if doc.is_new():
-        exclu = _client_exclu(doc.client, cfg) or refus_paiement(doc.client, doc.motif, cfg)
+        exclu = (pas_commence(cfg, nowdate()) or _client_exclu(doc.client, cfg)
+                 or refus_paiement(doc.client, doc.motif, cfg))
         if exclu:
             frappe.throw(exclu, title=_("Bon de réduction"))
 
@@ -506,7 +517,8 @@ def preparer(client, motif=None):
 
     etat = paiement(client, cfg)
     return {
-        "autorise": peut_offrir(cfg=cfg), "exclu": _client_exclu(client, cfg),
+        "autorise": peut_offrir(cfg=cfg), "pas_commence": pas_commence(cfg, nowdate()),
+        "exclu": _client_exclu(client, cfg),
         # mauvais payeur : `refus` = pas de bon pour ce motif ; `avertissement` = on peut, mais voici ce qu'il faut savoir
         "paiement": etat, "refus": refus_paiement(client, motif, cfg, etat),
         "avertissement": FP.avertissement(etat, motif == MOTIF_EXCUSE),

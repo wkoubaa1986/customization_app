@@ -276,7 +276,7 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
 # ── Envoi ────────────────────────────────────────────────────────────────────
 
 def _creer_bon(c: dict, cfg: dict):
-    jours = cint(cfg["validite_appel_jours"]) or 15
+    jours = cint(cfg["validite_appel_jours"]) or 30
     doc = frappe.new_doc(B.DOCTYPE)
     doc.update({"client": c["client"], "motif": MOTIF_PREMIER if c["segment"] == PREMIER else B.MOTIF_RELANCE,
                 "type_reduction": B.MO_OFFERTE if c["segment"] == PREMIER else B.MONTANT_FIXE,
@@ -320,7 +320,7 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
             lien = lien_rdv_pour_client(c["client"], c["secteurs"])
             if dry_run:
                 texte = texte_sms(T, groupe, c["segment"], c["nom"], c["appareil"], flt(cfg["montant_appel"]),
-                                  add_days(nowdate(), cint(cfg["validite_appel_jours"]) or 15), "AWXXXXX", lien, telephones)
+                                  add_days(nowdate(), cint(cfg["validite_appel_jours"]) or 30), "AWXXXXX", lien, telephones)
                 apercu.append(dict(c, groupe=groupe, sms=texte, sms2_le=str(c["sms2_le"])))
                 continue
             bon = _creer_bon(c, cfg) if groupe == AVEC else None
@@ -357,8 +357,12 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
 
 
 def passage_du_matin():
-    if not cint(B.reglages().get("sms3_actif")):
+    cfg = B.reglages()
+    if not cint(cfg.get("sms3_actif")):
         return {"actif": False}
+    attente = B.pas_commence(cfg, nowdate())         # les bons n'ont pas commencé : aucun rappel, ni avec ni sans bon
+    if attente:
+        return {"actif": True, "attente": attente}
     return envoyer()
 
 
@@ -371,7 +375,9 @@ def apercu():
     """Qui recevrait le 3e SMS au prochain passage, et quel texte — sans rien écrire (page « Bilan des bons »)."""
     frappe.only_for(("System Manager", "Relances"))
     r = envoyer(dry_run=True)
-    return {"actif": bool(cint(B.reglages().get("sms3_actif"))), "candidats": r["candidats"], "ecartes": r["ecartes"],
+    cfg = B.reglages()
+    return {"actif": bool(cint(cfg.get("sms3_actif"))), "attente": B.pas_commence(cfg, nowdate()),
+            "candidats": r["candidats"], "ecartes": r["ecartes"],
             "simules": r["simules"],
             "exemples": [{"nom": a["nom"], "segment": a["segment"], "groupe": a["groupe"], "sms2_le": a["sms2_le"],
                           "sms": a["sms"]} for a in r["apercu"]]}

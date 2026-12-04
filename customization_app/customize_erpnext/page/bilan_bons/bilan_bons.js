@@ -87,9 +87,10 @@ async function bb_charger($main) {
 	const vide = !(r.essai || []).some((s) => s.avec.rappeles + s.sans.rappeles);
 	$main.html(`
 		<div class="bb-bloc">
-			<h3>${__("Le 3e SMS de relance d’entretien")} <span class="bb-etat ${rg.actif ? "on" : "off"}">${rg.actif ? __("En marche") : __("Éteint")}</span></h3>
+			<h3>${__("Le 3e SMS de relance d’entretien")} <span class="bb-etat ${rg.actif && !r.attente ? "on" : "off"}">${!rg.actif ? __("Éteint") : r.attente ? __("En attente") : __("En marche")}</span></h3>
 			<div class="bb-sous">${__("{0} jours après le 2e SMS, sans entretien ni rendez-vous : un dernier rappel, {1} clients par jour au plus. {2} % tirés au sort y trouvent un bon (main d’œuvre offerte pour un premier entretien, {3} DT pour un déjà client, {4} jours) ; les autres reçoivent le même rappel sans bon.",
 				[rg.delai, rg.max_par_jour, bb_n(rg.part_bon, 0), bb_n(rg.montant, 0), rg.validite])}
+				${r.attente ? `<br><b>${bb_e(r.attente)} ${__("Aucun bon ni aucun 3e SMS avant ce jour.")}</b>` : ""}
 				${rg.actif ? "" : `<br><b>${__("Rien ne part tant que la case « Envoyer le 3e SMS » du réglage des bons n’est pas cochée.")}</b>`}</div>
 			<button class="btn btn-default btn-sm bb-voir">${__("Qui le recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu"></div>

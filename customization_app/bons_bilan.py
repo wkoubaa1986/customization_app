@@ -162,6 +162,7 @@ def bilan():
     cfg = B.reglages()
     motifs, personnes = resumer_bons(_bons(), today)
     return {"essai": resumer_essai(_lignes_essai(), today), "motifs": motifs, "personnes": personnes,
+            "attente": B.pas_commence(cfg, today),
             "jours_suivi": JOURS_SUIVI, "min_par_groupe": MIN_PAR_GROUPE,
             "reglage": {"actif": bool(cint(cfg.get("sms3_actif"))), "part_bon": flt(cfg.get("sms3_part_bon")),
                         "delai": cint(cfg.get("sms3_delai_jours")), "max_par_jour": cint(cfg.get("sms3_max_par_jour")),

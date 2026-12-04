@@ -120,6 +120,26 @@ class TestValidite(unittest.TestCase):
         self.assertIn("annulé", B.raison_invalide(dict(self.BON, statut=B.ANNULE), "C1", "2026-12-04"))
 
 
+class TestDemarrage(unittest.TestCase):
+    """« Je voudrais commencer le service des bons à partir du 01/01/2027 » (05/12/2026)."""
+
+    def test_avant_le_jour_personne_n_offre(self):
+        self.assertEqual(B.pas_commence({"date_debut": "2027-01-01"}, "2026-12-31"),
+                         "Les bons de réduction commencent le 01/01/2027.")
+
+    def test_le_jour_meme_c_est_ouvert(self):
+        self.assertIsNone(B.pas_commence({"date_debut": "2027-01-01"}, "2027-01-01"))
+        self.assertIsNone(B.pas_commence({"date_debut": "2027-01-01"}, "2027-03-15"))
+
+    def test_sans_date_c_est_ouvert(self):
+        self.assertIsNone(B.pas_commence({}, "2026-12-05"))
+        self.assertIsNone(B.pas_commence(None, "2026-12-05"))
+
+    def test_par_defaut_le_1er_janvier_2027_et_un_mois_de_validite(self):
+        self.assertEqual(B.DEFAUTS["date_debut"], "2027-01-01")
+        self.assertEqual(B.DEFAUTS["validite_appel_jours"], 30)
+
+
 class TestTextes(unittest.TestCase):
     def test_reduction(self):
         self.assertEqual(B.texte_reduction(B.MONTANT_FIXE, 15, sms=True), "15 DT de reduction")
