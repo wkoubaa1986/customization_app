@@ -357,6 +357,8 @@ def marquer_utilise(doc, method=None):
     frappe.db.set_value(DOCTYPE, bon, {"statut": UTILISE, "commande": doc.name,
                                        "utilise_le": doc.transaction_date or nowdate(),
                                        "montant_applique": flt(doc.get(CHAMP_MONTANT))})
+    _trace_client(doc.customer, _("🎁 Bon de réduction {0} utilisé sur la commande {1} : − {2} DT.").format(
+        bon, doc.name, ("%.3f" % flt(doc.get(CHAMP_MONTANT))).replace(".", ",")))
 
 
 def liberer(doc, method=None):
@@ -365,8 +367,38 @@ def liberer(doc, method=None):
     if not bon or frappe.db.get_value(DOCTYPE, bon, "commande") != doc.name:
         return
     fin = frappe.db.get_value(DOCTYPE, bon, "valable_jusquau")
-    frappe.db.set_value(DOCTYPE, bon, {"statut": EMIS if getdate(fin) >= getdate(nowdate()) else EXPIRE,
+    encore = getdate(fin) >= getdate(nowdate())
+    frappe.db.set_value(DOCTYPE, bon, {"statut": EMIS if encore else EXPIRE,
                                        "commande": None, "utilise_le": None, "montant_applique": 0})
+    _trace_client(doc.customer, (_("🎁 Bon de réduction {0} de nouveau disponible : la commande {1} est annulée.") if encore
+                                 else _("🎁 Bon de réduction {0} : la commande {1} est annulée, mais le bon a expiré.")).format(
+        bon, doc.name))
+
+
+def _trace_client(client: str | None, texte: str):
+    """Une ligne dans le fil de la fiche client. Ne bloque jamais la commande."""
+    if not client:
+        return
+    try:
+        frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer",
+                        "reference_name": client, "content": texte}).insert(ignore_permissions=True)
+    except Exception:
+        frappe.log_error(title="Bon de réduction — trace sur la fiche client", message=frappe.get_traceback())
+
+
+def historique(client: str) -> list[dict]:
+    """TOUS les bons du client, le plus récent d'abord — pour l'historique client (📜) : un bon utilisé, expiré ou
+    annulé n'est jamais effacé."""
+    bons = frappe.get_all(DOCTYPE, filters={"client": client},
+                          fields=["name", "statut", "motif", "type_reduction", "montant", "valable_jusquau", "creation",
+                                  "offert_par", "commande", "utilise_le", "montant_applique", "note"],
+                          order_by="creation desc", limit_page_length=50)
+    noms = {u.name: u.full_name for u in frappe.get_all("User", filters={"name": ["in", list({b.offert_par for b in bons if b.offert_par})]},
+                                                         fields=["name", "full_name"])} if bons else {}
+    return [{"code": b.name, "statut": b.statut, "motif": b.motif, "reduction": texte_reduction(b.type_reduction, b.montant),
+             "offert_le": str(b.creation)[:10], "offert_par": noms.get(b.offert_par) or b.offert_par or "",
+             "jusquau": str(b.valable_jusquau or ""), "commande": b.commande or "",
+             "utilise_le": str(b.utilise_le or ""), "retire": flt(b.montant_applique, 3), "note": b.note or ""} for b in bons]
 
 
 def expirer_les_bons():

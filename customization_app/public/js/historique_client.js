@@ -162,7 +162,7 @@
       $c.html(`<div class="hc-wrap"><div class="hc-vide">Chargement impossible.</div></div>`);
       return;
     }
-    $c.html(`<div class="hc-wrap">${tete(h)}${pieces(h)}${a_venir(h)}${appels(h)}${interventions(h)}${echeancier(h)}${achats(h)}</div>`);
+    $c.html(`<div class="hc-wrap">${tete(h)}${pieces(h)}${bons(h)}${a_venir(h)}${appels(h)}${interventions(h)}${echeancier(h)}${achats(h)}</div>`);
     $c.find(".hc-note button").on("click", async () => {
       const $t = $c.find(".hc-note textarea");
       const note = ($t.val() || "").trim();
@@ -244,6 +244,24 @@
         ${bloc("Raison de l’annulation", t.raison_annulation, "hc-int-r")}
         ${passee && !t.rapport && !t.raison_annulation && t.status === "Completed" ? `<div class="hc-int-b"><span class="k">Rapport</span><span class="v m">aucun rapport saisi</span></div>` : ""}
       </div>`;
+  }
+
+  // 🎁 Bons de réduction (04/12/2026) : celui en cours d'abord visible, les utilisés / expirés restent dans l'historique.
+  function bons(h) {
+    const l = h.bons || [];
+    if (!l.length) return "";
+    const n3 = (v) => Number(v || 0).toFixed(3).replace(".", ",");
+    const etat = (b) => b.statut === "Émis"
+      ? `<span class="hc-pill hc-ok">en cours</span> jusqu’au ${jour(b.jusquau)}`
+      : b.statut === "Utilisé"
+        ? `<span class="hc-pill hc-a">utilisé</span> le ${jour(b.utilise_le)}${b.commande ? " · " + lien("Sales Order", b.commande) : ""} · − ${n3(b.retire)} DT`
+        : `<span class="hc-pill hc-r">${esc((b.statut || "").toLowerCase())}</span>${b.statut === "Expiré" ? " le " + jour(b.jusquau) : ""}`;
+    return `<h5>🎁 Bons de réduction <span class="m" style="text-transform:none;letter-spacing:0">— ${l.length}</span></h5>
+      <div class="hc-scroll"><table><thead><tr><th>Offert le</th><th>Bon</th><th>Pourquoi</th><th>Réduction</th><th>État</th></tr></thead><tbody>${
+        l.map((b) => `<tr><td class="nw">${jour(b.offert_le)}<div class="m">${esc(b.offert_par)}</div></td>
+          <td class="nw">${lien("Bon de reduction", b.code)}</td>
+          <td>${esc(b.motif)}${b.note ? `<div class="m">${esc(b.note)}</div>` : ""}</td>
+          <td>${esc(b.reduction)}</td><td>${etat(b)}</td></tr>`).join("")}</tbody></table></div>`;
   }
 
   function a_venir(h) {

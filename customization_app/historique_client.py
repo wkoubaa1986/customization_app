@@ -2,7 +2,7 @@
 
 Un seul panneau, ouvert par le bouton 📜 de « Liste Appelle Entretien », « Liste Appels Rattrapage » et
 « Commandes à traiter » : pièces à proposer, interventions à venir, appels et commentaires, interventions passées,
-échéancier d'entretien (avec ses actions), achats.
+échéancier d'entretien (avec ses actions), achats, bons de réduction (04/12/2026 : offerts, utilisés, expirés).
 
 D'OÙ VIENT CHAQUE LIGNE (cartographié sur la base de prod du 07/10/2026)
 -------------------------------------------------------------------------
@@ -341,7 +341,18 @@ def get_historique(client: str) -> dict:
         "interventions": passees,
         "echeancier": echeancier(client),
         "achats": liste_achats,
+        "bons": _bons(client),
     }
+
+
+def _bons(client: str) -> list:
+    """🎁 Les bons de réduction du client, utilisés compris (bons_reduction). Ne casse jamais l'historique."""
+    try:
+        from customization_app import bons_reduction
+
+        return bons_reduction.historique(client)
+    except Exception:
+        return []
 
 
 @frappe.whitelist()
