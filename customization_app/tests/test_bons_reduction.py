@@ -71,6 +71,34 @@ class TestCeQueLeClientPaie(unittest.TestCase):
         self.assertAlmostEqual(retire, 30.0, places=2)
 
 
+class TestPastilleMaJournee(unittest.TestCase):
+    BONS = {"clients": {"Houyem": {"code": "AWA39NN", "reduction": "10 DT de réduction", "jusquau": "04/12/2027"}},
+            "commandes": {"SAL-ORD-1": {"code": "AWK6VK3", "montant": 15.0}}}
+
+    def test_entretien_a_faire_bon_annonce(self):
+        p = B.pastille_carte("Open", "M-E-OD", "Houyem", None, self.BONS)
+        self.assertEqual((p["code"], p["deduit"], p["reduction"]), ("AWA39NN", False, "10 DT de réduction"))
+
+    def test_livraison_ou_installation_pas_de_pastille(self):
+        # Le bon ne porte que sur la main d’œuvre d’ENTRETIEN : rien à annoncer sur une livraison ou une installation.
+        self.assertIsNone(B.pastille_carte("Open", None, "Houyem", None, self.BONS))
+        self.assertIsNone(B.pastille_carte("Open", "M-I-OD", "Houyem", None, self.BONS))
+
+    def test_tache_terminee_sans_commande_rien(self):
+        self.assertIsNone(B.pastille_carte("Completed", "M-E-OD", "Houyem", None, self.BONS))
+
+    def test_commande_faite_bon_deduit(self):
+        p = B.pastille_carte("Completed", "M-E-OD", "Fathi", "SAL-ORD-1", self.BONS)
+        self.assertEqual((p["code"], p["deduit"], p["montant"]), ("AWK6VK3", True, 15.0))
+
+    def test_commande_sans_bon_rien_meme_si_le_client_en_a_un(self):
+        # La commande existe déjà, sans bon : on n'annonce pas un bon qui ne s'y posera plus tout seul.
+        self.assertIsNone(B.pastille_carte("Open", "M-E-OD", "Houyem", "SAL-ORD-9", self.BONS))
+
+    def test_client_sans_bon(self):
+        self.assertIsNone(B.pastille_carte("Open", "M-E-OD", "Autre", None, self.BONS))
+
+
 class TestValidite(unittest.TestCase):
     BON = {"name": "AWTEST1", "client": "C1", "statut": B.EMIS, "valable_jusquau": "2026-12-31"}
 

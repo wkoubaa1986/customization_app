@@ -213,6 +213,43 @@ def bon_a_venir(client: str | None) -> dict | None:
     return None
 
 
+def bons_pour_journee(clients: list, commandes: list) -> dict:
+    """Pour « Ma journée », en deux lectures : {"clients": {client: bon que sa prochaine commande d'entretien recevra},
+    "commandes": {commande: bon déjà déduit}}."""
+    out = {"clients": {}, "commandes": {}}
+    if not frappe.get_meta("Sales Order").has_field(CHAMP_BON):
+        return out
+    commandes = [c for c in set(commandes or []) if c]
+    if commandes:
+        for so in frappe.get_all("Sales Order", filters={"name": ["in", commandes], CHAMP_BON: ["is", "set"],
+                                                         "docstatus": ["<", 2]}, fields=["name", CHAMP_BON, CHAMP_MONTANT]):
+            out["commandes"][so.name] = {"code": so.get(CHAMP_BON), "montant": flt(so.get(CHAMP_MONTANT), 3)}
+    clients = [c for c in set(clients or []) if c]
+    if clients:
+        bons = frappe.get_all(DOCTYPE, filters={"client": ["in", clients], "statut": EMIS, "valable_jusquau": [">=", nowdate()]},
+                              fields=["name", "client", "type_reduction", "montant", "valable_jusquau"],
+                              order_by="valable_jusquau asc, creation asc")
+        pris = set(frappe.get_all("Sales Order", filters={CHAMP_BON: ["in", [b.name for b in bons]], "docstatus": ["<", 2]},
+                                  pluck=CHAMP_BON)) if bons else set()
+        for b in bons:
+            if b.name not in pris:
+                out["clients"].setdefault(b.client, {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
+                                                     "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")})
+    return out
+
+
+def pastille_carte(statut: str, main_oeuvre: str | None, client: str | None, commande: str | None, bons: dict) -> dict | None:
+    """La pastille 🎁 d'une intervention de « Ma journée ». PURE. Commande déjà faite avec un bon : « déduit ». Sinon,
+    intervention encore à faire, dont la main d’œuvre est de l'entretien, chez un client qui a un bon : annoncé."""
+    fait = (bons.get("commandes") or {}).get(commande) if commande else None
+    if fait:
+        return {"code": fait["code"], "deduit": True, "montant": fait["montant"]}
+    if commande or statut != "Open" or not est_main_oeuvre_entretien(main_oeuvre):
+        return None
+    b = (bons.get("clients") or {}).get(client)
+    return dict(b, deduit=False) if b else None
+
+
 # ── Sur la commande ──────────────────────────────────────────────────────────
 
 def _champs_presents(doc) -> bool:

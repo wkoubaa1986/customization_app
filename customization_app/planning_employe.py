@@ -316,6 +316,15 @@ def ma_journee(date=None, employe=None):
     except Exception:
         cfg_creation = False
 
+    # 🎁 Bons de réduction (04/12/2026) : le technicien le sait en arrivant chez le client, avant d'ouvrir la commande.
+    try:
+        from customization_app import bons_reduction as BR
+        from customization_app.sous_traitant import MAIN_OEUVRE
+
+        bons = BR.bons_pour_journee([t.custom_client for t in taches], [t.commande_client for t in taches])
+    except Exception:
+        BR, MAIN_OEUVRE, bons = None, {}, {}            # un bon ne doit jamais empêcher d'AFFICHER la journée
+
     lignes = []
     for t in taches:
         aramex, bordereau = _aramex(t.commande_client)
@@ -345,6 +354,8 @@ def ma_journee(date=None, employe=None):
             "debut_min": minutes_du_jour(t.starts_on),
             "client": t.nom_client or t.custom_client,
             "client_id": t.custom_client,
+            "bon": BR.pastille_carte(t.status, MAIN_OEUVRE.get(t.custom_type_dintervention or ""), t.custom_client,
+                                     t.commande_client, bons) if BR else None,
             "telephones": _numeros(t.tel),
             "adresse": (t.details_adresse or "").replace("\n", ", "),
             "google_map": t.google_map or "",
