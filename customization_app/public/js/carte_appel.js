@@ -31,8 +31,10 @@
         .lae-etat input{margin:0 !important}
         .lae-sec{margin-top:10px}
         .lae-lab{font-size:10px;font-weight:700;letter-spacing:.6px;text-transform:uppercase;color:#6b7280;margin-bottom:4px}
+        .lae-ligne{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;margin-top:8px}
+        .lae-ligne .lae-badges{flex:1 1 260px;min-width:0}
+        .lae-ligne .lae-actions{margin-top:0}
         .lae-badges{font-size:12px}
-        .lae-badges .aw-badge-place{margin-top:8px}
         .lae-badges .aw-badge-place:empty{display:none !important}
         .lae-faits{display:flex;flex-wrap:wrap;gap:6px}
         .lae-fait{display:inline-flex;gap:6px;align-items:baseline;padding:3px 9px;border-radius:6px;background:#fff;
@@ -60,7 +62,6 @@
         .lae-veut .lae-choix-btn.on[data-val='Non']{background:#dc2626;border-color:#dc2626}
         .lae-actions{margin-top:12px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
         .lae-actions .lae-rdv{font-weight:700;border:none;color:#fff;padding:7px 14px;border-radius:8px;font-size:13px}
-        .lae-actions .lae-pousse{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
         .lae-rdv-pris{display:inline-flex;gap:6px;align-items:baseline;padding:6px 10px;border-radius:8px;background:#fff;
             border:1px solid #86efac;font-size:13px;font-weight:600;color:#14532d !important}
         .lae-rdv-pris.annule{border-color:#fca5a5;color:#7f1d1d !important}
@@ -72,7 +73,7 @@
             .lae-tel{flex:1 1 auto;justify-content:center;font-size:19px;padding:10px 12px}
             .lae-choix:not(.lae-mini) .lae-choix-btn{flex:1 1 calc(50% - 6px);min-height:44px}
             .lae-actions .lae-rdv{flex:1 1 100%;min-height:44px}
-            .lae-actions .lae-pousse{margin-left:0;flex:1 1 100%}
+            .lae-ligne .lae-actions{flex:1 1 100%}
         }
         /* — rattrapage : le rendez-vous manqué — */
         .lae-rdvm{padding:6px 10px;border-radius:6px;background:#fff;border:1px solid #e2e8f0;font-size:12.5px;line-height:1.5;margin-bottom:4px}
