@@ -771,6 +771,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("bon_reduction.js"),
                   # 🏷 Badges de comportement des clients (paiement, entretien) : fiche client, commande, cartes d'appel.
                   _js("badges_client.js"),
+                  # 📇 Carte d'appel commune (style, numéros) : liste d'appel d'entretien et rapport de rattrapage.
+                  _js("carte_appel.js"),
                   _js("clients_b2b_onglet.js")]  # l'onglet « Clients B2B » ouvre le tableau de bord
 # Hide filter message shown in the awesomplete dropdown
 app_include_css = ["/assets/customization_app/css/hide_filter_message.css",

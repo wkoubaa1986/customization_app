@@ -90,3 +90,47 @@ class TestAppelSansReponse(unittest.TestCase):
         frappe.set_user(sans_droit)
         with self.assertRaises(frappe.PermissionError):
             api.appel_sans_reponse([self.t1])
+
+
+class TestAutreReponse(TestAppelSansReponse):
+    """« ✍️ Autre réponse » (ex-« Investiguer », refonte des cartes du 05/12/2026) : le client sort de la liste et le
+    rapport déjà écrit sur la tâche est gardé."""
+
+    # Les essais de la classe mère ne sont pas rejoués ici.
+    test_premier_appel_reste_deuxieme_sort = test_rendez_vous_repris_apres_un_premier_appel = None
+    test_refus = test_sans_droit_d_ecriture = None
+
+    def test_la_note_s_ajoute_au_rapport_et_le_client_sort(self):
+        import frappe
+        frappe.db.set_value("Tache de travail", self.t1, {"rapport_visite": "Client absent, portail fermé",
+                                                          "custom_choix_du_staff": frappe.db.get_value("Employee", {}, "name")},
+                            update_modified=False)
+        with patch("frappe.db.commit"):
+            self.assertTrue(api.save_investigation_note(self.t1, "Il rappellera en janvier"))
+        rapport, recontacte = frappe.db.get_value("Tache de travail", self.t1, ["rapport_visite", "recontacte"])
+        self.assertEqual(recontacte, "Investigué")
+        self.assertTrue(rapport.startswith("Client absent, portail fermé\n— Rattrapage ("), rapport)
+        self.assertTrue(rapport.endswith(") : Il rappellera en janvier"), rapport)
+        self.assertEqual(set(self._liste()), {self.t2, self.t3})
+
+    def test_la_carte_recoit_l_adresse_et_le_technicien(self):
+        import frappe
+        frappe.db.set_value("Tache de travail", self.t3, {"details_adresse": "Secteur: Secteur 2\n3 rue des Essais, Ariana",
+                                                          "custom_employé": "Technicien Essai"}, update_modified=False)
+        ligne = self._liste()[self.t3]
+        self.assertEqual(ligne["details_adresse"], "Secteur: Secteur 2\n3 rue des Essais, Ariana")
+        self.assertEqual(ligne["technicien"], "Technicien Essai")
+
+
+class TestNoteApresRapport(unittest.TestCase):
+    def test_rapport_vide_la_note_seule(self):
+        self.assertEqual(api.note_apres_rapport(None, " Ne veut plus ", "Salma", "2026-12-05"), "Ne veut plus")
+        self.assertEqual(api.note_apres_rapport("  ", "Ne veut plus", "Salma", "2026-12-05"), "Ne veut plus")
+
+    def test_rapport_garde_note_a_la_suite(self):
+        self.assertEqual(api.note_apres_rapport("Client absent", "Ne veut plus", "Salma Ben Saïd", "2026-12-05"),
+                         "Client absent\n— Rattrapage (Salma Ben Saïd, 05/12/2026) : Ne veut plus")
+
+    def test_meme_note_ou_note_vide(self):
+        self.assertEqual(api.note_apres_rapport("Ne veut plus", "Ne veut plus", "Salma", "2026-12-05"), "Ne veut plus")
+        self.assertEqual(api.note_apres_rapport("Client absent", "", "Salma", "2026-12-05"), "Client absent")

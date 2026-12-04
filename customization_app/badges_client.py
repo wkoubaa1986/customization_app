@@ -371,6 +371,43 @@ def pour_clients(clients):
     return out
 
 
+def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_RETARD_SOCIETES,
+                       relances_paiement: int = FP.RELANCES_MAX, annulations_max: int = 2,
+                       relances_par_entretien: float = 3.0, relances_sans_entretien: int = 6) -> list[dict]:
+    """Ce que veut dire chaque badge, écrit avec les seuils en vigueur (ceux de badge_paiement / badge_entretien et
+    de fiabilite_paiement.juger) : si un réglage change, l'explication affichée change avec lui. PURE."""
+    par = ("%g" % flt(relances_par_entretien)).replace(".", ",")
+    return [
+        {"famille": "Paiement", "sous_titre": "Comment il paie. Sans badge : il paie bien.", "badges": [
+            {"badge": MAUVAIS, "phrase": "Il doit de l’argent depuis plus de %d jours (%d pour une société ou un client pro), "
+                                         "ou il a un chèque ou une traite sans provision non réglé." % (jours, jours_pros)},
+            {"badge": DOIT, "phrase": "Il doit de l’argent, mais il est encore dans les délais."},
+            {"badge": SURVEILLER, "phrase": "Il ne doit plus rien, mais depuis un an : un règlement de plus de %d jours, un chèque "
+                                            "ou une traite sans provision, %d relances de paiement ou plus, ou une commande "
+                                            "livrée puis entièrement retournée." % (jours, relances_paiement)},
+        ]},
+        {"famille": "Entretien", "sous_titre": "Ce qu’il nous coûte en relances, sur 2 ans (SMS et appels).", "badges": [
+            {"badge": FIABLE, "phrase": "Il fait ses entretiens sans qu’on insiste : une relance au plus par entretien payé, "
+                                        "aucun rendez-vous annulé de son fait."},
+            {"badge": RELANCER, "phrase": "Il fait ses entretiens, mais il faut le relancer plusieurs fois."},
+            {"badge": COUTEUX, "phrase": "Beaucoup d’efforts pour peu de résultat : plus de %s relances par entretien payé, ou "
+                                         "%d relances sans aucun entretien, ou %d rendez-vous annulés de son fait."
+                                         % (par, relances_sans_entretien, annulations_max)},
+            {"badge": NOUVEAU, "phrase": "Pas encore d’historique : aucun entretien payé et moins de %d relances." % CYCLE},
+            {"badge": HORS, "phrase": "Il a dit non au service d’entretien, ou c’est un client perdu."},
+        ]},
+    ]
+
+
+@frappe.whitelist()
+def legende():
+    """L'explication des badges pour les écrans d'appel (liste d'appel, rattrapage), avec les seuils du réglage."""
+    cfg = reglages()
+    return legende_des_badges(int(flt(cfg.get("jours_retard")) or FP.JOURS_RETARD),
+                              int(flt(cfg.get("jours_retard_societes")) or FP.JOURS_RETARD_SOCIETES),
+                              FP.RELANCES_MAX, *_seuils_entretien(cfg))
+
+
 @frappe.whitelist()
 def a_surveiller():
     """Page « Relance paiements » : les clients signalés qui ne doivent plus rien (« À surveiller ») — ceux qui doivent

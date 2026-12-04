@@ -133,5 +133,32 @@
       style="${detail ? "display:flex;flex-direction:column;gap:4px" : "display:inline-flex;gap:4px;flex-wrap:wrap"}"></span>`;
   };
 
-  window.aw_badges = { pastille, pastilles, lignes, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
+  // ── « Que veulent dire les badges ? » : l'explication de chaque classification (écrans d'appel) ──
+  // Le texte vient du serveur (legende) avec les seuils réellement réglés. opts.ouvert : dépliée la première fois.
+  let texte_legende = null;
+  async function legende($place, opts) {
+    if (!$place || !$place.length) return;
+    try {
+      texte_legende = texte_legende || (await frappe.call({ method: M + "legende" })).message || [];
+    } catch (e) {
+      return;                                        // une explication ne doit jamais gêner l'écran
+    }
+    if (!texte_legende.length) return;
+    const familles = texte_legende.map((f) => `<div style="flex:1 1 260px;min-width:0">
+        <div style="font-weight:700;font-size:12px">${esc(__(f.famille))}
+          <span style="font-weight:400;color:var(--text-muted,#6b7280)"> — ${esc(f.sous_titre)}</span></div>
+        ${f.badges.map((b) => `<div style="display:flex;gap:8px;align-items:baseline;margin-top:5px">
+          <span style="flex:0 0 auto">${pastille(b.badge, b.phrase)}</span><span>${esc(b.phrase)}</span></div>`).join("")}
+      </div>`).join("");
+    // Dépliée ou repliée : le choix de la personne est gardé sur son poste ; sans choix, opts.ouvert décide.
+    const garde = localStorage.getItem("aw_badges_legende");
+    const ouvert = garde === null ? !!(opts && opts.ouvert) : garde === "1";
+    $place.html(`<details class="aw-badges-legende"${ouvert ? " open" : ""} style="border:1px solid var(--border-color,#e2e8f0);
+      border-radius:8px;background:var(--bg-light-gray,#f8fafc);padding:8px 12px;font-size:12px;line-height:1.4">
+      <summary style="cursor:pointer;font-weight:700;font-size:12px">🏷 ${esc(__("Que veulent dire les badges ?"))}</summary>
+      <div style="display:flex;flex-wrap:wrap;gap:12px 24px;margin-top:8px">${familles}</div></details>`);
+    $place.find("details").on("toggle", function () { localStorage.setItem("aw_badges_legende", this.open ? "1" : "0"); });
+  }
+
+  window.aw_badges = { pastille, pastilles, lignes, legende, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
 })();

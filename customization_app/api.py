@@ -2423,13 +2423,29 @@ def get_customer_info_all(customer):
     }
 
 
+def note_apres_rapport(rapport, note, qui, jour) -> str:
+    """Le texte du rapport après une note de rattrapage : la note seule si le rapport était vide (ou déjà cette note),
+    sinon le rapport d'origine puis « — Rattrapage (Salma, 05/12/2026) : la note ». PURE."""
+    rapport, note = (rapport or "").strip(), (note or "").strip()
+    if not rapport or rapport == note:
+        return note
+    if not note:
+        return rapport
+    return "{0}\n— Rattrapage ({1}, {2}) : {3}".format(rapport, qui or "?", frappe.utils.formatdate(jour, "dd/MM/yyyy"), note)
+
+
 @frappe.whitelist()
 def save_investigation_note(tache, note):
     """
     Save an investigation note on a Tache de travail and mark it as investigated.
+
+    Le rapport déjà écrit sur la tâche (ce que le technicien ou le bureau a noté à l'annulation) est GARDÉ : la note
+    s'ajoute à la suite, signée et datée. Avant le 05/12/2026 elle l'écrasait, et la raison du rendez-vous manqué
+    était perdue au moment même où le client sortait de la liste.
     """
     doc = frappe.get_doc("Tache de travail", tache)
-    doc.rapport_visite = note
+    doc.rapport_visite = note_apres_rapport(doc.rapport_visite, note, frappe.utils.get_fullname(frappe.session.user),
+                                            frappe.utils.nowdate())
     doc.recontacte = "Investigué"
     doc.save(ignore_permissions=True)
     frappe.db.commit()
