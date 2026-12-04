@@ -832,6 +832,22 @@ def _sauvegarder(doc, motif):
     return fichier.file_url
 
 
+def _annuler_sur_le_site(doc):
+    """Une commande du site annulée puis supprimée ici : le site la passe en « cancelled » (04/12/2026).
+
+    Le job de synchro lancé par l'annulation trouvait la commande déjà supprimée : le site la gardait
+    « processing » (10 commandes de Salma, client injoignable, trouvées le 04/12/2026). L'envoi part
+    après le commit, par la commande du site et non par la commande ERPNext."""
+    if not (doc.get("woocommerce_id") and doc.get("woocommerce_server")):
+        return
+    if "woocommerce_fusion" not in frappe.get_installed_apps():
+        return
+    frappe.enqueue("woocommerce_fusion.tasks.sync_sales_orders.annuler_sur_le_site", queue="long",
+                   enqueue_after_commit=True, woocommerce_server=doc.woocommerce_server,
+                   woocommerce_id=doc.woocommerce_id,
+                   job_id="wc_annulation::%s" % doc.woocommerce_id, deduplicate=True)
+
+
 @frappe.whitelist()
 def annuler(noms, motif=None):
     """Annule les commandes sélectionnées — la cascade maison (BL, échéancier,
@@ -881,8 +897,11 @@ def annuler(noms, motif=None):
                     doc = frappe.get_doc("Sales Order", nom)
                     chemin = ("supprimé sans validation possible (%s)"
                               % str(e).strip()[:60])
-                frappe.delete_doc("Sales Order", nom, force=1,
-                                  ignore_permissions=True, delete_permanently=True)
+                _annuler_sur_le_site(doc)
+                # Corbeille gardée (04/12/2026) : le rattrapage de nuit de la synchro reconnaît une
+                # commande web supprimée VOLONTAIREMENT à sa trace dans Deleted Document — sans elle,
+                # une commande du site retouchée plus tard reviendrait dans ERPNext.
+                frappe.delete_doc("Sales Order", nom, force=1, ignore_permissions=True)
                 frappe.db.commit()
                 resultat.append({"commande": nom,
                                  "etat": "brouillon %s — sauvegarde %s"
