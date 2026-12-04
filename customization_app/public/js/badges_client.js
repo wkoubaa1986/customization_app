@@ -22,7 +22,7 @@
   // pastille, le nom français reste en dessous, plus petit. Les valeurs enregistrées, les filtres et le journal
   // gardent le nom français : ici on ne change que l'affichage.
   const ARABE = {
-    "Mauvais payeur": "ما يخلّصش",
+    "Mauvais payeur": "ما يخلّصش فيسع",          // « ne paie pas vite » : sa correction du 05/12/2026
     "Dette en cours": "عليه فلوس",
     "À surveiller": "ردّ بالك",
     "Fiable": "مضمون",
