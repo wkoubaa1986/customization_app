@@ -46,6 +46,7 @@ DEFAUTS = {
     "montant_excuse": 10.0, "validite_excuse_jours": 365,
     "montant_appel": 15.0, "validite_appel_jours": 15,
     "montant_max": 30.0,
+    "seuil_dette": 5.0, "jours_retard": 60,          # mauvais payeurs (fiabilite_paiement)
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
 }
 
@@ -161,6 +162,29 @@ def _client_exclu(client: str, cfg: dict) -> str | None:
     return None
 
 
+def paiement(client: str | None, cfg: dict | None = None) -> dict:
+    """{niveau: ok | dette | surveiller, raison, dette} — le client paie-t-il bien ? (fiabilite_paiement)"""
+    from customization_app import fiabilite_paiement as FP
+
+    return FP.etat(client, cfg or reglages())
+
+
+def refus_paiement(client: str, motif: str | None, cfg: dict | None = None, etat: dict | None = None) -> str | None:
+    """Pourquoi on n'offre pas de bon à ce client à cause de ses paiements — None si on peut. Qui doit de l'argent
+    n'a pas de bon (sauf d'excuse) ; un client « à surveiller » n'en reçoit que de la direction."""
+    from customization_app import fiabilite_paiement as FP
+
+    return FP.refus(etat or paiement(client, cfg), motif == MOTIF_EXCUSE, FP.est_direction())
+
+
+def _bon_en_attente(client: str | None) -> str | None:
+    """Le client a un bon, mais il doit de l'argent : le bon attend que la dette soit réglée. → la phrase à montrer."""
+    etat = paiement(client)
+    if etat["niveau"] != "dette":
+        return None
+    return etat["raison"] + " " + _("Son bon de réduction attend que la dette soit réglée.")
+
+
 def _proposition(motif: str, cfg: dict) -> tuple[float, int]:
     """(montant proposé, jours de validité) pour ce motif."""
     if motif == MOTIF_EXCUSE:
@@ -188,7 +212,7 @@ def controler(doc):
     else:
         doc.montant = 0
     if doc.is_new():
-        exclu = _client_exclu(doc.client, cfg)
+        exclu = _client_exclu(doc.client, cfg) or refus_paiement(doc.client, doc.motif, cfg)
         if exclu:
             frappe.throw(exclu, title=_("Bon de réduction"))
 
@@ -208,8 +232,12 @@ def bon_a_venir(client: str | None) -> dict | None:
     technicien). None s'il n'en a pas de libre."""
     for b in bons_valides(client) if client else []:
         if not _pris_ailleurs(b.name, None):
-            return {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
-                    "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")}
+            out = {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
+                   "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")}
+            attente = _bon_en_attente(client)
+            if attente:
+                out["attente"] = attente
+            return out
     return None
 
 
@@ -235,6 +263,10 @@ def bons_pour_journee(clients: list, commandes: list) -> dict:
             if b.name not in pris:
                 out["clients"].setdefault(b.client, {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
                                                      "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")})
+        for client, bon in out["clients"].items():       # peu de clients ont un bon : un contrôle par client
+            attente = _bon_en_attente(client)
+            if attente:
+                bon["attente"] = attente
     return out
 
 
@@ -266,6 +298,12 @@ def _pris_ailleurs(bon: str, commande: str | None) -> str | None:
     if commande:
         filtres["name"] = ["!=", commande]
     return frappe.db.get_value("Sales Order", filtres, "name")
+
+
+def _bon_nouveau_sur(doc) -> bool:
+    """Le bon vient d'être posé à la main sur cette commande (il n'y était pas à l'enregistrement d'avant)."""
+    avant = doc.get_doc_before_save() if not doc.is_new() else None
+    return not avant or avant.get(CHAMP_BON) != doc.get(CHAMP_BON)
 
 
 def _base_actuelle(ligne) -> float:
@@ -306,8 +344,18 @@ def appliquer_sur_commande(doc, method=None):
         libres = [b for b in bons_valides(doc.customer, doc.transaction_date) if not _pris_ailleurs(b.name, None)]
         if not libres:
             return
+        attente = _bon_en_attente(doc.customer)
+        if attente:                                  # il doit de l'argent : le bon reste « Émis », pour plus tard
+            if not doc.flags.get("bon_sans_message"):
+                frappe.msgprint(_("Bon de réduction {0} non appliqué. {1}").format(libres[0].name, attente),
+                                alert=True, indicator="orange")
+            return
         bon_nom = libres[0].name
         doc.set(CHAMP_BON, bon_nom)
+    elif _bon_nouveau_sur(doc):
+        attente = _bon_en_attente(doc.customer)
+        if attente:
+            frappe.throw(_("Bon de réduction {0} : {1}").format(bon_nom, attente), title=_("Bon de réduction"))
 
     bon = frappe.db.get_value(DOCTYPE, bon_nom, ["name", "code", "client", "statut", "type_reduction", "montant",
                                                  "valable_jusquau", "commande"], as_dict=True)
@@ -438,8 +486,14 @@ def preparer(client, motif=None):
     montant, jours = _proposition(motif, cfg)
     fin = add_days(nowdate(), jours)
     nom = frappe.db.get_value("Customer", client, "customer_name") or client
+    from customization_app import fiabilite_paiement as FP
+
+    etat = paiement(client, cfg)
     return {
         "autorise": peut_offrir(cfg=cfg), "exclu": _client_exclu(client, cfg),
+        # mauvais payeur : `refus` = pas de bon pour ce motif ; `avertissement` = on peut, mais voici ce qu'il faut savoir
+        "paiement": etat, "refus": refus_paiement(client, motif, cfg, etat),
+        "avertissement": FP.avertissement(etat, motif == MOTIF_EXCUSE),
         "en_cours": bons_valides(client), "montant": montant, "montant_max": flt(cfg["montant_max"]),
         "valable_jusquau": fin, "telephone": _numero(client), "nom_client": nom,
         "sms": message_sms(motif, nom, MONTANT_FIXE, montant, fin, "AWXXXXX"),

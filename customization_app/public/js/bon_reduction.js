@@ -17,6 +17,8 @@
       return;
     }
     if (p.exclu) { frappe.msgprint({ title: __("Bon de réduction"), indicator: "orange", message: esc(p.exclu) }); return; }
+    // Mauvais payeur (fiabilite_paiement) : il doit de l'argent, ou il est « à surveiller » et ce n'est pas la direction.
+    if (p.refus) { frappe.msgprint({ title: __("Pas de bon pour ce client"), indicator: "red", message: esc(p.refus) }); return; }
     if ((p.en_cours || []).length) {
       const b = p.en_cours[0];
       frappe.msgprint({ title: __("Ce client a déjà un bon"), indicator: "blue",
@@ -29,6 +31,7 @@
     const d = new frappe.ui.Dialog({
       title: __("🎁 Offrir un bon à {0}", [p.nom_client || opts.client]),
       fields: [
+        { fieldname: "paiement", fieldtype: "HTML" },
         { fieldname: "motif", fieldtype: "Select", label: __("Pourquoi"), options: (p.motifs || []).join("\n"), default: motif0, reqd: 1 },
         { fieldname: "main_oeuvre_offerte", fieldtype: "Check", label: __("Main d’œuvre de l'entretien offerte (au lieu d'un montant)") },
         { fieldname: "montant", fieldtype: "Currency", label: __("Montant en dinars"), default: p.montant,
@@ -57,6 +60,14 @@
       },
     });
 
+    // Bandeau « ce client doit … » : rouge = ce motif est refusé (le bouton s'éteint), orange = à savoir.
+    const bandeau = (q) => {
+      const t = q.refus || q.avertissement || "";
+      d.fields_dict.paiement.$wrapper.html(t ? `<div style="margin:0 0 10px;padding:8px 10px;border-radius:8px;font-size:13px;font-weight:600;
+        ${q.refus ? "background:#fee2e2;border:1px solid #fca5a5;color:#7f1d1d" : "background:#ffedd5;border:1px solid #fdba74;color:#7c2d12"}">${esc(t)}</div>` : "");
+      d.get_primary_btn().prop("disabled", !!q.refus);
+    };
+
     let jeton = 0;
     const apercu = async () => {
       const v = d.get_values(true) || {}, moi = ++jeton;
@@ -73,24 +84,30 @@
       const q = (await frappe.call({ method: M + "preparer", args: { client: opts.client, motif: m } })).message || {};
       d.set_value("montant", q.montant);
       d.set_value("valable_jusquau", q.valable_jusquau);
+      bandeau(q);
       apercu();
     };
     d.fields_dict.motif.df.onchange = motif_change;
     ["main_oeuvre_offerte", "montant", "valable_jusquau", "sms"].forEach((f) => { d.fields_dict[f].df.onchange = apercu; });
     d.show();
+    bandeau(p);
     apercu();
   }
 
-  // Bouton des cartes de la liste d'appel (script « Liste Appelle Entretien UI »).
-  window.bon_reduction_html = function (client) {
+  // Bouton des cartes de la liste d'appel (script « Liste Appelle Entretien UI ») et de la Liste Appels Rattrapage.
+  // opts : { motif, tache } — sans motif, « Relance d’entretien ».
+  window.bon_reduction_html = function (client, opts) {
+    opts = opts || {};
     return client ? `<button type="button" class="btn btn-xs aw-bon-btn" data-bon-client="${esc(client)}"
-      style="background:#fff;border:1px solid #16a34a;color:#15803d;font-weight:600"
+      data-bon-motif="${esc(opts.motif || "")}" data-bon-tache="${esc(opts.tache || "")}"
+      style="background:#fff;border:1px solid #16a34a;color:#15803d;font-weight:600;white-space:nowrap"
       title="${__("Offrir un bon de réduction sur la main d’œuvre de son prochain entretien")}">🎁 Offrir un bon</button>` : "";
   };
   $(document).on("click", ".aw-bon-btn", function (e) {
     e.preventDefault(); e.stopPropagation();
     const frm = window.cur_frm;
-    offrir({ client: this.dataset.bonClient, motif: "Relance d’entretien",
+    offrir({ client: this.dataset.bonClient, motif: this.dataset.bonMotif || "Relance d’entretien",
+      tache: this.dataset.bonTache || null,
       liste_appel: frm && frm.doctype === "Liste Appelle Entretien" ? frm.doc.name : null });
   });
 

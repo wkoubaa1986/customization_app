@@ -50,6 +50,7 @@
         .ct-remise .plein { grid-column:1 / -1; }
         .ct-sous { display:flex; justify-content:space-between; font-size:13.5px; color:#4b5563; padding-top:4px; }
         .ct-bon { background:#dcfce7; border:1px solid #86efac; color:#14532d; border-radius:10px; padding:9px 12px; margin:8px 0 2px; font-size:14px; font-weight:600; }
+        .ct-bon.attente { background:#ffedd5; border-color:#fdba74; color:#7c2d12; }
         .ct-sous.bon { color:#166534; font-weight:700; }
         .ct-total { display:flex; justify-content:space-between; align-items:baseline; font-size:17px; font-weight:800; padding-top:8px; }
         .ct-pay { border-top:1px solid #eef1f5; padding:9px 0; display:grid; grid-template-columns:1fr 1fr; gap:6px; align-items:center; }
@@ -91,7 +92,9 @@
             this.$c.html(`
               <div class="ct-tete">👤 <b>${esc(c.nom_client)}</b><br>
                 <span class="ct-muted">📅 ${esc(frappe.datetime.str_to_user(c.date))} · ${esc(c.type || "")} · ${__("prix")} ${esc(c.liste_prix)}</span></div>
-              ${c.bon ? `<div class="ct-bon">🎁 ${__("Ce client a un bon : {0}.", [esc(c.bon.reduction)])}<br>
+              ${c.bon && c.bon.attente ? `<div class="ct-bon attente">🎁 ${__("Bon {0} en attente.", [esc(c.bon.code)])}<br>
+                <span style="font-weight:400">${esc(c.bon.attente)} ${__("Il ne se déduit pas aujourd’hui.")}</span></div>` : ""}
+              ${c.bon && !c.bon.attente ? `<div class="ct-bon">🎁 ${__("Ce client a un bon : {0}.", [esc(c.bon.reduction)])}<br>
                 <span style="font-weight:400">${__("Il se déduit tout seul de la main d’œuvre d’entretien. Annoncez-le au client. Bon {0}, valable jusqu’au {1}.", [esc(c.bon.code), esc(c.bon.jusquau)])}</span></div>` : ""}
               <div class="ct-sec"><h5>🧺 ${__("Articles de la commande")}</h5><div class="ct-panier"></div>
                 <div class="ct-totaux"></div></div>

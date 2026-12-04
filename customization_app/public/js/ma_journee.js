@@ -115,6 +115,7 @@ frappe.provide("frappe.views");
         .mj-badge.att { background:#fef3c7; color:#92400e; }
         .mj-badge.inf { background:#e0f2fe; color:#075985; }
         .mj-badge.mj-bon { background:#dcfce7; color:#14532d; border:1px solid #86efac; font-weight:700; }
+        .mj-badge.mj-bon.mj-bon-attente { background:#ffedd5; color:#7c2d12; border-color:#fdba74; }
         .mj-badge.gris { background:#eef2f7; color:#64748b; }
         .mj-tel { display:inline-block; margin:0 8px 4px 0; font-size:14px;
                   font-weight:600; }
@@ -422,7 +423,8 @@ frappe.provide("frappe.views");
                     : `<span class="mj-heure">${esc(l.debut)}</span>`}
                 <span class="mj-badge inf">${ICONES[l.type] || "📌"} ${esc(l.type || "?")}</span>
                 <span class="mj-client">${esc(l.client || "")}</span>
-                ${l.bon ? `<span class="mj-badge mj-bon" title="${esc(__("Bon de réduction {0} : il se déduit tout seul de la main d’œuvre d’entretien, sur la commande.", [l.bon.code]))}">🎁 ${
+                ${l.bon && l.bon.attente && !l.bon.deduit ? `<span class="mj-badge mj-bon mj-bon-attente" title="${esc(l.bon.attente)}">🎁 ${esc(__("Bon en attente : dette à régler"))}</span>` : ""}
+                ${l.bon && !(l.bon.attente && !l.bon.deduit) ? `<span class="mj-badge mj-bon" title="${esc(__("Bon de réduction {0} : il se déduit tout seul de la main d’œuvre d’entretien, sur la commande.", [l.bon.code]))}">🎁 ${
                     l.bon.deduit ? esc(__("Bon déduit : − {0}", [Number(l.bon.montant || 0).toFixed(3).replace(".", ",")]))
                                  : esc(__("Bon : {0}", [l.bon.reduction]))}</span>` : ""}
                 ${window.historique_bouton_html && l.client_id ? window.historique_bouton_html(l.client_id) : ""}

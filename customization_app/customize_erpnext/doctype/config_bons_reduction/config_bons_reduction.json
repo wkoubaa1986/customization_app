@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-04 17:00:00.000000",
+ "modified": "2026-12-04 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -25,7 +25,11 @@
   "montant_appel",
   "validite_appel_jours",
   "col_plafond",
-  "montant_max"
+  "montant_max",
+  "sec_payeurs",
+  "seuil_dette",
+  "col_payeurs",
+  "jours_retard"
  ],
  "fields": [
   {
@@ -90,6 +94,30 @@
    "label": "Montant maximum d’un bon (DT)",
    "default": "30",
    "description": "Aucun bon à montant fixe ne dépasse ce plafond."
+  },
+  {
+   "fieldname": "sec_payeurs",
+   "fieldtype": "Section Break",
+   "label": "Mauvais payeurs",
+   "description": "Un client qui doit de l’argent ne reçoit aucun bon tant qu’il n’a pas réglé (sauf un bon d’excuse, qui attend le règlement). Un client « à surveiller » (règlement trop long, chèque sans provision, trois relances ou une commande entièrement retournée depuis un an) ne reçoit un bon que de la direction."
+  },
+  {
+   "fieldname": "seuil_dette",
+   "fieldtype": "Currency",
+   "label": "Dette qui bloque les bons, à partir de (DT)",
+   "default": "5",
+   "description": "En dessous, ce n’est qu’un arrondi."
+  },
+  {
+   "fieldname": "col_payeurs",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "jours_retard",
+   "fieldtype": "Int",
+   "label": "Règlement trop long, au-delà de (jours)",
+   "default": "60",
+   "description": "Une dette réglée après ce délai met le client « à surveiller » pendant un an."
   }
  ],
  "track_changes": 1,
