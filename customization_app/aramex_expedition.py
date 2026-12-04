@@ -497,7 +497,8 @@ def _preparer(so, cfg):
     colis = {
         "cod": round(cod, PRECISION),
         "poids": _poids(so, cfg),
-        "pieces": cint(cfg.get("pieces_defaut")) or 1,
+        # Le nombre de colis saisi dans la calculatrice de la commande (client pro, 04/12/2026), sinon le réglage.
+        "pieces": cint(so.get("custom_nombre_colis")) or cint(cfg.get("pieces_defaut")) or 1,
         "description": description_marchandise(
             [i.as_dict() for i in so.items], cfg.get("description_defaut")),
         "cheque_autorise": cint(so.get("custom_aramex_cheque_autorise")),

@@ -25,9 +25,9 @@
   {
    "fieldname": "actif_commandes",
    "fieldtype": "Check",
-   "label": "Calculer l’installation des commandes saisies dans ERPNext",
+   "label": "Calculer l’installation des commandes et devis saisis dans ERPNext",
    "default": "1",
-   "description": "Une commande en brouillon avec une ligne d’installation (M-I-…) et des machines : la main d’œuvre est recalculée à chaque enregistrement (article de chaque machine, réduction, installation générale, km hors zone). Case « Calcul automatique de l’installation » sur la commande pour garder une saisie à la main."
+   "description": "Une commande ou un devis en brouillon avec une ligne d’installation (M-I-…) et des machines : la main d’œuvre est calculée en direct dans la calculatrice sous le tableau des articles, et à chaque enregistrement (article de chaque machine, réduction, installation générale, km hors zone). Un montant changé à la main dans la calculatrice (ou dans le tableau) est gardé."
   },
   {
    "fieldname": "section_regles",
@@ -110,7 +110,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 23:19:52.922107",
+ "modified": "2026-12-04 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Installation",

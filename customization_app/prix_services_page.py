@@ -36,6 +36,10 @@ REGLAGES = {
 			  (LIVRAISON, "lourd_prix_kg_sup", "Par kg en plus", "DT/kg", "")],
 	"volumineux": [(LIVRAISON, "volumineux_forfait", "Forfait volumineux", "DT", "+ km aller simple"),
 				   (LIVRAISON, "plafond_km", "Plafond des frais km", "DT", "par commande, 0 = sans plafond")],
+	# Clients pros, commandes et devis ERPNext (sa règle du 04/12/2026).
+	"pro": [(LIVRAISON, "pro_forfait_grand_tunis", "Notre équipe, Grand Tunis", "DT", "+ km aller simple"),
+			(LIVRAISON, "pro_forfait_ailleurs", "Notre équipe, ailleurs", "DT", "+ km aller simple"),
+			(LIVRAISON, "pro_prix_colis", "Par Aramex, par colis", "DT", "sans réduction selon le montant")],
 }
 AUTORISES = {(r[0], r[1]) for lignes in REGLAGES.values() for r in lignes}
 

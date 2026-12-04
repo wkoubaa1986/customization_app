@@ -41,8 +41,9 @@
 		}, 8);
 	}
 
-	frappe.ui.form.on("Sales Order Item", {
+	// Commande ET devis (le devis suit le même calcul depuis le 04/12/2026).
+	["Sales Order Item", "Quotation Item"].forEach((dt) => frappe.ui.form.on(dt, {
 		rate(frm, cdt, cdn) { geste(frm, cdt, cdn, "rate"); geste_installation(frm, cdt, cdn, "rate"); },
 		qty(frm, cdt, cdn) { geste(frm, cdt, cdn, "qty"); geste_installation(frm, cdt, cdn, "qty"); },
-	});
+	}));
 })();

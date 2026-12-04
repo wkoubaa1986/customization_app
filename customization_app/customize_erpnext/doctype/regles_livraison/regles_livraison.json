@@ -19,11 +19,23 @@
   "column_break_lourd",
   "lourd_kg_inclus",
   "lourd_prix_kg_sup",
+  "section_utilitaire",
+  "utilitaire_actif",
+  "column_break_utilitaire",
+  "utilitaire_gouvernorats",
   "section_volumineux",
   "volumineux_forfait",
   "column_break_volumineux",
   "article_km",
   "plafond_km",
+  "section_pros",
+  "pro_actif",
+  "pro_groupes",
+  "pro_gouvernorats",
+  "column_break_pros",
+  "pro_forfait_grand_tunis",
+  "pro_forfait_ailleurs",
+  "pro_prix_colis",
   "section_articles",
   "article_livraison",
   "liste_prix_site",
@@ -46,9 +58,9 @@
   {
    "fieldname": "actif_commandes",
    "fieldtype": "Check",
-   "label": "Appliquer aux commandes saisies dans ERPNext",
+   "label": "Appliquer aux commandes et devis saisis dans ERPNext",
    "default": "1",
-   "description": "Commande à livrer (termes « Livraison Aramex », « Livraison par notre équipe » cochée, ou ligne Livraison présente) : la ligne Livraison est calculée à chaque enregistrement du brouillon. Les commandes du site gardent le calcul du site."
+   "description": "Commande ou devis à livrer (ligne Livraison présente ; commande : aussi termes « Livraison Aramex » ou « Livraison par notre équipe » cochée) : la ligne Livraison est calculée en direct dans la calculatrice sous le tableau des articles, et à chaque enregistrement du brouillon. Les commandes du site gardent le calcul du site."
   },
   {
    "fieldname": "section_normal",
@@ -117,6 +129,77 @@
    "fieldtype": "Currency",
    "label": "Prix par kg au-delà (DT)",
    "default": "0.5"
+  },
+  {
+   "fieldname": "section_utilitaire",
+   "fieldtype": "Section Break",
+   "label": "Lourds livrés par notre utilitaire",
+   "description": "Dans ces gouvernorats, ce sont nos employés qui livrent (petit utilitaire). Une commande lourde (sans volumineux) y paie le tarif des volumineux (forfait + km aller simple × prix du km) quand il est MOINS CHER que le tarif lourd ; sinon le tarif lourd reste et rien n'est affiché. Seulement dans les villes de ces gouvernorats qui ont un secteur (zone de nos techniciens) : pas les villes « Hors Secteur ». Le site applique la même règle."
+  },
+  {
+   "fieldname": "utilitaire_actif",
+   "fieldtype": "Check",
+   "label": "Appliquer le tarif utilitaire aux lourds",
+   "default": "1"
+  },
+  {
+   "fieldname": "column_break_utilitaire",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "utilitaire_gouvernorats",
+   "fieldtype": "Small Text",
+   "label": "Gouvernorats livrés par notre utilitaire",
+   "default": "Ariana\nBen Arous\nBizerte\nManouba\nNabeul\nTunis",
+   "description": "Un gouvernorat par ligne (Grand Tunis, Nabeul et Bizerte par défaut). Pour arrêter la règle, décochez la case."
+  },
+  {
+   "fieldname": "section_pros",
+   "fieldtype": "Section Break",
+   "label": "Clients pros (commandes et devis ERPNext)",
+   "description": "Clients de ces groupes, commandes et devis saisis dans ERPNext (pas le site). Livrée par notre équipe : forfait (Grand Tunis ou ailleurs) + km aller simple × prix du km, quel que soit le contenu. Livrée par Aramex (termes « Livraison Aramex ») : prix par colis (nombre de colis saisi dans la calculatrice), sans réduction selon le montant (leur remise est dans leurs prix) ; un article lourd : tarif lourd, ou notre équipe si elle coûte moins cher là où notre utilitaire livre ; un volumineux : notre équipe. Arrondi au dinar supérieur."
+  },
+  {
+   "fieldname": "pro_actif",
+   "fieldtype": "Check",
+   "label": "Appliquer la règle des clients pros",
+   "default": "1"
+  },
+  {
+   "fieldname": "pro_groupes",
+   "fieldtype": "Small Text",
+   "label": "Groupes de clients pros",
+   "default": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
+   "description": "Un groupe de clients par ligne."
+  },
+  {
+   "fieldname": "pro_gouvernorats",
+   "fieldtype": "Small Text",
+   "label": "Gouvernorats du forfait « Grand Tunis »",
+   "default": "Ariana\nBen Arous\nManouba\nTunis",
+   "description": "Un gouvernorat par ligne. Ailleurs : le forfait « ailleurs »."
+  },
+  {
+   "fieldname": "column_break_pros",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "pro_forfait_grand_tunis",
+   "fieldtype": "Currency",
+   "label": "Forfait Grand Tunis (DT) + km",
+   "default": "20"
+  },
+  {
+   "fieldname": "pro_forfait_ailleurs",
+   "fieldtype": "Currency",
+   "label": "Forfait ailleurs (DT) + km",
+   "default": "40"
+  },
+  {
+   "fieldname": "pro_prix_colis",
+   "fieldtype": "Currency",
+   "label": "Prix par colis Aramex (DT)",
+   "default": "10"
   },
   {
    "fieldname": "section_volumineux",
@@ -257,7 +340,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-03 23:19:52.922107",
+ "modified": "2026-12-04 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Livraison",

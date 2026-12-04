@@ -7,12 +7,16 @@ LA RÈGLE — priorité volumineux > lourd > normal :
      0,320 DT), une fois par commande. Km = aller simple du Magasin à l'adresse de livraison, arrondis au km.
   2. Lourd (pas de volumineux ; au moins un article de poids SEO ≥ 15 kg) : PAR UNITÉ lourde, 10 DT pour les 10
      premiers kg + 0,5 DT par kg au-delà. Les autres articles ne paient rien ; ni réduction ni gratuité.
+     Livré par notre utilitaire (sa règle du 04/12/2026 : gouvernorats du réglage, Grand Tunis + Nabeul et Bizerte par défaut, dans la zone
+     de nos techniciens) : le tarif des volumineux (forfait + km × prix du km) s'il est MOINS CHER — cas
+     « lourd_utilitaire », mêmes lignes que le volumineux (Liv + F-km) ; sinon le tarif lourd, sans rien dire.
   3. Normal : moins de 150 DT → 10 DT ; de 150 à moins de 300 → 5 DT ; à partir de 300 → gratuite. Seuils comparés au
      total TTC des articles, livraison exclue, hors majoration carte (le prix « de base » de chaque ligne).
 Tous les montants sont dans le réglage. L'installation (50 DT, site seulement) est gardée telle quelle pour l'instant.
 
-COMMANDE ERPNEXT (hook `before_validate`, à l'ENREGISTREMENT d'un brouillon — jamais à la validation : l'employé voit
-le montant avant de valider) :
+COMMANDE ET DEVIS ERPNEXT (hook `before_validate`, à l'ENREGISTREMENT d'un brouillon — jamais à la validation : l'employé
+voit le montant avant de valider ; le devis suit le même calcul depuis le 04/12/2026, et la calculatrice sous le tableau des
+articles le montre EN DIRECT, sans enregistrer — `doc.flags.apercu_services`, calculatrice_services) :
   - seulement une commande LIVRÉE : termes « Livraison Aramex », « Livraison par notre équipe » cochée, ou une ligne
     de l'article de livraison (Liv) déjà présente. Une commande du site (woocommerce_id) garde le calcul du site ;
   - la ligne Liv porte le montant (posé comme la marge minimale : remise ou marge sur le prix de liste, qu'ERPNext ne
@@ -46,7 +50,14 @@ from frappe import _
 
 REGLAGE = "Regles Livraison"
 TERMES_ARAMEX = "Livraison Aramex"
+# Les termes de la livraison par notre équipe : notre livreur encaisse (comme le portail, portail_rdv_installation).
+TERMES_EQUIPE = "A la livraison"
 CHAMP_LIGNE = "custom_ligne_livraison_auto"
+# Nombre de colis d'une commande pro livrée par Aramex (saisi dans la calculatrice ; repris par le bordereau Aramex).
+CHAMP_COLIS = "custom_nombre_colis"
+# Les documents calculés (le devis depuis le 04/12/2026) et la ville choisie quand le document n'a pas d'adresse.
+DOCTYPES = ("Sales Order", "Quotation")
+CHAMP_GOUVERNORAT, CHAMP_VILLE = "custom_chiffrage_gouvernorat", "custom_chiffrage_ville"
 URL_ROUTES = "https://routes.googleapis.com/directions/v2:computeRoutes"
 CACHE_KM = "frais_livraison:km:"
 CACHE_KM_SECONDES = 30 * 24 * 3600
@@ -67,7 +78,18 @@ DEFAUTS = {
 	"volumineux_forfait": 40.0,
 	"installation_montant": 50.0,
 	"plafond_km": 500.0,
+	"utilitaire_actif": 1,
+	"utilitaire_gouvernorats": "Ariana\nBen Arous\nBizerte\nManouba\nNabeul\nTunis",
+	# Clients pros (sa règle du 04/12/2026), commandes et devis ERPNext seulement.
+	"pro_actif": 1,
+	"pro_groupes": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
+	"pro_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis",
+	"pro_forfait_grand_tunis": 20.0,
+	"pro_forfait_ailleurs": 40.0,
+	"pro_prix_colis": 10.0,
 }
+# Les cas qui posent une ligne de km (F-km) à côté de la ligne Livraison.
+AVEC_KM = ("volumineux", "lourd_utilitaire", "pro_equipe")
 
 
 # ── Calcul (pur) ─────────────────────────────────────────────────────────────
@@ -120,11 +142,44 @@ def km_factures(km, prix_km: float, plafond: float):
 	return km
 
 
-def calculer(articles: list, r: dict, km=None, prix_km: float = 0.0) -> dict:
-	"""Les frais d'une commande. PURE.
+def gouvernorats_utilitaire(r: dict) -> set:
+	"""Les gouvernorats livrés par notre utilitaire (réglage, un par ligne), noms rapprochés. Vide si la règle est
+	décochée. PURE."""
+	from customization_app.sectorisation import normaliser_nom
+
+	if not int(r.get("utilitaire_actif") or 0):
+		return set()
+	return {normaliser_nom(x) for x in (r.get("utilitaire_gouvernorats") or "").splitlines() if x.strip()}
+
+
+def arrondir_dinar(v) -> float:
+	"""Au dinar SUPÉRIEUR (sa règle du 04/12/2026) : 40,640 → 41 ; 17,500 → 18 ; 41,000 reste 41. PURE."""
+	return float(math.ceil(_r(v) - 0.0005))
+
+
+def calculer(articles: list, r: dict, km=None, prix_km: float = 0.0, utilitaire: bool = False, pro: dict | None = None) -> dict:
+	"""Les frais d'une commande, ARRONDIS AU DINAR SUPÉRIEUR (sa règle du 04/12/2026), quel que soit le cas. PURE.
+
+	Le choix lourd / utilitaire se fait sur les montants exacts ; seul le montant retenu est arrondi. L'écart va sur
+	la ligne Livraison (`liv`) : les km gardent leur quantité et leur prix. Voir `_calculer_exact` pour les paramètres.
+	→ comme `_calculer_exact`, plus `exact` (le montant avant l'arrondi) quand l'arrondi l'a changé."""
+	c = _calculer_pro_exact(articles, r, pro, km=km, prix_km=prix_km) if pro else \
+		_calculer_exact(articles, r, km=km, prix_km=prix_km, utilitaire=utilitaire)
+	total = _r(c["total"])
+	haut = arrondir_dinar(total)
+	if haut - total > 0.0005:
+		c = {**c, "liv": _r(c["liv"] + haut - total), "total": haut, "exact": total,
+			 "detail": c["detail"] + " " + _("→ arrondi au dinar supérieur : {0} DT").format(_dt(haut))}
+	return c
+
+
+def _calculer_exact(articles: list, r: dict, km=None, prix_km: float = 0.0, utilitaire: bool = False) -> dict:
+	"""Les frais d'une commande, au millime. PURE.
 
 	`articles` : [{code, nom, qte, montant (TTC de base), poids (kg), volumineux}] — livraison et km exclus.
 	`r` : le réglage (voir DEFAUTS). `km` : distance aller simple (None = inconnue). `prix_km` : prix d'un km.
+	`utilitaire` : le lieu est livré par notre utilitaire (une commande lourde y paie le tarif des volumineux s'il est
+	moins cher).
 	→ {cas, liv (montant de la ligne Livraison), km (facturés ou None), prix_km, total, detail, ...}."""
 	articles = [a for a in articles if float(a.get("qte") or 0) > 0]
 	volumineux = [a for a in articles if a.get("volumineux")]
@@ -157,6 +212,16 @@ def calculer(articles: list, r: dict, km=None, prix_km: float = 0.0) -> dict:
 			parts.append(_("{0} × {1} ({2} kg) à {3}").format(_kg(qte), a.get("nom") or a["code"], _kg(poids), _dt(unite)))
 		total = _r(total)
 		detail = _("Lourd : {0} = {1} DT (les autres articles ne paient pas)").format(" + ".join(parts), _dt(total))
+		if utilitaire and km is not None and _r(prix_km) > 0:
+			forfait, km_f, prix_km = _r(r["volumineux_forfait"]), arrondir_km(km), _r(prix_km)
+			km_fact = km_factures(km_f, prix_km, r.get("plafond_km") or 0)
+			van = _r(forfait + km_fact * prix_km)
+			if van < total - 0.0005:
+				detail = _("Lourd : {0} = {1} DT → livré par notre utilitaire, moins cher : {2} DT + {3} km × {4} = {5} DT"
+						   ).format(" + ".join(parts), _dt(total), _dt(forfait), ("%g" % km_fact).replace(".", ","),
+									_dt(prix_km), _dt(van))
+				return {"cas": "lourd_utilitaire", "liv": forfait, "km": km_fact, "km_reels": km_f, "prix_km": prix_km,
+						"total": van, "detail": detail, "lourd": total}
 		return {"cas": "lourd", "liv": total, "km": None, "prix_km": 0.0, "total": total, "detail": detail}
 
 	base = _r(sum(float(a.get("montant") or 0) for a in articles))
@@ -168,6 +233,78 @@ def calculer(articles: list, r: dict, km=None, prix_km: float = 0.0) -> dict:
 		liv, regle = _r(r["frais_normal"]), _("moins de {0} DT").format(_dt(r["seuil_reduction"]))
 	detail = _("Articles {0} DT TTC : livraison {1} DT ({2})").format(_dt(base), _dt(liv), regle)
 	return {"cas": "normal", "liv": liv, "km": None, "prix_km": 0.0, "total": liv, "detail": detail, "base": base}
+
+
+def _calculer_pro_exact(articles: list, r: dict, pro: dict, km=None, prix_km: float = 0.0) -> dict:
+	"""Les frais d'un client PRO (sa règle du 04/12/2026), au millime. PURE.
+
+	`pro` : {groupe, aramex (termes « Livraison Aramex »), colis (nombre saisi, 1 par défaut), grand_tunis (gouvernorat
+	du forfait Grand Tunis), equipe_possible (lieu où notre utilitaire livre)}.
+	- livrée par notre équipe : forfait (Grand Tunis / ailleurs) + km aller × prix du km, quel que soit le contenu ;
+	- par Aramex : un volumineux → notre équipe ; un article lourd → tarif lourd, ou notre équipe si elle coûte moins
+	  cher là où notre utilitaire livre ; sinon colis × prix du colis, sans réduction selon le montant.
+	`bascule` : Aramex remplacé par notre équipe (les termes passent à « A la livraison », voir marquer_livraison_equipe)."""
+	articles = [a for a in articles if float(a.get("qte") or 0) > 0]
+	qui = _("Client pro ({0})").format(pro.get("groupe") or "")
+	forfait = _r(r["pro_forfait_grand_tunis"] if pro.get("grand_tunis") else r["pro_forfait_ailleurs"])
+	ou = _("Grand Tunis") if pro.get("grand_tunis") else _("hors Grand Tunis")
+
+	def equipe(raison=None):
+		km_f, p = arrondir_km(km), _r(prix_km)
+		tete = qui + (", " + raison if raison else "") + ", " + _("livrée par notre équipe ({0})").format(ou)
+		if km_f is None or p <= 0:
+			return {"cas": "pro_equipe", "liv": forfait, "km": None, "km_reels": None, "prix_km": p, "total": forfait,
+					"detail": tete + " : " + _("{0} DT + km à saisir (distance introuvable : ajoutez une ligne {1} avec "
+											   "les km)").format(_dt(forfait), r["article_km"])}
+		km_fact = km_factures(km_f, p, r.get("plafond_km") or 0)
+		total = _r(forfait + km_fact * p)
+		return {"cas": "pro_equipe", "liv": forfait, "km": km_fact, "km_reels": km_f, "prix_km": p, "total": total,
+				"detail": tete + " : " + _("{0} DT + {1} km × {2} = {3} DT").format(
+					_dt(forfait), ("%g" % km_fact).replace(".", ","), _dt(p), _dt(total))}
+
+	if not pro.get("aramex"):
+		return equipe()
+	if any(a.get("volumineux") for a in articles):
+		return {**equipe(_("volumineux : pas par Aramex")), "bascule": True}
+	seuil = float(r["seuil_lourd_kg"] or 0)
+	lourds = [a for a in articles if seuil > 0 and float(a.get("poids") or 0) >= seuil]
+	if lourds:
+		c = _calculer_exact(lourds, r)
+		lourd = {**c, "detail": qui + _(", Aramex : ") + c["detail"]}
+		if pro.get("equipe_possible") and km is not None and _r(prix_km) > 0:
+			e = equipe(_("lourd : moins cher que par Aramex ({0} DT)").format(_dt(c["total"])))
+			if e["total"] < c["total"] - 0.0005:
+				return {**e, "bascule": True, "lourd": c["total"]}
+		return lourd
+	n = max(1, int(float(pro.get("colis") or 0)))
+	total = _r(n * float(r["pro_prix_colis"]))
+	return {"cas": "pro_colis", "liv": total, "km": None, "prix_km": 0.0, "total": total, "colis": n,
+			"detail": _("{0}, Aramex : {1} colis × {2} DT = {3} DT (pas de réduction selon le montant : sa remise est "
+						"dans ses prix)").format(qui, n, _dt(r["pro_prix_colis"]), _dt(total))}
+
+
+def marquer_livraison_equipe(doc, apercu: bool = False) -> str | None:
+	"""Le tarif de notre utilitaire est retenu : c'est NOTRE équipe qui livre, pas Aramex (sa décision du 04/12/2026).
+
+	- la case « Livraison par notre équipe » est cochée (commande seulement) : badge « 🚚 livraison équipe » dans
+	  « Commandes à traiter », créneau de livraison réservable sur le portail de rendez-vous ;
+	- des termes « Livraison Aramex » passent à « A la livraison » (notre livreur encaisse ; un bordereau Aramex n'est
+	  créé que sous les termes Aramex), avec un avertissement. L'échéancier repart du modèle « A la livraison ».
+	En aperçu (calculatrice), les termes ne sont pas touchés : l'écran les change lui-même, par le champ, pour que
+	l'échéancier et le bloc de paiement suivent comme à la main.
+	→ l'avertissement quand les termes passent (ou sont à passer) à « A la livraison », sinon None."""
+	if doc.meta.has_field("custom_livraison_equipe") and not int(doc.get("custom_livraison_equipe") or 0):
+		doc.custom_livraison_equipe = 1
+	if doc.get("payment_terms_template") != TERMES_ARAMEX or not frappe.db.exists("Payment Terms Template", TERMES_EQUIPE):
+		return None
+	message = _("Livrée par notre utilitaire, pas par Aramex : les termes « {0} » passent à « {1} » (notre livreur "
+				"encaisse). Ne créez pas de bordereau Aramex pour cette commande.").format(TERMES_ARAMEX, TERMES_EQUIPE)
+	if apercu:
+		return message
+	doc.payment_terms_template = TERMES_EQUIPE
+	doc.payment_schedule = []
+	doc.run_method("set_payment_schedule")
+	return message
 
 
 def est_livree(termes, equipe, codes, article_livraison) -> bool:
@@ -287,6 +424,72 @@ def km_adresse(nom: str | None) -> dict | None:
 	return None
 
 
+def livre_par_utilitaire(doc, r: dict) -> bool:
+	"""Le lieu de livraison (ville choisie dans la calculatrice, sinon l'adresse) est dans un gouvernorat livré par notre
+	utilitaire ET dans la zone de nos techniciens (secteur)."""
+	from customization_app.sectorisation import normaliser_nom
+	from customization_app.zones_intervention import TECHNICIENS, zone_adresse, zone_ville
+
+	gouv = gouvernorats_utilitaire(r)
+	if not gouv:
+		return False
+	z = zone_document(doc)
+	return z.get("statut") == TECHNICIENS and normaliser_nom(z.get("gouvernorat") or "") in gouv
+
+
+def zone_document(doc) -> dict:
+	"""{statut, secteur, gouvernorat} du lieu de livraison : la ville choisie dans la calculatrice, sinon l'adresse."""
+	from customization_app.zones_intervention import zone_adresse, zone_ville
+
+	choix = ville_choisie(doc)
+	return zone_ville(*choix) if choix else zone_adresse(adresse_du_document(doc))
+
+
+def groupe_pro(doc, r: dict) -> str | None:
+	"""Le groupe du client quand c'est un client PRO du réglage (sa règle du 04/12/2026), sinon None. Le groupe est lu
+	sur la fiche client (un devis à un prospect n'est jamais pro)."""
+	if not int(r.get("pro_actif") or 0):
+		return None
+	if doc.doctype == "Quotation":
+		client = doc.get("party_name") if doc.get("quotation_to") == "Customer" else None
+	else:
+		client = doc.get("customer")
+	groupe = frappe.db.get_value("Customer", client, "customer_group") if client else None
+	groupes = {x.strip() for x in (r.get("pro_groupes") or "").splitlines() if x.strip()}
+	return groupe if groupe and groupe in groupes else None
+
+
+def forfait_grand_tunis(gouvernorat: str | None, r: dict) -> bool:
+	"""Le gouvernorat ouvre le forfait « Grand Tunis » des pros. PURE (hors normaliser_nom)."""
+	from customization_app.sectorisation import normaliser_nom
+
+	liste = {normaliser_nom(x) for x in (r.get("pro_gouvernorats") or "").splitlines() if x.strip()}
+	return bool(gouvernorat) and normaliser_nom(gouvernorat) in liste
+
+
+def adresse_du_document(doc) -> str | None:
+	"""L'adresse de livraison d'une commande ou d'un devis (celle de facturation à défaut)."""
+	return doc.get("shipping_address_name") or doc.get("customer_address") or None
+
+
+def ville_choisie(doc) -> tuple | None:
+	"""(gouvernorat, ville) choisis dans la calculatrice, ou None. Ils passent AVANT l'adresse : chiffrer un autre lieu
+	que l'adresse du client, ou un prospect sans adresse (sa demande du 04/12/2026)."""
+	g, v = doc.get(CHAMP_GOUVERNORAT), doc.get(CHAMP_VILLE)
+	return (g, v) if g and v else None
+
+
+def km_document(doc) -> dict | None:
+	"""Distance aller simple pour une commande / un devis : la ville choisie dans la calculatrice s'il y en a une, sinon
+	son adresse."""
+	choix = ville_choisie(doc)
+	if choix:
+		km = km_ville(*choix)
+		return {"km": km, "source": _("km de la ville ({0}, {1})").format(choix[1], choix[0])} if km is not None else None
+	adresse = adresse_du_document(doc)
+	return km_adresse(adresse) if adresse else None
+
+
 # ── Commande ERPNext ─────────────────────────────────────────────────────────
 
 def _articles(doc, r) -> list:
@@ -304,7 +507,9 @@ def _articles(doc, r) -> list:
 		if not float(prix or 0) and not float(l.price_list_rate or 0) and not l.get("is_free_item"):
 			# Ligne jamais tarifée (commande créée par programme : ERPNext ne pose les prix qu'après ce hook).
 			prix = prix_article(l.item_code, doc.get("selling_price_list"))
-		sortie.append({"code": l.item_code, "nom": l.get("item_name") or l.item_code, "qte": float(l.qty or 0),
+		# Quantité en unité de STOCK : le poids SEO est celui d'une unité de stock (ex. 25 « Kg » de silex = 1 sac).
+		qte_stock = float(l.qty or 0) * (float(l.get("conversion_factor") or 0) or 1.0)
+		sortie.append({"code": l.item_code, "nom": l.get("item_name") or l.item_code, "qte": qte_stock,
 					   "montant": float(prix or 0) * float(l.qty or 0), "poids": float(i.get("custom_seo_weight") or 0),
 					   "volumineux": bool(i.get("custom_is_volumineux"))})
 	return sortie
@@ -333,8 +538,11 @@ def _nouvelle_ligne(doc, code: str, qte: float):
 	et ERPNext (`validate_delivery_date`) plante s'il doit comparer les deux."""
 	from frappe.utils import nowdate
 
-	date = next((l.delivery_date for l in doc.items if l.get("delivery_date")), None) or doc.get("delivery_date") or nowdate()
-	return doc.append("items", {"item_code": code, "qty": qte, CHAMP_LIGNE: 1, "delivery_date": date})
+	ligne = {"item_code": code, "qty": qte, CHAMP_LIGNE: 1}
+	if frappe.get_meta(doc.doctype + " Item").has_field("delivery_date"):  # pas sur la ligne de devis
+		ligne["delivery_date"] = next((l.delivery_date for l in doc.items if l.get("delivery_date")), None) \
+			or doc.get("delivery_date") or nowdate()
+	return doc.append("items", ligne)
 
 
 def poser_lignes(doc, c: dict, r: dict) -> bool:
@@ -342,7 +550,9 @@ def poser_lignes(doc, c: dict, r: dict) -> bool:
 	code_liv, code_km = r["article_livraison"], r["article_km"]
 	change = False
 	livs = [l for l in doc.items if l.item_code == code_liv]
-	liv = livs[0] if livs else None
+	# UNE ligne Livraison quand le calcul est automatique : une 2e, ajoutée par habitude alors que la calculatrice avait
+	# déjà posé la sienne (termes Aramex : dès le premier article), ferait payer la livraison deux fois.
+	liv, doublons = (livs[0], livs[1:]) if livs else (None, [])
 	neuve = liv is None
 	if neuve:
 		liv, change = _nouvelle_ligne(doc, code_liv, 1), True
@@ -357,7 +567,7 @@ def poser_lignes(doc, c: dict, r: dict) -> bool:
 	nos_km = [l for l in doc.items if l.item_code == code_km and l.get(CHAMP_LIGNE)]
 	km_main = [l for l in doc.items if l.item_code == code_km and not l.get(CHAMP_LIGNE)]
 	a_retirer = []
-	if c["cas"] == "volumineux" and c.get("km") and not km_main:
+	if c["cas"] in AVEC_KM and c.get("km") and not km_main:
 		km_l = nos_km[0] if nos_km else None
 		neuve = km_l is None
 		if neuve:
@@ -369,6 +579,7 @@ def poser_lignes(doc, c: dict, r: dict) -> bool:
 		a_retirer = nos_km[1:]
 	else:
 		a_retirer = nos_km
+	a_retirer = list(a_retirer) + doublons
 	if a_retirer:
 		ids = {id(l) for l in a_retirer}
 		doc.items = [l for l in doc.items if id(l) not in ids]
@@ -379,47 +590,77 @@ def poser_lignes(doc, c: dict, r: dict) -> bool:
 
 
 def appliquer_sur_commande(doc, method=None):
-	"""Hook Sales Order `before_validate` (voir le module)."""
-	if doc.doctype != "Sales Order" or doc.docstatus != 0 or doc.get("_action") != "save":
-		return
+	"""Hook Sales Order / Quotation `before_validate` (voir le module) ; aussi l'aperçu de la calculatrice
+	(`doc.flags.apercu_services`, sans enregistrement ; `doc.flags.ajouter_livraison` : la livraison demandée d'un
+	bouton). → le calcul (avec `auto`, `detail` complet), ou None quand la livraison ne s'applique pas."""
+	apercu = bool(doc.flags.get("apercu_services"))
+	if doc.doctype not in DOCTYPES or doc.docstatus != 0 or (doc.get("_action") != "save" and not apercu):
+		return None
 	if frappe.flags.in_patch or frappe.flags.in_import or frappe.flags.in_migrate or doc.get("woocommerce_id"):
-		return
+		return None
 	if not doc.meta.has_field("custom_livraison_auto"):
-		return
+		return None
 	if any((l.item_code or "").startswith("M-I-") for l in doc.get("items") or []):
-		return  # L'installation remplace la livraison (installation_commande, 03/12/2026).
+		return None  # L'installation remplace la livraison (installation_commande, 03/12/2026).
 	r = regles()
 	codes = [l.item_code for l in (doc.get("items") or [])]
-	if not int(r["actif_commandes"] or 0) or not est_livree(doc.get("payment_terms_template"),
-															  doc.get("custom_livraison_equipe"), codes,
-															  r["article_livraison"]):
-		return
+	if not int(r["actif_commandes"] or 0) or not (doc.flags.get("ajouter_livraison") or est_livree(
+			doc.get("payment_terms_template"), doc.get("custom_livraison_equipe"), codes, r["article_livraison"])):
+		return None
 	articles = _articles(doc, r)
 	km_main = [l for l in doc.items if l.item_code == r["article_km"] and not l.get(CHAMP_LIGNE)]
 	distance, prix_km = None, 0.0
-	if any(a["volumineux"] and a["qte"] > 0 for a in articles) and not km_main:
-		distance = km_adresse(doc.get("shipping_address_name") or doc.get("customer_address"))
+	volumineux = any(a["volumineux"] and a["qte"] > 0 for a in articles)
+	seuil = float(r["seuil_lourd_kg"] or 0)
+	lourd = seuil > 0 and any(a["qte"] > 0 and float(a["poids"] or 0) >= seuil for a in articles)
+	groupe, pro, utilitaire = groupe_pro(doc, r), None, False
+	if groupe:
+		# Client pro (sa règle du 04/12/2026) : notre équipe (forfait Grand Tunis / ailleurs + km), ou Aramex au colis.
+		aramex = doc.get("payment_terms_template") == TERMES_ARAMEX
+		pro = {"groupe": groupe, "aramex": aramex,
+			   "colis": doc.get(CHAMP_COLIS) if doc.meta.has_field(CHAMP_COLIS) else 0,
+			   "grand_tunis": forfait_grand_tunis(zone_document(doc).get("gouvernorat"), r),
+			   "equipe_possible": aramex and lourd and not volumineux and not km_main and livre_par_utilitaire(doc, r)}
+		besoin_km = not km_main and (not aramex or volumineux or pro["equipe_possible"])
+	else:
+		utilitaire = not volumineux and not km_main and lourd and livre_par_utilitaire(doc, r)
+		besoin_km = (volumineux or utilitaire) and not km_main
+	if besoin_km:
+		distance = km_document(doc)
 		# Le km a un seul prix, celui de « Vente standard » (prix_services) ; la liste de la commande en secours.
 		prix_km = prix_article(r["article_km"], r["liste_prix_site"]) or \
 			prix_article(r["article_km"], doc.get("selling_price_list"))
-	c = calculer(articles, r, km=distance and distance["km"], prix_km=prix_km)
-	detail = c["detail"] + (" — " + _("distance : {0}").format(distance["source"]) if distance else "")
-	if c["cas"] == "volumineux" and km_main:
+	c = calculer(articles, r, km=distance and distance["km"], prix_km=prix_km, utilitaire=utilitaire, pro=pro)
+	detail = c["detail"] + (" — " + _("distance : {0}").format(distance["source"])
+							if distance and c["cas"] in AVEC_KM else "")
+	if c["cas"] in ("volumineux", "pro_equipe") and km_main:
 		# Des km saisis à la main (livraison ou déplacement d'une installation) : gardés, on n'en ajoute pas.
-		detail = _("Volumineux : {0} DT + km saisis à la main sur la ligne {1} ({2} km), gardés").format(
+		detail = _("{0} : {1} DT + km saisis à la main sur la ligne {2} ({3} km), gardés").format(
+			_("Volumineux") if c["cas"] == "volumineux" else _("Client pro ({0}), notre équipe").format(groupe),
 			_dt(c["liv"]), r["article_km"], _kg(sum(float(l.qty or 0) for l in km_main)))
 	doc.custom_livraison_montant = c["total"]
 	doc.custom_livraison_km = c.get("km_reels") or c.get("km") or 0
-	if not int(doc.get("custom_livraison_auto") or 0):
+	c = {**c, "detail": detail, "auto": bool(int(doc.get("custom_livraison_auto") or 0)),
+		 "source_km": distance["source"] if distance else None}
+	if c["cas"] == "lourd_utilitaire" or c.get("bascule"):
+		# Même après un geste sur le montant : c'est toujours notre équipe (notre utilitaire) qui livre.
+		avertissement = marquer_livraison_equipe(doc, apercu)
+		c["equipe"] = {"termes": TERMES_EQUIPE if avertissement else None, "avertissement": avertissement}
+		if avertissement and not apercu and not frappe.flags.in_test:
+			frappe.msgprint(avertissement, title=_("Livraison par notre équipe"), indicator="orange")
+	if pro:
+		c["pro"] = {"groupe": groupe, "aramex": pro["aramex"], "grand_tunis": pro["grand_tunis"]}
+	if not c["auto"]:
 		porte = _r(sum(float(l.rate or 0) * float(l.qty or 0) for l in doc.items
 					   if l.item_code == r["article_livraison"] or (l.item_code == r["article_km"] and l.get(CHAMP_LIGNE))))
 		doc.custom_livraison_calcul = detail + "\n" + _(
 			"Calcul automatique décoché : le montant saisi ({0} DT) est gardé.").format(_dt(porte))
-		return
+		return c
 	change = poser_lignes(doc, c, r)
 	doc.custom_livraison_calcul = detail
-	if change and not frappe.flags.in_test:
+	if change and not frappe.flags.in_test and not apercu:
 		frappe.msgprint(_("Livraison recalculée — {0}").format(detail), alert=True, indicator="blue")
+	return {**c, "change": change}
 
 
 # ── Le site ──────────────────────────────────────────────────────────────────
@@ -456,12 +697,20 @@ def contenu_site() -> dict:
 		"currency": "TND",
 		"tariff": {
 			"priority": ["bulky", "heavy", "standard"],
+			# Sa règle du 04/12/2026 : le montant de livraison retenu (quel que soit le cas) est arrondi au dinar
+			# supérieur ; le choix lourd / utilitaire se fait AVANT l'arrondi, sur les montants exacts.
+			"rounding": "up_to_dinar",
 			"standard": {"fee": _r(r["frais_normal"]), "reduced_from": _r(r["seuil_reduction"]),
 						 "reduced_fee": _r(r["frais_reduit"]), "free_from": _r(r["seuil_gratuite"]),
 						 "basis": "items_total_incl_tax_excl_shipping"},
 			"heavy": {"min_unit_weight_kg": float(r["seuil_lourd_kg"]), "base_fee": _r(r["lourd_forfait"]),
 					  "included_kg": float(r["lourd_kg_inclus"]), "extra_per_kg": _r(r["lourd_prix_kg_sup"]),
-					  "per_unit": True, "other_items_free": True},
+					  "per_unit": True, "other_items_free": True,
+					  # Sa règle du 04/12/2026 : livré par notre utilitaire (ces gouvernorats, villes de la zone « team »),
+					  # le panier lourd paie le tarif « bulky » (forfait + km aller × prix du km) s'il est moins cher.
+					  "van": {"governorates": sorted(x for x in (r.get("utilitaire_gouvernorats") or "").splitlines()
+													  if x.strip()) if int(r.get("utilitaire_actif") or 0) else [],
+							  "service": "team", "tariff": "bulky", "apply": "if_cheaper"}},
 			"bulky": {"base_fee": _r(r["volumineux_forfait"]), "per_km": _r(prix_km), "km_rounding": "nearest",
 					  "distance": "one_way_from_store", "km_fee_max": _r(r["plafond_km"]) or None},
 		},

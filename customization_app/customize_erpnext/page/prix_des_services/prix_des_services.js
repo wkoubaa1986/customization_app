@@ -100,7 +100,9 @@ function ps_rendre($main, d) {
 			ps_carte(__("Commande normale"), __("Selon le total TTC des articles, livraison exclue."), d.reglages.normal.map(ps_reglage).join("")) +
 			ps_carte(__("Article lourd"), __("Par article lourd ; les autres articles de la commande ne paient rien."), d.reglages.lourd.map(ps_reglage).join("")) +
 			ps_carte(__("Volumineux et km"), __("Volumineux : forfait + km aller simple. Installation hors zone : km aller-retour."),
-				d.reglages.volumineux.map(ps_reglage).join("") + ps_cellule(__("Prix du km"), d.km, annee, "DT/km"))],
+				d.reglages.volumineux.map(ps_reglage).join("") + ps_cellule(__("Prix du km"), d.km, annee, "DT/km")) +
+			ps_carte(__("Clients pros"), __("Compte Pro, Technicien, Quincaillerie, Pro Grand Rayon — commandes et devis ERPNext, quel que soit le contenu. Lourd par Aramex : tarif lourd, ou notre équipe si elle coûte moins cher."),
+				(d.reglages.pro || []).map(ps_reglage).join(""))],
 		["ps-classes", __("Classement des appareils"), __("Leur main d’œuvre (installation, entretien, réparation) suit leur classe. Une variante suit son modèle. Un point rouge : à classer."),
 			d.appareils.map((g) => g.replie
 				? `<details class="ps-card ps-card-large"><summary><b>${ps_e(g.groupe)}</b> <span class="ps-code">${__("{0} articles", [g.appareils.length])}${g.pieces ? " · " + __("{0} pièce(s)", [g.pieces]) : ""} — ${__("une pièce n’a pas de main d’œuvre")}</span></summary>${g.appareils.map((a) => ps_appareil(g, a)).join("")}</details>`

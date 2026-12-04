@@ -73,3 +73,21 @@ def zone_adresse(nom: str | None, partenaires: set | None = None) -> dict:
 	g = gouvernorat_adresse(a)
 	p = gouvernorats_partenaires() if partenaires is None else partenaires
 	return {"statut": statut(a.custom_secteur, g, p), "secteur": a.custom_secteur, "gouvernorat": g}
+
+
+def zone_ville(gouvernorat: str | None, ville: str | None, partenaires: set | None = None) -> dict:
+	"""{statut, secteur, gouvernorat} d'une ville de la table du réglage « Règles de livraison » (elle fait foi pour les
+	secteurs) : le chiffrage d'un devis ou d'une commande sans adresse (calculatrice_services, 04/12/2026)."""
+	import frappe
+
+	from customization_app.sectorisation import normaliser_nom
+
+	if not (gouvernorat and ville):
+		return {"statut": LIVRAISON_SEULE, "secteur": None, "gouvernorat": None}
+	g, v = normaliser_nom(gouvernorat), normaliser_nom(ville)
+	secteur = next((x.secteur for x in frappe.get_all(
+		"Regle Livraison Ville", filters={"parent": "Regles Livraison", "parenttype": "Regles Livraison"},
+		fields=["gouvernorat", "ville", "secteur"])
+		if normaliser_nom(x.gouvernorat) == g and normaliser_nom(x.ville) == v), None)
+	p = gouvernorats_partenaires() if partenaires is None else partenaires
+	return {"statut": statut(secteur, gouvernorat, p), "secteur": secteur, "gouvernorat": gouvernorat}

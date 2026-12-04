@@ -469,6 +469,10 @@ doc_events = {
     # Numérotation auto de la facture (remplace le Server Script « Generation N Facture »).
     # Devis : mêmes règles de prix que la commande (prix HT sur document exonéré, marge minimale).
     "Quotation": {
+        # Livraison et installation : le MÊME calcul que la commande (04/12/2026, calculatrice_services) — installation
+        # d'abord, elle remplace la livraison.
+        "before_validate": ["customization_app.installation_commande.appliquer_sur_commande",
+                            "customization_app.frais_livraison.appliquer_sur_commande"],
         "validate": "customization_app.marge_minimale.sales_order_validate",
     },
     "Sales Invoice": {
@@ -1113,6 +1117,9 @@ doctype_js = {
     "Sales Order": ["public/js/sales_order_aramex.js",
                     # Livraison calculée : retaper le prix de la livraison la garde à la main (frais_livraison).
                     "public/js/sales_order_livraison.js",
+                    # Calculatrice « Livraison et main d'œuvre » sous le tableau des articles, en direct
+                    # (calculatrice_services, 04/12/2026) — la même sur le devis.
+                    "public/js/calculatrice_services.js",
                     # Marge minimale en temps réel + prix HT sur document exonéré (marge_minimale).
                     "public/js/sales_order_marge.js",
                     # Le paiement en un bloc interactif dans « Termes de paiement » : une ligne par moyen, les
@@ -1122,7 +1129,10 @@ doctype_js = {
                     "public/js/sales_order_taxes_repliables.js",
                     # Commande en litige : la partager avec le partenaire la fait compter au Bilan Vente.
                     "public/js/sales_order_partage_partenaire.js"],
-    "Quotation": "public/js/sales_order_marge.js",
+    "Quotation": ["public/js/sales_order_marge.js",
+                  # Devis : même livraison / installation que la commande, calculatrice comprise (04/12/2026).
+                  "public/js/sales_order_livraison.js",
+                  "public/js/calculatrice_services.js"],
     # Fiche Employé : « Départ : transférer son travail » (depart_employe.py).
     "Employee": "public/js/employee_depart.js",
 }

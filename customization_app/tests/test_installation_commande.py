@@ -184,10 +184,43 @@ class TestOffrePanier(unittest.TestCase):
 		self.assertNotIn("PF", t["machines"])  # porte-filtre : pas d'installation hors zone (son réglage)
 		ex = {tuple(sorted(e["machines"].items())): e for e in t["examples"]}
 		self.assertEqual({k: ex[(("OI", 1),)][k] for k in ("travel_km", "travel_fee", "labour", "total")},
-						 {"travel_km": 728, "travel_fee": 232.96, "labour": 450.0, "total": 682.96})
-		self.assertEqual(ex[(("AD", 1), ("OI", 1))]["total"], 776.8)  # générale 700 + 240 km
-		self.assertEqual(ex[(("OC", 1),)]["total"], 190.32)  # 62,5 km aller → 63 → 126 km
+						 {"travel_km": 728, "travel_fee": 232.96, "labour": 450.0, "total": 683.0})  # 682,96 arrondi au dinar supérieur
+		self.assertEqual(ex[(("AD", 1), ("OI", 1))]["total"], 777.0)  # générale 700 + 240 km = 776,8 → 777
+		self.assertEqual(ex[(("OC", 1),)]["total"], 191.0)  # 62,5 km aller → 63 → 126 km : 190,32 → 191
 		self.assertEqual((ex[(("AD", 2),)]["travel_km"], ex[(("AD", 2),)]["travel_fee"]), (1562.5, 500.0))  # plafond
+
+
+class TestArrondiInstallation(unittest.TestCase):
+	"""Sa règle du 04/12/2026 : l'installation (main d'œuvre + km hors zone) arrondie au dinar supérieur."""
+
+	def test_montant_rond_inchange(self):
+		c = calc({"OD": 1, "PF": 1})
+		self.assertIs(I.arrondir_installation(c), c)
+
+	def test_ecart_sur_la_ligne_d_une_unite(self):
+		# −15 % : 50 + 42,5 = 92,5 → 93 ; l'écart va sur la première ligne (quantité 1).
+		c = I.arrondir_installation(calc({"OD": 2}, taux=15))
+		self.assertEqual((c["total"], c["exact"]), (93.0, 92.5))
+		self.assertEqual(c["lignes"], [{"article": "M-I-OD", "qte": 1.0, "prix": 50.5}, {"article": "M-I-OD", "qte": 1.0, "prix": 42.5}])
+
+	def test_une_unite_detachee_si_aucune_ligne_d_une_unite(self):
+		# −7 % par appareil : 2 × 46,5 + 2 × 83,7 = 260,4 → 261 ; une unité d'osmoseur porte l'écart.
+		c0 = calc({"OD": 2, "PF": 2}, taux=7)
+		c = I.arrondir_installation(c0)
+		self.assertEqual(c["total"], 261.0)
+		self.assertAlmostEqual(sum(l["qte"] * l["prix"] for l in c["lignes"]), 261.0, places=6)
+		self.assertIn({"article": "M-I-OD", "qte": 1.0, "prix": 47.1}, c["lignes"])
+		self.assertIn({"article": "M-I-OD", "qte": 1.0, "prix": 46.5}, c["lignes"])
+
+	def test_avec_les_km_hors_zone(self):
+		# 450 + 728 km × 0,32 = 682,96 → 683 : les km ne bougent pas, la main d'œuvre prend 0,04.
+		c = I.arrondir_installation(calc({"OI": 1}), 232.96)
+		self.assertEqual((c["lignes"][0]["prix"], c["exact"]), (450.04, 682.96))
+		self.assertAlmostEqual(c["total"] + 232.96, 683.0, places=6)
+
+	def test_calcul_impossible_inchange(self):
+		c = {"statut": "devis", "lignes": [], "total": 0.0, "detail": ""}
+		self.assertIs(I.arrondir_installation(c, 10.5), c)
 
 
 class TestClassesHorsZone(unittest.TestCase):

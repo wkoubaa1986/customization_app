@@ -204,3 +204,14 @@ customization_app.patches.uv_et_installation_generale
 # Server Script « update_list_tel » : un contact sans client (prospect / Lead, fournisseur) ne fait plus échouer
 # l'enregistrement — les prospects du formulaire « Devenir client pro » du site (03/12/2026).
 customization_app.patches.update_list_tel_sans_client
+# Calculatrice « Livraison et main d'œuvre » sous le tableau des articles, commande ET devis (même calcul), anciens
+# champs du calcul cachés, gestes commerciaux du devis gardés sur la commande (04/12/2026).
+customization_app.patches.calculatrice_services_champs
+# Poids faux de deux articles vendus au litre / aux 100 g, qui les rendaient « lourds » (04/12/2026).
+customization_app.patches.poids_articles_lourds_errones
+# Réglages du 04/12/2026 écrits dans « Regles Livraison » : utilitaire (Grand Tunis, Nabeul, Bizerte) et clients pros.
+customization_app.patches.regles_livraison_nouveaux_reglages
+# Trois clients au tarif Technicien rangés en Individuel : groupe « Technicien » (04/12/2026).
+customization_app.patches.clients_pros_groupe_technicien
+# Silex Sil-Sac-25kg vendu en « Sac-25 Kg » (il l'était en « Kg » à facteur 1) (04/12/2026).
+customization_app.patches.silex_unite_de_vente

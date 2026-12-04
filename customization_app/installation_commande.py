@@ -15,9 +15,10 @@
   Une machine non prévue dans la zone de l'adresse n'empêche pas le calcul (le magasin a décidé) : une alerte le dit.
 - L'installation remplace la livraison : les lignes Livraison / km posées par le calcul de livraison sont retirées.
 
-Hook Sales Order `before_validate` (AVANT frais_livraison) : brouillon enregistré, au moins une ligne d'installation
-(M-I-… ou l'article « installation générale »), commande saisie dans ERPNext (le portail force le calcul sur une commande
-du site qu'il convertit en installation). Case « Calcul automatique de l'installation » décochée = saisie gardée.
+Hook Sales Order / Quotation `before_validate` (AVANT frais_livraison) : brouillon enregistré, au moins une ligne
+d'installation (M-I-… ou l'article « installation générale »), commande saisie dans ERPNext (le portail force le calcul sur
+une commande du site qu'il convertit en installation). Le devis suit le même calcul depuis le 04/12/2026 ; la calculatrice
+sous le tableau des articles le montre en direct (`doc.flags.apercu_services`, calculatrice_services). Case « Calcul automatique de l'installation » décochée = saisie gardée.
 Machine « sur devis », article manquant, aucune machine dans la commande : lignes gardées, la raison est écrite.
 
 Le calcul (`calculer`) et la clé des combinaisons sont purs : tests/test_installation_commande.py.
@@ -31,6 +32,7 @@ import frappe
 from frappe import _
 
 REGLAGE = "Regles Installation"
+DOCTYPES = ("Sales Order", "Quotation")
 CHAMP_AUTO = "custom_installation_auto"
 CHAMP_CALCUL = "custom_installation_calcul"
 CHAMP_LIGNE = "custom_ligne_installation_auto"
@@ -412,8 +414,11 @@ def article_main_oeuvre(item_code: str, service: str = "installation", r: dict |
 def _nouvelle_ligne(doc, code: str, qte: float):
 	from frappe.utils import nowdate
 
-	date = next((l.delivery_date for l in doc.items if l.get("delivery_date")), None) or doc.get("delivery_date") or nowdate()
-	return doc.append("items", {"item_code": code, "qty": qte, CHAMP_LIGNE: 1, "delivery_date": date})
+	ligne = {"item_code": code, "qty": qte, CHAMP_LIGNE: 1}
+	if frappe.get_meta(doc.doctype + " Item").has_field("delivery_date"):  # pas sur la ligne de devis
+		ligne["delivery_date"] = next((l.delivery_date for l in doc.items if l.get("delivery_date")), None) \
+			or doc.get("delivery_date") or nowdate()
+	return doc.append("items", ligne)
 
 
 def _retirer(doc, lignes) -> bool:
@@ -424,6 +429,31 @@ def _retirer(doc, lignes) -> bool:
 	for i, l in enumerate(doc.items, 1):
 		l.idx = i
 	return True
+
+
+def arrondir_installation(c: dict, frais_km: float = 0.0) -> dict:
+	"""Main d'œuvre + km hors zone arrondis au dinar SUPÉRIEUR (sa règle du 04/12/2026, « l'arrondi partout »). L'écart
+	va sur UNE unité de main d'œuvre (une ligne de quantité 1, détachée d'une ligne de plusieurs appareils au besoin) ;
+	les km gardent quantité et prix. → `c` avec lignes et total arrondis (+ `exact`), ou `c` tel quel. PURE."""
+	from customization_app.frais_livraison import arrondir_dinar
+
+	if c.get("statut") != "ok" or not c.get("lignes"):
+		return c
+	exact = _r(float(c["total"]) + float(frais_km or 0))
+	ecart = _r(arrondir_dinar(exact) - exact)
+	if ecart <= 0.0005:
+		return c
+	lignes = [dict(l) for l in c["lignes"]]
+	i = next((k for k, l in enumerate(lignes) if float(l["qte"]) == 1), None)
+	if i is None:
+		k = next((k for k, l in enumerate(lignes) if float(l["qte"]) > 1), None)
+		if k is None:
+			return c
+		lignes[k] = {**lignes[k], "qte": float(lignes[k]["qte"]) - 1}
+		lignes.insert(k, {**lignes[k], "qte": 1.0})
+		i = k
+	lignes[i] = {**lignes[i], "prix": _r(float(lignes[i]["prix"]) + ecart)}
+	return {**c, "lignes": lignes, "total": _r(float(c["total"]) + ecart), "exact": exact}
 
 
 def poser_lignes(doc, c: dict, km: int | None, prix_km: float, r: dict, article_km: str) -> bool:
@@ -470,7 +500,7 @@ def recalculer(doc) -> dict:
 	"""Calcule et pose l'installation sur `doc` (sans condition d'enregistrement : le hook et le portail l'appellent).
 	→ le calcul, avec `detail` complet (zone, km, alertes)."""
 	from customization_app import frais_livraison as FL
-	from customization_app.zones_intervention import LIVRAISON_SEULE, zone_adresse
+	from customization_app.zones_intervention import LIVRAISON_SEULE, zone_adresse, zone_ville
 
 	r = regles()
 	prix = prix_des_articles(r, doc.get("selling_price_list"))
@@ -484,8 +514,10 @@ def recalculer(doc) -> dict:
 	if c["statut"] != "ok":
 		doc.set(CHAMP_CALCUL, c["detail"])
 		return c
-	adresse = doc.get("shipping_address_name") or doc.get("customer_address")
-	zone = zone_adresse(adresse)
+	adresse = FL.adresse_du_document(doc)
+	# La ville choisie dans la calculatrice passe avant l'adresse (autre lieu, ou prospect sans adresse).
+	choix = FL.ville_choisie(doc)
+	zone = zone_ville(*choix) if choix else zone_adresse(adresse)
 	codes = [k for k, v in qtes_commande(doc, r).items() if v > 0]
 	article_km = FL.regles()["article_km"]
 	km, prix_km, morceaux = None, 0.0, [c["detail"]]
@@ -495,7 +527,7 @@ def recalculer(doc) -> dict:
 			morceaux.append(_("Hors zone : km saisis à la main sur la ligne {0} ({1} km), gardés.").format(
 				article_km, _q(sum(float(l.qty or 0) for l in km_main))))
 		else:
-			d = FL.km_adresse(adresse)
+			d = FL.km_document(doc)
 			km_reels = km_aller_retour(d["km"]) if d else None
 			prix_km = FL.prix_article(article_km, FL.regles()["liste_prix_site"]) or \
 				FL.prix_article(article_km, doc.get("selling_price_list"))
@@ -514,8 +546,14 @@ def recalculer(doc) -> dict:
 		morceaux.append(_("Zone : {0}{1}.").format(zone["statut"], (" (" + zone["secteur"] + ")") if zone.get("secteur") and
 												   zone["secteur"] != "Hors Secteur" else ""))
 	morceaux += alertes_zone(zone, codes, r["machines"])
+	arrondi = arrondir_installation(c, (km or 0) * prix_km)
+	if arrondi is not c:
+		c = arrondi
+		morceaux.append(_("Arrondi au dinar supérieur : {0} DT (main d’œuvre{1}).").format(
+			_dt(float(c["total"]) + (km or 0) * prix_km), _(" + km") if km else ""))
 	detail = "\n".join(morceaux)
-	c = {**c, "detail": detail, "km": km, "prix_km": prix_km, "zone": zone["statut"]}
+	c = {**c, "detail": detail, "km": km, "prix_km": prix_km, "zone": zone["statut"],
+		 "alertes": alertes_zone(zone, codes, r["machines"])}
 	if not int(doc.get(CHAMP_AUTO) if doc.get(CHAMP_AUTO) is not None else 1):
 		doc.set(CHAMP_CALCUL, detail + "\n" + _("Calcul automatique décoché : la saisie est gardée."))
 		return {**c, "change": False}
@@ -525,26 +563,31 @@ def recalculer(doc) -> dict:
 
 
 def appliquer_sur_commande(doc, method=None):
-	"""Hook Sales Order `before_validate` (voir le module)."""
-	if doc.doctype != "Sales Order" or doc.docstatus != 0:
-		return
+	"""Hook Sales Order / Quotation `before_validate` (voir le module) ; aussi l'aperçu de la calculatrice
+	(`doc.flags.apercu_services`, sans enregistrement ; `doc.flags.ajouter_installation` : l'installation demandée d'un
+	bouton, sans ligne M-I-… encore). → le calcul, ou None quand l'installation ne s'applique pas."""
+	if doc.doctype not in DOCTYPES or doc.docstatus != 0:
+		return None
 	force = bool(doc.flags.get("calcul_installation"))
-	if not force and doc.get("_action") != "save":
-		return
+	apercu = bool(doc.flags.get("apercu_services"))
+	if not (force or apercu) and doc.get("_action") != "save":
+		return None
 	if frappe.flags.in_patch or frappe.flags.in_import or frappe.flags.in_migrate:
-		return
+		return None
 	if (doc.get("woocommerce_id") and not force) or not doc.meta.has_field(CHAMP_AUTO):
-		return
+		return None
 	if not frappe.db.exists("DocType", REGLAGE):
-		return
+		return None
 	r = regles()
 	if not (force or r["actif"]) or not r["machines"]:
-		return
-	if not force and not any(est_installation(l.item_code, r) for l in doc.get("items") or []):
-		return
+		return None
+	if not (force or doc.flags.get("ajouter_installation")) and \
+			not any(est_installation(l.item_code, r) for l in doc.get("items") or []):
+		return None
 	c = recalculer(doc)
-	if c.get("change") and not frappe.flags.in_test:
+	if c.get("change") and not frappe.flags.in_test and not apercu:
 		frappe.msgprint(_("Installation recalculée — {0}").format(c["detail"].replace("\n", " ")), alert=True, indicator="blue")
+	return c
 
 
 # ── Le site ──────────────────────────────────────────────────────────────────
@@ -638,7 +681,10 @@ def offre_panier(r: dict, prix: dict, prix_km: float = 0.0, plafond_km: float = 
 	"""Ce qu'il faut au site pour proposer « Installation à domicile (livraison comprise) » dans le panier, avec le
 	MÊME calcul que la commande ERPNext (calculer) : réduction, combinaisons, installation générale, exemples. Hors zone
 	(zone « none », sa demande du 03/12/2026 nuit) : seulement si chaque machine est « hors zone », + km aller-retour
-	(frais_deplacement) ; sans prix du km, pas d'offre hors zone. PURE."""
+	(frais_deplacement) ; sans prix du km, pas d'offre hors zone. PURE. Totaux (main d'œuvre + déplacement) arrondis au
+	dinar supérieur (sa règle du 04/12/2026) : `rounding`."""
+	from customization_app.frais_livraison import arrondir_dinar
+
 	pg = prix.get(r["article_generale"]) if r["article_generale"] else None
 	exemples = []
 	for q in EXEMPLES_PANIER:
@@ -646,7 +692,7 @@ def offre_panier(r: dict, prix: dict, prix_km: float = 0.0, plafond_km: float = 
 			continue
 		c = calculer(dict(q), r["machines"], r["combinaisons"], prix, r["taux"], r["article_generale"])
 		if c["statut"] == "ok":
-			exemples.append({"machines": dict(q), "total": c["total"]})
+			exemples.append({"machines": dict(q), "total": arrondir_dinar(c["total"])})
 	hors_zone = [k for k, m in r["machines"].items() if int(m.get("hors_zone") or 0)]
 	deplacement = None
 	if prix_km and hors_zone:
@@ -668,7 +714,7 @@ def offre_panier(r: dict, prix: dict, prix_km: float = 0.0, plafond_km: float = 
 			if c["statut"] == "ok" and kf:
 				deplacement["examples"].append({"machines": dict(q), "km_one_way": km, "travel_km": kf,
 												"travel_fee": frais, "labour": c["total"],
-												"total": _r(c["total"] + frais)})
+												"total": arrondir_dinar(c["total"] + frais)})
 	return {
 		"method_title": _("Installation à domicile (livraison comprise)"),
 		"zones": ["team", "partner"] + (["none"] if deplacement else []),
@@ -679,6 +725,8 @@ def offre_panier(r: dict, prix: dict, prix_km: float = 0.0, plafond_km: float = 
 						  "mode": "general" if mode == GENERALE else "per_appliance"}
 						 for cle, mode in r["combinaisons"].items()],
 		"examples": exemples,
+		# Le total retenu (main d'œuvre + déplacement) est arrondi au dinar supérieur, comme la livraison.
+		"rounding": "up_to_dinar",
 	}
 
 
@@ -712,8 +760,12 @@ def installation_depuis_site(doc, montant_site, methode: str | None = None, km=N
 		detail = _("Commande du site, {0} : {1}").format(methode or _("installation à domicile"), c["detail"])
 		if abs(ecart) >= 0.001:
 			lignes[0]["prix"] = _r(lignes[0]["prix"] + ecart / float(lignes[0]["qte"] or 1))
-			detail += " " + _("Montant payé sur le site gardé : {0} DT (calcul ERPNext {1} DT) — vérifier les prix du site.").format(
-				_dt(montant_site), _dt(attendu))
+			if abs(montant_site - FL.arrondir_dinar(attendu)) < 0.001:
+				# Le site arrondit au dinar supérieur, comme ERPNext (04/12/2026) : pas un écart à vérifier.
+				detail += " " + _("Arrondi au dinar supérieur : {0} DT.").format(_dt(montant_site))
+			else:
+				detail += " " + _("Montant payé sur le site gardé : {0} DT (calcul ERPNext {1} DT) — vérifier les prix du site.").format(
+					_dt(montant_site), _dt(FL.arrondir_dinar(attendu)))
 	else:
 		lignes = [{"article": r["article_generale"] or "M-I-OD", "qte": 1.0, "prix": _r(montant_site - frais_km)}]
 		detail = _("Commande du site, {0} : calcul impossible ({1}) — montant du site sur une seule ligne, à revoir.").format(
