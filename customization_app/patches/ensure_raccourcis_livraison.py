@@ -30,9 +30,15 @@ def _est_titre(b, texte):
 
 
 def execute():
+    poser_section(TITRE, "livraisonTitre", RACCOURCIS)
+
+
+def poser_section(titre: str, id_titre: str, raccourcis, avant: str = AVANT):
+    """Une section de raccourcis dans l'onglet (titre + blocs), posée une fois ; ne touche à rien de ce qui y est déjà.
+    Sert aussi à la section « Fidélisation » (ensure_raccourcis_bons_reduction)."""
     if not frappe.db.exists("Workspace", ESPACE):
         return
-    raccourcis = [r for r in RACCOURCIS if frappe.db.exists(r[1], r[2])]
+    raccourcis = [r for r in raccourcis if frappe.db.exists(r[1], r[2])]
     espace = frappe.get_doc("Workspace", ESPACE)
     change = False
 
@@ -46,11 +52,11 @@ def execute():
     manquants = [{"id": i, "type": "shortcut", "data": {"shortcut_name": l, "col": 4}}
                  for l, _t, _c, i in raccourcis if l not in noms]
     if manquants:
-        pos = next((i for i, b in enumerate(blocs) if _est_titre(b, TITRE)), None)
+        pos = next((i for i, b in enumerate(blocs) if _est_titre(b, titre)), None)
         if pos is None:
-            pos = next((i for i, b in enumerate(blocs) if _est_titre(b, AVANT)), len(blocs))
-            blocs.insert(pos, {"id": "livraisonTitre", "type": "header",
-                               "data": {"text": '<span class="h4"><b>%s</b></span>' % TITRE, "col": 12}})
+            pos = next((i for i, b in enumerate(blocs) if _est_titre(b, avant)), len(blocs))
+            blocs.insert(pos, {"id": id_titre, "type": "header",
+                               "data": {"text": '<span class="h4"><b>%s</b></span>' % titre, "col": 12}})
         # À la fin de la section : avant le titre suivant (ou à la fin de l'onglet).
         fin = next((i for i in range(pos + 1, len(blocs)) if blocs[i].get("type") == "header"), len(blocs))
         blocs[fin:fin] = manquants
