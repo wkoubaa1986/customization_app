@@ -958,6 +958,12 @@ scheduler_events = {
             "customization_app.Maintenance.sms_reveil.run_cron",
         ],
 
+        "15 10 * * 1-6": [
+            # 3e SMS de relance d'entretien, avec ou sans bon (tirage au sort), 14 jours après le 2e SMS — éteint tant que
+            # la case « Envoyer le 3e SMS » du réglage des bons n'est pas cochée (relance_bon).
+            "customization_app.relance_bon.run_cron",
+        ],
+
         # 08:00 et 19:00 : couleurs des tâches du partenaire, brouillons de listes à 0 appel restant validés, compteur
         # matin / soir d'« Appel journalier » (repris du Server Script « ajuster rendez vous pris par partenaire », 26/11/2026).
         "0 8,19 * * *": [

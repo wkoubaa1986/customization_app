@@ -1,0 +1,167 @@
+{
+ "actions": [],
+ "creation": "2026-12-05 00:30:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-05 00:30:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Relance Bon Entretien",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "allow_rename": 0,
+ "autoname": "format:RBE-{YYYY}-{#####}",
+ "naming_rule": "Expression",
+ "editable_grid": 1,
+ "title_field": "nom_client",
+ "in_create": 1,
+ "field_order": [
+  "client",
+  "nom_client",
+  "col_1",
+  "envoye_le",
+  "sec_tirage",
+  "groupe",
+  "segment",
+  "col_2",
+  "bon",
+  "sec_origine",
+  "echeancier",
+  "sms2_le",
+  "col_3",
+  "sms_etat",
+  "sms_texte"
+ ],
+ "fields": [
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "options": "Customer",
+   "label": "Client",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "nom_client",
+   "fieldtype": "Data",
+   "label": "Nom du client",
+   "fetch_from": "client.customer_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "envoye_le",
+   "fieldtype": "Date",
+   "label": "3e SMS envoyé le",
+   "in_list_view": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "sec_tirage",
+   "fieldtype": "Section Break",
+   "label": "Tirage au sort"
+  },
+  {
+   "fieldname": "groupe",
+   "fieldtype": "Select",
+   "options": "Avec bon\nSans bon",
+   "label": "Groupe",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "description": "Tiré au sort : la moitié reçoit le rappel avec un bon, l’autre le même rappel sans bon."
+  },
+  {
+   "fieldname": "segment",
+   "fieldtype": "Select",
+   "options": "Premier entretien\nDéjà client",
+   "label": "Client",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "description": "Premier entretien : il n’a jamais payé d’entretien (main d’œuvre offerte). Déjà client : réduction en dinars."
+  },
+  {
+   "fieldname": "col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bon",
+   "fieldtype": "Link",
+   "options": "Bon de reduction",
+   "label": "Bon de réduction",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_origine",
+   "fieldtype": "Section Break",
+   "label": "D’où vient ce rappel"
+  },
+  {
+   "fieldname": "echeancier",
+   "fieldtype": "Link",
+   "options": "Maintenance Schedule",
+   "label": "Échéancier d’entretien",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sms2_le",
+   "fieldtype": "Date",
+   "label": "2e SMS envoyé le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sms_etat",
+   "fieldtype": "Data",
+   "label": "Envoi",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sms_texte",
+   "fieldtype": "Small Text",
+   "label": "SMS envoyé",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Relances"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Sales Manager"
+  }
+ ]
+}

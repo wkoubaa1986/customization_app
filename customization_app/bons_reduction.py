@@ -47,6 +47,8 @@ DEFAUTS = {
     "montant_appel": 15.0, "validite_appel_jours": 15,
     "montant_max": 30.0,
     "seuil_dette": 5.0, "jours_retard": 60,          # mauvais payeurs (fiabilite_paiement)
+    # 3e SMS de relance d'entretien (relance_bon) : éteint tant que la case n'est pas cochée
+    "sms3_actif": 0, "sms3_part_bon": 50.0, "sms3_delai_jours": 14, "sms3_age_max_jours": 60, "sms3_max_par_jour": 20,
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
 }
 
@@ -146,6 +148,20 @@ def reglages() -> dict:
         pass
     out["groupes_exclus_liste"] = [g.strip() for g in str(out["groupes_exclus"]).split("\n") if g.strip()]
     return out
+
+
+def poser_defauts() -> list:
+    """Un champ AJOUTÉ au réglage n'a pas de valeur en base tant que le formulaire n'est pas enregistré, et le
+    formulaire l'affiche alors à 0 : au premier « Enregistrer », 0 deviendrait la règle (0 client par jour…). On écrit
+    donc les défauts manquants (after_migrate, idempotent). → les champs posés."""
+    presents = {r[0] for r in frappe.db.sql("select field from tabSingles where doctype = %s", (CONFIG,))}
+    champs = {f.fieldname for f in frappe.get_meta(CONFIG).fields}
+    poses = []
+    for champ, valeur in DEFAUTS.items():
+        if champ in champs and champ not in presents:
+            frappe.db.set_single_value(CONFIG, champ, valeur, update_modified=False)
+            poses.append(champ)
+    return poses
 
 
 def peut_offrir(utilisateur: str | None = None, cfg: dict | None = None) -> bool:

@@ -1,0 +1,121 @@
+// Bilan des bons de réduction (04/12/2026) — customization_app.bons_bilan.
+// En haut : l’essai du 3e SMS de relance d’entretien (groupe « avec bon » à côté du groupe « sans bon », un verdict par
+// type de client). En dessous : les bons par motif, puis les bons offerts à la main par personne.
+// Pas de gabarit .html : une apostrophe droite y casse la page, tout est construit ici.
+
+frappe.pages["bilan-bons"].on_page_load = function (wrapper) {
+	frappe.ui.make_app_page({ parent: wrapper, title: __("Bilan des bons"), single_column: true });
+	frappe.breadcrumbs.add({ type: "Custom", label: __("Relances, partenaires et réglages"),
+		route: "/app/" + frappe.router.slug("Relances, partenaires et réglages") });
+	bb_style();
+	// AJOUTER, jamais .html() sur .layout-main-section : Frappe y range la barre des filtres.
+	const $main = $('<div class="bb-wrap">').appendTo($(wrapper).find(".layout-main-section"));
+	wrapper.page.set_secondary_action(__("Recharger"), () => bb_charger($main));
+	wrapper.page.add_inner_button(__("Réglage des bons"), () => frappe.set_route("Form", "Config Bons Reduction"));
+	wrapper.page.add_inner_button(__("Liste des bons"), () => frappe.set_route("List", "Bon de reduction"));
+	bb_charger($main);
+};
+
+frappe.pages["bilan-bons"].on_page_show = function (wrapper) {
+	const $main = $(wrapper).find(".bb-wrap");
+	if ($main.data("charge")) bb_charger($main);
+};
+
+const bb_e = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
+const bb_n = (v, d) => Number(v || 0).toLocaleString("fr-FR", { minimumFractionDigits: d || 0, maximumFractionDigits: d == null ? 3 : d });
+
+function bb_style() {
+	if (document.getElementById("bb-style")) return;
+	$(`<style id="bb-style">
+		.bb-wrap { max-width: 1060px; margin: 0 auto; padding-bottom: 40px; }
+		.bb-bloc { background: var(--card-bg, #fff); border: 1px solid var(--border-color, #e5e7eb); border-radius: 12px; padding: 16px 18px; margin: 14px 0; }
+		.bb-bloc h3 { font-size: 16px; font-weight: 700; margin: 0 0 4px; }
+		.bb-sous { color: var(--text-muted); font-size: 13px; margin-bottom: 12px; }
+		.bb-etat { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 700; }
+		.bb-etat.on { background: #dcfce7; color: #14532d; } .bb-etat.off { background: #fee2e2; color: #7f1d1d; }
+		.bb-seg { border-top: 1px solid var(--border-color, #e5e7eb); padding-top: 12px; margin-top: 12px; }
+		.bb-seg h4 { font-size: 14.5px; font-weight: 700; margin: 0 0 8px; }
+		.bb-duo { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+		.bb-grp { border: 1px solid var(--border-color, #e5e7eb); border-radius: 10px; padding: 10px 12px; }
+		.bb-grp.avec { border-color: #86efac; background: #f0fdf4; }
+		.bb-grp b.t { display: block; font-size: 13px; margin-bottom: 6px; }
+		.bb-grp .gros { font-size: 26px; font-weight: 800; line-height: 1.1; }
+		.bb-grp .lg { display: flex; justify-content: space-between; font-size: 13px; padding: 2px 0; }
+		.bb-verdict { margin-top: 10px; padding: 9px 12px; border-radius: 10px; font-size: 13.5px; font-weight: 600; }
+		.bb-verdict.attente { background: #f1f5f9; color: #334155; } .bb-verdict.neutre { background: #fef9c3; color: #713f12; }
+		.bb-verdict.bon { background: #dcfce7; color: #14532d; } .bb-verdict.mauvais { background: #fee2e2; color: #7f1d1d; }
+		.bb-table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+		.bb-table th { text-align: right; font-weight: 600; color: var(--text-muted); padding: 6px 8px; border-bottom: 1px solid var(--border-color, #e5e7eb); }
+		.bb-table th:first-child, .bb-table td:first-child { text-align: left; }
+		.bb-table td { text-align: right; padding: 7px 8px; border-bottom: 1px solid var(--border-color, #f1f5f9); }
+		.bb-vide { color: var(--text-muted); font-size: 13.5px; padding: 6px 0; }
+		.bb-apercu { margin-top: 12px; }
+		.bb-sms { background: var(--bg-light-gray, #f4f5f6); border-radius: 8px; padding: 8px 10px; margin: 6px 0; font-size: 12.5px; white-space: pre-wrap; }
+		.bb-sms .q { font-weight: 700; display: block; margin-bottom: 3px; white-space: normal; }
+		@media (max-width: 640px) { .bb-duo { grid-template-columns: 1fr; } }
+	</style>`).appendTo(document.head);
+}
+
+function bb_groupe(titre, g, classe, jours) {
+	return `<div class="bb-grp ${classe}">
+		<b class="t">${bb_e(titre)}</b>
+		<div class="gros">${g.suivis ? bb_n(g.taux, 1) + " %" : "—"}</div>
+		<div class="bb-sous" style="margin-bottom:6px">${__("venus dans les {0} jours", [jours])}</div>
+		<div class="lg"><span>${__("Clients rappelés")}</span><b>${g.rappeles}</b></div>
+		<div class="lg"><span>${__("Suivis depuis {0} jours ou plus", [jours])}</span><b>${g.suivis}</b></div>
+		<div class="lg"><span>${__("Venus parmi eux")}</span><b>${g.venus}</b></div>
+		<div class="lg"><span>${__("Marge de leurs entretiens")}</span><b>${bb_n(g.marge, 0)} DT</b></div>
+		<div class="lg"><span>${__("Marge par client rappelé")}</span><b>${bb_n(g.marge_par_client, 1)} DT</b></div>
+		${classe === "avec" ? `<div class="lg"><span>${__("Remise accordée")}</span><b>${bb_n(g.remise, 0)} DT</b></div>` : ""}
+		${g.rappeles > g.suivis ? `<div class="bb-sous" style="margin:6px 0 0">${__("{0} rappelés depuis moins de {1} jours, pas encore comptés ({2} déjà venus en tout).", [g.rappeles - g.suivis, jours, g.deja_venus])}</div>` : ""}
+	</div>`;
+}
+
+function bb_table(lignes, premier) {
+	if (!lignes.length) return `<div class="bb-vide">${__("Aucun bon pour l’instant.")}</div>`;
+	return `<table class="bb-table"><thead><tr><th>${bb_e(premier)}</th><th>${__("Offerts")}</th><th>${__("En cours")}</th>
+		<th>${__("Utilisés")}</th><th>${__("Expirés")}</th><th>${__("Annulés")}</th><th>${__("Utilisés / finis")}</th><th>${__("Remise accordée")}</th></tr></thead><tbody>
+		${lignes.map((l) => `<tr><td>${bb_e(l.titre)}</td><td>${l.offerts}</td><td>${l.en_cours}</td><td>${l.utilises}</td><td>${l.expires}</td>
+			<td>${l.annules}</td><td>${l.utilises + l.expires ? bb_n(l.taux, 1) + " %" : "—"}</td><td>${bb_n(l.remise, 3)} DT</td></tr>`).join("")}
+		</tbody></table>`;
+}
+
+async function bb_charger($main) {
+	$main.data("charge", 1);
+	const r = (await frappe.call({ method: "customization_app.bons_bilan.bilan" })).message || {};
+	const rg = r.reglage || {}, jours = r.jours_suivi || 30;
+	const vide = !(r.essai || []).some((s) => s.avec.rappeles + s.sans.rappeles);
+	$main.html(`
+		<div class="bb-bloc">
+			<h3>${__("Le 3e SMS de relance d’entretien")} <span class="bb-etat ${rg.actif ? "on" : "off"}">${rg.actif ? __("En marche") : __("Éteint")}</span></h3>
+			<div class="bb-sous">${__("{0} jours après le 2e SMS, sans entretien ni rendez-vous : un dernier rappel, {1} clients par jour au plus. {2} % tirés au sort y trouvent un bon (main d’œuvre offerte pour un premier entretien, {3} DT pour un déjà client, {4} jours) ; les autres reçoivent le même rappel sans bon.",
+				[rg.delai, rg.max_par_jour, bb_n(rg.part_bon, 0), bb_n(rg.montant, 0), rg.validite])}
+				${rg.actif ? "" : `<br><b>${__("Rien ne part tant que la case « Envoyer le 3e SMS » du réglage des bons n’est pas cochée.")}</b>`}</div>
+			<button class="btn btn-default btn-sm bb-voir">${__("Qui le recevrait au prochain passage ?")}</button>
+			<div class="bb-apercu"></div>
+			${vide ? `<div class="bb-vide" style="margin-top:10px">${__("Aucun 3e SMS envoyé pour l’instant : les résultats apparaîtront ici.")}</div>`
+				: (r.essai || []).map((s) => `<div class="bb-seg"><h4>${bb_e(s.segment === "Premier entretien" ? __("Premier entretien (n’a jamais payé d’entretien) — main d’œuvre offerte") : __("Déjà client — réduction en dinars"))}</h4>
+					<div class="bb-duo">${bb_groupe(__("Avec bon"), s.avec, "avec", jours)}${bb_groupe(__("Sans bon (même rappel)"), s.sans, "", jours)}</div>
+					<div class="bb-verdict ${bb_e(s.verdict.ton)}">${bb_e(s.verdict.phrase)}</div></div>`).join("")}
+		</div>
+		<div class="bb-bloc"><h3>${__("Les bons par motif")}</h3>
+			<div class="bb-sous">${__("« Utilisés / finis » : parmi les bons utilisés ou expirés, la part qui a servi.")}</div>${bb_table(r.motifs || [], __("Motif"))}</div>
+		<div class="bb-bloc"><h3>${__("Les bons offerts à la main, par personne")}</h3>${bb_table(r.personnes || [], __("Offert par"))}</div>`);
+
+	$main.find(".bb-voir").on("click", async function () {
+		const $b = $(this).prop("disabled", true).text(__("Calcul…"));
+		try {
+			const a = (await frappe.call({ method: "customization_app.relance_bon.apercu" })).message || {};
+			const e = a.ecartes || {};
+			const motifs = [["paiement", __("doivent de l’argent ou à surveiller")], ["rendez_vous", __("rendez-vous récent ou pris")], ["entretien_fait", __("entretien déjà payé")],
+				["hors_relance", __("hors relance (Non, à requalifier, partenaire, reporté)")], ["hors_secteur", __("hors secteur")], ["main_oeuvre_chere", __("main d’œuvre au-dessus du plafond d’un bon")],
+				["pro", __("pros")], ["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")], ["deja_rappele", __("3e SMS déjà reçu depuis un an")],
+				["bon_en_cours", __("ont déjà un bon")], ["bon_recent", __("bon de relance depuis un an")], ["sms_du_jour", __("SMS 1 ou 2 parti aujourd’hui")]]
+				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+			$main.find(".bb-apercu").html(`<div class="bb-sous" style="margin:0 0 6px"><b>${__("{0} clients au prochain passage", [a.candidats])}</b>
+				${e.en_attente ? " — " + __("{0} autres attendent les jours suivants (limite du jour)", [e.en_attente]) : ""}.
+				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}<br>${__("Le tirage affiché est un exemple : il est refait au vrai passage.")}</div>
+				${(a.exemples || []).slice(0, 6).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)} — ${bb_e(x.segment)} — ${bb_e(x.groupe)} (2e SMS le ${bb_e(frappe.datetime.str_to_user(x.sms2_le))})</span>${bb_e(x.sms)}</div>`).join("")}`);
+		} finally { $b.prop("disabled", false).text(__("Qui le recevrait au prochain passage ?")); }
+	});
+}

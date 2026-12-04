@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-04 23:30:00.000000",
+ "modified": "2026-12-05 00:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -29,7 +29,15 @@
   "sec_payeurs",
   "seuil_dette",
   "col_payeurs",
-  "jours_retard"
+  "jours_retard",
+  "sec_sms3",
+  "sms3_actif",
+  "sms3_part_bon",
+  "col_sms3",
+  "sms3_delai_jours",
+  "sms3_age_max_jours",
+  "col_sms3b",
+  "sms3_max_par_jour"
  ],
  "fields": [
   {
@@ -118,6 +126,53 @@
    "label": "Règlement trop long, au-delà de (jours)",
    "default": "60",
    "description": "Une dette réglée après ce délai met le client « à surveiller » pendant un an."
+  },
+  {
+   "fieldname": "sec_sms3",
+   "fieldtype": "Section Break",
+   "label": "3e SMS de relance d’entretien (automatique)",
+   "description": "Le client n’a ni fait son entretien ni pris rendez-vous après le 2e SMS : un dernier rappel part tout seul. Une partie des clients, tirée au sort, y trouve un bon (main d’œuvre offerte pour un premier entretien, sinon le montant du bon de relance) ; les autres reçoivent le même rappel sans bon, pour mesurer ce que le bon rapporte. Résultats : page « Bilan des bons »."
+  },
+  {
+   "fieldname": "sms3_actif",
+   "fieldtype": "Check",
+   "label": "Envoyer le 3e SMS",
+   "default": "0",
+   "description": "Décoché : rien ne part."
+  },
+  {
+   "fieldname": "sms3_part_bon",
+   "fieldtype": "Percent",
+   "label": "Part des clients qui reçoivent le bon (%)",
+   "default": "50",
+   "description": "50 = essai moitié / moitié. 100 = tout le monde a le bon. 0 = le rappel seul."
+  },
+  {
+   "fieldname": "col_sms3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sms3_delai_jours",
+   "fieldtype": "Int",
+   "label": "Jours après le 2e SMS",
+   "default": "14"
+  },
+  {
+   "fieldname": "sms3_age_max_jours",
+   "fieldtype": "Int",
+   "label": "Plus de rappel au-delà de (jours après le 2e SMS)",
+   "default": "60"
+  },
+  {
+   "fieldname": "col_sms3b",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sms3_max_par_jour",
+   "fieldtype": "Int",
+   "label": "Clients rappelés par jour, au plus",
+   "default": "20",
+   "description": "Les 2e SMS les plus récents d’abord."
   }
  ],
  "track_changes": 1,
