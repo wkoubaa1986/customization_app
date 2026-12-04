@@ -1,0 +1,383 @@
+"""Badges de comportement des clients (05/12/2026) — « classifier tout le temps les clients et donner un badge de leur
+comportement, et connaître les mauvais payeurs ».
+
+DEUX badges, parce que payer et venir à l'entretien sont deux choses : un client peut venir sans relance et payer tard.
+
+**Badge Paiement** (rien = il paie bien) — même lecture que les bons de réduction (fiabilite_paiement) :
+- « Mauvais payeur » : il doit de l'argent depuis plus de 60 jours (90 pour une société, qui paie sur facture), ou il a
+  un chèque / une traite sans provision non réglé ;
+- « Dette en cours » : il doit de l'argent depuis moins longtemps ;
+- « À surveiller » : il ne doit plus rien, mais un incident dans l'année (règlement trop long, chèque sans provision,
+  trois relances, commande livrée puis entièrement retournée).
+
+**Badge Entretien** (clients particuliers suivis par un échéancier), sur 24 mois :
+- « Hors service » : a dit non au service d'entretien, ou perdu ;
+- « Coûteux » : 2 rendez-vous annulés de son fait ou plus, ou plus de 3 relances par entretien payé, ou 6 relances
+  sans aucun entretien payé ;
+- « Nouveau » : pas encore d'historique (moins d'un cycle de relances, aucun entretien) ;
+- « Fiable » : au plus 1 relance par entretien payé, aucune annulation ;
+- « À relancer » : tous les autres (il vient, mais il faut insister).
+Mesuré le 05/12/2026 : les « Coûteux » (26 % des clients) absorbent 54 % des relances pour 14 % des entretiens.
+
+Une relance = un SMS 1, un SMS 2 ou un appel noté sur une visite de l'échéancier ; un entretien payé = un bon de
+livraison validé avec de la main d'œuvre d'entretien (M-E-…) ; une annulation « de son fait » = un rendez-vous annulé
+pour « Client non joignable », « Client a oublié son rendez vous » ou « L'intervention est chère » (les annulations
+« Autre » ou sans raison ne comptent contre personne).
+
+Les badges sont ÉCRITS sur la fiche client (champs custom_badge_…, pour les listes et les filtres) : le paiement chaque
+heure de la journée, l'entretien chaque nuit. À l'ouverture d'une fiche ou d'une commande, le paiement est RELU en
+direct (une dette peut naître ou se régler dans l'heure). Chaque changement de badge laisse une ligne dans « Badge
+Client Journal » : on y voit si un client « Coûteux » devient « À relancer » après un bon.
+
+`badge_paiement`, `badge_entretien` et `changements` sont PURES (testées sans base).
+"""
+from __future__ import annotations
+
+import json
+
+import frappe
+from frappe.utils import add_days, cint, flt, now_datetime, nowdate
+
+from customization_app import fiabilite_paiement as FP
+from customization_app.utils.run_safely import run_safely
+
+MAUVAIS, DOIT, SURVEILLER = "Mauvais payeur", "Dette en cours", "À surveiller"
+FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS = "Fiable", "À relancer", "Coûteux", "Nouveau", "Hors service"
+PAIEMENTS = (MAUVAIS, DOIT, SURVEILLER)
+ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS)
+
+JOURNAL = "Badge Client Journal"
+CHAMPS = ("custom_badge_paiement", "custom_badge_paiement_detail", "custom_badge_entretien",
+          "custom_badge_entretien_detail")
+PERIODE_JOURS = 730                 # « sur 24 mois »
+CYCLE = 3                           # un cycle de relances : SMS 1, SMS 2, appel
+ANNULATIONS_CLIENT = ("Client non joignable", "Client a oublié son rendez vous", "L'intervention est chère")
+RDV = ("Entretien", "Installation", "Réparation", "Livraison", "Visite")
+SEUIL = 0.009
+
+
+def _s(n: int) -> str:
+    return "s" if int(n) > 1 else ""
+
+
+# ── Fonctions pures ──────────────────────────────────────────────────────────
+
+def badge_paiement(etat: dict | None, faits: dict | None, jours_toleres: int = FP.JOURS_RETARD) -> dict:
+    """{badge, detail, dette} à partir du verdict de fiabilite_paiement. PURE. Badge vide = il paie bien."""
+    etat, faits = etat or {}, faits or {}
+    niveau = etat.get("niveau")
+    if niveau == FP.DETTE:
+        age = faits.get("depuis_jours")
+        detail = etat.get("raison") or ""
+        if flt(faits.get("sans_provision")) > SEUIL:
+            return {"badge": MAUVAIS, "detail": (detail + " Chèque ou traite sans provision.").strip(),
+                    "dette": flt(etat.get("dette"), 3)}
+        if age is not None and int(age) > int(jours_toleres):
+            return {"badge": MAUVAIS, "detail": detail, "dette": flt(etat.get("dette"), 3)}
+        return {"badge": DOIT, "detail": detail, "dette": flt(etat.get("dette"), 3)}
+    if niveau == FP.SURVEILLER:
+        return {"badge": SURVEILLER, "detail": etat.get("raison") or "", "dette": 0.0}
+    return {"badge": "", "detail": "", "dette": 0.0}
+
+
+def badge_entretien(m: dict | None, annulations_max: int = 2, relances_par_entretien: float = 3.0,
+                    relances_sans_entretien: int = 6) -> dict:
+    """{badge, detail} à partir des mesures de 24 mois. PURE.
+
+    m : suivi (a un échéancier d'entretien, n'est pas un client pro), refus (a dit non, ou perdu), relances (SMS +
+    appels), entretiens (payés), annulations (rendez-vous annulés de son fait). Badge vide = client non suivi."""
+    if not m or not m.get("suivi"):
+        return {"badge": "", "detail": ""}
+    if m.get("refus"):
+        return {"badge": HORS, "detail": "A dit non au service d’entretien, ou client perdu."}
+    rel, ent, an = cint(m.get("relances")), cint(m.get("entretiens")), cint(m.get("annulations"))
+    bilan = "%d entretien%s payé%s, %d relance%s" % (ent, _s(ent), _s(ent), rel, _s(rel))
+    if an:
+        bilan += ", %d rendez-vous annulé%s de son fait" % (an, _s(an))
+    bilan += " en 2 ans."
+    if an >= cint(annulations_max) > 0:
+        return {"badge": COUTEUX, "detail": bilan}
+    if ent and rel / ent > flt(relances_par_entretien):
+        return {"badge": COUTEUX, "detail": bilan}
+    if not ent and rel >= cint(relances_sans_entretien):
+        return {"badge": COUTEUX, "detail": "%d relances en 2 ans, aucun entretien payé." % rel}
+    if not ent and rel < CYCLE and not an:
+        return {"badge": NOUVEAU, "detail": "Pas encore d’historique d’entretien."}
+    if ent and rel <= ent and not an:
+        return {"badge": FIABLE, "detail": bilan}
+    return {"badge": RELANCER, "detail": bilan}
+
+
+def changements(avant: dict, apres: dict) -> list[dict]:
+    """Ce qui change entre les valeurs écrites et les valeurs calculées. PURE.
+    → [{champ, avant, apres, badge: True si c'est le badge lui-même (pas seulement sa phrase)}]"""
+    out = []
+    for champ in CHAMPS:
+        a, b = (avant or {}).get(champ) or "", (apres or {}).get(champ) or ""
+        if a != b:
+            out.append({"champ": champ, "avant": a, "apres": b, "badge": not champ.endswith("_detail")})
+    return out
+
+
+# ── Lecture ──────────────────────────────────────────────────────────────────
+
+def reglages() -> dict:
+    from customization_app import bons_reduction as B
+
+    return B.reglages()
+
+
+def _seuils_entretien(cfg: dict) -> tuple[int, float, int]:
+    return (cint(cfg.get("badge_annulations")) or 2, flt(cfg.get("badge_relances_par_entretien")) or 3.0,
+            cint(cfg.get("badge_relances_sans_entretien")) or 6)
+
+
+def mesures_entretien(clients: list | None = None, cfg: dict | None = None, today=None) -> dict:
+    """{client: {suivi, refus, relances, entretiens, annulations}} sur 24 mois, pour les clients particuliers suivis
+    par un échéancier d'entretien validé. `clients` : seulement ceux-là (une fiche qu'on ouvre)."""
+    cfg = cfg or reglages()
+    today = today or nowdate()
+    depuis = add_days(today, -PERIODE_JOURS)
+    pros = tuple(cfg.get("groupes_exclus_liste") or []) or ("",)
+    if clients is not None and not clients:
+        return {}
+    filtre = "AND ms.customer IN %(clients)s" if clients else ""
+    p = {"pros": pros, "depuis": depuis, "today": today, "clients": tuple(clients or ()), "motifs": ANNULATIONS_CLIENT,
+         "rdv": RDV}
+
+    out = {}
+    visites = frappe.db.sql(
+        f"""SELECT ms.customer AS client, d.custom_sms_1 AS s1, d.custom_sms_2 AS s2, d.custom_appelle AS ap,
+                   cu.`custom_intéressé_par_le_service_entretien` AS oui, cu.custom_statut_relance AS statut
+            FROM `tabMaintenance Schedule Detail` d
+            JOIN `tabMaintenance Schedule` ms ON ms.name = d.parent
+            JOIN `tabCustomer` cu ON cu.name = ms.customer
+            WHERE ms.docstatus = 1 AND IFNULL(cu.customer_group, '') NOT IN %(pros)s {filtre}""", p, as_dict=True)
+    jours = {}
+    for v in visites:
+        m = out.setdefault(v.client, {"suivi": True, "refus": v.oui == "Non" or v.statut == "Perdu", "relances": 0,
+                                      "entretiens": 0, "annulations": 0})
+        j = jours.setdefault(v.client, (set(), set(), set()))
+        for i, d in enumerate((v.s1, v.s2, v.ap)):
+            if d and str(d) >= str(depuis):
+                j[i].add(str(d))                     # plusieurs appareils relancés le même jour = une relance
+    for client, (s1, s2, ap) in jours.items():
+        out[client]["relances"] = len(s1) + len(s2) + len(ap)
+    if not out:
+        return out
+
+    filtre_bl = "AND dn.customer IN %(clients)s" if clients else ""
+    for client, n in frappe.db.sql(
+            f"""SELECT t.customer, COUNT(*) FROM (
+                    SELECT dn.customer, dn.posting_date FROM `tabDelivery Note` dn
+                    JOIN `tabDelivery Note Item` i ON i.parent = dn.name
+                    WHERE dn.docstatus = 1 AND dn.is_return = 0 AND i.item_code LIKE 'M-E-%%'
+                      AND dn.posting_date >= %(depuis)s {filtre_bl}
+                    GROUP BY dn.customer, dn.posting_date) t
+                GROUP BY t.customer""", p):
+        if client in out:
+            out[client]["entretiens"] = cint(n)
+
+    filtre_rdv = "AND custom_client IN %(clients)s" if clients else ""
+    for client, n in frappe.db.sql(
+            f"""SELECT custom_client, COUNT(*) FROM `tabTache de travail`
+                WHERE status = 'Cancelled' AND raison_annulation IN %(motifs)s AND custom_type_dintervention IN %(rdv)s
+                  AND starts_on >= %(depuis)s AND starts_on < DATE_ADD(%(today)s, INTERVAL 1 DAY) {filtre_rdv}
+                GROUP BY custom_client""", p):
+        if client in out:
+            out[client]["annulations"] = cint(n)
+    return out
+
+
+def _candidats_paiement(deja: set | None = None) -> set:
+    """Les clients dont le paiement mérite d'être regardé : ceux de /app/relance-paiements (ils doivent de l'argent),
+    ceux qui ont un incident dans l'année, et ceux qui portent déjà un badge (il faut pouvoir le retirer)."""
+    from customization_app import api
+    from customization_app import relance_trace as RT
+
+    depuis = add_days(nowdate(), -FP.PERIODE_JOURS)
+    out = set(deja or ())
+    out |= {c["customer"] for c in (api.get_relance_clients() or {}).get("clients", [])}
+    out |= {r[0] for r in frappe.db.sql(
+        """SELECT DISTINCT d.emmeteur FROM `tabListe Dettes` d
+           JOIN `tabEncaissement Paiement` e ON e.name = d.parent
+           WHERE e.docstatus = 1 AND e.creation >= %s""", (depuis,))}
+    out |= {r[0] for r in frappe.db.sql(
+        """SELECT DISTINCT reference_name FROM `tabComment`
+           WHERE reference_doctype = 'Customer' AND comment_type = 'Comment' AND content LIKE %s AND creation >= %s""",
+        ("%" + RT.MARQUEUR + "%", depuis))}
+    out |= {r[0] for r in frappe.db.sql(
+        """SELECT DISTINCT pe.party FROM `tabGL Entry` gle
+           JOIN `tabPayment Entry` pe ON pe.name = gle.voucher_no AND gle.voucher_type = 'Payment Entry'
+           WHERE gle.is_cancelled = 0 AND gle.account IN %s AND gle.debit > 0 AND pe.party_type = 'Customer'
+             AND gle.posting_date >= %s""", (FP.CHEQUES, depuis))}
+    out |= {r[0] for r in frappe.db.sql(
+        """SELECT DISTINCT so.customer FROM `tabSales Order` so
+           WHERE so.docstatus = 1 AND so.status = 'Closed' AND so.per_delivered = 0 AND so.transaction_date >= %s
+             AND EXISTS (SELECT 1 FROM `tabDelivery Note` r JOIN `tabDelivery Note Item` ri ON ri.parent = r.name
+                         WHERE r.docstatus = 1 AND r.is_return = 1 AND ri.against_sales_order = so.name)""", (depuis,))}
+    out.discard(None)
+    out.discard("")
+    return out
+
+
+def paiement_en_direct(client: str, cfg: dict | None = None) -> dict:
+    """Le badge de paiement relu à l'instant (fiche client, commande)."""
+    cfg = cfg or reglages()
+    etat, faits, jours = FP.etat_detaille(client, cfg)
+    return badge_paiement(etat, faits, jours)
+
+
+# ── Écriture ─────────────────────────────────────────────────────────────────
+
+def _champs_presents() -> bool:
+    return bool(frappe.get_meta("Customer").has_field(CHAMPS[0]))
+
+
+def _ecrits(clients: list | None = None) -> dict:
+    cond = "WHERE name IN %s" if clients else ""
+    return {r.name: r for r in frappe.db.sql(
+        "SELECT name, %s FROM `tabCustomer` %s" % (", ".join(CHAMPS), cond), (tuple(clients),) if clients else (),
+        as_dict=True)}
+
+
+def _appliquer(calcules: dict, ecrits: dict, journal: bool) -> dict:
+    """Écrit sur les fiches ce qui a changé (sans toucher à leur date de modification) et note les changements de
+    BADGE au journal. `calcules` : {client: {champ: valeur}} (champs absents = inchangés). → {ecrits, journal}"""
+    n = j = 0
+    maintenant = now_datetime()
+    for client, valeurs in calcules.items():
+        avant = ecrits.get(client)
+        if avant is None:
+            continue
+        ch = changements({c: avant.get(c) for c in valeurs}, valeurs)
+        if not ch:
+            continue
+        frappe.db.set_value("Customer", client, dict({c["champ"]: c["apres"] for c in ch}, custom_badges_le=maintenant),
+                            update_modified=False)
+        n += 1
+        if not journal:
+            continue
+        for c in ch:
+            if not c["badge"]:
+                continue
+            frappe.get_doc({"doctype": JOURNAL, "client": client, "jour": nowdate(),
+                            "famille": "Paiement" if "paiement" in c["champ"] else "Entretien",
+                            "avant": c["avant"], "apres": c["apres"],
+                            "detail": valeurs.get(c["champ"] + "_detail") or ""}).insert(ignore_permissions=True)
+            j += 1
+    return {"ecrits": n, "journal": j}
+
+
+def _premier_passage() -> bool:
+    """Au tout premier calcul, 2 000 badges naissent d'un coup : ce ne sont pas des changements à noter."""
+    return not frappe.db.sql("SELECT 1 FROM `tabCustomer` WHERE custom_badges_le IS NOT NULL LIMIT 1")
+
+
+def recalculer_paiement(journal: bool | None = None) -> dict:
+    """Le badge Paiement de tous les clients concernés (chaque heure de la journée)."""
+    if not _champs_presents():
+        return {"ecrits": 0, "journal": 0}
+    cfg = reglages()
+    journal = (not _premier_passage()) if journal is None else journal
+    deja = {r[0] for r in frappe.db.sql("SELECT name FROM `tabCustomer` WHERE IFNULL(custom_badge_paiement, '') <> ''")}
+    candidats = [c for c in _candidats_paiement(deja) if frappe.db.exists("Customer", c)]
+    calcules = {}
+    for client in candidats:
+        b = paiement_en_direct(client, cfg)
+        calcules[client] = {"custom_badge_paiement": b["badge"], "custom_badge_paiement_detail": b["detail"]}
+    r = _appliquer(calcules, _ecrits(candidats) if candidats else {}, journal)
+    frappe.db.commit()
+    return dict(r, candidats=len(candidats))
+
+
+def recalculer_entretien(journal: bool | None = None) -> dict:
+    """Le badge Entretien de tous les clients suivis (chaque nuit)."""
+    if not _champs_presents():
+        return {"ecrits": 0, "journal": 0}
+    cfg = reglages()
+    journal = (not _premier_passage()) if journal is None else journal
+    seuils = _seuils_entretien(cfg)
+    ecrits = _ecrits()
+    mesures = mesures_entretien(cfg=cfg)
+    calcules = {}
+    for client, m in mesures.items():
+        b = badge_entretien(m, *seuils)
+        calcules[client] = {"custom_badge_entretien": b["badge"], "custom_badge_entretien_detail": b["detail"]}
+    for client, e in ecrits.items():                 # il n'est plus suivi (échéancier annulé, devenu pro) : badge retiré
+        if e.get("custom_badge_entretien") and client not in calcules:
+            calcules[client] = {"custom_badge_entretien": "", "custom_badge_entretien_detail": ""}
+    r = _appliquer(calcules, ecrits, journal)
+    frappe.db.commit()
+    return dict(r, suivis=len(mesures))
+
+
+def recalculer_tout(journal: bool | None = None) -> dict:
+    journal = (not _premier_passage()) if journal is None else journal
+    return {"entretien": recalculer_entretien(journal), "paiement": recalculer_paiement(journal)}
+
+
+def run_cron_nuit():
+    return run_safely("Cron - badges des clients (entretien et paiement)", recalculer_tout)
+
+
+def run_cron_heure():
+    return run_safely("Cron - badges des clients (paiement)", recalculer_paiement)
+
+
+# ── Pour les écrans ──────────────────────────────────────────────────────────
+
+def paiement_des_clients(clients: list) -> dict:
+    """{client: {badge, detail}} — le badge Paiement ÉCRIT, pour une liste de cartes (Ma journée…). Ne lève jamais."""
+    clients = [c for c in set(clients or []) if c]
+    if not clients:
+        return {}
+    try:
+        if not _champs_presents():
+            return {}
+        return {r.name: {"badge": r.custom_badge_paiement, "detail": r.custom_badge_paiement_detail or ""}
+                for r in frappe.get_all("Customer", filters={"name": ["in", clients], "custom_badge_paiement": ["in", PAIEMENTS]},
+                                        fields=["name", "custom_badge_paiement", "custom_badge_paiement_detail"],
+                                        limit_page_length=0)}
+    except Exception:
+        return {}
+
+
+@frappe.whitelist()
+def pour_fiche(client):
+    """Les deux badges d'un client, le paiement relu en direct (fiche client, commande)."""
+    if not client or not frappe.db.exists("Customer", client):
+        return {}
+    frappe.has_permission("Customer", "read", client, throw=True)
+    cfg = reglages()
+    p = paiement_en_direct(client, cfg)
+    e = badge_entretien(mesures_entretien([client], cfg).get(client), *_seuils_entretien(cfg))
+    return {"client": client, "paiement": p, "entretien": e}
+
+
+@frappe.whitelist()
+def pour_clients(clients):
+    """Les badges ÉCRITS d'une liste de clients (cartes des listes d'appel). → {client: {paiement, entretien}}"""
+    if isinstance(clients, str):
+        clients = json.loads(clients or "[]")
+    clients = [c for c in set(clients or []) if c][:500]
+    if not clients or not _champs_presents() or not frappe.has_permission("Customer", "read"):
+        return {}
+    out = {}
+    for r in frappe.get_all("Customer", filters={"name": ["in", clients]}, fields=["name", *CHAMPS], limit_page_length=0):
+        if r.custom_badge_paiement or r.custom_badge_entretien:
+            out[r.name] = {"paiement": {"badge": r.custom_badge_paiement or "", "detail": r.custom_badge_paiement_detail or ""},
+                           "entretien": {"badge": r.custom_badge_entretien or "", "detail": r.custom_badge_entretien_detail or ""}}
+    return out
+
+
+@frappe.whitelist()
+def a_surveiller():
+    """Page « Relance paiements » : les clients signalés qui ne doivent plus rien (« À surveiller ») — ceux qui doivent
+    de l'argent sont déjà dans le tableau de la page."""
+    if not _champs_presents() or not frappe.has_permission("Customer", "read"):
+        return []
+    return frappe.get_all("Customer", filters={"custom_badge_paiement": SURVEILLER},
+                          fields=["name as customer", "customer_name", "customer_group", "custom_liste_telephone as telephone",
+                                  "custom_badge_paiement_detail as detail"],
+                          order_by="customer_name", limit_page_length=0)

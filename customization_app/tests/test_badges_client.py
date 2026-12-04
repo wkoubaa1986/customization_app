@@ -1,0 +1,119 @@
+"""Badges de comportement des clients (05/12/2026) : badge Paiement, badge Entretien, changements à écrire.
+
+Tests purs : `python -m unittest customization_app.tests.test_badges_client` dans le contexte du site.
+"""
+import unittest
+
+from customization_app import badges_client as BC
+from customization_app import fiabilite_paiement as FP
+
+
+def dette(montant=145, jours=20, sans_provision=0, raison="Ce client doit 145 DT depuis 20 jours."):
+    return ({"niveau": FP.DETTE, "raison": raison, "dette": montant},
+            {"dette": montant, "depuis_jours": jours, "sans_provision": sans_provision})
+
+
+class TestBadgePaiement(unittest.TestCase):
+    def test_il_paie_bien_pas_de_badge(self):
+        self.assertEqual(BC.badge_paiement({"niveau": FP.OK, "raison": "", "dette": 0}, {})["badge"], "")
+        self.assertEqual(BC.badge_paiement(None, None)["badge"], "")
+
+    def test_dette_recente_dette_en_cours(self):
+        b = BC.badge_paiement(*dette(jours=20), 60)
+        self.assertEqual(b["badge"], BC.DOIT)
+        self.assertEqual(b["dette"], 145)
+        self.assertIn("145 DT", b["detail"])
+
+    def test_dette_de_plus_de_60_jours_mauvais_payeur(self):
+        self.assertEqual(BC.badge_paiement(*dette(jours=61), 60)["badge"], BC.MAUVAIS)
+        self.assertEqual(BC.badge_paiement(*dette(jours=60), 60)["badge"], BC.DOIT)
+
+    def test_une_societe_a_90_jours(self):
+        self.assertEqual(BC.badge_paiement(*dette(jours=78), 90)["badge"], BC.DOIT)
+        self.assertEqual(BC.badge_paiement(*dette(jours=91), 90)["badge"], BC.MAUVAIS)
+
+    def test_cheque_sans_provision_mauvais_payeur_meme_recent(self):
+        b = BC.badge_paiement(*dette(jours=3, sans_provision=145), 60)
+        self.assertEqual(b["badge"], BC.MAUVAIS)
+        self.assertIn("sans provision", b["detail"])
+
+    def test_age_inconnu_reste_dette_en_cours(self):
+        self.assertEqual(BC.badge_paiement(*dette(jours=None), 60)["badge"], BC.DOIT)
+
+    def test_a_surveiller(self):
+        b = BC.badge_paiement({"niveau": FP.SURVEILLER, "raison": "Client à surveiller depuis un an : …", "dette": 0}, {})
+        self.assertEqual(b["badge"], BC.SURVEILLER)
+        self.assertEqual(b["dette"], 0)
+
+
+def m(**k):
+    return dict({"suivi": True, "refus": False, "relances": 0, "entretiens": 0, "annulations": 0}, **k)
+
+
+class TestBadgeEntretien(unittest.TestCase):
+    def test_client_non_suivi_pas_de_badge(self):
+        self.assertEqual(BC.badge_entretien(None)["badge"], "")
+        self.assertEqual(BC.badge_entretien({"suivi": False})["badge"], "")
+
+    def test_a_dit_non_hors_service(self):
+        self.assertEqual(BC.badge_entretien(m(refus=True, entretiens=3))["badge"], BC.HORS)
+
+    def test_nouveau_sans_historique(self):
+        self.assertEqual(BC.badge_entretien(m())["badge"], BC.NOUVEAU)
+        self.assertEqual(BC.badge_entretien(m(relances=2))["badge"], BC.NOUVEAU)
+
+    def test_fiable_au_plus_une_relance_par_entretien(self):
+        self.assertEqual(BC.badge_entretien(m(entretiens=3, relances=0))["badge"], BC.FIABLE)
+        self.assertEqual(BC.badge_entretien(m(entretiens=3, relances=3))["badge"], BC.FIABLE)
+        self.assertEqual(BC.badge_entretien(m(entretiens=3, relances=4))["badge"], BC.RELANCER)
+
+    def test_une_annulation_n_est_plus_fiable(self):
+        self.assertEqual(BC.badge_entretien(m(entretiens=3, relances=0, annulations=1))["badge"], BC.RELANCER)
+
+    def test_un_cycle_de_relances_sans_entretien_a_relancer(self):
+        self.assertEqual(BC.badge_entretien(m(relances=3))["badge"], BC.RELANCER)
+        self.assertEqual(BC.badge_entretien(m(relances=5))["badge"], BC.RELANCER)
+
+    def test_couteux_six_relances_sans_entretien(self):
+        b = BC.badge_entretien(m(relances=6))
+        self.assertEqual(b["badge"], BC.COUTEUX)
+        self.assertEqual(b["detail"], "6 relances en 2 ans, aucun entretien payé.")
+
+    def test_couteux_plus_de_trois_relances_par_entretien(self):
+        self.assertEqual(BC.badge_entretien(m(entretiens=2, relances=6))["badge"], BC.RELANCER)
+        self.assertEqual(BC.badge_entretien(m(entretiens=2, relances=7))["badge"], BC.COUTEUX)
+
+    def test_couteux_deux_annulations(self):
+        b = BC.badge_entretien(m(entretiens=4, relances=1, annulations=2))
+        self.assertEqual(b["badge"], BC.COUTEUX)
+        self.assertIn("2 rendez-vous annulés de son fait", b["detail"])
+
+    def test_seuils_reglables(self):
+        self.assertEqual(BC.badge_entretien(m(entretiens=4, annulations=2), annulations_max=3)["badge"], BC.RELANCER)
+        self.assertEqual(BC.badge_entretien(m(relances=6), relances_sans_entretien=9)["badge"], BC.RELANCER)
+        self.assertEqual(BC.badge_entretien(m(entretiens=1, relances=3), relances_par_entretien=2)["badge"], BC.COUTEUX)
+
+    def test_la_phrase_dit_les_chiffres(self):
+        self.assertEqual(BC.badge_entretien(m(entretiens=1, relances=2))["detail"], "1 entretien payé, 2 relances en 2 ans.")
+
+
+class TestChangements(unittest.TestCase):
+    def test_rien_ne_change(self):
+        v = {"custom_badge_paiement": BC.DOIT, "custom_badge_paiement_detail": "x"}
+        self.assertEqual(BC.changements(v, dict(v)), [])
+        self.assertEqual(BC.changements({"custom_badge_paiement": None}, {"custom_badge_paiement": ""}), [])
+
+    def test_le_badge_change(self):
+        ch = BC.changements({"custom_badge_entretien": BC.COUTEUX, "custom_badge_entretien_detail": "a"},
+                            {"custom_badge_entretien": BC.RELANCER, "custom_badge_entretien_detail": "b"})
+        self.assertEqual([(c["champ"], c["badge"]) for c in ch],
+                         [("custom_badge_entretien", True), ("custom_badge_entretien_detail", False)])
+
+    def test_seule_la_phrase_change_pas_de_ligne_au_journal(self):
+        ch = BC.changements({"custom_badge_paiement": BC.DOIT, "custom_badge_paiement_detail": "depuis 20 jours"},
+                            {"custom_badge_paiement": BC.DOIT, "custom_badge_paiement_detail": "depuis 21 jours"})
+        self.assertEqual([c["badge"] for c in ch], [False])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -769,6 +769,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("historique_client.js"),
                   # 🎁 Bon de réduction : fenêtre « Offrir un bon » (liste d'appel, intervention, fiche client).
                   _js("bon_reduction.js"),
+                  # 🏷 Badges de comportement des clients (paiement, entretien) : fiche client, commande, cartes d'appel.
+                  _js("badges_client.js"),
                   _js("clients_b2b_onglet.js")]  # l'onglet « Clients B2B » ouvre le tableau de bord
 # Hide filter message shown in the awesomplete dropdown
 app_include_css = ["/assets/customization_app/css/hide_filter_message.css",
@@ -963,6 +965,11 @@ scheduler_events = {
             # la case « Envoyer le 3e SMS » du réglage des bons n'est pas cochée (relance_bon).
             "customization_app.relance_bon.run_cron",
         ],
+
+        # Badges de comportement des clients (badges_client) : tout chaque nuit, le paiement chaque heure de la journée
+        # (une dette naît ou se règle dans l'heure ; le badge de la fiche et de la commande est de toute façon relu en direct).
+        "25 2 * * *": ["customization_app.badges_client.run_cron_nuit"],
+        "35 7-20 * * *": ["customization_app.badges_client.run_cron_heure"],
 
         # 08:00 et 19:00 : couleurs des tâches du partenaire, brouillons de listes à 0 appel restant validés, compteur
         # matin / soir d'« Appel journalier » (repris du Server Script « ajuster rendez vous pris par partenaire », 26/11/2026).

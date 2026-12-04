@@ -325,6 +325,14 @@ def ma_journee(date=None, employe=None):
     except Exception:
         BR, MAIN_OEUVRE, bons = None, {}, {}            # un bon ne doit jamais empêcher d'AFFICHER la journée
 
+    # 🏷 Badge Paiement du client (05/12/2026, badges_client) : le technicien sait en arrivant s'il y a de l'argent dû.
+    try:
+        from customization_app import badges_client as BC
+
+        paiements = BC.paiement_des_clients([t.custom_client for t in taches])
+    except Exception:
+        paiements = {}                                  # un badge ne doit jamais empêcher d'AFFICHER la journée
+
     lignes = []
     for t in taches:
         aramex, bordereau = _aramex(t.commande_client)
@@ -356,6 +364,7 @@ def ma_journee(date=None, employe=None):
             "client_id": t.custom_client,
             "bon": BR.pastille_carte(t.status, MAIN_OEUVRE.get(t.custom_type_dintervention or ""), t.custom_client,
                                      t.commande_client, bons) if BR else None,
+            "paiement": paiements.get(t.custom_client),
             "telephones": _numeros(t.tel),
             "adresse": (t.details_adresse or "").replace("\n", ", "),
             "google_map": t.google_map or "",

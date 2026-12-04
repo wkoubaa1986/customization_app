@@ -217,3 +217,5 @@ customization_app.patches.clients_pros_groupe_technicien
 customization_app.patches.silex_unite_de_vente
 # Bons de réduction (04/12/2026) : champs de la commande, premières personnes autorisées à en offrir.
 customization_app.patches.bons_reduction_champs
+# Badges de comportement des clients (05/12/2026) : champs de la fiche client et premier calcul.
+customization_app.patches.badges_client_champs

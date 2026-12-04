@@ -1,6 +1,7 @@
 """Section « Fidélisation » dans l'onglet « Relances, partenaires et réglages » (demande du 04/12/2026) : la liste des
-bons de réduction offerts, leur réglage (qui peut en offrir, montants proposés, plafond — bons_reduction) et, depuis
-le 3e SMS de relance, la page « Bilan des bons » (bons_bilan).
+bons de réduction offerts, leur réglage (qui peut en offrir, montants proposés, plafond — bons_reduction), depuis
+le 3e SMS de relance la page « Bilan des bons » (bons_bilan), et le journal des changements de badge des clients
+(badges_client).
 
 Rejoué à chaque migrate (after_migrate), idempotent ; placée avant « Codes superviseur », donc après « Livraison et
 secteurs ». La fixture de l'onglet n'est pas touchée.
@@ -16,6 +17,7 @@ RACCOURCIS = (
     ("Bilan des bons", "Page", "bilan-bons", "fidelisationBilan"),
     ("Bons de réduction offerts", "DocType", "Bon de reduction", "fidelisationBons"),
     ("Réglage des bons de réduction", "DocType", "Config Bons Reduction", "fidelisationReglage"),
+    ("Changements de badge des clients", "DocType", "Badge Client Journal", "fidelisationBadges"),
 )
 
 

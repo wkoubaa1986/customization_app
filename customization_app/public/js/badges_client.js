@@ -1,0 +1,124 @@
+// 🏷 Badges de comportement des clients (05/12/2026) — customization_app.badges_client.
+// Deux badges : Paiement (Mauvais payeur / Dette en cours / À surveiller ; rien = il paie bien) et Entretien (Fiable /
+// À relancer / Coûteux / Nouveau / Hors service). Toute la règle est côté serveur ; ici on ne fait qu'afficher :
+//   - en haut de la fiche client (les deux, le paiement relu en direct) ;
+//   - en haut d'une commande client (le paiement seulement, + une alerte quand on choisit le client) ;
+//   - sur les cartes des listes d'appel : window.badge_client_html(client) pose une place, remplie en un seul appel.
+(function () {
+  const M = "customization_app.badges_client.";
+  const esc = (v) => frappe.utils.escape_html(v == null ? "" : String(v));
+  const STYLES = {
+    "Mauvais payeur": ["🔴", "#fee2e2", "#fca5a5", "#7f1d1d"],
+    "Dette en cours": ["🟠", "#ffedd5", "#fdba74", "#7c2d12"],
+    "À surveiller": ["🟡", "#fef9c3", "#fde047", "#713f12"],
+    "Fiable": ["🟢", "#dcfce7", "#86efac", "#14532d"],
+    "À relancer": ["🔵", "#dbeafe", "#93c5fd", "#1e3a8a"],
+    "Coûteux": ["🟤", "#ffedd5", "#fdba74", "#7c2d12"],
+    "Nouveau": ["⚪", "#f1f5f9", "#cbd5e1", "#334155"],
+    "Hors service": ["⚫", "#e5e7eb", "#9ca3af", "#1f2937"],
+  };
+
+  function pastille(badge, detail, prefixe) {
+    const s = STYLES[badge];
+    if (!s) return "";
+    return `<span class="aw-badge-client" title="${esc(detail || "")}" style="display:inline-flex;align-items:center;gap:4px;
+      padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;white-space:nowrap;background:${s[1]};
+      border:1px solid ${s[2]};color:${s[3]}">${s[0]} ${prefixe ? esc(prefixe) + " : " : ""}${esc(__(badge))}</span>`;
+  }
+
+  // Les pastilles d'un client (cartes). entretien = false : le paiement seulement.
+  function pastilles(b, entretien) {
+    if (!b) return "";
+    return [pastille((b.paiement || {}).badge, (b.paiement || {}).detail),
+            entretien === false ? "" : pastille((b.entretien || {}).badge, (b.entretien || {}).detail, __("Entretien"))]
+      .filter(Boolean).join(" ");
+  }
+
+  // ── Bandeau en haut d'une fiche (client, commande) ──
+  function bandeau(frm, b, entretien) {
+    const $zone = frm.$wrapper.find(".form-layout").first();
+    $zone.find("> .aw-badges-fiche").remove();
+    const lignes = [];
+    const p = (b || {}).paiement || {}, e = (b || {}).entretien || {};
+    if (p.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">${pastille(p.badge, p.detail)}
+      <span>${esc(p.detail)}</span></div>`);
+    if (entretien !== false && e.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">
+      ${pastille(e.badge, e.detail, __("Entretien"))}<span>${esc(e.detail)}</span></div>`);
+    if (!lignes.length) return;
+    const rouge = p.badge === "Mauvais payeur";
+    $zone.prepend(`<div class="aw-badges-fiche" style="margin:10px 15px 0;padding:8px 12px;border-radius:8px;font-size:13px;
+      display:flex;flex-direction:column;gap:6px;background:${rouge ? "#fef2f2" : "var(--bg-light-gray,#f8fafc)"};
+      border:1px solid ${rouge ? "#fca5a5" : "var(--border-color,#e2e8f0)"}">${lignes.join("")}</div>`);
+  }
+
+  async function lire(client) {
+    if (!client) return null;
+    try {
+      return (await frappe.call({ method: M + "pour_fiche", args: { client } })).message || null;
+    } catch (e) {
+      return null;                                   // un badge ne doit jamais gêner la saisie
+    }
+  }
+
+  frappe.ui.form.on("Customer", {
+    async refresh(frm) {
+      frm.$wrapper.find(".form-layout > .aw-badges-fiche").remove();
+      if (frm.is_new()) return;
+      const nom = frm.doc.name, b = await lire(nom);
+      if (frm.doc.name === nom) bandeau(frm, b, true);
+    },
+  });
+
+  // Commande client : « ce client doit X DT » dès qu'on choisit le client, et tant que la commande est ouverte.
+  async function sur_commande(frm, alerte) {
+    frm.$wrapper.find(".form-layout > .aw-badges-fiche").remove();
+    const client = frm.doc.customer;
+    if (!client) return;
+    const b = await lire(client);
+    if (frm.doc.customer !== client || !b) return;
+    bandeau(frm, b, false);
+    const p = b.paiement || {};
+    if (alerte && (p.badge === "Mauvais payeur" || p.badge === "Dette en cours"))
+      frappe.show_alert({ message: `<b>${esc(__(p.badge))}</b> — ${esc(p.detail)}`, indicator: p.badge === "Mauvais payeur" ? "red" : "orange" }, 12);
+  }
+  frappe.ui.form.on("Sales Order", {
+    refresh(frm) { sur_commande(frm, false); },
+    customer(frm) { sur_commande(frm, true); },
+  });
+
+  // ── Cartes (listes d'appel, rattrapage) : une place par client, remplie en un seul appel ──
+  const connus = {};                                 // client → badges (mémoire de la page)
+  let minuterie = null;
+  async function remplir() {
+    minuterie = null;
+    const places = Array.from(document.querySelectorAll(".aw-badge-place:not([data-fait])"));
+    if (!places.length) return;
+    const a_lire = [...new Set(places.map((p) => p.dataset.badgeClient).filter((c) => c && !(c in connus)))];
+    if (a_lire.length) {
+      try {
+        const r = (await frappe.call({ method: M + "pour_clients", args: { clients: a_lire } })).message || {};
+        a_lire.forEach((c) => { connus[c] = r[c] || null; });
+      } catch (e) {
+        return;
+      }
+    }
+    places.forEach((p) => {
+      p.dataset.fait = "1";
+      p.innerHTML = pastilles(connus[p.dataset.badgeClient], p.dataset.badgeEntretien !== "0");
+    });
+  }
+  function demander() {
+    if (minuterie) clearTimeout(minuterie);
+    minuterie = setTimeout(remplir, 250);
+    setTimeout(remplir, 1500);                       // une carte dessinée un peu plus tard
+  }
+  // opts : { entretien: false } pour n'afficher que le paiement.
+  window.badge_client_html = function (client, opts) {
+    if (!client) return "";
+    demander();
+    return `<span class="aw-badge-place" data-badge-client="${esc(client)}" data-badge-entretien="${opts && opts.entretien === false ? "0" : "1"}"
+      style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>`;
+  };
+
+  window.aw_badges = { pastille, pastilles, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
+})();

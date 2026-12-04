@@ -24,6 +24,11 @@ class RelancePaiements {
 		this.details = {};
 		this.debt_sel = {};
 		this.histo = {};
+		// 🏷 Badges de paiement (badges_client) : mauvais payeur / dette en cours sur chaque ligne, et la liste des
+		// clients « à surveiller », qui ne doivent plus rien et ne sont donc pas dans le tableau.
+		this.badges = {};
+		this.surveiller = [];
+		this.surveiller_ouvert = false;
 
 		this.inject_styles();
 		this.render_layout();
@@ -72,6 +77,14 @@ class RelancePaiements {
 		.rp-kpi.cheques .val { color:#dc2626; }
 		.rp-kpi.traites .val { color:#ea580c; }
 		.rp-kpi.clients .val { color:#0f766e; }
+		.rp-kpi.mauvais, .rp-kpi.surv { cursor:pointer; }
+		.rp-kpi.mauvais { border-color:#fca5a5; background:#fef2f2; } .rp-kpi.mauvais .val { color:#b91c1c; }
+		.rp-kpi.surv { border-color:#fde047; background:#fefce8; } .rp-kpi.surv .val { color:#854d0e; }
+		.rp-kpi .sous { font-size:11px; color:#64748b; margin-top:2px; }
+		.rp-kpi.actif { box-shadow:0 0 0 2px #0f172a inset; }
+		.rp-surveiller { background:#fff; border:1px solid #fde047; border-radius:10px; margin-bottom:18px; overflow:auto; }
+		.rp-surveiller .titre { padding:10px 12px; font-weight:700; background:#fefce8; border-bottom:1px solid #fde047; }
+		.rp-surveiller .titre span { font-weight:400; color:#64748b; font-size:12px; }
 
 		.rp-toolbar { display:flex; flex-wrap:wrap; gap:10px; align-items:flex-end; margin-bottom:14px; }
 		.rp-toolbar .form-group { margin-bottom:0; }
@@ -213,13 +226,25 @@ class RelancePaiements {
 			],
 			change: () => this.apply_filters(),
 		}, 180);
+		this.paie_field = controle({
+			fieldname: 'paiement', fieldtype: 'Select',
+			label: __('Paiement'),
+			options: [
+				{ value: '', label: __('Tous') },
+				{ value: 'Mauvais payeur', label: __('Mauvais payeurs') },
+				{ value: 'Dette en cours', label: __('Dette en cours (récente)') },
+			],
+			change: () => { this.apply_filters(); this.render_kpis(); },
+		}, 170);
 		$(`<button class="btn btn-sm btn-light rp-filtre-reset" style="align-self:flex-end">✕ ${__('Effacer')}</button>`)
 			.appendTo($bar);
 		$bar.find('.rp-filtre-reset').on('click', () => {
 			this.search_field.set_value('');
 			this.group_field.set_value('');
 			this.type_field.set_value('');
+			this.paie_field.set_value('');
 			this.apply_filters();
+			this.render_kpis();
 		});
 	}
 
@@ -258,6 +283,11 @@ class RelancePaiements {
 				<li><b>Dettes / Chèques / Traites</b> : montant restant dû par type de problème.</li>
 				<li><b>Total</b> : somme à relancer pour le client.</li>
 				<li>Les indicateurs en haut résument le total global et le nombre de clients.</li>
+				<li><b>🔴 Mauvais payeur</b> : le client doit de l’argent depuis plus de 60 jours (90 pour une société), ou il a
+					un chèque ou une traite sans provision. <b>🟠 Dette en cours</b> : dette plus récente. Cliquer sur la carte
+					« Mauvais payeurs » ne garde qu’eux.</li>
+				<li><b>🟡 À surveiller</b> : la carte ouvre la liste des clients qui ne doivent plus rien mais ont eu un incident
+					dans l’année (règlement trop long, chèque sans provision, trois relances, commande entièrement retournée).</li>
 			</ul>
 
 			<h4>2 · Filtrer</h4>
@@ -316,6 +346,7 @@ class RelancePaiements {
 		this.$body.html(`
 			<div class="rp-toolbar"></div>
 			<div class="rp-kpis"></div>
+			<div class="rp-surveiller-zone"></div>
 			<div class="rp-selbar">
 				<span class="rp-selcount">0 sélectionné(s)</span>
 				<button class="btn btn-sm btn-light rp-clear-sel">Désélectionner</button>
@@ -330,6 +361,18 @@ class RelancePaiements {
 		`);
 
 		this.$kpis = this.$body.find('.rp-kpis');
+		this.$surveiller = this.$body.find('.rp-surveiller-zone');
+		// Cartes « Mauvais payeurs » (filtre le tableau) et « À surveiller » (ouvre la liste).
+		this.$kpis.on('click', '.rp-kpi.mauvais', () => {
+			this.paie_field.set_value(this.paie_field.get_value() === 'Mauvais payeur' ? '' : 'Mauvais payeur');
+			this.apply_filters();
+			this.render_kpis();
+		});
+		this.$kpis.on('click', '.rp-kpi.surv', () => {
+			this.surveiller_ouvert = !this.surveiller_ouvert;
+			this.render_kpis();
+			this.render_surveiller();
+		});
 		this.$selbar = this.$body.find('.rp-selbar');
 		this.$thead = this.$body.find('.rp-table thead');
 		this.$tbody = this.$body.find('.rp-table tbody');
@@ -361,8 +404,44 @@ class RelancePaiements {
 				this.update_selbar();
 				this.render_kpis();
 				this.apply_filters();
+				this.load_badges();
 			},
 		});
+	}
+
+	// 🏷 Les badges de paiement des clients du tableau, et les clients « à surveiller ». Un badge ne doit jamais
+	// empêcher de relancer : en cas de panne, la page reste telle qu'avant.
+	load_badges() {
+		const clients = this.clients.map((c) => c.customer);
+		const M = 'customization_app.badges_client.';
+		Promise.all([
+			clients.length ? frappe.call({ method: M + 'pour_clients', args: { clients } }) : Promise.resolve({ message: {} }),
+			frappe.call({ method: M + 'a_surveiller' }),
+		]).then(([b, s]) => {
+			this.badges = b.message || {};
+			this.surveiller = s.message || [];
+			this.render_kpis();
+			this.apply_filters();
+			this.render_surveiller();
+		}).catch(() => {});
+	}
+
+	badge_paiement(customer) {
+		return ((this.badges[customer] || {}).paiement || {}).badge || '';
+	}
+
+	render_surveiller() {
+		if (!this.surveiller_ouvert) { this.$surveiller.empty(); return; }
+		const lignes = this.surveiller.map((c) => `<tr>
+			<td><b>${this.esc(c.customer_name || c.customer)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}</td>
+			<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
+			<td>${this.esc(c.telephone || '')}</td>
+			<td>${this.esc(c.detail || '')}</td></tr>`).join('');
+		this.$surveiller.html(`<div class="rp-surveiller">
+			<div class="titre">🟡 ${__('À surveiller')} — ${this.surveiller.length}
+				<span>${__('Ils ne doivent plus rien aujourd’hui, mais un incident de paiement dans l’année. Pas de bon de réduction sans la direction.')}</span></div>
+			<table class="rp-table"><thead><tr><th>${__('Client')}</th><th>${__('Groupe')}</th><th>${__('Téléphone')}</th><th>${__('Pourquoi')}</th></tr></thead>
+			<tbody>${lignes || `<tr><td colspan="4" class="rp-empty">${__('Aucun client à surveiller.')}</td></tr>`}</tbody></table></div>`);
 	}
 
 	// Filtrage côté client (rapide) + délègue au backend uniquement au load()
@@ -370,9 +449,11 @@ class RelancePaiements {
 		const s = (this.search_field.get_value() || '').trim().toLowerCase();
 		const grp = this.group_field.get_value() || '';
 		const type = this.type_field.get_value() || '';
+		const paie = this.paie_field.get_value() || '';
 
 		this.filtered = this.clients.filter((c) => {
 			if (grp && c.customer_group !== grp) return false;
+			if (paie && this.badge_paiement(c.customer) !== paie) return false;
 			if (type === 'dettes' && c.dettes <= 0.009) return false;
 			if (type === 'cheques' && c.cheques <= 0.009) return false;
 			if (type === 'traites' && c.traites <= 0.009) return false;
@@ -402,7 +483,21 @@ class RelancePaiements {
 			<div class="rp-kpi dettes"><div class="lbl">Total dettes</div><div class="val">${this.tnd(k.total_dettes)}</div></div>
 			<div class="rp-kpi cheques"><div class="lbl">Chèques sans provision</div><div class="val">${this.tnd(k.total_cheques)}</div></div>
 			<div class="rp-kpi traites"><div class="lbl">Traites sans provision</div><div class="val">${this.tnd(k.total_traites)}</div></div>
+			${this.kpi_badges_html()}
 		`);
+	}
+
+	// 🏷 « Mauvais payeurs » : doivent depuis plus de 60 jours (90 pour une société) ou ont un chèque / une traite sans
+	// provision. « À surveiller » : ne doivent plus rien, incident dans l'année.
+	kpi_badges_html() {
+		const mauvais = this.clients.filter((c) => this.badge_paiement(c.customer) === 'Mauvais payeur');
+		const somme = mauvais.reduce((t, c) => t + (c.total || 0), 0);
+		const filtre = this.paie_field && this.paie_field.get_value() === 'Mauvais payeur';
+		return `
+			<div class="rp-kpi mauvais ${filtre ? 'actif' : ''}" title="${__('Cliquer pour ne voir qu’eux')}"><div class="lbl">🔴 ${__('Mauvais payeurs')}</div>
+				<div class="val">${mauvais.length}</div><div class="sous">${this.tnd(somme)}</div></div>
+			<div class="rp-kpi surv ${this.surveiller_ouvert ? 'actif' : ''}" title="${__('Cliquer pour voir la liste')}"><div class="lbl">🟡 ${__('À surveiller')}</div>
+				<div class="val">${this.surveiller.length}</div><div class="sous">${__('ne doivent plus rien')}</div></div>`;
 	}
 
 	// ---------------------------------------------------------------
@@ -440,7 +535,8 @@ class RelancePaiements {
 					return `
 					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}">
 						<td><input type="checkbox" class="rp-row-check" ${checked}></td>
-						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.resume_client(c)}</td>
+						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}
+							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false) : ''}${this.resume_client(c)}</td>
 						<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
 						<td>${phone}</td>
 						<td class="num rp-amt-dettes">${c.dettes > 0.009 ? this.fmt(c.dettes) : '—'}</td>

@@ -1,0 +1,123 @@
+{
+ "actions": [],
+ "creation": "2026-12-05 10:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-05 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Badge Client Journal",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "naming_rule": "Random",
+ "title_field": "nom_client",
+ "in_create": 1,
+ "field_order": [
+  "client",
+  "nom_client",
+  "jour",
+  "col_1",
+  "famille",
+  "avant",
+  "apres",
+  "sec_detail",
+  "detail"
+ ],
+ "fields": [
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "options": "Customer",
+   "label": "Client",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "nom_client",
+   "fieldtype": "Data",
+   "label": "Nom du client",
+   "fetch_from": "client.customer_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "jour",
+   "fieldtype": "Date",
+   "label": "Jour",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "famille",
+   "fieldtype": "Select",
+   "options": "Paiement\nEntretien",
+   "label": "Badge",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "avant",
+   "fieldtype": "Data",
+   "label": "Avant",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "apres",
+   "fieldtype": "Data",
+   "label": "Après",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_detail",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "detail",
+   "fieldtype": "Small Text",
+   "label": "Pourquoi",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Relances"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Sales Manager"
+  }
+ ]
+}

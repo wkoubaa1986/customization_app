@@ -47,6 +47,9 @@ DEFAUTS = {
     "montant_appel": 15.0, "validite_appel_jours": 30,   # 30 j (05/12/2026) : le planning est parfois plein
     "montant_max": 30.0,
     "seuil_dette": 5.0, "jours_retard": 60,          # mauvais payeurs (fiabilite_paiement)
+    "jours_retard_societes": 90,                     # une société paie sur facture : délai toléré plus long
+    # badge Entretien des clients (badges_client)
+    "badge_annulations": 2, "badge_relances_par_entretien": 3.0, "badge_relances_sans_entretien": 6,
     # 3e SMS de relance d'entretien (relance_bon) : éteint tant que la case n'est pas cochée
     "sms3_actif": 0, "sms3_part_bon": 50.0, "sms3_delai_jours": 14, "sms3_age_max_jours": 60, "sms3_max_par_jour": 20,
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",

@@ -6,8 +6,9 @@ Demande : « comment on fait pour ne pas offrir ça au mauvais payeur, selon leu
   traites sans provision, pertes de non paiement déduites), au moins `seuil_dette` dinars. Aucun bon tant qu'il n'a pas
   réglé — sauf le bon d'excuse, qui répare NOTRE faute, et qui ne sert qu'une fois la dette réglée.
 - **surveiller** : il ne doit plus rien, mais depuis un an il a mis plus de `jours_retard` jours à régler une dette,
-  a eu un chèque ou une traite sans provision, a été relancé trois fois ou plus, ou s'est fait livrer une commande
-  qu'il a entièrement retournée. Pas de bon automatique ; à la main, la direction seulement.
+  (90 pour une société, qui paie sur facture), a eu un chèque ou une traite sans provision, a été relancé trois fois
+  ou plus, ou s'est fait livrer une commande qu'il a entièrement retournée. Pas de bon automatique ; à la main, la
+  direction seulement.
 - **ok** : rien à signaler.
 
 D'OÙ VIENT L'HISTORIQUE. Une dette réglée à la caisse disparaît du compte « Dettes - A&S » (« Traitement des
@@ -30,6 +31,7 @@ PERIODE_JOURS = 365                 # « depuis un an »
 RELANCES_MAX = 3                    # à partir de 3 relances de paiement en un an : à surveiller
 SEUIL_DETTE = 5.0                   # en dessous, c'est un arrondi, pas une dette
 JOURS_RETARD = 60
+JOURS_RETARD_SOCIETES = 90          # une société qui paie sur facture dépasse souvent 60 jours sans mal payer (05/12/2026)
 CHEQUES = ("Chèques sans provision - A&S", "Traite Bancaire sans provision - A&S")
 
 
@@ -93,16 +95,19 @@ def avertissement(etat: dict, excuse: bool) -> str:
 
 # ── Lecture ──────────────────────────────────────────────────────────────────
 
-def _dette_en_cours(client: str) -> tuple[float, object]:
-    """(dette du jour, date de la plus vieille dette encore due) — les chiffres de /app/relance-paiements."""
+def _dette_en_cours(client: str) -> tuple[float, object, float]:
+    """(dette du jour, date de la plus vieille dette encore due, part en chèques / traites sans provision) — les
+    chiffres de /app/relance-paiements."""
     from customization_app import api
     from customization_app import relance_trace as RT
 
-    total = flt(api._repartition_par_compte(client).get("total"), 3)
+    parts = api._repartition_par_compte(client)
+    total = flt(parts.get("total"), 3)
     if total <= RT.SEUIL:
-        return 0.0, None
+        return 0.0, None, 0.0
     dates = [d["date"] for d in RT.dettes_du_detail(api.get_relance_detail(client)) if d.get("date")]
-    return total, (min(getdate(d) for d in dates) if dates else None)
+    sans_provision = max(flt(parts.get("cheques")) + flt(parts.get("traites")), 0.0)
+    return total, (min(getdate(d) for d in dates) if dates else None), flt(sans_provision, 3)
 
 
 def _relances(client: str, depuis) -> int:
@@ -166,8 +171,9 @@ def _commande_retournee(client: str, depuis):
 def faits(client: str) -> dict:
     jour = nowdate()
     depuis = add_days(jour, -PERIODE_JOURS)
-    dette, nee = _dette_en_cours(client)
+    dette, nee, sans_provision = _dette_en_cours(client)
     out = {"dette": dette, "depuis_jours": date_diff(jour, nee) if nee else None, "relances_dette": 0,
+           "sans_provision": sans_provision,
            "pire_delai": 0, "cheque_le": None, "relances_an": 0, "retour": None}
     if dette > 0:
         out["relances_dette"] = _relances(client, nee or depuis)
@@ -179,16 +185,37 @@ def faits(client: str) -> dict:
     return out
 
 
-def etat(client: str | None, cfg: dict | None = None) -> dict:
-    """Le verdict pour ce client. Ne lève jamais : en cas de panne, « ok » et une ligne au journal des erreurs."""
+def est_societe(client: str) -> bool:
+    """Société (fiche « Company ») : elle paie sur facture, son délai toléré est plus long."""
+    return frappe.db.get_value("Customer", client, "customer_type") == "Company"
+
+
+def jours_toleres(client: str, cfg: dict | None = None) -> int:
+    """Au-delà de combien de jours un règlement est « trop long » pour ce client : 60, ou 90 pour une société."""
+    cfg = cfg or {}
+    if est_societe(client):
+        return int(flt(cfg.get("jours_retard_societes")) or JOURS_RETARD_SOCIETES)
+    return int(flt(cfg.get("jours_retard")) or JOURS_RETARD)
+
+
+def etat_detaille(client: str | None, cfg: dict | None = None) -> tuple[dict, dict, int]:
+    """(verdict, faits lus, jours tolérés) — pour le badge de paiement (badges_client). Ne lève jamais."""
+    vide = {"niveau": OK, "raison": "", "dette": 0.0}
     if not client:
-        return {"niveau": OK, "raison": "", "dette": 0.0}
+        return vide, {}, JOURS_RETARD
     cfg = cfg or {}
     try:
-        return juger(faits(client), flt(cfg.get("seuil_dette")) or SEUIL_DETTE, int(flt(cfg.get("jours_retard")) or JOURS_RETARD))
+        jours = jours_toleres(client, cfg)
+        lus = faits(client)
+        return juger(lus, flt(cfg.get("seuil_dette")) or SEUIL_DETTE, jours), lus, jours
     except Exception:
         frappe.log_error(title="Fiabilité de paiement : contrôle en panne", message=frappe.get_traceback())
-        return {"niveau": OK, "raison": "", "dette": 0.0}
+        return vide, {}, JOURS_RETARD
+
+
+def etat(client: str | None, cfg: dict | None = None) -> dict:
+    """Le verdict pour ce client. Ne lève jamais : en cas de panne, « ok » et une ligne au journal des erreurs."""
+    return etat_detaille(client, cfg)[0]
 
 
 def est_direction(utilisateur: str | None = None) -> bool:

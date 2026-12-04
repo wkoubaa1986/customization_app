@@ -116,6 +116,11 @@ frappe.provide("frappe.views");
         .mj-badge.inf { background:#e0f2fe; color:#075985; }
         .mj-badge.mj-bon { background:#dcfce7; color:#14532d; border:1px solid #86efac; font-weight:700; }
         .mj-badge.mj-bon.mj-bon-attente { background:#ffedd5; color:#7c2d12; border-color:#fdba74; }
+        /* 🏷 badge Paiement du client (badges_client) : une ligne en tête de carte, lisible sur téléphone */
+        .mj-paie { margin:0 0 6px; padding:5px 9px; border-radius:8px; font-size:12.5px; font-weight:600; line-height:1.35; }
+        .mj-paie.rouge { background:#fee2e2; border:1px solid #fca5a5; color:#7f1d1d; }
+        .mj-paie.orange { background:#ffedd5; border:1px solid #fdba74; color:#7c2d12; }
+        .mj-paie.jaune { background:#fef9c3; border:1px solid #fde047; color:#713f12; }
         .mj-badge.gris { background:#eef2f7; color:#64748b; }
         .mj-tel { display:inline-block; margin:0 8px 4px 0; font-size:14px;
                   font-weight:600; }
@@ -415,6 +420,8 @@ frappe.provide("frappe.views");
             return `<div class="mj-carte ${reprise ? "reprise" : faite ? "faite" : ""} ${al ? "mj-" + (al.genre === "nouvelle" ? "nouvelle" : "modifiee") : ""} ${
                 this.cible && this.cible === l.tache ? "mj-cible" : ""}" data-carte="${esc(l.tache)}">
               ${bandeau}
+              ${l.paiement && l.paiement.badge ? `<div class="mj-paie ${{ "Mauvais payeur": "rouge", "Dette en cours": "orange" }[l.paiement.badge] || "jaune"}">
+                ${{ "Mauvais payeur": "🔴", "Dette en cours": "🟠" }[l.paiement.badge] || "🟡"} <b>${esc(__(l.paiement.badge))}</b>${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}</div>` : ""}
               <div class="mj-tete">
                 ${l.heure_fixe
                     ? `<span class="mj-heure mj-fixe" data-fixe="${l.debut_min}" data-ouverte="${l.statut === "Open" ? 1 : 0}"

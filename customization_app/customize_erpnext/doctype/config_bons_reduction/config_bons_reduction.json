@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-05 09:00:00.000000",
+ "modified": "2026-12-05 10:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -32,6 +32,14 @@
   "seuil_dette",
   "col_payeurs",
   "jours_retard",
+  "col_payeurs2",
+  "jours_retard_societes",
+  "sec_badges",
+  "badge_annulations",
+  "col_badges",
+  "badge_relances_par_entretien",
+  "col_badges2",
+  "badge_relances_sans_entretien",
   "sec_sms3",
   "sms3_actif",
   "sms3_part_bon",
@@ -140,7 +148,52 @@
    "fieldtype": "Int",
    "label": "Règlement trop long, au-delà de (jours)",
    "default": "60",
-   "description": "Une dette réglée après ce délai met le client « à surveiller » pendant un an."
+   "description": "Une dette réglée après ce délai met le client « à surveiller » pendant un an ; une dette plus vieille que ce délai fait de lui un « mauvais payeur »."
+  },
+  {
+   "fieldname": "col_payeurs2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "jours_retard_societes",
+   "fieldtype": "Int",
+   "label": "Règlement trop long pour une société (jours)",
+   "default": "90",
+   "description": "Une société paie sur facture : son délai toléré est plus long."
+  },
+  {
+   "fieldname": "sec_badges",
+   "fieldtype": "Section Break",
+   "label": "Badge Entretien des clients",
+   "description": "Chaque nuit, chaque client suivi reçoit un badge d’après ses 24 derniers mois : Fiable, À relancer, Coûteux, Nouveau ou Hors service. Un client devient « Coûteux » dès qu’il dépasse l’un des trois seuils ci-dessous. Le badge Paiement (Mauvais payeur, Dette en cours, À surveiller) suit les seuils de la section « Mauvais payeurs »."
+  },
+  {
+   "fieldname": "badge_annulations",
+   "fieldtype": "Int",
+   "label": "Rendez-vous annulés de son fait, à partir de",
+   "default": "2",
+   "description": "Client non joignable, rendez-vous oublié, intervention jugée chère."
+  },
+  {
+   "fieldname": "col_badges",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "badge_relances_par_entretien",
+   "fieldtype": "Float",
+   "label": "Relances par entretien payé, au-delà de",
+   "default": "3",
+   "description": "SMS et appels, divisés par le nombre d’entretiens payés."
+  },
+  {
+   "fieldname": "col_badges2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "badge_relances_sans_entretien",
+   "fieldtype": "Int",
+   "label": "Relances sans aucun entretien payé, à partir de",
+   "default": "6"
   },
   {
    "fieldname": "sec_sms3",
