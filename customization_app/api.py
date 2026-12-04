@@ -2515,36 +2515,55 @@ def _relance_account_list():
 RELANCE_MARKER = "[RELANCE-PAIEMENT]"
 
 
-def _log_relance_comment(customer, type_relance, note=""):
+def _log_relance_comment(customer, type_relance, note="", dettes=None, total=None):
     """
     Enregistre une trace de relance sous forme de commentaire sur la fiche client.
     Le contenu commence par RELANCE_MARKER pour pouvoir l'extraire ensuite.
-    Format : [RELANCE-PAIEMENT] | <type> | <note>
+    Format : [RELANCE-PAIEMENT] | <type> | <note> [| Sur : <dettes> | Dette ce jour : <total>] (relance_trace).
     """
+    from customization_app import relance_trace as RT
+
     if not customer or not frappe.db.exists("Customer", customer):
         return
-    note = (note or "").strip()
-    content = f"{RELANCE_MARKER} | {type_relance} | {note}"
     cmt = frappe.get_doc({
         "doctype": "Comment",
         "comment_type": "Comment",
         "reference_doctype": "Customer",
         "reference_name": customer,
-        "content": content,
+        "content": RT.composer(type_relance, note, dettes, total),
     })
     cmt.insert(ignore_permissions=True)
     return cmt.name
 
 
+def _dettes_de_la_relance(customer, pieces):
+    """(dettes dont on a parlé, dette totale du client à cet instant). `pieces` : n° de pièce retenus à l'écran —
+    les montants sont RELUS ici, jamais repris de l'écran. `pieces` None = toutes ses dettes."""
+    from customization_app import relance_trace as RT
+
+    toutes = RT.dettes_du_detail(get_relance_detail(customer))
+    retenues = toutes if pieces is None else [d for d in toutes if d["piece"] in set(pieces)]
+    return retenues, round(sum(d["montant"] for d in toutes), 3)
+
+
 @frappe.whitelist()
-def enregistrer_relance_telephone(customer, commentaire=""):
+def enregistrer_relance_telephone(customer, commentaire="", dettes=None):
     """
     Enregistre une relance téléphonique : ajoute un commentaire tracé
     sur la fiche client avec la date courante.
+
+    `dettes` (04/12/2026) : JSON des n° de pièce dont l'appel a parlé (les cases cochées de la fenêtre). La trace
+    garde ces dettes, leur montant restant et la dette totale du client ce jour-là. Absent (ancien écran) : trace
+    sans dette, comme avant.
     """
     if not customer:
         frappe.throw(_("Client manquant."))
-    name = _log_relance_comment(customer, "Téléphone", commentaire)
+    retenues, total = None, None
+    if dettes is not None:
+        if isinstance(dettes, str):
+            dettes = json.loads(dettes or "[]")
+        retenues, total = _dettes_de_la_relance(customer, [p for p in (dettes or []) if p])
+    name = _log_relance_comment(customer, "Téléphone", commentaire, retenues, total)
     frappe.db.commit()
     return {"ok": True, "comment": name}
 
@@ -2555,6 +2574,8 @@ def get_historique_relances(customer):
     Retourne l'historique des relances de ce client (uniquement celles
     créées par cette interface), trié du plus récent au plus ancien.
     """
+    from customization_app import relance_trace as RT
+
     if not customer:
         return []
     rows = frappe.db.sql(
@@ -2572,15 +2593,16 @@ def get_historique_relances(customer):
     )
     out = []
     for r in rows:
-        # Format attendu : [RELANCE-PAIEMENT] | <type> | <note>
-        parts = (r.content or "").split("|", 2)
-        type_relance = parts[1].strip() if len(parts) > 1 else "—"
-        note = parts[2].strip() if len(parts) > 2 else ""
+        # Format : [RELANCE-PAIEMENT] | <type> | <note> [| Sur : <dettes> | Dette ce jour : <total>]
+        t = RT.lire(r.content)
         out.append({
             "name": r.name,
             "date": frappe.utils.format_datetime(r.creation, "dd/MM/yyyy HH:mm"),
-            "type": type_relance,
-            "note": note,
+            "type": t["type"],
+            "note": t["note"],
+            # Sur quelles dettes portait la relance, et la dette totale du client ce jour-là (None : ancienne trace).
+            "dettes": t["dettes"],
+            "total": t["total"],
             "user": r.owner,
             "par": frappe.utils.get_fullname(r.owner) or r.owner,
         })
@@ -2591,6 +2613,8 @@ def _dernieres_relances(customers):
     """{client: {type, date, note, par, nb}} : la DERNIÈRE relance tracée par cette page (SMS, e-mail ou appel
     avec le commentaire pris au téléphone) et le nombre de relances — pour la voir dans la liste sans
     déplier le client (demande 08/10/2026)."""
+    from customization_app import relance_trace as RT
+
     if not customers:
         return {}
     rows = frappe.db.sql(
@@ -2609,10 +2633,11 @@ def _dernieres_relances(customers):
         if r.reference_name in out:
             out[r.reference_name]["nb"] += 1
             continue
-        parts = (r.content or "").split("|", 2)
+        t = RT.lire(r.content)
         out[r.reference_name] = {
-            "type": parts[1].strip() if len(parts) > 1 else "—",
-            "note": parts[2].strip() if len(parts) > 2 else "",
+            "type": t["type"],
+            "note": t["note"],
+            "nb_dettes": len(t["dettes"]),
             "date": frappe.utils.format_datetime(r.creation, "dd/MM/yyyy HH:mm"),
             "par": frappe.utils.get_fullname(r.owner) or r.owner,
             "nb": 1,
@@ -3418,6 +3443,8 @@ def preparer_messages_relance(customers, selections=None):
             "email": c["email"],
             "total": montants["total"],
             "pieces": retenues or [],
+            # Pour la trace de l'envoi : « toutes » ses dettes, ou seulement les pièces retenues (relance_trace).
+            "dettes": "toutes" if retenues is None else retenues,
             "message": _build_relance_message(montants, retenues),
         })
     return out
@@ -3427,7 +3454,7 @@ def preparer_messages_relance(customers, selections=None):
 def envoyer_relance(payload, channel="sms"):
     """
     Envoie les relances.
-    `payload` : JSON list de {customer, telephone, email, message}.
+    `payload` : JSON list de {customer, telephone, email, message, dettes}.
     `channel` : 'sms', 'email' ou 'both' (SMS + Email).
     Retourne {sent: [...], failed: [...]}.
     """
@@ -3446,6 +3473,18 @@ def envoyer_relance(payload, channel="sms"):
     # adresses viennent des contacts liés et qu'un client peut en avoir deux (« itkan sa »).
     from customization_app.retenue_source import separer
 
+    def _dettes_item(item):
+        """(dettes, total) de la trace : ce sur quoi porte le message (`dettes` : « toutes » ou les n° de pièce
+        retenus, donné par `preparer_messages_relance`). Sans cette clé (ancien écran), ou si la relecture échoue :
+        trace sans dette — le message est déjà parti, sa trace ne doit pas se perdre."""
+        d = item.get("dettes")
+        if d is None:
+            return None, None
+        try:
+            return _dettes_de_la_relance(item.get("customer"), None if d == "toutes" else [p for p in d if p])
+        except Exception:
+            return None, None
+
     def _send_sms(item):
         numeros = separer(item.get("telephone"))
         if not numeros:
@@ -3457,7 +3496,7 @@ def envoyer_relance(payload, channel="sms"):
         _send_sms_with_fallback(numeros, item["_message"])
         a = ", ".join(numeros)
         sent.append({"customer": item.get("customer"), "channel": "sms", "to": a})
-        _log_relance_comment(item.get("customer"), "SMS", f"Envoyé au {a}")
+        _log_relance_comment(item.get("customer"), "SMS", f"Envoyé au {a}", *_dettes_item(item))
 
     def _send_email(item):
         adresses = separer(item.get("email"))
@@ -3473,7 +3512,7 @@ def envoyer_relance(payload, channel="sms"):
         )
         a = ", ".join(adresses)
         sent.append({"customer": item.get("customer"), "channel": "email", "to": a})
-        _log_relance_comment(item.get("customer"), "Email", f"Envoyé à {a}")
+        _log_relance_comment(item.get("customer"), "Email", f"Envoyé à {a}", *_dettes_item(item))
 
     for item in payload:
         cust = item.get("customer")

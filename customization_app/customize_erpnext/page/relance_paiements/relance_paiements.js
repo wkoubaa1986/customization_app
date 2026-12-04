@@ -151,6 +151,18 @@ class RelancePaiements {
 		.rp-histo-type { font-size:12px; font-weight:600; color:#0f172a; }
 		.rp-histo-date { font-size:11px; color:#94a3b8; margin-left:8px; }
 		.rp-histo-note { font-size:12px; color:#475569; margin-top:2px; }
+		/* Sur quelles dettes portait la relance (04/12/2026) */
+		.rp-histo-dettes { font-size:11.5px; color:#475569; margin-top:3px; }
+		.rp-histo-dettes.m { color:#94a3b8; }
+		.rp-histo-dette { display:inline-block; background:#eef2ff; color:#3730a3; border-radius:999px; padding:0 8px; margin:1px 2px 1px 0; white-space:nowrap; }
+		.rp-relance-dette { font-size:12px; color:#7c2d12; background:#fff7ed; border-left:3px solid #fb923c; border-radius:4px; padding:2px 8px; margin:2px 0; }
+		.rp-relance-dette.m { color:#9a3412; background:none; border:none; }
+		.rp-tel-dettes { border:1px solid #e2e8f0; border-radius:8px; padding:8px 10px; margin-bottom:10px; background:#f8fafc; }
+		.rp-tel-dettes .t { font-weight:700; margin-bottom:4px; } .rp-tel-dettes .m { font-weight:400; color:#64748b; font-size:12px; }
+		.rp-tel-dettes label { display:flex; gap:8px; align-items:center; margin:0; padding:4px 0; font-weight:400; border-top:1px solid #eef2f7; cursor:pointer; }
+		.rp-tel-dettes label .d { color:#64748b; white-space:nowrap; } .rp-tel-dettes label .p { flex:1 1 auto; font-weight:600; }
+		.rp-tel-dettes label .l { color:#64748b; font-size:12px; } .rp-tel-dettes label b { white-space:nowrap; }
+		.rp-tel-dettes .tot { border-top:1px solid #cbd5e1; margin-top:4px; padding-top:5px; text-align:right; }
 		.rp-histo-empty { font-size:12px; color:#94a3b8; padding:6px 0; }
 		.rp-detail-histo { padding:0 2px; }
 		.rp-guide { font-size:13px; color:#334155; line-height:1.55; }
@@ -670,7 +682,8 @@ class RelancePaiements {
 				// ⚠️ LES ALERTES RESTENT ACCROCHÉES À LEUR DETTE. Remontées en tête du panneau,
 				// elles ne disaient plus DE QUELLE pièce elles parlaient — et c'est justement ce
 				// qu'il faut savoir avant de décider si on relance sur celle-là.
-				const notes = this.render_task_notes(x.tasks || []) + this.render_commentaires(x.commentaires || []);
+				const notes = this.render_task_notes(x.tasks || []) + this.render_commentaires(x.commentaires || [])
+					+ this.render_relances_de_la_dette(customer, x.voucher_no);
 				const noteRow = notes
 					? `<tr class="rp-note-row"><td></td><td colspan="8">${notes}</td></tr>`
 					: '';
@@ -745,6 +758,17 @@ class RelancePaiements {
 			);
 	}
 
+	/** Les relances qui ont porté sur CETTE dette (appel avec son commentaire, SMS, e-mail) : la plus récente
+	 *  d'abord, trois au plus — le reste est dans l'historique du client, en bas du panneau. */
+	render_relances_de_la_dette(customer, piece) {
+		const icons = { 'Téléphone': '📞', SMS: '📱', Email: '✉️' };
+		const l = (this.histo[customer] || []).filter((h) => (h.dettes || []).some((x) => x.piece === piece));
+		if (!l.length) return '';
+		return l.slice(0, 3).map((h) => `<div class="rp-relance-dette">${icons[h.type] || '🔔'} ${this.esc(h.date)}
+			· ${this.esc(h.par || '')}${h.note ? ` — ${this.esc(h.note)}` : ''}</div>`).join('')
+			+ (l.length > 3 ? `<div class="rp-relance-dette m">+ ${l.length - 3} ${__('autres relances sur cette dette')}</div>` : '');
+	}
+
 	/** Les commentaires qui expliquent la dette : justification saisie au comptage de la caisse,
 	 *  mot laissé sur la commande, la facture, la tâche ou le paiement. */
 	render_commentaires(liste) {
@@ -794,6 +818,9 @@ class RelancePaiements {
 	// ---------------------------------------------------------------
 	//  Relance téléphonique (saisie d'un commentaire, traçabilité)
 	// ---------------------------------------------------------------
+	/** L'appel porte sur des DETTES (04/12/2026) : la fenêtre liste celles du client, cochées comme dans son
+	 *  panneau (toutes par défaut) ; on décoche celles dont on n'a pas parlé. La trace garde ces dettes et la
+	 *  dette totale du jour — le serveur relit les montants, l'écran n'envoie que les n° de pièce. */
 	open_relance_tel(customer) {
 		const client = this.clients.find((c) => c.customer === customer);
 		const title = client ? client.customer_name : customer;
@@ -807,6 +834,7 @@ class RelancePaiements {
 						? `<div style="margin-bottom:8px">📱 <b>${this.esc(client.telephone)}</b></div>`
 						: `<div style="margin-bottom:8px;color:#dc2626">📱 ${__('Téléphone manquant')}</div>`,
 				},
+				{ fieldname: 'dettes', fieldtype: 'HTML' },
 				{
 					fieldname: 'commentaire',
 					label: __('Commentaire de l\'appel'),
@@ -823,9 +851,14 @@ class RelancePaiements {
 					frappe.msgprint(__('Veuillez saisir un commentaire.'));
 					return;
 				}
+				const $dettes = d.fields_dict.dettes.$wrapper;
+				// Dettes pas encore chargées : on n'invente pas « aucune dette », la trace part sans.
+				const pieces = $dettes.find('.rp-tel-dette').length || $dettes.attr('data-pret') === '1'
+					? $dettes.find('.rp-tel-dette:checked').map((i, el) => $(el).attr('data-piece')).get()
+					: null;
 				frappe.call({
 					method: 'customization_app.api.enregistrer_relance_telephone',
-					args: { customer, commentaire: note },
+					args: pieces === null ? { customer, commentaire: note } : { customer, commentaire: note, dettes: JSON.stringify(pieces) },
 					freeze: true,
 					freeze_message: __('Enregistrement…'),
 					callback: () => {
@@ -833,14 +866,63 @@ class RelancePaiements {
 							message: __('Relance téléphonique enregistrée.'),
 							indicator: 'green',
 						});
-						d.set_value('commentaire', '');
-						this.load_historique(customer, d.fields_dict.histo.$wrapper);
+						d.hide();
+						// La dernière relance sous le nom, et le panneau du client s'il est déplié : à jour tout de
+						// suite, sans recharger la liste (elle perdrait sa sélection et ses panneaux ouverts).
+						if (client) {
+							client.derniere_relance = {
+								type: 'Téléphone', note, date: moment().format('DD/MM/YYYY HH:mm'),
+								par: frappe.session.user_fullname || frappe.session.user,
+								nb: ((client.derniere_relance || {}).nb || 0) + 1,
+							};
+						}
+						delete this.histo[customer];
+						this.render_table();
 					},
 				});
 			},
 		});
 		d.show();
-		this.load_historique(customer, d.fields_dict.histo.$wrapper);
+		const $z = d.fields_dict.dettes.$wrapper;
+		const poser = (rows) => {
+			const dettes = this.dettes_de(rows);
+			const sel = this.debt_sel[customer];
+			const total = dettes.reduce((s, x) => s + (x.restant_impaye ?? ((x.debit || 0) - (x.credit || 0))), 0);
+			$z.attr('data-pret', '1').html(!dettes.length
+				? `<div class="rp-tel-dettes"><i>${__('Aucune dette en cours pour ce client.')}</i></div>`
+				: `<div class="rp-tel-dettes">
+					<div class="t">${__('Cet appel concerne')} <span class="m">— ${__('décochez les dettes dont vous n\'avez pas parlé')}</span></div>
+					${dettes.map((x) => {
+						const refs = (x.references || []).filter((r) => r.reference_doctype !== 'Payment Entry')
+							.map((r) => this.esc(r.reference_name)).join(', ');
+						return `<label><input type="checkbox" class="rp-tel-dette" data-piece="${this.esc(x.voucher_no)}"
+							${!sel || sel.has(x.voucher_no) ? 'checked' : ''}>
+							<span class="d">${this.esc(x.posting_date)}</span>
+							<span class="p">${this.esc(refs || x.voucher_no)}</span>
+							<span class="l">${this.esc(x.account_label)}</span>
+							<b>${this.fmt(x.restant_impaye ?? ((x.debit || 0) - (x.credit || 0)))}</b></label>`;
+					}).join('')}
+					<div class="tot">${__('Dette totale ce jour')} : <b>${this.fmt(total)}</b></div>
+				</div>`);
+		};
+		if (this.details[customer]) poser(this.details[customer]);
+		else {
+			$z.html(`<div class="rp-tel-dettes"><i>${__('Chargement des dettes…')}</i></div>`);
+			frappe.call({
+				method: 'customization_app.api.get_relance_detail',
+				args: { customer },
+				callback: (r) => poser(r.message || []),
+			});
+		}
+		// L'historique du client dans la fenêtre : ce qui a déjà été dit, et sur quelles dettes.
+		const $h = d.fields_dict.histo.$wrapper;
+		const montrer = () => $h.html(this.render_historique(this.histo[customer] || []));
+		if (this.histo[customer] !== undefined) montrer();
+		else frappe.call({
+			method: 'customization_app.api.get_historique_relances',
+			args: { customer },
+			callback: (r) => { this.histo[customer] = r.message || []; montrer(); },
+		});
 	}
 
 	/** ⚠️ MIS EN CACHE, PARCE QUE LE PANNEAU SE REDESSINE À CHAQUE CASE COCHÉE. Sans ce cache,
@@ -870,6 +952,9 @@ class RelancePaiements {
 					<span class="rp-histo-type">${icon} ${this.esc(h.type)}</span>
 					<span class="rp-histo-date">${this.esc(h.date)}</span>${h.par ? `<span class="rp-histo-par">· ${this.esc(h.par)}</span>` : ''}
 					${h.note ? `<div class="rp-histo-note">${this.esc(h.note)}</div>` : ''}
+					${(h.dettes || []).length ? `<div class="rp-histo-dettes">${__('Sur')} : ${h.dettes.map((x) =>
+						`<span class="rp-histo-dette">${this.esc((x.refs || []).join(', ') || x.piece)} · ${this.fmt(x.montant)}</span>`).join(' ')}</div>` : ''}
+					${h.total != null ? `<div class="rp-histo-dettes m">${__('Dette totale ce jour-là')} : ${this.fmt(h.total)}</div>` : ''}
 				</div>`;
 			})
 			.join('');
@@ -995,6 +1080,8 @@ class RelancePaiements {
 				telephone: m.telephone,
 				email: m.email,
 				message: $ta.length ? $ta.val() : m.message,
+				// sur quelles dettes porte ce message : gardé dans la trace de l'envoi
+				dettes: m.dettes,
 			};
 		});
 
