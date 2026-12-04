@@ -273,3 +273,117 @@ def etat(customer):
     return {"champs": True, "gere": cint(c.get(CHAMP)), "partenaire": (frappe.db.get_value("Employee", part, "employee_name") if part else "") or "",
             "cree_par_partenaire": c.get("owner") == PARTNER_USER, "zone": zone["nom"] if zone else "",
             "peut_modifier": bool(set(frappe.get_roles()) & set(ROLES))}
+
+
+# ── 💬 Prévenir le partenaire d'un rendez-vous manqué (Liste Appels Rattrapage, 05/12/2026) ──────────────
+# Sa décision : pour un client du partenaire, pas de bon de réduction — « juste envoyer un message à Economiq via
+# Raven ». Le message part AU NOM de la personne qui clique (message privé Raven) : le partenaire lui répond dans le
+# même fil. La trace reste sur la tâche (commentaire), et la carte la relit pour dire « prévenu le … par … ».
+
+MARQUEUR_PREVENU = "💬 Partenaire prévenu"
+
+
+def _ligne_adresse(txt) -> str:
+    return ", ".join(l.strip() for l in str(txt or "").splitlines() if l.strip() and not l.strip().lower().startswith("secteur"))
+
+
+def message_rendez_vous_manque(t: dict, lien: str = "", mot: str = "") -> str:
+    """Le message au partenaire, en HTML simple (Raven). PURE.
+    t : {client, tels, type, quand ("mar. 01/12 à 13:45"), statut, raison, technicien, adresse}."""
+    from frappe.utils import escape_html as e
+
+    annule = (t.get("statut") or "") == "Cancelled"
+    etat = ("annulé" + (" (%s)" % e(t["raison"]) if t.get("raison") else "")) if annule else "passé, jamais clôturé"
+    lignes = ["<b>Rendez-vous manqué chez un de vos clients</b>",
+              "Client : <b>%s</b>%s" % (e(t.get("client") or ""), " — %s" % e(t["tels"]) if t.get("tels") else ""),
+              "%s du %s : %s%s" % (e(t.get("type") or "Rendez-vous"), e(t.get("quand") or ""), etat,
+                                   " — technicien : %s" % e(t["technicien"]) if t.get("technicien") else "")]
+    if t.get("adresse"):
+        lignes.append("Adresse : %s" % e(t["adresse"]))
+    lignes.append("Merci de voir avec lui pour reprendre rendez-vous.")
+    if (mot or "").strip():
+        lignes.append("<i>%s</i>" % e(mot.strip()))
+    if lien:
+        lignes.append("<a href='%s'>Ouvrir le rendez-vous</a>" % e(lien))
+    return "<p>" + "<br>".join(lignes) + "</p>"
+
+
+def _tache_du_partenaire(tache: str):
+    if frappe.session.user == PARTNER_USER or not frappe.has_permission("Tache de travail", "write"):
+        frappe.throw(_("Vous ne pouvez pas prévenir le partenaire depuis cette liste."), frappe.PermissionError)
+    doc = frappe.get_doc("Tache de travail", tache)
+    client = doc.get("custom_client")
+    if not client or not champs_presents() or not cint(frappe.db.get_value("Customer", client, CHAMP)):
+        frappe.throw(_("Ce client n'est pas géré par le partenaire."), title=_("Prévenir le partenaire"))
+    return doc
+
+
+def _message_de_la_tache(doc, mot: str = "") -> str:
+    from frappe.utils import format_datetime
+
+    tels = " / ".join(x.strip() for x in str(doc.get("tel") or "").split() if x.strip())
+    return message_rendez_vous_manque({
+        "client": doc.get("nom_client") or doc.get("custom_client"), "tels": tels,
+        "type": doc.get("custom_type_dintervention"), "statut": doc.get("status"),
+        "quand": format_datetime(doc.starts_on, "dd/MM/yyyy à HH:mm") if doc.get("starts_on") else "",
+        "raison": doc.get("raison_annulation"), "technicien": doc.get("custom_employé"),
+        "adresse": _ligne_adresse(doc.get("details_adresse"))},
+        frappe.utils.get_url("/app/tache-de-travail/%s" % doc.name), mot or "")
+
+
+def prevenus(taches: list) -> dict:
+    """{tâche: {"le": datetime, "par": nom}} — le DERNIER message envoyé au partenaire pour chacune (carte)."""
+    taches = [t for t in set(taches or []) if t]
+    if not taches:
+        return {}
+    out = {}
+    for c in frappe.get_all("Comment", filters={"reference_doctype": "Tache de travail", "reference_name": ["in", taches],
+                                                "comment_type": "Info", "content": ["like", "%" + MARQUEUR_PREVENU + "%"]},
+                            fields=["reference_name", "creation", "owner"], order_by="creation asc", limit_page_length=0):
+        out[c.reference_name] = {"le": c.creation, "par": frappe.utils.get_fullname(c.owner)}
+    return out
+
+
+def _envoyer_au_partenaire(html: str, sujet: str, lien: str) -> str:
+    """→ le canal : « simulé (dev) », « Raven » ou « cloche ». Lève si rien n'est parti."""
+    from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import simulation_dev
+
+    if simulation_dev():                             # le dev porte les vrais comptes Raven : on n'y écrit à personne
+        return "simulé (dev)"
+    try:
+        if (frappe.db.exists("DocType", "Raven User") and frappe.db.exists("Raven User", {"user": PARTNER_USER})
+                and frappe.db.exists("Raven User", {"user": frappe.session.user})):
+            from raven.api.raven_channel import create_direct_message_channel
+            from raven.api.raven_message import send_message
+
+            send_message(create_direct_message_channel(PARTNER_USER), html)
+            return "Raven"
+    except Exception:
+        frappe.log_error(title="Prévenir le partenaire — message Raven non parti", message=frappe.get_traceback())
+    frappe.get_doc({"doctype": "Notification Log", "for_user": PARTNER_USER, "type": "Alert", "subject": sujet,
+                    "email_content": html, "link": lien}).insert(ignore_permissions=True)
+    return "cloche"
+
+
+@frappe.whitelist()
+def apercu_rendez_vous_manque(tache):
+    """Ce que la fenêtre « Prévenir le partenaire » montre avant d'envoyer."""
+    doc = _tache_du_partenaire(tache)
+    deja = prevenus([doc.name]).get(doc.name)
+    return {"message": _message_de_la_tache(doc), "partenaire": frappe.utils.get_fullname(PARTNER_USER),
+            "deja": {"le": str(deja["le"]), "par": deja["par"]} if deja else None}
+
+
+@frappe.whitelist(methods=["POST"])
+def prevenir_rendez_vous_manque(tache, mot=None):
+    """Envoie le message au partenaire et le note sur la tâche. Le client RESTE dans la liste de rattrapage."""
+    doc = _tache_du_partenaire(tache)
+    html = _message_de_la_tache(doc, mot or "")
+    canal = _envoyer_au_partenaire(html, _("Rendez-vous manqué : {0}").format(doc.get("nom_client") or doc.get("custom_client")),
+                                   "/app/tache-de-travail/%s" % doc.name)
+    frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Tache de travail",
+                    "reference_name": doc.name,
+                    "content": "%s par %s (%s)%s" % (MARQUEUR_PREVENU, frappe.utils.get_fullname(frappe.session.user), canal,
+                                                    " : " + frappe.utils.escape_html(mot.strip()) if (mot or "").strip() else "")
+                    }).insert(ignore_permissions=True)
+    return {"canal": canal, "partenaire": frappe.utils.get_fullname(PARTNER_USER)}

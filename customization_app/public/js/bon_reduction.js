@@ -17,9 +17,7 @@
       return;
     }
     // (Le réglage « Les envois automatiques commencent le » ne retient pas le bon offert à la main.)
-    if (p.exclu) { frappe.msgprint({ title: __("Bon de réduction"), indicator: "orange", message: esc(p.exclu) }); return; }
-    // Mauvais payeur (fiabilite_paiement) : il doit de l'argent, ou il est « à surveiller » et ce n'est pas la direction.
-    if (p.refus) { frappe.msgprint({ title: __("Pas de bon pour ce client"), indicator: "red", message: esc(p.refus) }); return; }
+    // Il a déjà un bon : on le montre, même si on ne lui en offrirait plus (client passé au partenaire, dette…).
     if ((p.en_cours || []).length) {
       const b = p.en_cours[0];
       frappe.msgprint({ title: __("Ce client a déjà un bon"), indicator: "blue",
@@ -28,6 +26,9 @@
           <br><a href="/app/bon-de-reduction/${encodeURIComponent(b.name)}">${__("Ouvrir le bon")}</a>` });
       return;
     }
+    if (p.exclu) { frappe.msgprint({ title: __("Bon de réduction"), indicator: "orange", message: esc(p.exclu) }); return; }
+    // Mauvais payeur (fiabilite_paiement) : il doit de l'argent, ou il est « à surveiller » et ce n'est pas la direction.
+    if (p.refus) { frappe.msgprint({ title: __("Pas de bon pour ce client"), indicator: "red", message: esc(p.refus) }); return; }
 
     const d = new frappe.ui.Dialog({
       title: __("🎁 Offrir un bon à {0}", [p.nom_client || opts.client]),
@@ -97,22 +98,66 @@
 
   // Bouton des cartes de la liste d'appel (script « Liste Appelle Entretien UI ») et de la Liste Appels Rattrapage.
   // opts : { motif, tache } — sans motif, « Relance d’entretien ».
+  //
+  // 🎁 Le bon EN COURS du client remplace le bouton (05/12/2026 : « j'ai offert le bon mais je n'ai pas trouvé le badge
+  // de bon ») : la carte dit qu'il en a un, combien, jusqu'à quand. Un seul appel serveur pour toutes les cartes ;
+  // toucher la pastille ouvre le détail du bon.
+  const bons = {};                                   // client → son bon en cours, ou null (mémoire de la page)
+  let minuterie = null;
+  const bouton = (client, motif, tache) => `<button type="button" class="btn btn-xs aw-bon-btn" data-bon-client="${esc(client)}"
+      data-bon-motif="${esc(motif || "")}" data-bon-tache="${esc(tache || "")}"
+      style="background:#fff;border:1px solid #16a34a;color:#15803d;font-weight:600;white-space:nowrap"
+      title="${__("Offrir un bon de réduction sur la main d’œuvre de son prochain entretien")}">🎁 Offrir un bon</button>`;
+  const pastille = (client, b) => `<button type="button" class="btn btn-xs aw-bon-btn aw-bon-encours" data-bon-client="${esc(client)}"
+      style="background:#dcfce7;border:1px solid #86efac;color:#14532d;font-weight:700;white-space:nowrap;border-radius:14px"
+      title="${esc(__("Bon {0} — {1}. Il se retire tout seul de la main d’œuvre de son prochain entretien.", [b.code, b.motif || ""]))}">🎁
+      ${esc(__("Bon offert : {0} · jusqu'au {1}", [b.reduction, b.jusquau]))}</button>`;
+  async function remplir() {
+    minuterie = null;
+    const places = Array.from(document.querySelectorAll(".aw-bon-place:not([data-fait])"));
+    if (!places.length) return;
+    const a_lire = [...new Set(places.map((p) => p.dataset.bonClient).filter((c) => c && !(c in bons)))];
+    if (a_lire.length) {
+      try {
+        const r = (await frappe.call({ method: M + "bons_des_clients", args: { clients: a_lire } })).message || {};
+        a_lire.forEach((c) => { bons[c] = r[c] || null; });
+      } catch (e) {
+        return;                                      // le bouton « Offrir un bon » reste : rien n'est cassé
+      }
+    }
+    places.forEach((p) => {
+      p.dataset.fait = "1";
+      const b = bons[p.dataset.bonClient];
+      if (b) p.innerHTML = pastille(p.dataset.bonClient, b);
+    });
+  }
+  function demander() {
+    if (minuterie) clearTimeout(minuterie);
+    minuterie = setTimeout(remplir, 250);
+    setTimeout(remplir, 1500);                       // une carte dessinée un peu plus tard
+  }
+  function relire(client) {                          // un bon vient d'être offert : la carte le montre tout de suite
+    delete bons[client];
+    document.querySelectorAll(".aw-bon-place").forEach((p) => { if (p.dataset.bonClient === client) delete p.dataset.fait; });
+    demander();
+  }
   window.bon_reduction_html = function (client, opts) {
     opts = opts || {};
-    return client ? `<button type="button" class="btn btn-xs aw-bon-btn" data-bon-client="${esc(client)}"
-      data-bon-motif="${esc(opts.motif || "")}" data-bon-tache="${esc(opts.tache || "")}"
-      style="background:#fff;border:1px solid #16a34a;color:#15803d;font-weight:600;white-space:nowrap"
-      title="${__("Offrir un bon de réduction sur la main d’œuvre de son prochain entretien")}">🎁 Offrir un bon</button>` : "";
+    if (!client) return "";
+    demander();
+    // opts.sans_bouton : la place seule — elle ne montre que le bon déjà offert (client du partenaire : pas de nouveau bon).
+    return `<span class="aw-bon-place" data-bon-client="${esc(client)}" style="display:inline-flex">${opts.sans_bouton ? "" : bouton(client, opts.motif, opts.tache)}</span>`;
   };
   $(document).on("click", ".aw-bon-btn", function (e) {
     e.preventDefault(); e.stopPropagation();
-    const frm = window.cur_frm;
-    offrir({ client: this.dataset.bonClient, motif: this.dataset.bonMotif || "Relance d’entretien",
+    const frm = window.cur_frm, client = this.dataset.bonClient;
+    offrir({ client, motif: this.dataset.bonMotif || "Relance d’entretien",
       tache: this.dataset.bonTache || null,
-      liste_appel: frm && frm.doctype === "Liste Appelle Entretien" ? frm.doc.name : null });
+      liste_appel: frm && frm.doctype === "Liste Appelle Entretien" ? frm.doc.name : null,
+      apres: () => relire(client) });
   });
 
-  window.aw_bon = { offrir };
+  window.aw_bon = { offrir, relire };
 
   frappe.ui.form.on("Tache de travail", {
     refresh(frm) {

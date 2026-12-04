@@ -194,6 +194,11 @@ def _client_exclu(client: str, cfg: dict) -> str | None:
     groupe = frappe.db.get_value("Customer", client, "customer_group")
     if groupe and groupe in cfg["groupes_exclus_liste"]:
         return _("Client du groupe « {0} » : il a déjà la ristourne, pas de bon de réduction.").format(groupe)
+    # Client du partenaire (sa décision du 05/12/2026) : pas de bon — on prévient le partenaire (rattrapage).
+    from customization_app import partenaire_clients as PC
+
+    if PC.champs_presents() and cint(frappe.db.get_value("Customer", client, PC.CHAMP)):
+        return _("Client du partenaire : pas de bon de réduction. Prévenez le partenaire.")
     return None
 
 
@@ -260,6 +265,28 @@ def bons_valides(client: str, jour=None) -> list[dict]:
                           fields=["name", "code", "client", "statut", "motif", "type_reduction", "montant",
                                   "valable_jusquau", "commande"],
                           order_by="valable_jusquau asc, creation asc")
+
+
+@frappe.whitelist()
+def bons_des_clients(clients):
+    """{client: {code, reduction, jusquau, motif}} — le bon EN COURS de chaque client d'une liste de cartes (liste
+    d'appel, rattrapage) : la carte le montre à la place du bouton « Offrir un bon ». Ne lève jamais."""
+    if isinstance(clients, str):
+        clients = frappe.parse_json(clients or "[]")
+    clients = [c for c in set(clients or []) if c][:500]
+    if not clients or not frappe.has_permission("Customer", "read"):
+        return {}
+    out = {}
+    try:
+        for b in frappe.get_all(DOCTYPE, filters={"client": ["in", clients], "statut": EMIS, "valable_jusquau": [">=", nowdate()]},
+                                fields=["name", "client", "motif", "type_reduction", "montant", "valable_jusquau"],
+                                order_by="valable_jusquau desc, creation desc", limit_page_length=0):
+            # le plus proche de sa fin en dernier : c'est lui qui reste (comme bons_valides, qui le sert en premier)
+            out[b.client] = {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant), "motif": b.motif,
+                             "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")}
+    except Exception:
+        return {}
+    return out
 
 
 def bon_a_venir(client: str | None) -> dict | None:
