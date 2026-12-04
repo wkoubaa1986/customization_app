@@ -121,22 +121,32 @@ class TestValidite(unittest.TestCase):
 
 
 class TestDemarrage(unittest.TestCase):
-    """« Je voudrais commencer le service des bons à partir du 01/01/2027 » (05/12/2026)."""
+    """« Offrir un bon, laisse-le actif manuellement ; le truc automatique, on va le lancer à partir du 02/01/2027 »
+    (05/12/2026) : la date ne retient que les envois automatiques."""
 
-    def test_avant_le_jour_personne_n_offre(self):
-        self.assertEqual(B.pas_commence({"date_debut": "2027-01-01"}, "2026-12-31"),
-                         "Les bons de réduction commencent le 01/01/2027.")
+    def test_avant_le_jour_rien_ne_part_tout_seul(self):
+        self.assertEqual(B.pas_commence({"date_debut": "2027-01-02"}, "2027-01-01"),
+                         "Les envois automatiques de bons commencent le 02/01/2027.")
 
     def test_le_jour_meme_c_est_ouvert(self):
-        self.assertIsNone(B.pas_commence({"date_debut": "2027-01-01"}, "2027-01-01"))
-        self.assertIsNone(B.pas_commence({"date_debut": "2027-01-01"}, "2027-03-15"))
+        self.assertIsNone(B.pas_commence({"date_debut": "2027-01-02"}, "2027-01-02"))
+        self.assertIsNone(B.pas_commence({"date_debut": "2027-01-02"}, "2027-03-15"))
+
+    def test_le_bon_offert_a_la_main_n_attend_pas_la_date(self):
+        """Ni le contrôle du bon ni la fenêtre « Offrir un bon » ne lisent la date : seul le 3e SMS l'attend."""
+        import inspect
+        from customization_app import relance_bon as RB
+
+        self.assertNotIn("pas_commence", inspect.getsource(B.controler))
+        self.assertNotIn("pas_commence", inspect.getsource(B.preparer))
+        self.assertIn("pas_commence", inspect.getsource(RB.passage_du_matin))
 
     def test_sans_date_c_est_ouvert(self):
         self.assertIsNone(B.pas_commence({}, "2026-12-05"))
         self.assertIsNone(B.pas_commence(None, "2026-12-05"))
 
-    def test_par_defaut_le_1er_janvier_2027_et_un_mois_de_validite(self):
-        self.assertEqual(B.DEFAUTS["date_debut"], "2027-01-01")
+    def test_par_defaut_le_2_janvier_2027_et_un_mois_de_validite(self):
+        self.assertEqual(B.DEFAUTS["date_debut"], "2027-01-02")
         self.assertEqual(B.DEFAUTS["validite_appel_jours"], 30)
 
 

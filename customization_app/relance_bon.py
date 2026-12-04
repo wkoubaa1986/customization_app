@@ -360,7 +360,7 @@ def passage_du_matin():
     cfg = B.reglages()
     if not cint(cfg.get("sms3_actif")):
         return {"actif": False}
-    attente = B.pas_commence(cfg, nowdate())         # les bons n'ont pas commencé : aucun rappel, ni avec ni sans bon
+    attente = B.pas_commence(cfg, nowdate())         # pas avant le jour réglé : aucun rappel, ni avec ni sans bon
     if attente:
         return {"actif": True, "attente": attente}
     return envoyer()

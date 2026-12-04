@@ -54,8 +54,11 @@ DEFAUTS = {
     # 3e SMS de relance d'entretien (relance_bon) : éteint tant que la case n'est pas cochée
     "sms3_actif": 0, "sms3_part_bon": 50.0, "sms3_delai_jours": 14, "sms3_age_max_jours": 60, "sms3_max_par_jour": 20,
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
-    # « je voudrais commencer le service des bons à partir du 01/01/2027 » : avant ce jour, aucun bon n'est offert
-    "date_debut": "2027-01-01",
+    # « Offrir un bon, laisse-le actif manuellement ; le truc automatique, on va le lancer à partir du 02/01/2027 »
+    # (05/12/2026 nuit) : la date ne retient QUE les envois automatiques (3e SMS de relance, relance_bon). Le bon
+    # offert à la main par une personne autorisée marche tout de suite. (Première version, le matin même : la date
+    # bloquait tout, au 01/01/2027.)
+    "date_debut": "2027-01-02",
 }
 
 
@@ -87,11 +90,12 @@ def facteur_en_plus(item_tax_rate, taxes) -> float:
 
 
 def pas_commence(cfg: dict | None, jour) -> str | None:
-    """Les bons ne sont pas encore ouverts (`date_debut` du réglage) → la phrase à montrer ; None s'ils le sont. PURE."""
+    """Les envois AUTOMATIQUES n'ont pas encore commencé (`date_debut` du réglage) → la phrase à montrer ; None s'ils
+    ont commencé. Ne concerne pas le bon offert à la main (« Offrir un bon »), ouvert dès maintenant. PURE."""
     debut = (cfg or {}).get("date_debut")
     if not debut or getdate(jour) >= getdate(debut):
         return None
-    return "Les bons de réduction commencent le %s." % formatdate(getdate(debut), "dd/MM/yyyy")
+    return "Les envois automatiques de bons commencent le %s." % formatdate(getdate(debut), "dd/MM/yyyy")
 
 
 def repartir(lignes: list[dict], type_reduction: str, montant: float) -> tuple[list[float], float]:
@@ -243,8 +247,7 @@ def controler(doc):
     else:
         doc.montant = 0
     if doc.is_new():
-        exclu = (pas_commence(cfg, nowdate()) or _client_exclu(doc.client, cfg)
-                 or refus_paiement(doc.client, doc.motif, cfg))
+        exclu = _client_exclu(doc.client, cfg) or refus_paiement(doc.client, doc.motif, cfg)
         if exclu:
             frappe.throw(exclu, title=_("Bon de réduction"))
 
@@ -522,7 +525,7 @@ def preparer(client, motif=None):
 
     etat = paiement(client, cfg)
     return {
-        "autorise": peut_offrir(cfg=cfg), "pas_commence": pas_commence(cfg, nowdate()),
+        "autorise": peut_offrir(cfg=cfg),
         "exclu": _client_exclu(client, cfg),
         # mauvais payeur : `refus` = pas de bon pour ce motif ; `avertissement` = on peut, mais voici ce qu'il faut savoir
         "paiement": etat, "refus": refus_paiement(client, motif, cfg, etat),

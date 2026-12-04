@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-05 12:00:00.000000",
+ "modified": "2026-12-05 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -78,10 +78,10 @@
   {
    "fieldname": "date_debut",
    "fieldtype": "Date",
-   "label": "Les bons commencent le",
-   "default": "2027-01-01",
+   "label": "Les envois automatiques commencent le",
+   "default": "2027-01-02",
    "reqd": 1,
-   "description": "Avant ce jour, personne ne peut offrir de bon et le 3e SMS ne part pas, même si sa case est cochée."
+   "description": "Avant ce jour, le 3e SMS ne part pas, même si sa case est cochée. « Offrir un bon » à la main marche dès maintenant."
   },
   {
    "fieldname": "sec_montants",

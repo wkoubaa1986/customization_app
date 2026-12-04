@@ -16,8 +16,7 @@
         message: __("Vous n'êtes pas dans la liste des personnes qui peuvent offrir un bon. Demandez à la direction.") });
       return;
     }
-    // Les bons n'ont pas encore commencé (réglage « Les bons commencent le »).
-    if (p.pas_commence) { frappe.msgprint({ title: __("Bon de réduction"), indicator: "orange", message: esc(p.pas_commence) }); return; }
+    // (Le réglage « Les envois automatiques commencent le » ne retient pas le bon offert à la main.)
     if (p.exclu) { frappe.msgprint({ title: __("Bon de réduction"), indicator: "orange", message: esc(p.exclu) }); return; }
     // Mauvais payeur (fiabilite_paiement) : il doit de l'argent, ou il est « à surveiller » et ce n'est pas la direction.
     if (p.refus) { frappe.msgprint({ title: __("Pas de bon pour ce client"), indicator: "red", message: esc(p.refus) }); return; }
