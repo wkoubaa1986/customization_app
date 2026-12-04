@@ -421,7 +421,9 @@ frappe.provide("frappe.views");
                 this.cible && this.cible === l.tache ? "mj-cible" : ""}" data-carte="${esc(l.tache)}">
               ${bandeau}
               ${l.paiement && l.paiement.badge ? `<div class="mj-paie ${{ "Mauvais payeur": "rouge", "Dette en cours": "orange" }[l.paiement.badge] || "jaune"}">
-                ${{ "Mauvais payeur": "🔴", "Dette en cours": "🟠" }[l.paiement.badge] || "🟡"} <b>${esc(__(l.paiement.badge))}</b>${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}</div>` : ""}
+                ${{ "Mauvais payeur": "🔴", "Dette en cours": "🟠" }[l.paiement.badge] || "🟡"} ${window.aw_badges && window.aw_badges.arabe(l.paiement.badge)
+                  ? `<b dir="rtl" lang="ar" style="font-size:15px">${esc(window.aw_badges.arabe(l.paiement.badge))}</b><br><span style="font-size:11.5px">${esc(__(l.paiement.badge))}${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}</span>`
+                  : `<b>${esc(__(l.paiement.badge))}</b>${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}`}</div>` : ""}
               <div class="mj-tete">
                 ${l.heure_fixe
                     ? `<span class="mj-heure mj-fixe" data-fixe="${l.debut_min}" data-ouverte="${l.statut === "Open" ? 1 : 0}"

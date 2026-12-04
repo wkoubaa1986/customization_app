@@ -1,6 +1,7 @@
 // 🏷 Badges de comportement des clients (05/12/2026) — customization_app.badges_client.
 // Deux badges : Paiement (Mauvais payeur / Dette en cours / À surveiller ; rien = il paie bien) et Entretien (Fiable /
-// À relancer / Coûteux / Nouveau / Hors service). Toute la règle est côté serveur ; ici on ne fait qu'afficher :
+// À relancer / Coûteux / Nouveau / Hors service). Toute la règle est côté serveur ; ici on ne fait qu'afficher — le nom
+// en tunisien (écrit en arabe) d'abord, le nom français en dessous, plus petit :
 //   - en haut de la fiche client (les deux, le paiement relu en direct) ;
 //   - en haut d'une commande client (le paiement seulement, + une alerte quand on choisit le client) ;
 //   - sur les cartes des listes d'appel : window.badge_client_html(client) pose une place, remplie en un seul appel.
@@ -17,13 +18,32 @@
     "Nouveau": ["⚪", "#f1f5f9", "#cbd5e1", "#334155"],
     "Hors service": ["⚫", "#e5e7eb", "#9ca3af", "#1f2937"],
   };
+  // Le nom du badge en tunisien, écrit en arabe (décision du 05/12/2026) : c'est lui qu'on lit en premier sur la
+  // pastille, le nom français reste en dessous, plus petit. Les valeurs enregistrées, les filtres et le journal
+  // gardent le nom français : ici on ne change que l'affichage.
+  const ARABE = {
+    "Mauvais payeur": "ما يخلّصش",
+    "Dette en cours": "عليه فلوس",
+    "À surveiller": "ردّ بالك",
+    "Fiable": "مضمون",
+    "À relancer": "فكّرو",
+    "Coûteux": "يتعّب",
+    "Nouveau": "جديد",
+    "Hors service": "ما عادش معانا",
+  };
+  const arabe = (badge) => ARABE[badge] || "";
 
   function pastille(badge, detail, prefixe) {
     const s = STYLES[badge];
     if (!s) return "";
-    return `<span class="aw-badge-client" title="${esc(detail || "")}" style="display:inline-flex;align-items:center;gap:4px;
-      padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700;white-space:nowrap;background:${s[1]};
-      border:1px solid ${s[2]};color:${s[3]}">${s[0]} ${prefixe ? esc(prefixe) + " : " : ""}${esc(__(badge))}</span>`;
+    const francais = `${prefixe ? esc(prefixe) + " : " : ""}${esc(__(badge))}`;
+    const ar = arabe(badge);
+    return `<span class="aw-badge-client" title="${esc(detail || "")}" style="display:inline-flex;align-items:center;gap:6px;
+      padding:2px 10px 3px;border-radius:10px;white-space:nowrap;vertical-align:middle;line-height:1.2;background:${s[1]};
+      border:1px solid ${s[2]};color:${s[3]}"><span style="font-size:11px">${s[0]}</span><span style="display:inline-flex;
+      flex-direction:column;align-items:center">${ar ? `<span dir="rtl" lang="ar" style="font-size:14px;font-weight:700">${esc(ar)}</span>
+      <span style="font-size:10px;font-weight:600;opacity:.85">${francais}</span>`
+      : `<span style="font-size:11px;font-weight:700">${francais}</span>`}</span></span>`;
   }
 
   // Les pastilles d'un client (cartes). entretien = false : le paiement seulement.
@@ -39,7 +59,7 @@
   function lignes(b, entretien) {
     if (!b) return "";
     const p = b.paiement || {}, e = b.entretien || {};
-    const ligne = (pas, detail) => `<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">${pas}
+    const ligne = (pas, detail) => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${pas}
       <span>${esc(detail || "")}</span></div>`;
     return [p.badge ? ligne(pastille(p.badge, p.detail), p.detail) : "",
             entretien !== false && e.badge ? ligne(pastille(e.badge, e.detail, __("Entretien")), e.detail) : ""].join("");
@@ -51,9 +71,9 @@
     $zone.find("> .aw-badges-fiche").remove();
     const lignes = [];
     const p = (b || {}).paiement || {}, e = (b || {}).entretien || {};
-    if (p.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">${pastille(p.badge, p.detail)}
+    if (p.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${pastille(p.badge, p.detail)}
       <span>${esc(p.detail)}</span></div>`);
-    if (entretien !== false && e.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">
+    if (entretien !== false && e.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       ${pastille(e.badge, e.detail, __("Entretien"))}<span>${esc(e.detail)}</span></div>`);
     if (!lignes.length) return;
     const rouge = p.badge === "Mauvais payeur";
@@ -147,7 +167,7 @@
     const familles = texte_legende.map((f) => `<div style="flex:1 1 260px;min-width:0">
         <div style="font-weight:700;font-size:12px">${esc(__(f.famille))}
           <span style="font-weight:400;color:var(--text-muted,#6b7280)"> — ${esc(f.sous_titre)}</span></div>
-        ${f.badges.map((b) => `<div style="display:flex;gap:8px;align-items:baseline;margin-top:5px">
+        ${f.badges.map((b) => `<div style="display:flex;gap:8px;align-items:center;margin-top:6px">
           <span style="flex:0 0 auto">${pastille(b.badge, b.phrase)}</span><span>${esc(b.phrase)}</span></div>`).join("")}
       </div>`).join("");
     // Dépliée ou repliée : le choix de la personne est gardé sur son poste ; sans choix, opts.ouvert décide.
@@ -160,5 +180,5 @@
     $place.find("details").on("toggle", function () { localStorage.setItem("aw_badges_legende", this.open ? "1" : "0"); });
   }
 
-  window.aw_badges = { pastille, pastilles, lignes, legende, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
+  window.aw_badges = { pastille, pastilles, lignes, legende, arabe, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
 })();
