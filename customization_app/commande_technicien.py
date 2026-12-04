@@ -189,6 +189,8 @@ def preparer(tache):
             "date": nowdate(), "type": doc.get("custom_type_dintervention") or "", "entrepot": emp.custom_warehouse or "",
             "liste_prix": liste, "modes": list(MODES), "regles": REGLES, "mode_carte": MODE_CARTE,
             "carte": MC.taux_pour_ecran(), "main_oeuvre": mo,
+            # 🎁 le bon de réduction du client, annoncé dès l'ouverture : il sera déduit de la main d’œuvre d’entretien
+            "bon": _bon_a_venir(doc.custom_client),
             # une remise se justifie, comme sur la clôture mobile du sous-traitant (mêmes motifs, même règle)
             "motifs_remise": list(ST.MOTIFS_REMISE), "commentaire_min": ST.COMMENTAIRE_MIN, "recherche_min": RECHERCHE_MIN,
             # les banques proposées : celles du champ de l'échéancier de la commande
@@ -279,6 +281,7 @@ def _commande(doc, emp, lignes: list, remise=None, justifiee: bool = True):
     # encaisser montré au technicien soit le bon (la même règle rejoue à l'enregistrement, sans rien changer).
     from customization_app import bons_reduction
 
+    so.flags.bon_sans_message = True                 # l'écran montre le bon lui-même (bandeau + ligne du total)
     bons_reduction.appliquer_sur_commande(so)
     so.calculate_taxes_and_totals()
     montant = round(flt((remise or {}).get("montant")), 3)
@@ -319,10 +322,18 @@ def _lignes_valides(doc, emp, articles) -> list:
     return lignes
 
 
+def _bon_a_venir(client: str):
+    from customization_app import bons_reduction
+
+    return bons_reduction.bon_a_venir(client)
+
+
 def _resume(so, lignes: list) -> dict:
     hors = {l["item_code"] for l in lignes if l["hors_stock"]}
     majoration = flt(so.get("custom_majoration_carte"), 3)
-    return {"total": flt(so.grand_total, 3), "ht": flt(so.net_total, 3),
+    bon = so.get("custom_bon_de_reduction")
+    return {"bon": {"code": bon, "montant": flt(so.get("custom_bon_montant"), 3)} if bon else None,
+            "total": flt(so.grand_total, 3), "ht": flt(so.net_total, 3),
             # `base` : le total SANS la majoration carte — c'est lui que les règlements saisis doivent couvrir.
             "base": flt(flt(so.grand_total) - majoration, 3), "remise": flt(so.get("discount_amount"), 3),
             "taxes": flt(so.total_taxes_and_charges, 3), "majoration": majoration,

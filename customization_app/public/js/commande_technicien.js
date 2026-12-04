@@ -49,6 +49,8 @@
         .ct-remise input, .ct-remise select { height:42px; font-size:15px; border-radius:8px; border:1px solid var(--border-color,#d1d8dd); padding:0 10px; width:100%; }
         .ct-remise .plein { grid-column:1 / -1; }
         .ct-sous { display:flex; justify-content:space-between; font-size:13.5px; color:#4b5563; padding-top:4px; }
+        .ct-bon { background:#dcfce7; border:1px solid #86efac; color:#14532d; border-radius:10px; padding:9px 12px; margin:8px 0 2px; font-size:14px; font-weight:600; }
+        .ct-sous.bon { color:#166534; font-weight:700; }
         .ct-total { display:flex; justify-content:space-between; align-items:baseline; font-size:17px; font-weight:800; padding-top:8px; }
         .ct-pay { border-top:1px solid #eef1f5; padding:9px 0; display:grid; grid-template-columns:1fr 1fr; gap:6px; align-items:center; }
         .ct-pay .mode { font-weight:700; } .ct-pay .plein { grid-column:1 / -1; }
@@ -89,6 +91,8 @@
             this.$c.html(`
               <div class="ct-tete">👤 <b>${esc(c.nom_client)}</b><br>
                 <span class="ct-muted">📅 ${esc(frappe.datetime.str_to_user(c.date))} · ${esc(c.type || "")} · ${__("prix")} ${esc(c.liste_prix)}</span></div>
+              ${c.bon ? `<div class="ct-bon">🎁 ${__("Ce client a un bon : {0}.", [esc(c.bon.reduction)])}<br>
+                <span style="font-weight:400">${__("Il se déduit tout seul de la main d’œuvre d’entretien. Annoncez-le au client. Bon {0}, valable jusqu’au {1}.", [esc(c.bon.code), esc(c.bon.jusquau)])}</span></div>` : ""}
               <div class="ct-sec"><h5>🧺 ${__("Articles de la commande")}</h5><div class="ct-panier"></div>
                 <div class="ct-totaux"></div></div>
               <div class="ct-sec"><h5>➕ ${__("Ajouter un article")}</h5>
@@ -238,7 +242,8 @@
                   ${this.remise_manque() ? `<div class="plein ct-alerte" style="margin:0">${esc(this.remise_manque())}</div>` : ""}` : ""}
               </div>`;
             this.$c.find(".ct-totaux").html(!this.panier.length ? "" : case_remise + (r
-                ? `${r.remise > 0 ? `<div class="ct-sous"><span>${__("Remise")}</span><span>− ${n3(r.remise)}</span></div>` : ""}
+                ? `${r.bon && r.bon.montant > 0 ? `<div class="ct-sous bon"><span>🎁 ${__("Bon de réduction {0}", [esc(r.bon.code)])}</span><span>− ${n3(r.bon.montant)}</span></div>` : ""}
+                   ${r.remise > 0 ? `<div class="ct-sous"><span>${__("Remise")}</span><span>− ${n3(r.remise)}</span></div>` : ""}
                    ${maj > 0 ? `<div class="ct-sous"><span>${__("Majoration carte ({0} %)", [String((c.carte || {}).taux).replace(".", ",")])}</span><span>+ ${n3(maj)}</span></div>` : ""}
                    <div class="ct-total"><span>${__("Total à payer")}</span><span>${n3(r.base + maj)} DT</span></div>
                    ${(r.notes || []).map((t) => `<div class="ct-alerte">${esc(t)}</div>`).join("")}`
@@ -388,6 +393,7 @@
                 frappe.msgprint({ title: __("Commande {0} validée", [m.name]), indicator: "green",
                     message: `<div style="font-size:15px;margin-bottom:6px">${__("À encaisser")} : <b>${n3(m.total)} DT</b>${
                         m.majoration ? ` <span class="text-muted">(${__("dont {0} de majoration carte", [n3(m.majoration)])})</span>` : ""}</div>
+                      ${m.bon && m.bon.montant > 0 ? `<div style="color:#166534">🎁 ${__("Bon de réduction {0} déduit : − {1}", [esc(m.bon.code), n3(m.bon.montant)])}</div>` : ""}
                       ${(m.echeances || []).map((e) => `<div>${esc(COURT[e.mode] || e.mode)} : <b>${n3(e.montant)}</b></div>`).join("")}` });
                 if (this.opts.cree) this.opts.cree(m.name, m);
             });

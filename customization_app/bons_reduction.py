@@ -203,6 +203,16 @@ def bons_valides(client: str, jour=None) -> list[dict]:
                           order_by="valable_jusquau asc, creation asc")
 
 
+def bon_a_venir(client: str | None) -> dict | None:
+    """Le bon que la prochaine commande d'entretien de ce client recevra — pour le dire à qui la saisit (écran du
+    technicien). None s'il n'en a pas de libre."""
+    for b in bons_valides(client) if client else []:
+        if not _pris_ailleurs(b.name, None):
+            return {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
+                    "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")}
+    return None
+
+
 # ── Sur la commande ──────────────────────────────────────────────────────────
 
 def _champs_presents(doc) -> bool:
@@ -284,6 +294,8 @@ def appliquer_sur_commande(doc, method=None):
     _refaire_totaux(doc, change)
     if change or abs(flt(doc.get(CHAMP_MONTANT)) - retire) > TOL:
         doc.set(CHAMP_MONTANT, retire)
+        if doc.flags.get("bon_sans_message"):        # l'écran du technicien l'affiche lui-même, à sa façon
+            return
         frappe.msgprint(_("Bon de réduction {0} appliqué : {1} DT retirés de la main d’œuvre d’entretien.").format(
             bon_nom, ("%.3f" % retire).replace(".", ",")), alert=True, indicator="green")
 
