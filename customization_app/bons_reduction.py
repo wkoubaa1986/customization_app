@@ -47,7 +47,8 @@ DEFAUTS = {
     "montant_appel": 15.0, "validite_appel_jours": 30,   # 30 j (05/12/2026) : le planning est parfois plein
     "montant_max": 30.0,
     "seuil_dette": 5.0, "jours_retard": 60,          # mauvais payeurs (fiabilite_paiement)
-    "jours_retard_societes": 90,                     # une société paie sur facture : délai toléré plus long
+    "jours_retard_societes": 90,                     # sociétés (sur facture) et clients pros : délai toléré plus long
+    "groupes_delai_long": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
     # badge Entretien des clients (badges_client)
     "badge_annulations": 2, "badge_relances_par_entretien": 3.0, "badge_relances_sans_entretien": 6,
     # 3e SMS de relance d'entretien (relance_bon) : éteint tant que la case n'est pas cochée
@@ -160,6 +161,7 @@ def reglages() -> dict:
     except Exception:
         pass
     out["groupes_exclus_liste"] = [g.strip() for g in str(out["groupes_exclus"]).split("\n") if g.strip()]
+    out["groupes_delai_long_liste"] = [g.strip() for g in str(out["groupes_delai_long"]).split("\n") if g.strip()]
     return out
 
 

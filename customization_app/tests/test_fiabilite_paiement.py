@@ -117,5 +117,25 @@ class TestBonEtDette(unittest.TestCase):
         self.assertEqual((p["attente"], p["deduit"]), ("Ce client doit 80 DT.", False))
 
 
+
+class TestDelaiLong(unittest.TestCase):
+    """90 jours pour une société et pour un client pro (05/12/2026)."""
+
+    def test_particulier_60_jours(self):
+        self.assertFalse(FP.delai_long("Individual", "Individuel"))
+        self.assertFalse(FP.delai_long(None, None))
+
+    def test_societe(self):
+        self.assertTrue(FP.delai_long("Company", "Individuel"))
+
+    def test_client_pro_meme_fiche_particulier(self):
+        self.assertTrue(FP.delai_long("Individual", "Compte Pro"))
+        self.assertTrue(FP.delai_long("Individual", "Technicien"))
+
+    def test_groupes_reglables(self):
+        self.assertFalse(FP.delai_long("Individual", "Technicien", ["Compte Pro"]))
+        self.assertTrue(FP.delai_long("Individual", "Autres", ["Autres"]))
+        self.assertFalse(FP.delai_long("Individual", "Compte Pro", []))
+
 if __name__ == "__main__":
     unittest.main()

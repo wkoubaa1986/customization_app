@@ -4,8 +4,8 @@ comportement, et connaître les mauvais payeurs ».
 DEUX badges, parce que payer et venir à l'entretien sont deux choses : un client peut venir sans relance et payer tard.
 
 **Badge Paiement** (rien = il paie bien) — même lecture que les bons de réduction (fiabilite_paiement) :
-- « Mauvais payeur » : il doit de l'argent depuis plus de 60 jours (90 pour une société, qui paie sur facture), ou il a
-  un chèque / une traite sans provision non réglé ;
+- « Mauvais payeur » : il doit de l'argent depuis plus de 60 jours (90 pour une société, qui paie sur facture, et
+  pour un client pro), ou il a un chèque / une traite sans provision non réglé ;
 - « Dette en cours » : il doit de l'argent depuis moins longtemps ;
 - « À surveiller » : il ne doit plus rien, mais un incident dans l'année (règlement trop long, chèque sans provision,
   trois relances, commande livrée puis entièrement retournée).

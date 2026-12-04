@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-05 10:00:00.000000",
+ "modified": "2026-12-05 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -34,6 +34,7 @@
   "jours_retard",
   "col_payeurs2",
   "jours_retard_societes",
+  "groupes_delai_long",
   "sec_badges",
   "badge_annulations",
   "col_badges",
@@ -157,9 +158,16 @@
   {
    "fieldname": "jours_retard_societes",
    "fieldtype": "Int",
-   "label": "Règlement trop long pour une société (jours)",
+   "label": "Règlement trop long pour une société ou un client pro (jours)",
    "default": "90",
-   "description": "Une société paie sur facture : son délai toléré est plus long."
+   "description": "Une société paie sur facture, un client pro aussi : leur délai toléré est plus long."
+  },
+  {
+   "fieldname": "groupes_delai_long",
+   "fieldtype": "Small Text",
+   "label": "Groupes de clients au délai long",
+   "default": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
+   "description": "Un groupe par ligne. Leurs clients ont le délai long, comme les sociétés."
   },
   {
    "fieldname": "sec_badges",

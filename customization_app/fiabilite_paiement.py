@@ -6,7 +6,7 @@ Demande : « comment on fait pour ne pas offrir ça au mauvais payeur, selon leu
   traites sans provision, pertes de non paiement déduites), au moins `seuil_dette` dinars. Aucun bon tant qu'il n'a pas
   réglé — sauf le bon d'excuse, qui répare NOTRE faute, et qui ne sert qu'une fois la dette réglée.
 - **surveiller** : il ne doit plus rien, mais depuis un an il a mis plus de `jours_retard` jours à régler une dette,
-  (90 pour une société, qui paie sur facture), a eu un chèque ou une traite sans provision, a été relancé trois fois
+  (90 pour une société, qui paie sur facture, et pour un client pro), a eu un chèque ou une traite sans provision, a été relancé trois fois
   ou plus, ou s'est fait livrer une commande qu'il a entièrement retournée. Pas de bon automatique ; à la main, la
   direction seulement.
 - **ok** : rien à signaler.
@@ -31,7 +31,7 @@ PERIODE_JOURS = 365                 # « depuis un an »
 RELANCES_MAX = 3                    # à partir de 3 relances de paiement en un an : à surveiller
 SEUIL_DETTE = 5.0                   # en dessous, c'est un arrondi, pas une dette
 JOURS_RETARD = 60
-JOURS_RETARD_SOCIETES = 90          # une société qui paie sur facture dépasse souvent 60 jours sans mal payer (05/12/2026)
+JOURS_RETARD_SOCIETES = 90          # sociétés (sur facture) et clients pros : 60 jours est trop court pour eux (05/12/2026)
 CHEQUES = ("Chèques sans provision - A&S", "Traite Bancaire sans provision - A&S")
 
 
@@ -185,15 +185,22 @@ def faits(client: str) -> dict:
     return out
 
 
-def est_societe(client: str) -> bool:
-    """Société (fiche « Company ») : elle paie sur facture, son délai toléré est plus long."""
-    return frappe.db.get_value("Customer", client, "customer_type") == "Company"
+GROUPES_DELAI_LONG = ("Compte Pro", "Pro Grand Rayon", "Quincaillerie", "Technicien")
+
+
+def delai_long(type_client: str | None, groupe: str | None, groupes_longs=GROUPES_DELAI_LONG) -> bool:
+    """Ce client a-t-il droit au délai long (90 jours) ? Une société (fiche « Company ») paie sur facture ; un client
+    pro aussi — « les comptes pro, donne-leur 90 jours, ce sont mes clients » (05/12/2026). PURE."""
+    return type_client == "Company" or bool(groupe and groupe in tuple(groupes_longs or ()))
 
 
 def jours_toleres(client: str, cfg: dict | None = None) -> int:
-    """Au-delà de combien de jours un règlement est « trop long » pour ce client : 60, ou 90 pour une société."""
+    """Au-delà de combien de jours un règlement est « trop long » pour ce client : 60, ou 90 pour une société ou un
+    client pro (groupes du réglage « Groupes au délai long »)."""
     cfg = cfg or {}
-    if est_societe(client):
+    type_client, groupe = frappe.db.get_value("Customer", client, ["customer_type", "customer_group"]) or (None, None)
+    groupes = cfg.get("groupes_delai_long_liste")
+    if delai_long(type_client, groupe, GROUPES_DELAI_LONG if groupes is None else groupes):
         return int(flt(cfg.get("jours_retard_societes")) or JOURS_RETARD_SOCIETES)
     return int(flt(cfg.get("jours_retard")) or JOURS_RETARD)
 
