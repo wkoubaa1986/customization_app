@@ -216,6 +216,15 @@ class TestInterventionsPassees(unittest.TestCase):
         self.assertNotIn("<table>", bloc)                         # plus de tableau à sept colonnes, coupé à droite
         self.assertIn('"To Bill": "À facturer"', js)              # le statut de la commande se lit en français
 
+    def test_les_bons_de_reduction_restent_dans_l_historique(self):
+        # 04/12/2026 : un bon utilisé, expiré ou annulé n'est jamais effacé ; la section suit les pièces à proposer.
+        js = self._js()
+        self.assertIn("${pieces(h)}${bons(h)}${a_venir(h)}", js)
+        bloc = js.split("  function bons(h) {", 1)[1]
+        for attendu in ('b.statut === "Émis"', 'b.statut === "Utilisé"', 'lien("Sales Order", b.commande)', "b.retire", "b.offert_par"):
+            self.assertIn(attendu, bloc)
+        self.assertIn('if (!l.length) return "";', bloc)          # pas de section vide chez un client sans bon
+
     def test_les_pieces_a_proposer_en_cartes(self):
         js = self._js()
         bloc = js.split("  function pieces(h) {", 1)[1].split("  function a_venir(h) {", 1)[0]

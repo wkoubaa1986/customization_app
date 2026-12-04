@@ -246,24 +246,6 @@
       </div>`;
   }
 
-  // 🎁 Bons de réduction (04/12/2026) : celui en cours d'abord visible, les utilisés / expirés restent dans l'historique.
-  function bons(h) {
-    const l = h.bons || [];
-    if (!l.length) return "";
-    const n3 = (v) => Number(v || 0).toFixed(3).replace(".", ",");
-    const etat = (b) => b.statut === "Émis"
-      ? `<span class="hc-pill hc-ok">en cours</span> jusqu’au ${jour(b.jusquau)}`
-      : b.statut === "Utilisé"
-        ? `<span class="hc-pill hc-a">utilisé</span> le ${jour(b.utilise_le)}${b.commande ? " · " + lien("Sales Order", b.commande) : ""} · − ${n3(b.retire)} DT`
-        : `<span class="hc-pill hc-r">${esc((b.statut || "").toLowerCase())}</span>${b.statut === "Expiré" ? " le " + jour(b.jusquau) : ""}`;
-    return `<h5>🎁 Bons de réduction <span class="m" style="text-transform:none;letter-spacing:0">— ${l.length}</span></h5>
-      <div class="hc-scroll"><table><thead><tr><th>Offert le</th><th>Bon</th><th>Pourquoi</th><th>Réduction</th><th>État</th></tr></thead><tbody>${
-        l.map((b) => `<tr><td class="nw">${jour(b.offert_le)}<div class="m">${esc(b.offert_par)}</div></td>
-          <td class="nw">${lien("Bon de reduction", b.code)}</td>
-          <td>${esc(b.motif)}${b.note ? `<div class="m">${esc(b.note)}</div>` : ""}</td>
-          <td>${esc(b.reduction)}</td><td>${etat(b)}</td></tr>`).join("")}</tbody></table></div>`;
-  }
-
   function a_venir(h) {
     const l = h.a_venir || [];
     if (!l.length) return `<h5>📅 Interventions à venir</h5><div class="hc-vide">Aucune intervention planifiée.</div>`;
@@ -343,5 +325,23 @@
         <td>${c.articles.map((a) => a.machine ? `<b>🔧 ${esc(a.code)}</b>` : a.main_doeuvre
           ? `<span class="m">${esc(a.code)}</span>` : esc(a.code) + (a.qte > 1 ? ` ×${a.qte}` : "")).join(", ")}</td>
         <td class="nw" style="text-align:right">${format_currency(c.total)}</td></tr>`).join("")}</tbody></table></div>`;
+  }
+
+  // 🎁 Bons de réduction (04/12/2026) : celui en cours d'abord visible, les utilisés / expirés restent dans l'historique.
+  function bons(h) {
+    const l = h.bons || [];
+    if (!l.length) return "";
+    const n3 = (v) => Number(v || 0).toFixed(3).replace(".", ",");
+    const etat = (b) => b.statut === "Émis"
+      ? `<span class="hc-pill hc-ok">en cours</span> jusqu’au ${jour(b.jusquau)}`
+      : b.statut === "Utilisé"
+        ? `<span class="hc-pill hc-a">utilisé</span> le ${jour(b.utilise_le)}${b.commande ? " · " + lien("Sales Order", b.commande) : ""} · − ${n3(b.retire)} DT`
+        : `<span class="hc-pill hc-r">${esc((b.statut || "").toLowerCase())}</span>${b.statut === "Expiré" ? " le " + jour(b.jusquau) : ""}`;
+    return `<h5>🎁 Bons de réduction <span class="m" style="text-transform:none;letter-spacing:0">— ${l.length}</span></h5>
+      <div class="hc-scroll"><table><thead><tr><th>Offert le</th><th>Bon</th><th>Pourquoi</th><th>Réduction</th><th>État</th></tr></thead><tbody>${
+        l.map((b) => `<tr><td class="nw">${jour(b.offert_le)}<div class="m">${esc(b.offert_par)}</div></td>
+          <td class="nw">${lien("Bon de reduction", b.code)}</td>
+          <td>${esc(b.motif)}${b.note ? `<div class="m">${esc(b.note)}</div>` : ""}</td>
+          <td>${esc(b.reduction)}</td><td>${etat(b)}</td></tr>`).join("")}</tbody></table></div>`;
   }
 })();
