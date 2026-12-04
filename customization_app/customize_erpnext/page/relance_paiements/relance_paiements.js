@@ -231,6 +231,7 @@ class RelancePaiements {
 			label: __('Paiement'),
 			options: [
 				{ value: '', label: __('Tous') },
+				{ value: 'Chèque impayé', label: __('Chèques impayés (plus de 60 jours)') },
 				{ value: 'Mauvais payeur', label: __('Mauvais payeurs') },
 				{ value: 'Dette en cours', label: __('Dette en cours (récente)') },
 			],
@@ -283,11 +284,14 @@ class RelancePaiements {
 				<li><b>Dettes / Chèques / Traites</b> : montant restant dû par type de problème.</li>
 				<li><b>Total</b> : somme à relancer pour le client.</li>
 				<li>Les indicateurs en haut résument le total global et le nombre de clients.</li>
+				<li><b>⛔ Chèque impayé</b> : un chèque ou une traite sans provision n’est toujours pas réglé après plus de
+					60 jours — une classe à part, à récupérer. Le filtre « Paiement » ne garde qu’eux.</li>
 				<li><b>🔴 Mauvais payeur</b> : le client doit de l’argent depuis plus de 60 jours (90 pour une société), ou il a
-					un chèque ou une traite sans provision. <b>🟠 Dette en cours</b> : dette plus récente. Cliquer sur la carte
-					« Mauvais payeurs » ne garde qu’eux.</li>
+					un chèque ou une traite sans provision depuis moins de 60 jours. <b>🟠 Dette en cours</b> : dette plus récente.
+					Cliquer sur la carte « Mauvais payeurs » ne garde qu’eux.</li>
 				<li><b>🟡 À surveiller</b> : la carte ouvre la liste des clients qui ne doivent plus rien mais ont eu un incident
-					dans l’année (règlement trop long, chèque sans provision, trois relances, commande entièrement retournée).</li>
+					dans l’année (règlement trop long, trois relances, commande entièrement retournée) ou un chèque sans provision
+					qu’ils ont réglé (gardé deux ans s’ils ont mis plus de 60 jours ou s’ils ont recommencé).</li>
 			</ul>
 
 			<h4>2 · Filtrer</h4>

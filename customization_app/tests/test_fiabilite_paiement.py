@@ -137,5 +137,45 @@ class TestDelaiLong(unittest.TestCase):
         self.assertTrue(FP.delai_long("Individual", "Autres", ["Autres"]))
         self.assertFalse(FP.delai_long("Individual", "Compte Pro", []))
 
+
+class TestIncidentsDeCheque(unittest.TestCase):
+    """Un chèque ou une traite sans provision DÉJÀ RÉGULARISÉ (décision du 05/12/2026) : un an, deux ans s'il a mis plus
+    de 60 jours à le régler ou s'il a recommencé ; la raison dit le délai et quoi faire."""
+
+    def test_regle_vite_un_an(self):
+        v = FP.juger(faits(incidents=[{"le": "2026-09-16", "jours": 8, "age": 80}]))
+        self.assertEqual(v["niveau"], FP.SURVEILLER)
+        self.assertIn("chèque ou traite sans provision le 16/09/2026, réglé en 8 jours", v["raison"])
+        self.assertIn("depuis un an", v["raison"])
+        self.assertTrue(v["raison"].endswith("Préférer espèces, carte ou virement."))
+        self.assertEqual(FP.juger(faits(incidents=[{"le": "2025-09-16", "jours": 8, "age": 400}]))["niveau"], FP.OK)
+
+    def test_regle_tard_deux_ans(self):
+        v = FP.juger(faits(incidents=[{"le": "2025-09-16", "jours": 75, "age": 400}]))
+        self.assertEqual(v["niveau"], FP.SURVEILLER)
+        self.assertIn("réglé en 75 jours", v["raison"])
+        self.assertNotIn("depuis un an", v["raison"])
+        self.assertEqual(FP.juger(faits(incidents=[{"le": "2024-09-16", "jours": 75, "age": 800}]))["niveau"], FP.OK)
+        # 60 jours pile : ce n'est pas « plus de 60 »
+        self.assertEqual(FP.juger(faits(incidents=[{"le": "2025-09-16", "jours": 60, "age": 400}]))["niveau"], FP.OK)
+
+    def test_recidive_deux_ans(self):
+        v = FP.juger(faits(incidents=[{"le": "2025-06-01", "jours": 5, "age": 550}, {"le": "2025-10-01", "jours": 3, "age": 430}]))
+        self.assertEqual(v["niveau"], FP.SURVEILLER)
+        self.assertIn("2 chèques ou traites sans provision en deux ans, le dernier le 01/10/2025, réglé en 3 jours", v["raison"])
+
+    def test_delai_inconnu_et_jour_meme(self):
+        self.assertIn("sans provision le 16/09/2026 ;", FP.juger(faits(incidents=[{"le": "2026-09-16", "jours": None, "age": 10}],
+                                                                        relances_an=3))["raison"].replace(".", " ;"))
+        self.assertIn("réglé le jour même", FP.juger(faits(incidents=[{"le": "2026-09-16", "jours": 0, "age": 10}]))["raison"])
+
+    def test_incidents_retenus_du_plus_recent(self):
+        r = FP.incidents_retenus([{"le": "2025-06-01", "jours": 5, "age": 550}, {"le": "2026-10-01", "jours": 3, "age": 60},
+                                  {"le": "2023-01-01", "jours": 90, "age": 1000}])
+        self.assertEqual([i["age"] for i in r], [60, 550])
+        self.assertEqual(FP.incidents_retenus(None), [])
+
+
+
 if __name__ == "__main__":
     unittest.main()

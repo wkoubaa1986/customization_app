@@ -37,6 +37,24 @@ class TestBadgePaiement(unittest.TestCase):
         self.assertEqual(b["badge"], BC.MAUVAIS)
         self.assertIn("sans provision", b["detail"])
 
+    def test_cheque_sans_provision_de_plus_de_60_jours_classe_a_part(self):
+        etat, faits = dette(jours=200, sans_provision=3781)
+        faits["sans_provision_jours"] = 61
+        b = BC.badge_paiement(etat, faits, 90, 60)                       # un pro : 60 jours quand même pour un chèque
+        self.assertEqual(b["badge"], BC.IMPAYE)
+        self.assertIn("impayé depuis 61 jours", b["detail"])
+        faits["sans_provision_jours"] = 200                              # le chèque EST la plus vieille dette : âge dit une fois
+        self.assertTrue(BC.badge_paiement(etat, faits, 90, 60)["detail"].endswith("toujours pas régularisé."))
+        faits["sans_provision_jours"] = 60
+        self.assertEqual(BC.badge_paiement(etat, faits, 90, 60)["badge"], BC.MAUVAIS)
+        faits["sans_provision_jours"] = None                             # âge du chèque inconnu : comme avant
+        self.assertEqual(BC.badge_paiement(etat, faits, 90, 60)["badge"], BC.MAUVAIS)
+
+    def test_vieille_dette_sans_cheque_reste_mauvais_payeur(self):
+        etat, faits = dette(jours=400)
+        faits["sans_provision_jours"] = None
+        self.assertEqual(BC.badge_paiement(etat, faits, 60, 60)["badge"], BC.MAUVAIS)
+
     def test_age_inconnu_reste_dette_en_cours(self):
         self.assertEqual(BC.badge_paiement(*dette(jours=None), 60)["badge"], BC.DOIT)
 
@@ -120,13 +138,16 @@ class TestLegende(unittest.TestCase):
 
     def test_tous_les_badges_sont_expliques(self):
         vus = [b["badge"] for f in BC.legende_des_badges() for b in f["badges"]]
-        self.assertEqual(vus, [BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU, BC.HORS])
+        self.assertEqual(vus, [BC.IMPAYE, BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
+                               BC.HORS])
         self.assertTrue(all(b["phrase"] for f in BC.legende_des_badges() for b in f["badges"]))
 
     def test_les_seuils_regles_sont_dans_le_texte(self):
         paiement, entretien = BC.legende_des_badges(45, 120, 4, 3, 2.5, 8)
         phrases = {b["badge"]: b["phrase"] for b in paiement["badges"] + entretien["badges"]}
         self.assertIn("plus de 45 jours (120 pour une société ou un client pro)", phrases[BC.MAUVAIS])
+        self.assertIn("après plus de 45 jours", phrases[BC.IMPAYE])
+        self.assertIn("sans provision depuis moins de 45 jours", phrases[BC.MAUVAIS])
         self.assertIn("plus de 45 jours", phrases[BC.SURVEILLER])
         self.assertIn("4 relances de paiement", phrases[BC.SURVEILLER])
         self.assertIn("plus de 2,5 relances par entretien payé", phrases[BC.COUTEUX])

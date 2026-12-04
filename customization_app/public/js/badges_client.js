@@ -1,5 +1,5 @@
 // 🏷 Badges de comportement des clients (05/12/2026) — customization_app.badges_client.
-// Deux badges : Paiement (Mauvais payeur / Dette en cours / À surveiller ; rien = il paie bien) et Entretien (Fiable /
+// Deux badges : Paiement (Chèque impayé / Mauvais payeur / Dette en cours / À surveiller ; rien = il paie bien) et Entretien (Fiable /
 // À relancer / Coûteux / Nouveau / Hors service). Toute la règle est côté serveur ; ici on ne fait qu'afficher — le nom
 // en tunisien (écrit en arabe) d'abord, le nom français en dessous, plus petit :
 //   - en haut de la fiche client (les deux, le paiement relu en direct) ;
@@ -9,6 +9,7 @@
   const M = "customization_app.badges_client.";
   const esc = (v) => frappe.utils.escape_html(v == null ? "" : String(v));
   const STYLES = {
+    "Chèque impayé": ["⛔", "#fecaca", "#ef4444", "#7f1d1d"],
     "Mauvais payeur": ["🔴", "#fee2e2", "#fca5a5", "#7f1d1d"],
     "Dette en cours": ["🟠", "#ffedd5", "#fdba74", "#7c2d12"],
     "À surveiller": ["🟡", "#fef9c3", "#fde047", "#713f12"],
@@ -22,6 +23,7 @@
   // pastille, le nom français reste en dessous, plus petit. Les valeurs enregistrées, les filtres et le journal
   // gardent le nom français : ici on ne change que l'affichage.
   const ARABE = {
+    "Chèque impayé": "شيك راجع",                      // « chèque revenu » : sans provision, non réglé après 60 jours
     "Mauvais payeur": "ما يخلّصش فيسع",          // « ne paie pas vite » : sa correction du 05/12/2026
     "Dette en cours": "عليه فلوس",
     "À surveiller": "ردّ بالك",
@@ -76,7 +78,7 @@
     if (entretien !== false && e.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       ${pastille(e.badge, e.detail, __("Entretien"))}<span>${esc(e.detail)}</span></div>`);
     if (!lignes.length) return;
-    const rouge = p.badge === "Mauvais payeur";
+    const rouge = p.badge === "Mauvais payeur" || p.badge === "Chèque impayé";
     $zone.prepend(`<div class="aw-badges-fiche" style="margin:10px 15px 0;padding:8px 12px;border-radius:8px;font-size:13px;
       display:flex;flex-direction:column;gap:6px;background:${rouge ? "#fef2f2" : "var(--bg-light-gray,#f8fafc)"};
       border:1px solid ${rouge ? "#fca5a5" : "var(--border-color,#e2e8f0)"}">${lignes.join("")}</div>`);
@@ -109,8 +111,8 @@
     if (frm.doc.customer !== client || !b) return;
     bandeau(frm, b, false);
     const p = b.paiement || {};
-    if (alerte && (p.badge === "Mauvais payeur" || p.badge === "Dette en cours"))
-      frappe.show_alert({ message: `<b>${esc(__(p.badge))}</b> — ${esc(p.detail)}`, indicator: p.badge === "Mauvais payeur" ? "red" : "orange" }, 12);
+    if (alerte && (p.badge === "Chèque impayé" || p.badge === "Mauvais payeur" || p.badge === "Dette en cours"))
+      frappe.show_alert({ message: `<b>${esc(__(p.badge))}</b> — ${esc(p.detail)}`, indicator: p.badge === "Dette en cours" ? "orange" : "red" }, 12);
   }
   frappe.ui.form.on("Sales Order", {
     refresh(frm) { sur_commande(frm, false); },

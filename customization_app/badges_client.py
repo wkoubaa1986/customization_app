@@ -4,11 +4,15 @@ comportement, et connaître les mauvais payeurs ».
 DEUX badges, parce que payer et venir à l'entretien sont deux choses : un client peut venir sans relance et payer tard.
 
 **Badge Paiement** (rien = il paie bien) — même lecture que les bons de réduction (fiabilite_paiement) :
+- « Chèque impayé » : un chèque ou une traite sans provision n'est toujours pas régularisé après plus de 60 jours —
+  classe à part (décision du 05/12/2026 : ce n'est plus un retard, c'est un impayé à récupérer). Le délai est le même
+  pour tous : les 90 jours des pros sont un délai de paiement accordé, pas un délai pour un chèque revenu ;
 - « Mauvais payeur » : il doit de l'argent depuis plus de 60 jours (90 pour une société, qui paie sur facture, et
-  pour un client pro), ou il a un chèque / une traite sans provision non réglé ;
+  pour un client pro), ou il a un chèque / une traite sans provision non réglé depuis 60 jours au plus ;
 - « Dette en cours » : il doit de l'argent depuis moins longtemps ;
-- « À surveiller » : il ne doit plus rien, mais un incident dans l'année (règlement trop long, chèque sans provision,
-  trois relances, commande livrée puis entièrement retournée).
+- « À surveiller » : il ne doit plus rien, mais un incident dans l'année (règlement trop long, trois relances, commande
+  livrée puis entièrement retournée) ou un chèque sans provision régularisé (un an ; deux ans s'il a mis plus de 60
+  jours à le régler ou s'il a recommencé).
 
 **Badge Entretien** (clients particuliers suivis par un échéancier), sur 24 mois :
 - « Hors service » : a dit non au service d'entretien, ou perdu ;
@@ -41,9 +45,9 @@ from frappe.utils import add_days, cint, flt, now_datetime, nowdate
 from customization_app import fiabilite_paiement as FP
 from customization_app.utils.run_safely import run_safely
 
-MAUVAIS, DOIT, SURVEILLER = "Mauvais payeur", "Dette en cours", "À surveiller"
+IMPAYE, MAUVAIS, DOIT, SURVEILLER = "Chèque impayé", "Mauvais payeur", "Dette en cours", "À surveiller"
 FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS = "Fiable", "À relancer", "Coûteux", "Nouveau", "Hors service"
-PAIEMENTS = (MAUVAIS, DOIT, SURVEILLER)
+PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER)
 ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS)
 
 JOURNAL = "Badge Client Journal"
@@ -62,14 +66,26 @@ def _s(n: int) -> str:
 
 # ── Fonctions pures ──────────────────────────────────────────────────────────
 
-def badge_paiement(etat: dict | None, faits: dict | None, jours_toleres: int = FP.JOURS_RETARD) -> dict:
-    """{badge, detail, dette} à partir du verdict de fiabilite_paiement. PURE. Badge vide = il paie bien."""
+def badge_paiement(etat: dict | None, faits: dict | None, jours_toleres: int = FP.JOURS_RETARD,
+                   jours_cheque: int = FP.JOURS_RETARD) -> dict:
+    """{badge, detail, dette} à partir du verdict de fiabilite_paiement. PURE. Badge vide = il paie bien.
+
+    `jours_toleres` : délai de paiement toléré pour CE client (60, ou 90 pour un pro) ; `jours_cheque` : au-delà, un
+    chèque ou une traite sans provision non régularisé fait passer le client en « Chèque impayé » (même délai pour
+    tous)."""
     etat, faits = etat or {}, faits or {}
     niveau = etat.get("niveau")
     if niveau == FP.DETTE:
         age = faits.get("depuis_jours")
         detail = etat.get("raison") or ""
         if flt(faits.get("sans_provision")) > SEUIL:
+            vieux = faits.get("sans_provision_jours")
+            if vieux is not None and int(vieux) > int(jours_cheque):
+                # la phrase de la dette donne déjà l'âge quand le chèque est la plus vieille dette : ne pas le répéter
+                meme_age = faits.get("depuis_jours") is not None and int(faits["depuis_jours"]) == int(vieux)
+                suite = (" C’est un chèque ou une traite sans provision, toujours pas régularisé." if meme_age
+                         else " Chèque ou traite sans provision impayé depuis %d jours." % int(vieux))
+                return {"badge": IMPAYE, "dette": flt(etat.get("dette"), 3), "detail": (detail + suite).strip()}
             return {"badge": MAUVAIS, "detail": (detail + " Chèque ou traite sans provision.").strip(),
                     "dette": flt(etat.get("dette"), 3)}
         if age is not None and int(age) > int(jours_toleres):
@@ -191,7 +207,8 @@ def mesures_entretien(clients: list | None = None, cfg: dict | None = None, toda
 
 def _candidats_paiement(deja: set | None = None) -> set:
     """Les clients dont le paiement mérite d'être regardé : ceux de /app/relance-paiements (ils doivent de l'argent),
-    ceux qui ont un incident dans l'année, et ceux qui portent déjà un badge (il faut pouvoir le retirer)."""
+    ceux qui ont un incident dans l'année (deux ans pour un chèque ou une traite sans provision), et ceux qui portent
+    déjà un badge (il faut pouvoir le retirer)."""
     from customization_app import api
     from customization_app import relance_trace as RT
 
@@ -210,7 +227,7 @@ def _candidats_paiement(deja: set | None = None) -> set:
         """SELECT DISTINCT pe.party FROM `tabGL Entry` gle
            JOIN `tabPayment Entry` pe ON pe.name = gle.voucher_no AND gle.voucher_type = 'Payment Entry'
            WHERE gle.is_cancelled = 0 AND gle.account IN %s AND gle.debit > 0 AND pe.party_type = 'Customer'
-             AND gle.posting_date >= %s""", (FP.CHEQUES, depuis))}
+             AND gle.posting_date >= %s""", (FP.CHEQUES, add_days(nowdate(), -FP.PERIODE_INCIDENT_JOURS)))}
     out |= {r[0] for r in frappe.db.sql(
         """SELECT DISTINCT so.customer FROM `tabSales Order` so
            WHERE so.docstatus = 1 AND so.status = 'Closed' AND so.per_delivered = 0 AND so.transaction_date >= %s
@@ -225,7 +242,7 @@ def paiement_en_direct(client: str, cfg: dict | None = None) -> dict:
     """Le badge de paiement relu à l'instant (fiche client, commande)."""
     cfg = cfg or reglages()
     etat, faits, jours = FP.etat_detaille(client, cfg)
-    return badge_paiement(etat, faits, jours)
+    return badge_paiement(etat, faits, jours, int(flt(cfg.get("jours_retard")) or FP.JOURS_RETARD))
 
 
 # ── Écriture ─────────────────────────────────────────────────────────────────
@@ -379,12 +396,17 @@ def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_
     par = ("%g" % flt(relances_par_entretien)).replace(".", ",")
     return [
         {"famille": "Paiement", "sous_titre": "Comment il paie. Sans badge : il paie bien.", "badges": [
+            {"badge": IMPAYE, "phrase": "Un chèque ou une traite sans provision n’est toujours pas réglé après plus de %d "
+                                        "jours : c’est un impayé à récupérer." % jours},
             {"badge": MAUVAIS, "phrase": "Il doit de l’argent depuis plus de %d jours (%d pour une société ou un client pro), "
-                                         "ou il a un chèque ou une traite sans provision non réglé." % (jours, jours_pros)},
+                                         "ou il a un chèque ou une traite sans provision depuis moins de %d jours."
+                                         % (jours, jours_pros, jours)},
             {"badge": DOIT, "phrase": "Il doit de l’argent, mais il est encore dans les délais."},
-            {"badge": SURVEILLER, "phrase": "Il ne doit plus rien, mais depuis un an : un règlement de plus de %d jours, un chèque "
-                                            "ou une traite sans provision, %d relances de paiement ou plus, ou une commande "
-                                            "livrée puis entièrement retournée." % (jours, relances_paiement)},
+            {"badge": SURVEILLER, "phrase": "Il ne doit plus rien, mais depuis un an : un règlement de plus de %d jours, %d "
+                                            "relances de paiement ou plus, une commande livrée puis entièrement retournée, "
+                                            "ou un chèque sans provision qu’il a réglé (gardé deux ans s’il a mis plus de "
+                                            "%d jours ou s’il a recommencé) — préférer espèces, carte ou virement."
+                                            % (jours, relances_paiement, jours)},
         ]},
         {"famille": "Entretien", "sous_titre": "Ce qu’il nous coûte en relances, sur 2 ans (SMS et appels).", "badges": [
             {"badge": FIABLE, "phrase": "Il fait ses entretiens sans qu’on insiste : une relance au plus par entretien payé, "

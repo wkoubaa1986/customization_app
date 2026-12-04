@@ -420,8 +420,8 @@ frappe.provide("frappe.views");
             return `<div class="mj-carte ${reprise ? "reprise" : faite ? "faite" : ""} ${al ? "mj-" + (al.genre === "nouvelle" ? "nouvelle" : "modifiee") : ""} ${
                 this.cible && this.cible === l.tache ? "mj-cible" : ""}" data-carte="${esc(l.tache)}">
               ${bandeau}
-              ${l.paiement && l.paiement.badge ? `<div class="mj-paie ${{ "Mauvais payeur": "rouge", "Dette en cours": "orange" }[l.paiement.badge] || "jaune"}">
-                ${{ "Mauvais payeur": "🔴", "Dette en cours": "🟠" }[l.paiement.badge] || "🟡"} ${window.aw_badges && window.aw_badges.arabe(l.paiement.badge)
+              ${l.paiement && l.paiement.badge ? `<div class="mj-paie ${{ "Chèque impayé": "rouge", "Mauvais payeur": "rouge", "Dette en cours": "orange" }[l.paiement.badge] || "jaune"}">
+                ${{ "Chèque impayé": "⛔", "Mauvais payeur": "🔴", "Dette en cours": "🟠" }[l.paiement.badge] || "🟡"} ${window.aw_badges && window.aw_badges.arabe(l.paiement.badge)
                   ? `<b dir="rtl" lang="ar" style="font-size:15px">${esc(window.aw_badges.arabe(l.paiement.badge))}</b><br><span style="font-size:11.5px">${esc(__(l.paiement.badge))}${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}</span>`
                   : `<b>${esc(__(l.paiement.badge))}</b>${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}`}</div>` : ""}
               <div class="mj-tete">
