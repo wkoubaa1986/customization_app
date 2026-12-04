@@ -34,6 +34,17 @@
       .filter(Boolean).join(" ");
   }
 
+  // Les mêmes, une ligne par badge avec sa phrase (« 1 entretien payé, 12 relances en 2 ans. ») : pour la carte d'appel,
+  // où l'on doit savoir à qui l'on parle sans survoler une pastille (sur téléphone, une infobulle ne s'affiche pas).
+  function lignes(b, entretien) {
+    if (!b) return "";
+    const p = b.paiement || {}, e = b.entretien || {};
+    const ligne = (pas, detail) => `<div style="display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">${pas}
+      <span>${esc(detail || "")}</span></div>`;
+    return [p.badge ? ligne(pastille(p.badge, p.detail), p.detail) : "",
+            entretien !== false && e.badge ? ligne(pastille(e.badge, e.detail, __("Entretien")), e.detail) : ""].join("");
+  }
+
   // ── Bandeau en haut d'une fiche (client, commande) ──
   function bandeau(frm, b, entretien) {
     const $zone = frm.$wrapper.find(".form-layout").first();
@@ -104,7 +115,7 @@
     }
     places.forEach((p) => {
       p.dataset.fait = "1";
-      p.innerHTML = pastilles(connus[p.dataset.badgeClient], p.dataset.badgeEntretien !== "0");
+      p.innerHTML = (p.dataset.badgeDetail === "1" ? lignes : pastilles)(connus[p.dataset.badgeClient], p.dataset.badgeEntretien !== "0");
     });
   }
   function demander() {
@@ -112,13 +123,15 @@
     minuterie = setTimeout(remplir, 250);
     setTimeout(remplir, 1500);                       // une carte dessinée un peu plus tard
   }
-  // opts : { entretien: false } pour n'afficher que le paiement.
+  // opts : { entretien: false } pour n'afficher que le paiement ; { detail: true } pour une ligne par badge, phrase comprise.
   window.badge_client_html = function (client, opts) {
     if (!client) return "";
     demander();
+    const detail = !!(opts && opts.detail);
     return `<span class="aw-badge-place" data-badge-client="${esc(client)}" data-badge-entretien="${opts && opts.entretien === false ? "0" : "1"}"
-      style="display:inline-flex;gap:4px;flex-wrap:wrap"></span>`;
+      data-badge-detail="${detail ? "1" : "0"}"
+      style="${detail ? "display:flex;flex-direction:column;gap:4px" : "display:inline-flex;gap:4px;flex-wrap:wrap"}"></span>`;
   };
 
-  window.aw_badges = { pastille, pastilles, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
+  window.aw_badges = { pastille, pastilles, lignes, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
 })();
