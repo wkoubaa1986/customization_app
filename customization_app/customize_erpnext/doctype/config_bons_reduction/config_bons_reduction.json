@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-05 23:30:00.000000",
+ "modified": "2026-12-06 00:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -20,6 +20,8 @@
   "groupes_exclus",
   "sec_debut",
   "date_debut",
+  "col_debut",
+  "zone_gouvernorats",
   "sec_montants",
   "montant_excuse",
   "validite_excuse_jours",
@@ -54,8 +56,14 @@
   "fidelite_montant",
   "col_fidelite",
   "fidelite_validite_mois",
-  "col_fidelite2",
-  "fidelite_gouvernorats"
+  "sec_offre_site",
+  "offre_site_actif",
+  "offre_site_pourcent",
+  "col_offre_site",
+  "offre_site_validite_jours",
+  "offre_site_max_par_jour",
+  "col_offre_site2",
+  "offre_site_panier_max"
  ],
  "fields": [
   {
@@ -88,7 +96,18 @@
    "label": "Les envois automatiques commencent le",
    "default": "2027-01-02",
    "reqd": 1,
-   "description": "Avant ce jour, le 3e SMS ne part pas, même si sa case est cochée. « Offrir un bon » à la main marche dès maintenant."
+   "description": "Avant ce jour, aucun envoi automatique ne part (3e SMS, bon de fidélité, offre du site), même si sa case est cochée. « Offrir un bon » à la main marche dès maintenant."
+  },
+  {
+   "fieldname": "col_debut",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "zone_gouvernorats",
+   "fieldtype": "Small Text",
+   "label": "Gouvernorats des bons automatiques",
+   "default": "Ariana\nBen Arous\nManouba\nTunis",
+   "description": "Un par ligne. Le bon de fidélité et le 3e SMS ne partent que pour ces gouvernorats."
   },
   {
    "fieldname": "sec_montants",
@@ -261,7 +280,7 @@
    "fieldname": "sec_fidelite",
    "fieldtype": "Section Break",
    "label": "Bon de fidélité (automatique)",
-   "description": "Un client au badge « Fiable » qui paie un entretien reçoit le lendemain matin un SMS de remerciement avec un bon sur la main d’œuvre de son prochain entretien. Pas de bon pour un pro, un client du partenaire, un client qui doit de l’argent ou qui a déjà un bon. Rien ne part avant le jour de la section « Démarrage »."
+   "description": "Un client au badge « Fiable » qui paie un entretien reçoit le lendemain matin un SMS (et un e-mail) de remerciement avec un bon sur la main d’œuvre de son prochain entretien. Seulement dans les gouvernorats de la section « Démarrage ». Pas de bon pour un pro, un client du partenaire, un client qui doit de l’argent ou qui a déjà un bon."
   },
   {
    "fieldname": "fidelite_actif",
@@ -288,15 +307,50 @@
    "description": "Un entretien revient tous les six mois et demi environ."
   },
   {
-   "fieldname": "col_fidelite2",
+   "fieldname": "sec_offre_site",
+   "fieldtype": "Section Break",
+   "label": "Offre du site (clients hors secteur)",
+   "description": "Un client hors secteur dont les filtres sont dus et qui n’a rien commandé 14 jours après le 2e SMS reçoit un code de réduction à saisir sur le site (SMS et e-mail). Le code est créé sur le site par ERPNext, il sert une seule fois. Pas de code pour un pro, un client couvert par un partenaire, un client qui doit de l’argent ou qui a déjà un bon ; un seul par an."
+  },
+  {
+   "fieldname": "offre_site_actif",
+   "fieldtype": "Check",
+   "label": "Envoyer l’offre du site",
+   "default": "1",
+   "description": "Décoché : rien ne part."
+  },
+  {
+   "fieldname": "offre_site_pourcent",
+   "fieldtype": "Percent",
+   "label": "Réduction (%)",
+   "default": "10"
+  },
+  {
+   "fieldname": "col_offre_site",
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "fidelite_gouvernorats",
-   "fieldtype": "Small Text",
-   "label": "Gouvernorats concernés",
-   "default": "Ariana\nBen Arous\nManouba\nTunis",
-   "description": "Un par ligne. C’est l’adresse de l’entretien qui compte. Vide = partout."
+   "fieldname": "offre_site_validite_jours",
+   "fieldtype": "Int",
+   "label": "Valable (jours)",
+   "default": "30"
+  },
+  {
+   "fieldname": "offre_site_max_par_jour",
+   "fieldtype": "Int",
+   "label": "Clients par jour au plus",
+   "default": "20"
+  },
+  {
+   "fieldname": "col_offre_site2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "offre_site_panier_max",
+   "fieldtype": "Currency",
+   "label": "Panier maximum (DT)",
+   "default": "0",
+   "description": "0 = pas de limite : le code vaut sur tout le panier. Sinon, au-dessus de ce montant de panier le site refuse le code."
   }
  ],
  "track_changes": 1,

@@ -91,6 +91,28 @@ def contenu_relance(nom_client: str, appareil: str, reduction: str = "", fin=Non
                         suite + _rendez_vous(lien_rdv, telephones), signature, telephones)
 
 
+def contenu_offre_site(nom_client: str, reduction: str, fin, code: str, lien_boutique: str = "", telephones: str = "",
+                       signature: str = "") -> tuple[str, str]:
+    """(sujet, page) de l'offre du site d'un client hors secteur (offre_site). PURE. `reduction` : « 10 % sur une
+    commande du site »."""
+    nom = " ".join(str(nom_client or "").split())
+    carte = (
+        '<div style="margin:0 0 16px;padding:14px 16px;border:2px dashed #16a34a;border-radius:10px;background:#f0fdf4">'
+        '<div style="font-size:13px;color:#166534">Votre code</div>'
+        '<div style="font-size:22px;font-weight:700;letter-spacing:1px;color:#14532d">%s</div>'
+        '<div style="margin-top:4px"><b>%s</b></div>'
+        '<div style="font-size:13px;color:#166534">Valable jusqu’au %s, une seule fois</div></div>' % (
+            escape_html(code), escape_html(reduction), escape_html(formatdate(fin, "dd/MM/yyyy"))))
+    bouton = ('<p style="margin:0 0 14px"><a href="%s" style="display:inline-block;padding:10px 18px;border-radius:8px;'
+              'background:#0f4c81;color:#ffffff;text-decoration:none;font-weight:700">Commander sur le site</a></p>'
+              % escape_html(lien_boutique)) if lien_boutique else ""
+    usage = '<p style="margin:0 0 14px">Saisissez ce code dans votre panier, au moment de valider la commande.</p>'
+    return ("Vos filtres sont à changer — un code de réduction pour vous",
+            _page("Vos filtres sont à changer", ["Bonjour %s," % escape_html(nom),
+                                                 "Il est temps de remplacer les filtres de votre appareil. Pour vous, un code de réduction sur notre site."],
+                  carte, usage + bouton, signature, telephones))
+
+
 # ── Envoi ────────────────────────────────────────────────────────────────────
 
 def premiere_adresse(brut: str | None) -> str | None:

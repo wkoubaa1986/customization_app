@@ -24,6 +24,7 @@ JOURS_SUIVI = 30
 MIN_PAR_GROUPE = 30                 # en dessous, aucun verdict : le hasard seul fait des écarts plus grands
 ORIGINE_AUTO = "3e SMS automatique"
 ORIGINE_FIDELITE = "Fidélité automatique"   # = bon_fidelite.ORIGINE
+ORIGINE_SITE = "Offre du site automatique"  # = offre_site.ORIGINE
 
 
 # ── Fonctions pures ──────────────────────────────────────────────────────────
@@ -154,7 +155,7 @@ def _bons() -> list:
     noms = dict(frappe.get_all("User", fields=["name", "full_name"], as_list=True))
     return [{"motif": b.motif, "statut": b.statut, "montant_applique": b.montant_applique, "valable_jusquau": b.valable_jusquau,
              "offert_par": noms.get(b.offert_par) or b.offert_par, "auto": b.liste_appel == ORIGINE_AUTO,
-             "origine": b.liste_appel if b.liste_appel in (ORIGINE_AUTO, ORIGINE_FIDELITE) else None}
+             "origine": b.liste_appel if b.liste_appel in (ORIGINE_AUTO, ORIGINE_FIDELITE, ORIGINE_SITE) else None}
             for b in frappe.get_all(B.DOCTYPE, fields=["motif", "statut", "montant_applique", "valable_jusquau", "offert_par",
                                                        "liste_appel"], limit_page_length=0)]
 
@@ -169,7 +170,11 @@ def bilan():
             "attente": B.pas_commence(cfg, today),
             "fidelite": {"actif": bool(cint(cfg.get("fidelite_actif"))), "montant": flt(cfg.get("fidelite_montant")),
                          "mois": cint(cfg.get("fidelite_validite_mois")) or 8,
-                         "zone": [g.strip() for g in str(cfg.get("fidelite_gouvernorats") or "").split("\n") if g.strip()]},
+                         "zone": [g.strip() for g in str(cfg.get("zone_gouvernorats") or "").split("\n") if g.strip()]},
+            "offre_site": {"actif": bool(cint(cfg.get("offre_site_actif"))), "pourcent": flt(cfg.get("offre_site_pourcent")),
+                           "jours": cint(cfg.get("offre_site_validite_jours")) or 30,
+                           "max_par_jour": cint(cfg.get("offre_site_max_par_jour")),
+                           "panier_max": flt(cfg.get("offre_site_panier_max"))},
             "jours_suivi": JOURS_SUIVI, "min_par_groupe": MIN_PAR_GROUPE,
             "reglage": {"actif": bool(cint(cfg.get("sms3_actif"))), "part_bon": flt(cfg.get("sms3_part_bon")),
                         "delai": cint(cfg.get("sms3_delai_jours")), "max_par_jour": cint(cfg.get("sms3_max_par_jour")),

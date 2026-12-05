@@ -67,6 +67,11 @@ DEFAUTS = {
                     "Merci de votre fidelite ! {reduction} sur votre prochain entretien, jusqu'au {date}. "
                     "Bon {code}.\n"
                     "{signature}",
+    # 05/12/2026 : offre du site (offre_site) — client hors secteur dont les filtres sont dus, rien commandé après 2 SMS.
+    "offre_site": "Bonjour {nom_client},\n"
+                  "Vos filtres sont a changer : -{pourcent}% sur notre site avec le code {code}, jusqu'au {date}.\n"
+                  "{lien_boutique}\n"
+                  "{signature}",
     # 04/12/2026 : 3e SMS de relance d'entretien (relance_bon), 14 jours après le 2e — avec un bon, ou le même sans bon.
     "relance_bon": "Bonjour {nom_client},\n"
                    "L'entretien de {appareil} attend toujours. Pour vous : {reduction}, jusqu'au {date}. Bon {code}.\n"
@@ -91,6 +96,7 @@ BALISES = {
     "bon_excuse": "{nom_client} {reduction} {date} {code} {signature}",
     "bon_offert": "{nom_client} {reduction} {date} {code} {lien_rdv} {signature}",
     "bon_fidelite": "{nom_client} {reduction} {date} {code} {signature}",
+    "offre_site": "{nom_client} {pourcent} {code} {date} {lien_boutique} {signature}",
     "relance_bon": "{nom_client} {appareil} {reduction} {date} {code} {suite} {signature}",
     "relance_rappel": "{nom_client} {appareil} {suite} {signature}",
 }

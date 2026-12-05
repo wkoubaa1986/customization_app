@@ -31,7 +31,7 @@ class TestDecision(unittest.TestCase):
 
     def test_reglages_par_defaut(self):
         self.assertEqual((B.DEFAUTS["fidelite_actif"], B.DEFAUTS["fidelite_montant"], B.DEFAUTS["fidelite_validite_mois"]), (1, 10.0, 8))
-        self.assertEqual(sorted(B.DEFAUTS["fidelite_gouvernorats"].split("\n")), ["Ariana", "Ben Arous", "Manouba", "Tunis"])
+        self.assertEqual(sorted(B.DEFAUTS["zone_gouvernorats"].split("\n")), ["Ariana", "Ben Arous", "Manouba", "Tunis"])
         self.assertEqual(BF.MOTIF, B.MOTIF_FIDELITE)
 
     def test_origine_commune_avec_le_bilan(self):
@@ -92,7 +92,7 @@ class TestPassage(unittest.TestCase):
 
     JOUR = "2027-01-12"
     CFG = {"date_debut": "2027-01-02", "fidelite_actif": 1, "fidelite_montant": 10.0, "fidelite_validite_mois": 8,
-           "fidelite_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis"}
+           "zone_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis"}
     _vrais_candidats = staticmethod(BF.candidats)      # gardée : `envoyer` est essayé avec `candidats` remplacée
 
     def setUp(self):

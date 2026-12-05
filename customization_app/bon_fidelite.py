@@ -84,7 +84,8 @@ def decision(c: dict) -> str | None:
 # ── Lecture ──────────────────────────────────────────────────────────────────
 
 def zone(cfg: dict) -> list:
-    return [g.strip() for g in str(cfg.get("fidelite_gouvernorats") or "").split("\n") if g.strip()]
+    """Les gouvernorats des bons automatiques (réglage commun au bon de fidélité et au 3e SMS)."""
+    return [g.strip() for g in str(cfg.get("zone_gouvernorats") or "").split("\n") if g.strip()]
 
 
 def _entretiens_payes(du, au) -> dict:

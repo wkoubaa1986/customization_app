@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-05 23:50:00.000000",
+ "modified": "2026-12-06 00:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Bon de reduction",
@@ -116,7 +116,7 @@
    "fieldname": "motif",
    "fieldtype": "Select",
    "label": "Motif",
-   "options": "Excuse pour un retard\nRelance d’entretien\nPremier entretien\nClient décroché\nFidélité\nAvis sur le site\nCampagne\nGeste commercial",
+   "options": "Excuse pour un retard\nRelance d’entretien\nPremier entretien\nClient décroché\nFidélité\nAvis sur le site\nCampagne\nGeste commercial\nOffre du site",
    "reqd": 1,
    "in_list_view": 1,
    "in_standard_filter": 1
@@ -125,7 +125,7 @@
    "fieldname": "type_reduction",
    "fieldtype": "Select",
    "label": "Réduction",
-   "options": "Montant fixe\nMain d’œuvre offerte",
+   "options": "Montant fixe\nMain d’œuvre offerte\nPourcentage sur le site",
    "default": "Montant fixe",
    "reqd": 1,
    "in_list_view": 1
@@ -133,11 +133,11 @@
   {
    "fieldname": "montant",
    "fieldtype": "Currency",
-   "label": "Montant (DT)",
-   "depends_on": "eval:doc.type_reduction=='Montant fixe'",
-   "mandatory_depends_on": "eval:doc.type_reduction=='Montant fixe'",
+   "label": "Montant (DT) ou pourcentage",
+   "depends_on": "eval:doc.type_reduction!='Main d’œuvre offerte'",
+   "mandatory_depends_on": "eval:doc.type_reduction!='Main d’œuvre offerte'",
    "in_list_view": 1,
-   "description": "Retiré de la main d’œuvre d’entretien de la prochaine commande, jamais plus que cette main d’œuvre."
+   "description": "Montant fixe : retiré de la main d’œuvre d’entretien de la prochaine commande, jamais plus que cette main d’œuvre. Pourcentage sur le site : le pourcentage du code, déduit par le site."
   },
   {
    "fieldname": "col_2",

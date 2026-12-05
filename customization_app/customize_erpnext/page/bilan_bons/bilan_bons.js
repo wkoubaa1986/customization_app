@@ -83,7 +83,7 @@ function bb_table(lignes, premier) {
 async function bb_charger($main) {
 	$main.data("charge", 1);
 	const r = (await frappe.call({ method: "customization_app.bons_bilan.bilan" })).message || {};
-	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {};
+	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {}, os = r.offre_site || {};
 	const vide = !(r.essai || []).some((s) => s.avec.rappeles + s.sans.rappeles);
 	$main.html(`
 		<div class="bb-bloc">
@@ -107,9 +107,34 @@ async function bb_charger($main) {
 			<button class="btn btn-default btn-sm bb-fidelite">${r.attente ? __("Qui l’aurait reçu cette semaine ?") : __("Qui le recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu-fidelite bb-apercu"></div>
 		</div>
+		<div class="bb-bloc">
+			<h3>${__("L’offre du site des clients hors secteur")} <span class="bb-etat ${os.actif && !r.attente ? "on" : "off"}">${!os.actif ? __("Éteinte") : r.attente ? __("En attente") : __("En marche")}</span></h3>
+			<div class="bb-sous">${__("Un client hors secteur dont les filtres sont dus et qui n’a rien commandé {0} jours après le 2e SMS reçoit, par SMS et par e-mail, un code de {1} % à saisir sur le site, valable {2} jours, une seule fois ({3} clients par jour au plus). {4}",
+				[rg.delai, bb_n(os.pourcent, 1), os.jours, os.max_par_jour, os.panier_max > 0 ? __("Le code ne vaut que pour un panier de {0} DT au plus.", [bb_n(os.panier_max, 0)]) : __("Le code vaut sur tout le panier.")])}
+				${r.attente ? `<br><b>${bb_e(r.attente)}</b>` : ""}</div>
+			<button class="btn btn-default btn-sm bb-site">${__("Qui la recevrait au prochain passage ?")}</button>
+			<div class="bb-apercu-site bb-apercu"></div>
+		</div>
 		<div class="bb-bloc"><h3>${__("Les bons par motif")}</h3>
 			<div class="bb-sous">${__("« Utilisés / finis » : parmi les bons utilisés ou expirés, la part qui a servi.")}</div>${bb_table(r.motifs || [], __("Motif"))}</div>
 		<div class="bb-bloc"><h3>${__("Les bons offerts à la main, par personne")}</h3>${bb_table(r.personnes || [], __("Offert par"))}</div>`);
+
+	$main.find(".bb-site").on("click", async function () {
+		const $b = $(this).prop("disabled", true), texte = $b.text();
+		$b.text(__("Calcul…"));
+		try {
+			const a = (await frappe.call({ method: "customization_app.offre_site.apercu" })).message || {};
+			const e = a.ecartes || {};
+			const motifs = [["a_commande", __("ont commandé depuis le 2e SMS")], ["zone_partenaire", __("dans le gouvernorat d’un partenaire")], ["hors_relance", __("hors relance (perdu, à requalifier, partenaire, reporté)")],
+				["pro", __("pros")], ["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")], ["deja_offert", __("offre déjà reçue depuis un an")],
+				["bon_en_cours", __("ont déjà un bon")], ["paiement", __("doivent de l’argent ou à surveiller")]]
+				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+			$main.find(".bb-apercu-site").html(`<div class="bb-sous" style="margin:0 0 6px"><b>${__("{0} clients au prochain passage", [a.candidats])}</b>
+				${e.en_attente ? " — " + __("{0} autres attendent les jours suivants (limite du jour)", [e.en_attente]) : ""}.
+				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}</div>
+				${(a.exemples || []).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)}${x.gouvernorats ? " — " + bb_e(x.gouvernorats) : ""} (2e SMS le ${bb_e(frappe.datetime.str_to_user(x.sms2_le))})</span>${bb_e(x.sms)}</div>`).join("")}`);
+		} finally { $b.prop("disabled", false).text(texte); }
+	});
 
 	$main.find(".bb-fidelite").on("click", async function () {
 		const $b = $(this).prop("disabled", true), texte = $b.text();
@@ -132,7 +157,7 @@ async function bb_charger($main) {
 			const a = (await frappe.call({ method: "customization_app.relance_bon.apercu" })).message || {};
 			const e = a.ecartes || {};
 			const motifs = [["paiement", __("doivent de l’argent ou à surveiller")], ["rendez_vous", __("rendez-vous récent ou pris")], ["entretien_fait", __("entretien déjà payé")], ["fait_lui_meme", __("ont répondu « Fait lui-même » à l’appel")],
-				["hors_relance", __("hors relance (Non, à requalifier, partenaire, reporté)")], ["hors_secteur", __("hors secteur")], ["main_oeuvre_chere", __("main d’œuvre au-dessus du plafond d’un bon")],
+				["hors_relance", __("hors relance (Non, à requalifier, partenaire, reporté)")], ["hors_secteur", __("hors secteur")], ["hors_zone", __("hors du Grand Tunis (Bizerte, Nabeul)")], ["main_oeuvre_chere", __("main d’œuvre au-dessus du plafond d’un bon")],
 				["pro", __("pros")], ["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")], ["deja_rappele", __("3e SMS déjà reçu depuis un an")],
 				["bon_en_cours", __("ont déjà un bon")], ["bon_recent", __("bon de relance depuis un an")], ["sms_du_jour", __("SMS 1 ou 2 parti aujourd’hui")]]
 				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");

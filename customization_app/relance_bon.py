@@ -13,7 +13,8 @@ Chaque rappel laisse une ligne « Relance Bon Entretien » (client, groupe, segm
 source de la page « Bilan des bons » (bons_bilan).
 
 QUI N'EN REÇOIT PAS : pros, « Non », « À requalifier » / « Perdu », géré par le partenaire, relance reportée, refus des
-SMS, rendez-vous récent ou à venir, client qui a répondu « Fait lui-même » à l'appel depuis le SMS 2, hors secteur, appareil dont la main d'œuvre dépasse le plafond d'un bon (adoucisseur,
+SMS, rendez-vous récent ou à venir, client qui a répondu « Fait lui-même » à l'appel depuis le SMS 2, hors secteur,
+hors du Grand Tunis (réglage « Gouvernorats des bons automatiques » : Bizerte et Nabeul n'en reçoivent pas), appareil dont la main d'œuvre dépasse le plafond d'un bon (adoucisseur,
 osmoseur commercial ou industriel), entretien payé depuis le SMS 2, client qui doit de l'argent ou « à surveiller »
 (fiabilite_paiement), bon déjà en cours, bon de relance ou 3e SMS reçu depuis un an, SMS 1 ou 2 parti le jour même.
 
@@ -37,7 +38,7 @@ MOTIF_PREMIER = "Premier entretien"
 HORS_SECTEUR = "Hors Secteur"
 JOURS_SANS_REDITE = 365             # un 3e SMS (et un bon de relance) par client et par an, au plus
 # Les motifs d'exclusion, dans l'ordre où ils sont attribués (un client écarté compte une fois).
-MOTIFS = ("pro", "hors_relance", "refus_sms", "rendez_vous", "sms_du_jour", "hors_secteur", "main_oeuvre_chere",
+MOTIFS = ("pro", "hors_relance", "refus_sms", "rendez_vous", "sms_du_jour", "hors_secteur", "hors_zone", "main_oeuvre_chere",
           "entretien_fait", "fait_lui_meme", "sans_mobile", "deja_rappele", "bon_en_cours", "bon_recent", "paiement")
 
 
@@ -86,6 +87,16 @@ def dans_nos_secteurs(secteurs) -> bool:
     """Un seul vrai secteur suffit ; sans adresse, « Secteur 1 » comme la relance du matin. PURE."""
     noms = [s.strip() for s in (secteurs or "").split(",") if s and s.strip()]
     return not noms or any(s != HORS_SECTEUR for s in noms)
+
+
+def hors_de_la_zone(gouvernorats, zone) -> bool:
+    """Toutes les adresses connues du client sont hors des gouvernorats des bons automatiques (Grand Tunis) : pas de
+    3e SMS du tout (sa décision du 05/12/2026 pour Bizerte et Nabeul : « rien du tout »). Sans gouvernorat connu, il
+    reste dans le tirage, comme un client sans adresse reste « Secteur 1 ». PURE (hors normaliser_nom)."""
+    from customization_app.bon_fidelite import dans_la_zone
+
+    connus = [g.strip() for g in str(gouvernorats or "").split("|") if g and g.strip()]
+    return bool(connus) and not dans_la_zone(connus, zone)
 
 
 def tirer(clients: list, deja_avec: int, deja_sans: int, part_bon: float, hasard=random) -> dict:
@@ -146,7 +157,8 @@ def _fiches(clients: list) -> dict:
         return {}
     lignes = frappe.db.sql(
         """SELECT c.name, c.customer_name, c.customer_group, c.custom_liste_telephone AS telephones, c.mobile_no,
-                  GROUP_CONCAT(DISTINCT a.custom_secteur SEPARATOR ', ') AS secteurs
+                  GROUP_CONCAT(DISTINCT a.custom_secteur SEPARATOR ', ') AS secteurs,
+                  GROUP_CONCAT(DISTINCT COALESCE(NULLIF(a.custom_state_s, ''), a.state) SEPARATOR '|') AS gouvernorats
            FROM `tabCustomer` c
            LEFT JOIN `tabDynamic Link` dl ON dl.link_doctype = 'Customer' AND dl.link_name = c.name AND dl.parenttype = 'Address'
            LEFT JOIN `tabAddress` a ON a.name = dl.parent
@@ -239,6 +251,9 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
     groupes_exclus = set(cfg["groupes_exclus_liste"]) | set(rc["groupes_b2b_liste"])
     plafond = flt(cfg["montant_max"])
     familles_articles = {}
+    from customization_app import bon_fidelite
+
+    zone_auto = bon_fidelite.zone(cfg)
 
     def famille_de(code):
         from customization_app.Maintenance.relance_maintenance_sms import _famille_article
@@ -261,6 +276,8 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
             motif = "sms_du_jour"
         elif not dans_nos_secteurs(f.secteurs):
             motif = "hors_secteur"
+        elif hors_de_la_zone(f.gouvernorats, zone_auto):
+            motif = "hors_zone"
         if not motif:
             familles = [famille_de(a) for a in c["articles"]]
             _fam, cout = RC.cout_entretien([x for x in familles if x], fams)      # des codes de FAMILLE, pas d'article
@@ -407,7 +424,10 @@ def run_cron():
     # Le même passage du matin porte le bon de fidélité des clients « Fiable » (bon_fidelite) : chacun est isolé.
     from customization_app import bon_fidelite
 
+    from customization_app import offre_site
+
     run_safely("Cron - bon de fidélité des clients fiables", bon_fidelite.passage_du_matin)
+    run_safely("Cron - offre du site des clients hors secteur", offre_site.passage_du_matin)
     return run_safely("Cron - 3e SMS de relance d’entretien", passage_du_matin)
 
 

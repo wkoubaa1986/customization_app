@@ -33,10 +33,14 @@ CHAMP_MONTANT = "custom_bon_montant"
 
 MONTANT_FIXE = "Montant fixe"
 MO_OFFERTE = "Main d’œuvre offerte"
+# Un code à saisir sur le site internet (offre_site) : `montant` porte alors un POURCENTAGE. ERPNext le crée et le suit,
+# c'est le site qui le déduit — il ne se pose jamais sur une commande saisie ici.
+POURCENT_SITE = "Pourcentage sur le site"
 EMIS, UTILISE, EXPIRE, ANNULE = "Émis", "Utilisé", "Expiré", "Annulé"
 MOTIF_EXCUSE = "Excuse pour un retard"
 MOTIF_RELANCE = "Relance d’entretien"
 MOTIF_FIDELITE = "Fidélité"                 # bon automatique des clients « Fiable » (bon_fidelite)
+MOTIF_SITE = "Offre du site"                # code de réduction du site pour un client hors secteur (offre_site)
 PREFIXE_MO = "M-E-"                      # main d’œuvre d’entretien (M-E-OD, M-E-PF, M-E-Ad…)
 TOL = 0.0005
 
@@ -55,9 +59,14 @@ DEFAUTS = {
     # 3e SMS de relance d'entretien (relance_bon) : éteint tant que la case n'est pas cochée
     "sms3_actif": 0, "sms3_part_bon": 50.0, "sms3_delai_jours": 14, "sms3_age_max_jours": 60, "sms3_max_par_jour": 20,
     # Bon de fidélité (bon_fidelite, ses décisions du 05/12/2026) : un client « Fiable » qui paie un entretien reçoit
-    # 10 DT sur le suivant, valables 8 mois, dans le Grand Tunis seulement.
+    # 10 DT sur le suivant, valables 8 mois.
     "fidelite_actif": 1, "fidelite_montant": 10.0, "fidelite_validite_mois": 8,
-    "fidelite_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis",
+    # « Les bons automatiques, seulement sur le Grand Tunis » (sa décision du 05/12/2026) : bon de fidélité ET 3e SMS.
+    "zone_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis",
+    # Offre du site (offre_site, ses décisions du 05/12/2026) : un client HORS SECTEUR dont les filtres sont dus et qui
+    # n'a rien commandé après les 2 SMS reçoit un code de 10 % sur sa prochaine commande du site, valable 30 jours.
+    "offre_site_actif": 1, "offre_site_pourcent": 10.0, "offre_site_validite_jours": 30, "offre_site_panier_max": 0.0,
+    "offre_site_max_par_jour": 20,
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
     # « Offrir un bon, laisse-le actif manuellement ; le truc automatique, on va le lancer à partir du 02/01/2027 »
     # (05/12/2026 nuit) : la date ne retient QUE les envois automatiques (3e SMS de relance, relance_bon). Le bon
@@ -132,6 +141,8 @@ def raison_invalide(bon: dict, client: str | None, jour, commande: str | None = 
         return _("ce bon n'existe pas")
     if client and bon.get("client") != client:
         return _("il appartient à un autre client")
+    if bon.get("type_reduction") == POURCENT_SITE:
+        return _("c'est un code à saisir sur le site internet, pas un bon d'entretien")
     if bon.get("statut") == UTILISE and commande and bon.get("commande") == commande:
         return None                                  # déjà utilisé… sur cette commande-ci
     if bon.get("statut") == UTILISE:
@@ -145,6 +156,9 @@ def raison_invalide(bon: dict, client: str | None, jour, commande: str | None = 
 
 def texte_reduction(type_reduction: str, montant: float, sms: bool = False) -> str:
     """« 15 DT de réduction » / « la main d’œuvre offerte » ; version SMS sans caractère hors GSM-7."""
+    if type_reduction == POURCENT_SITE:
+        p = ("%.1f" % flt(montant)).rstrip("0").rstrip(".").replace(".", ",")
+        return ("-%s%% sur notre site" if sms else _("%s %% sur une commande du site")) % p
     if type_reduction == MO_OFFERTE:
         # SMS : « gratuite », pour ne pas écrire « vous offre la main-d'oeuvre offerte ».
         return "la main-d'oeuvre gratuite" if sms else _("la main d’œuvre offerte")
@@ -248,7 +262,10 @@ def preparer_nouveau(doc):
 
 def controler(doc):
     cfg = reglages()
-    if doc.type_reduction == MONTANT_FIXE:
+    if doc.type_reduction == POURCENT_SITE:
+        if not 0 < flt(doc.montant) <= 50:
+            frappe.throw(_("Code du site : un pourcentage entre 1 et 50."), title=_("Bon de réduction"))
+    elif doc.type_reduction == MONTANT_FIXE:
         if flt(doc.montant) <= 0:
             frappe.throw(_("Montant du bon : un nombre de dinars plus grand que 0."), title=_("Bon de réduction"))
         if flt(doc.montant) > flt(cfg["montant_max"]) + TOL:
@@ -262,11 +279,15 @@ def controler(doc):
             frappe.throw(exclu, title=_("Bon de réduction"))
 
 
-def bons_valides(client: str, jour=None) -> list[dict]:
-    """Les bons « Émis » du client encore valables, le plus proche de sa fin d'abord."""
+def bons_valides(client: str, jour=None, avec_site: bool = False) -> list[dict]:
+    """Les bons « Émis » du client encore valables, le plus proche de sa fin d'abord. Sans `avec_site`, les codes du
+    site n'y sont pas : eux ne se posent jamais sur une commande saisie ici."""
     if not client:
         return []
-    return frappe.get_all(DOCTYPE, filters={"client": client, "statut": EMIS, "valable_jusquau": [">=", jour or nowdate()]},
+    filtres = {"client": client, "statut": EMIS, "valable_jusquau": [">=", jour or nowdate()]}
+    if not avec_site:
+        filtres["type_reduction"] = ["!=", POURCENT_SITE]
+    return frappe.get_all(DOCTYPE, filters=filtres,
                           fields=["name", "code", "client", "statut", "motif", "type_reduction", "montant",
                                   "valable_jusquau", "commande"],
                           order_by="valable_jusquau asc, creation asc")
@@ -321,7 +342,8 @@ def bons_pour_journee(clients: list, commandes: list) -> dict:
             out["commandes"][so.name] = {"code": so.get(CHAMP_BON), "montant": flt(so.get(CHAMP_MONTANT), 3)}
     clients = [c for c in set(clients or []) if c]
     if clients:
-        bons = frappe.get_all(DOCTYPE, filters={"client": ["in", clients], "statut": EMIS, "valable_jusquau": [">=", nowdate()]},
+        bons = frappe.get_all(DOCTYPE, filters={"client": ["in", clients], "statut": EMIS, "valable_jusquau": [">=", nowdate()],
+                                                "type_reduction": ["!=", POURCENT_SITE]},
                               fields=["name", "client", "type_reduction", "montant", "valable_jusquau"],
                               order_by="valable_jusquau asc, creation asc")
         pris = set(frappe.get_all("Sales Order", filters={CHAMP_BON: ["in", [b.name for b in bons]], "docstatus": ["<", 2]},
@@ -569,7 +591,7 @@ def preparer(client, motif=None):
         # mauvais payeur : `refus` = pas de bon pour ce motif ; `avertissement` = on peut, mais voici ce qu'il faut savoir
         "paiement": etat, "refus": refus_paiement(client, motif, cfg, etat),
         "avertissement": FP.avertissement(etat, motif == MOTIF_EXCUSE),
-        "en_cours": bons_valides(client), "montant": montant, "montant_max": flt(cfg["montant_max"]),
+        "en_cours": bons_valides(client, avec_site=True), "montant": montant, "montant_max": flt(cfg["montant_max"]),
         "valable_jusquau": fin, "telephone": _numero(client), "email": _email(client), "nom_client": nom,
         "sms": message_sms(motif, nom, MONTANT_FIXE, montant, fin, "AWXXXXX"),
         "motifs": [MOTIF_EXCUSE, MOTIF_RELANCE, "Geste commercial"],
@@ -597,7 +619,7 @@ def offrir(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusquau=N
     if not peut_offrir(cfg=cfg):
         frappe.throw(_("Vous n'êtes pas dans la liste des personnes qui peuvent offrir un bon de réduction."),
                      frappe.PermissionError)
-    en_cours = bons_valides(client)
+    en_cours = bons_valides(client, avec_site=True)
     if en_cours:
         frappe.throw(_("Ce client a déjà un bon en cours : {0}, valable jusqu'au {1}.").format(
             en_cours[0].name, formatdate(en_cours[0].valable_jusquau, "dd/MM/yyyy")), title=_("Bon de réduction"))
