@@ -31,6 +31,8 @@
   "bon_excuse",
   "col_bons",
   "bon_offert",
+  "col_bons2",
+  "bon_fidelite",
   "sec_sms3",
   "relance_bon",
   "col_sms3",
@@ -178,6 +180,16 @@
    "description": "Balises : {nom_client} {reduction} {date} {code} {lien_rdv} {signature}. Défaut si vide."
   },
   {
+   "fieldname": "col_bons2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bon_fidelite",
+   "fieldtype": "Small Text",
+   "label": "SMS « merci de votre fidélité »",
+   "description": "Balises : {nom_client} {reduction} {date} {code} {signature}. Défaut si vide."
+  },
+  {
    "fieldname": "sec_sms3",
    "fieldtype": "Section Break",
    "label": "3e SMS de relance d’entretien"
@@ -202,7 +214,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-05 00:30:00.000000",
+ "modified": "2026-12-05 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Modeles SMS",

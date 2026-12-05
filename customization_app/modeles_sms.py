@@ -62,6 +62,11 @@ DEFAUTS = {
                   "Aqua World vous offre {reduction} sur votre prochain entretien, jusqu'au {date}. Bon {code}.\n"
                   "Prenez RDV en ligne: {lien_rdv}\n"
                   "{signature}",
+    # 05/12/2026 : bon de fidélité (bon_fidelite) — remerciement d'un client « Fiable » qui vient de payer un entretien.
+    "bon_fidelite": "Bonjour {nom_client},\n"
+                    "Merci de votre fidelite ! {reduction} sur votre prochain entretien, jusqu'au {date}. "
+                    "Bon {code}.\n"
+                    "{signature}",
     # 04/12/2026 : 3e SMS de relance d'entretien (relance_bon), 14 jours après le 2e — avec un bon, ou le même sans bon.
     "relance_bon": "Bonjour {nom_client},\n"
                    "L'entretien de {appareil} attend toujours. Pour vous : {reduction}, jusqu'au {date}. Bon {code}.\n"
@@ -85,6 +90,7 @@ BALISES = {
     "sms_reveil": "{nom_client} {appareil} {suite} {signature}",
     "bon_excuse": "{nom_client} {reduction} {date} {code} {signature}",
     "bon_offert": "{nom_client} {reduction} {date} {code} {lien_rdv} {signature}",
+    "bon_fidelite": "{nom_client} {reduction} {date} {code} {signature}",
     "relance_bon": "{nom_client} {appareil} {reduction} {date} {code} {suite} {signature}",
     "relance_rappel": "{nom_client} {appareil} {suite} {signature}",
 }

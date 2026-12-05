@@ -83,7 +83,7 @@ function bb_table(lignes, premier) {
 async function bb_charger($main) {
 	$main.data("charge", 1);
 	const r = (await frappe.call({ method: "customization_app.bons_bilan.bilan" })).message || {};
-	const rg = r.reglage || {}, jours = r.jours_suivi || 30;
+	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {};
 	const vide = !(r.essai || []).some((s) => s.avec.rappeles + s.sans.rappeles);
 	$main.html(`
 		<div class="bb-bloc">
@@ -99,9 +99,32 @@ async function bb_charger($main) {
 					<div class="bb-duo">${bb_groupe(__("Avec bon"), s.avec, "avec", jours)}${bb_groupe(__("Sans bon (même rappel)"), s.sans, "", jours)}</div>
 					<div class="bb-verdict ${bb_e(s.verdict.ton)}">${bb_e(s.verdict.phrase)}</div></div>`).join("")}
 		</div>
+		<div class="bb-bloc">
+			<h3>${__("Le bon de fidélité des clients « Fiable »")} <span class="bb-etat ${fd.actif && !r.attente ? "on" : "off"}">${!fd.actif ? __("Éteint") : r.attente ? __("En attente") : __("En marche")}</span></h3>
+			<div class="bb-sous">${__("Un client au badge « Fiable » qui paie un entretien reçoit le lendemain matin un SMS de remerciement avec un bon de {0} DT sur son prochain entretien, valable {1} mois. Gouvernorats : {2}. Pas de bon pour un pro, un client du partenaire, un client qui doit de l’argent ou qui a déjà un bon.",
+				[bb_n(fd.montant, 0), fd.mois, bb_e((fd.zone || []).join(", ") || __("tous"))])}
+				${r.attente ? `<br><b>${bb_e(r.attente)}</b>` : ""}</div>
+			<button class="btn btn-default btn-sm bb-fidelite">${r.attente ? __("Qui l’aurait reçu cette semaine ?") : __("Qui le recevrait au prochain passage ?")}</button>
+			<div class="bb-apercu-fidelite bb-apercu"></div>
+		</div>
 		<div class="bb-bloc"><h3>${__("Les bons par motif")}</h3>
 			<div class="bb-sous">${__("« Utilisés / finis » : parmi les bons utilisés ou expirés, la part qui a servi.")}</div>${bb_table(r.motifs || [], __("Motif"))}</div>
 		<div class="bb-bloc"><h3>${__("Les bons offerts à la main, par personne")}</h3>${bb_table(r.personnes || [], __("Offert par"))}</div>`);
+
+	$main.find(".bb-fidelite").on("click", async function () {
+		const $b = $(this).prop("disabled", true), texte = $b.text();
+		$b.text(__("Calcul…"));
+		try {
+			const a = (await frappe.call({ method: "customization_app.bon_fidelite.apercu" })).message || {};
+			const e = a.ecartes || {};
+			const motifs = [["pas_fiable", __("n’ont pas le badge « Fiable »")], ["hors_zone", __("hors des gouvernorats concernés")], ["exclu", __("pros ou clients du partenaire")],
+				["paiement", __("doivent de l’argent ou à surveiller")], ["bon_en_cours", __("ont déjà un bon")], ["deja_remercie", __("déjà remerciés pour cet entretien")]]
+				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+			$main.find(".bb-apercu-fidelite").html(`<div class="bb-sous" style="margin:0 0 6px"><b>${__("{0} clients, sur les entretiens payés depuis {1} jours", [a.candidats, a.jours])}</b>.
+				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}</div>
+				${(a.exemples || []).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)} — ${__("entretien du {0}", [bb_e(frappe.datetime.str_to_user(x.le))])}${x.gouvernorat ? " — " + bb_e(x.gouvernorat) : ""}</span>${bb_e(x.sms || __("(refuse les SMS : bon créé sans SMS)"))}</div>`).join("")}`);
+		} finally { $b.prop("disabled", false).text(texte); }
+	});
 
 	$main.find(".bb-voir").on("click", async function () {
 		const $b = $(this).prop("disabled", true).text(__("Calcul…"));

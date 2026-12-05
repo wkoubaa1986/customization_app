@@ -4,7 +4,7 @@ Trois lectures :
   - l'ESSAI du 3e SMS de relance (relance_bon) : par segment (premier entretien / déjà client), le groupe « Avec bon »
     à côté du groupe « Sans bon » — clients rappelés, venus dans les 30 jours, marge ; et un verdict en une phrase ;
   - les bons PAR MOTIF : offerts, en cours, utilisés, expirés, remise accordée ;
-  - les bons offerts à la main PAR PERSONNE.
+  - les bons offerts à la main PAR PERSONNE (les bons automatiques — 3e SMS, fidélité — n'y sont pas).
 
 « Venu » = un bon de livraison validé portant une main d'œuvre d'entretien (M-E-…) dans les 30 jours après le SMS :
 les ventes se lisent sur les bons de livraison. La marge est celle de ce bon de livraison (montant HT − coût des
@@ -23,6 +23,7 @@ from customization_app import relance_bon as RB
 JOURS_SUIVI = 30
 MIN_PAR_GROUPE = 30                 # en dessous, aucun verdict : le hasard seul fait des écarts plus grands
 ORIGINE_AUTO = "3e SMS automatique"
+ORIGINE_FIDELITE = "Fidélité automatique"   # = bon_fidelite.ORIGINE
 
 
 # ── Fonctions pures ──────────────────────────────────────────────────────────
@@ -88,7 +89,8 @@ def resumer_essai(lignes: list, today) -> list:
 
 
 def resumer_bons(bons: list, today) -> tuple[list, list]:
-    """(par motif, par personne). PURE. `bons` : [{motif, statut, montant_applique, valable_jusquau, offert_par, auto}]."""
+    """(par motif, par personne). PURE. `bons` : [{motif, statut, montant_applique, valable_jusquau, offert_par, auto,
+    origine}] — `origine` (ou `auto` pour le 3e SMS) : le bon est parti tout seul, il a sa ligne et aucune personne."""
     today = getdate(today)
 
     def ligne(titre):
@@ -108,8 +110,9 @@ def resumer_bons(bons: list, today) -> tuple[list, list]:
 
     motifs, personnes = {}, {}
     for b in bons:
-        compter(motifs.setdefault(ORIGINE_AUTO if b.get("auto") else b["motif"], ligne(ORIGINE_AUTO if b.get("auto") else b["motif"])), b)
-        if not b.get("auto"):
+        origine = b.get("origine") or (ORIGINE_AUTO if b.get("auto") else None)
+        compter(motifs.setdefault(origine or b["motif"], ligne(origine or b["motif"])), b)
+        if not origine:
             compter(personnes.setdefault(b.get("offert_par") or "—", ligne(b.get("offert_par") or "—")), b)
     for l in list(motifs.values()) + list(personnes.values()):
         l["taux"] = taux(l["utilises"], l["utilises"] + l["expires"])
@@ -150,7 +153,8 @@ def _lignes_essai() -> list:
 def _bons() -> list:
     noms = dict(frappe.get_all("User", fields=["name", "full_name"], as_list=True))
     return [{"motif": b.motif, "statut": b.statut, "montant_applique": b.montant_applique, "valable_jusquau": b.valable_jusquau,
-             "offert_par": noms.get(b.offert_par) or b.offert_par, "auto": b.liste_appel == ORIGINE_AUTO}
+             "offert_par": noms.get(b.offert_par) or b.offert_par, "auto": b.liste_appel == ORIGINE_AUTO,
+             "origine": b.liste_appel if b.liste_appel in (ORIGINE_AUTO, ORIGINE_FIDELITE) else None}
             for b in frappe.get_all(B.DOCTYPE, fields=["motif", "statut", "montant_applique", "valable_jusquau", "offert_par",
                                                        "liste_appel"], limit_page_length=0)]
 
@@ -163,6 +167,9 @@ def bilan():
     motifs, personnes = resumer_bons(_bons(), today)
     return {"essai": resumer_essai(_lignes_essai(), today), "motifs": motifs, "personnes": personnes,
             "attente": B.pas_commence(cfg, today),
+            "fidelite": {"actif": bool(cint(cfg.get("fidelite_actif"))), "montant": flt(cfg.get("fidelite_montant")),
+                         "mois": cint(cfg.get("fidelite_validite_mois")) or 8,
+                         "zone": [g.strip() for g in str(cfg.get("fidelite_gouvernorats") or "").split("\n") if g.strip()]},
             "jours_suivi": JOURS_SUIVI, "min_par_groupe": MIN_PAR_GROUPE,
             "reglage": {"actif": bool(cint(cfg.get("sms3_actif"))), "part_bon": flt(cfg.get("sms3_part_bon")),
                         "delai": cint(cfg.get("sms3_delai_jours")), "max_par_jour": cint(cfg.get("sms3_max_par_jour")),

@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-05 22:00:00.000000",
+ "modified": "2026-12-05 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -48,7 +48,14 @@
   "sms3_delai_jours",
   "sms3_age_max_jours",
   "col_sms3b",
-  "sms3_max_par_jour"
+  "sms3_max_par_jour",
+  "sec_fidelite",
+  "fidelite_actif",
+  "fidelite_montant",
+  "col_fidelite",
+  "fidelite_validite_mois",
+  "col_fidelite2",
+  "fidelite_gouvernorats"
  ],
  "fields": [
   {
@@ -249,6 +256,47 @@
    "label": "Clients rappelés par jour, au plus",
    "default": "20",
    "description": "Les 2e SMS les plus récents d’abord."
+  },
+  {
+   "fieldname": "sec_fidelite",
+   "fieldtype": "Section Break",
+   "label": "Bon de fidélité (automatique)",
+   "description": "Un client au badge « Fiable » qui paie un entretien reçoit le lendemain matin un SMS de remerciement avec un bon sur la main d’œuvre de son prochain entretien. Pas de bon pour un pro, un client du partenaire, un client qui doit de l’argent ou qui a déjà un bon. Rien ne part avant le jour de la section « Démarrage »."
+  },
+  {
+   "fieldname": "fidelite_actif",
+   "fieldtype": "Check",
+   "label": "Remercier les clients « Fiable »",
+   "default": "1",
+   "description": "Décoché : rien ne part."
+  },
+  {
+   "fieldname": "fidelite_montant",
+   "fieldtype": "Currency",
+   "label": "Montant du bon (DT)",
+   "default": "10"
+  },
+  {
+   "fieldname": "col_fidelite",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "fidelite_validite_mois",
+   "fieldtype": "Int",
+   "label": "Valable (mois)",
+   "default": "8",
+   "description": "Un entretien revient tous les six mois et demi environ."
+  },
+  {
+   "fieldname": "col_fidelite2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "fidelite_gouvernorats",
+   "fieldtype": "Small Text",
+   "label": "Gouvernorats concernés",
+   "default": "Ariana\nBen Arous\nManouba\nTunis",
+   "description": "Un par ligne. C’est l’adresse de l’entretien qui compte. Vide = partout."
   }
  ],
  "track_changes": 1,

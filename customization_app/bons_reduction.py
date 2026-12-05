@@ -36,6 +36,7 @@ MO_OFFERTE = "Main d’œuvre offerte"
 EMIS, UTILISE, EXPIRE, ANNULE = "Émis", "Utilisé", "Expiré", "Annulé"
 MOTIF_EXCUSE = "Excuse pour un retard"
 MOTIF_RELANCE = "Relance d’entretien"
+MOTIF_FIDELITE = "Fidélité"                 # bon automatique des clients « Fiable » (bon_fidelite)
 PREFIXE_MO = "M-E-"                      # main d’œuvre d’entretien (M-E-OD, M-E-PF, M-E-Ad…)
 TOL = 0.0005
 
@@ -53,6 +54,10 @@ DEFAUTS = {
     "badge_annulations": 2, "badge_relances_par_entretien": 3.0, "badge_relances_sans_entretien": 6,
     # 3e SMS de relance d'entretien (relance_bon) : éteint tant que la case n'est pas cochée
     "sms3_actif": 0, "sms3_part_bon": 50.0, "sms3_delai_jours": 14, "sms3_age_max_jours": 60, "sms3_max_par_jour": 20,
+    # Bon de fidélité (bon_fidelite, ses décisions du 05/12/2026) : un client « Fiable » qui paie un entretien reçoit
+    # 10 DT sur le suivant, valables 8 mois, dans le Grand Tunis seulement.
+    "fidelite_actif": 1, "fidelite_montant": 10.0, "fidelite_validite_mois": 8,
+    "fidelite_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis",
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
     # « Offrir un bon, laisse-le actif manuellement ; le truc automatique, on va le lancer à partir du 02/01/2027 »
     # (05/12/2026 nuit) : la date ne retient QUE les envois automatiques (3e SMS de relance, relance_bon). Le bon
@@ -535,7 +540,8 @@ def message_sms(motif: str, nom_client: str, type_reduction: str, montant: float
         lien = frappe.utils.get_url("/rdv")
     except Exception:
         lien = ""
-    return M.rendre(T["bon_excuse" if motif == MOTIF_EXCUSE else "bon_offert"], {
+    modele = "bon_excuse" if motif == MOTIF_EXCUSE else "bon_fidelite" if motif == MOTIF_FIDELITE else "bon_offert"
+    return M.rendre(T[modele], {
         "nom_client": " ".join(str(nom_client or "").split()), "reduction": texte_reduction(type_reduction, montant, sms=True),
         "date": formatdate(fin, "dd/MM/yyyy"), "code": code, "lien_rdv": lien, "signature": T["signature"]})
 

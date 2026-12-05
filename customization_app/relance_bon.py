@@ -397,6 +397,10 @@ def passage_du_matin():
 
 
 def run_cron():
+    # Le même passage du matin porte le bon de fidélité des clients « Fiable » (bon_fidelite) : chacun est isolé.
+    from customization_app import bon_fidelite
+
+    run_safely("Cron - bon de fidélité des clients fiables", bon_fidelite.passage_du_matin)
     return run_safely("Cron - 3e SMS de relance d’entretien", passage_du_matin)
 
 
