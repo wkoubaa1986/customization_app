@@ -365,7 +365,8 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
 # SA DEMANDE (05/12/2026) : « pour tous les clients qui sont dans ma base de données, hors clients pros, techniciens,
 # quincailleries, qui n'ont jamais commandé : envoie un code de réduction de 5 %, sur le site et applicable dans ERPNext,
 # hors installation ». Une campagne, pas une règle permanente : elle se LANCE par un bouton (page « Bilan des bons »),
-# vise les fiches qui existaient ce jour-là, sert chaque client UNE fois, et s'écoule à raison de N clients par jour
+# vise les fiches qui existaient ce jour-là, sert chaque client UNE fois par lancement (et pas deux fois en moins de
+# 6 mois, réglable : « je peux la lancer combien de fois par an ? » → deux), et s'écoule à raison de N clients par jour
 # (passage du matin). Le code est le même objet que celui de l'offre hors secteur : sur le site (livraison comprise),
 # ou tapé sur une commande saisie ici ; jamais sur l'installation.
 
@@ -415,6 +416,20 @@ def trier_campagne(fiches: list, acheteurs: set, deja: set, en_cours: set, geres
     return retenus, ecartes
 
 
+def deja_servis(bons: list, lancee_le, maintenant, mois: int) -> set:
+    """Les clients à ne pas resservir. PURE. `bons` : [(client, date de création de son code de campagne)].
+    Un client déjà servi n'en reçoit un NOUVEAU qu'à un lancement SUIVANT (son code date d'avant le lancement en cours)
+    et pas avant `mois` mois (sa décision du 05/12/2026 : 6 mois, soit deux campagnes par an au plus). Sans lancement en
+    cours (`lancee_le` vide), on répond comme si elle était lancée maintenant. `mois` = 0 : jamais de 2e code."""
+    from frappe.utils import add_months, get_datetime
+
+    maintenant = get_datetime(maintenant)
+    lancee = get_datetime(lancee_le) if lancee_le else maintenant
+    limite = add_months(maintenant, -cint(mois)) if cint(mois) > 0 else None
+    return {client for client, cree_le in bons
+            if limite is None or get_datetime(cree_le) >= lancee or get_datetime(cree_le) > limite}
+
+
 def candidats_campagne(cfg: dict | None = None, avant=None) -> tuple[list, dict]:
     """(tous les clients que la campagne doit encore servir, le compte des écartés). `avant` : seules les fiches créées
     avant ce moment (le lancement) — un client créé après n'entre pas dans la campagne."""
@@ -438,7 +453,9 @@ def candidats_campagne(cfg: dict | None = None, avant=None) -> tuple[list, dict]
             acheteurs.update(numeros(l))
     fiches = [{"client": l.name, "nom": l.customer_name or l.name, "numeros": numeros(l), "creation": l.creation}
               for l in lignes if not l.a_commande and not l.pro and (not avant or l.creation < frappe.utils.get_datetime(avant))]
-    deja = set(frappe.get_all(B.DOCTYPE, filters={"liste_appel": ORIGINE_CAMPAGNE, "statut": ["!=", B.ANNULE]}, pluck="client"))
+    deja = deja_servis(frappe.get_all(B.DOCTYPE, filters={"liste_appel": ORIGINE_CAMPAGNE, "statut": ["!=", B.ANNULE]},
+                                      fields=["client", "creation"], as_list=True, limit_page_length=0),
+                       avant, now_datetime(), cfg.get("campagne_redite_mois"))
     en_cours = set(frappe.get_all(B.DOCTYPE, filters={"statut": B.EMIS, "valable_jusquau": [">=", nowdate()]}, pluck="client"))
     return trier_campagne(fiches, acheteurs, deja, en_cours, set(PC.clients_geres()), RC.clients_refus_sms())
 
@@ -497,6 +514,7 @@ def etat_campagne():
     utilises = frappe.db.count(B.DOCTYPE, {"liste_appel": ORIGINE_CAMPAGNE, "statut": B.UTILISE})
     return {"lancee_le": cfg.get("campagne_lancee_le") or None, "pourcent": flt(cfg.get("campagne_pourcent")) or 5,
             "jours": cint(cfg.get("campagne_validite_jours")) or 30, "max_par_jour": cint(cfg.get("campagne_max_par_jour")),
+            "redite_mois": cint(cfg.get("campagne_redite_mois")),
             "envoyes": envoyes, "utilises": utilises, "reste": r["reste"], "ecartes": r["ecartes"], "exemples": r["apercu"]}
 
 
@@ -510,7 +528,8 @@ def lancer_campagne():
 
 @frappe.whitelist(methods=["POST"])
 def arreter_campagne():
-    """Arrête les envois ; les codes déjà partis restent valables. Relancée, elle reprend sans resservir personne."""
+    """Arrête les envois ; les codes déjà partis restent valables. Relancée, elle reprend ; un client déjà servi ne
+    reçoit un nouveau code que si le sien a plus de `campagne_redite_mois` mois (deja_servis)."""
     _direction()
     frappe.db.set_single_value(B.CONFIG, "campagne_lancee_le", None)
     return etat_campagne()

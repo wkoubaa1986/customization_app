@@ -194,6 +194,8 @@ async function bb_campagne($main, etat) {
 	$bloc.html(`<h3>${__("Campagne : les clients qui n’ont jamais commandé")} <span class="bb-etat ${c.lancee_le ? "on" : "off"}">${c.lancee_le ? __("En marche") : __("Pas lancée")}</span></h3>
 		<div class="bb-sous">${__("Tout client non pro qui n’a jamais commandé reçoit, par SMS et par e-mail, un code de {0} % pour sa première commande, valable {1} jours, une seule fois. Le code vaut sur le site (livraison comprise) et sur une commande saisie ici ; jamais sur l’installation. {2} clients par jour au plus, au passage du matin.",
 			[bb_n(c.pourcent), c.jours, c.max_par_jour])}
+			${c.redite_mois > 0 ? __("À un nouveau lancement, un client qui n’a toujours pas commandé reçoit un nouveau code si le sien a plus de {0} mois.", [c.redite_mois])
+				: __("Un client ne reçoit jamais de deuxième code.")}
 			<br><b>${__("{0} clients restent à servir", [c.reste])}</b>${jours ? " — " + __("environ {0} jours d’envoi", [jours]) : ""}.
 			${c.envoyes ? __("{0} codes déjà envoyés, {1} utilisés.", [c.envoyes, c.utilises]) : ""}
 			${c.lancee_le ? "<br>" + __("Lancée le {0}.", [bb_e(frappe.datetime.str_to_user(c.lancee_le))]) : ""}

@@ -74,7 +74,7 @@ DEFAUTS = {
     "offre_site_max_par_jour": 20,
     # Campagne « jamais commandé » (offre_site, sa demande du 05/12/2026) : 5 % sur le site et sur une commande saisie
     # ici, hors installation, à tous les clients non pros qui n'ont jamais commandé. Lancée par un bouton.
-    "campagne_pourcent": 5.0, "campagne_validite_jours": 30, "campagne_max_par_jour": 100,
+    "campagne_pourcent": 5.0, "campagne_validite_jours": 30, "campagne_max_par_jour": 100, "campagne_redite_mois": 6,
     "campagne_lien": "www.aquaworldservicing.com", "campagne_lancee_le": "",
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
     # « Offrir un bon, laisse-le actif manuellement ; le truc automatique, on va le lancer à partir du 02/01/2027 »

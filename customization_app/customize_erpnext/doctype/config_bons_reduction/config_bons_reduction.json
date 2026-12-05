@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 02:00:00.000000",
+ "modified": "2026-12-06 03:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -67,6 +67,7 @@
   "sec_campagne",
   "campagne_pourcent",
   "campagne_validite_jours",
+  "campagne_redite_mois",
   "col_campagne",
   "campagne_max_par_jour",
   "campagne_lien",
@@ -377,6 +378,13 @@
    "fieldtype": "Int",
    "label": "Valable (jours)",
    "default": "30"
+  },
+  {
+   "fieldname": "campagne_redite_mois",
+   "fieldtype": "Int",
+   "label": "Nouveau code au plus tôt après (mois)",
+   "default": "6",
+   "description": "À un nouveau lancement, un client qui n’a toujours pas commandé reçoit un nouveau code seulement si le précédent a plus que ce nombre de mois. 6 = deux campagnes par an au plus. 0 = jamais de deuxième code."
   },
   {
    "fieldname": "col_campagne",

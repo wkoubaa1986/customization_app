@@ -323,6 +323,16 @@ class TestCampagneJamaisCommande(unittest.TestCase):
         self.assertEqual(ecartes, {"partenaire": 1, "refus_sms": 1, "sans_mobile": 1, "numero_d_un_acheteur": 1,
                                    "numero_en_double": 1, "deja_recu": 1, "bon_en_cours": 1})
 
+    def test_un_nouveau_code_au_lancement_suivant_pas_avant_six_mois(self):
+        bons = [("ancien", "2026-01-10 10:15:00"), ("recent", "2026-09-01 10:15:00"), ("de_ce_lancement", "2026-12-11 10:15:00")]
+        lancee, jour = "2026-12-10 18:00:00", "2026-12-12 10:15:00"
+        self.assertEqual(OS.deja_servis(bons, lancee, jour, 6), {"recent", "de_ce_lancement"})   # « ancien » : resservi
+        self.assertEqual(OS.deja_servis(bons, lancee, jour, 0), {"ancien", "recent", "de_ce_lancement"})   # 0 = jamais deux fois
+        # Une campagne qui tourne sans être relancée ne ressert personne, même un an plus tard.
+        self.assertEqual(OS.deja_servis([("a", "2026-12-11 10:15:00")], lancee, "2027-12-20 10:15:00", 6), {"a"})
+        # Pas lancée : l'aperçu répond comme si on la lançait maintenant.
+        self.assertEqual(OS.deja_servis(bons, None, jour, 6), {"recent", "de_ce_lancement"})
+
     def test_le_sms_tient_en_un_seul(self):
         import frappe
         from customization_app import modeles_sms as M
@@ -347,8 +357,8 @@ class TestCampagneJamaisCommande(unittest.TestCase):
 
     def test_reglages_par_defaut(self):
         d = B.DEFAUTS
-        self.assertEqual((d["campagne_pourcent"], d["campagne_validite_jours"], d["campagne_max_par_jour"], d["campagne_lancee_le"]),
-                         (5.0, 30, 100, ""))
+        self.assertEqual((d["campagne_pourcent"], d["campagne_validite_jours"], d["campagne_max_par_jour"], d["campagne_lancee_le"],
+                          d["campagne_redite_mois"]), (5.0, 30, 100, "", 6))
         from customization_app import bons_bilan as BB
         self.assertEqual(BB.ORIGINE_CAMPAGNE, OS.ORIGINE_CAMPAGNE)
 
