@@ -72,6 +72,10 @@ DEFAUTS = {
     # n'a rien commandé après les 2 SMS reçoit un code de 10 % sur sa prochaine commande du site, valable 30 jours.
     "offre_site_actif": 1, "offre_site_pourcent": 10.0, "offre_site_validite_jours": 30, "offre_site_panier_max": 0.0,
     "offre_site_max_par_jour": 20,
+    # Campagne « jamais commandé » (offre_site, sa demande du 05/12/2026) : 5 % sur le site et sur une commande saisie
+    # ici, hors installation, à tous les clients non pros qui n'ont jamais commandé. Lancée par un bouton.
+    "campagne_pourcent": 5.0, "campagne_validite_jours": 30, "campagne_max_par_jour": 100,
+    "campagne_lien": "www.aquaworldservicing.com", "campagne_lancee_le": "",
     "groupes_exclus": "Compte Pro\nPro Grand Rayon\nQuincaillerie\nTechnicien",
     # « Offrir un bon, laisse-le actif manuellement ; le truc automatique, on va le lancer à partir du 02/01/2027 »
     # (05/12/2026 nuit) : la date ne retient QUE les envois automatiques (3e SMS de relance, relance_bon). Le bon
@@ -226,7 +230,7 @@ def poser_defauts() -> list:
     champs = {f.fieldname for f in frappe.get_meta(CONFIG).fields}
     poses = []
     for champ, valeur in DEFAUTS.items():
-        if champ in champs and champ not in presents:
+        if champ in champs and champ not in presents and valeur != "":      # un défaut vide ne s'écrit pas (date vide)
             frappe.db.set_single_value(CONFIG, champ, valeur, update_modified=False)
             poses.append(champ)
     return poses
@@ -339,6 +343,7 @@ def bons_des_clients(clients):
                                 order_by="valable_jusquau desc, creation desc", limit_page_length=0):
             # le plus proche de sa fin en dernier : c'est lui qui reste (comme bons_valides, qui le sert en premier)
             out[b.client] = {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant), "motif": b.motif,
+                             "site": b.type_reduction == POURCENT_SITE,
                              "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")}
     except Exception:
         return {}

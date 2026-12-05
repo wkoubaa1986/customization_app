@@ -73,6 +73,12 @@ DEFAUTS = {
                   "jusqu'au {date}.\n"
                   "{lien_boutique}\n"
                   "{signature}",
+    # 05/12/2026 : campagne « jamais commandé » (offre_site) — un code du site pour une première commande.
+    # Un seul SMS (≤ 160 caractères) tant que le nom ne dépasse pas 29 lettres (94 % des clients visés, mesure du
+    # 05/12/2026) : pas de signature, le nom de la maison est dans la phrase. Plus de mille envois : chaque segment compte.
+    "campagne_site": "Bonjour {nom_client},\n"
+                     "Aqua World : -{pourcent}% sur votre 1re commande, code {code} a saisir au panier, jusqu'au {date}.\n"
+                     "{lien_boutique}",
     # 04/12/2026 : 3e SMS de relance d'entretien (relance_bon), 14 jours après le 2e — avec un bon, ou le même sans bon.
     "relance_bon": "Bonjour {nom_client},\n"
                    "L'entretien de {appareil} attend toujours. Pour vous : {reduction}, jusqu'au {date}. Bon {code}.\n"
@@ -98,6 +104,7 @@ BALISES = {
     "bon_offert": "{nom_client} {reduction} {date} {code} {lien_rdv} {signature}",
     "bon_fidelite": "{nom_client} {reduction} {date} {code} {signature}",
     "offre_site": "{nom_client} {pourcent} {code} {date} {lien_boutique} {signature}",
+    "campagne_site": "{nom_client} {pourcent} {code} {date} {lien_boutique} {signature}",
     "relance_bon": "{nom_client} {appareil} {reduction} {date} {code} {suite} {signature}",
     "relance_rappel": "{nom_client} {appareil} {suite} {signature}",
 }

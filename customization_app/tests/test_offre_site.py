@@ -306,3 +306,154 @@ class TestEnBase(unittest.TestCase):
                 patch.object(RB, "passage_du_matin", return_value={}):
             RB.run_cron()
         offre.assert_called_once()
+
+
+class TestCampagneJamaisCommande(unittest.TestCase):
+    """Campagne du 05/12/2026 : un code de 5 % pour la première commande de tout client non pro qui n'a jamais commandé."""
+
+    def _fiche(self, client, *numeros):
+        return {"client": client, "nom": client, "numeros": list(numeros), "creation": None}
+
+    def test_qui_recoit_le_code(self):
+        fiches = [self._fiche("A", "20000001"), self._fiche("B", "20000002"), self._fiche("C"), self._fiche("D", "20000004"),
+                  self._fiche("E", "20000001"), self._fiche("F", "20000006"), self._fiche("G", "20000007"),
+                  self._fiche("H", "20000008"), self._fiche("I", "20000009")]
+        retenus, ecartes = OS.trier_campagne(fiches, acheteurs={"20000004"}, deja={"F"}, en_cours={"G"}, geres={"H"}, refus={"B"})
+        self.assertEqual(retenus, [{"client": "A", "nom": "A", "numero": "20000001"}, {"client": "I", "nom": "I", "numero": "20000009"}])
+        self.assertEqual(ecartes, {"partenaire": 1, "refus_sms": 1, "sans_mobile": 1, "numero_d_un_acheteur": 1,
+                                   "numero_en_double": 1, "deja_recu": 1, "bon_en_cours": 1})
+
+    def test_le_sms_tient_en_un_seul(self):
+        import frappe
+        from customization_app import modeles_sms as M
+        frappe.set_user("Administrator")
+        texte = OS.texte_sms_campagne(M.textes(), "Mohamed Amine  Ben Abdallah", 5.0, "AWABC12", "2027-01-04", "www.aquaworldservicing.com")
+        for attendu in ("Bonjour Mohamed Amine Ben Abdallah,", "-5%", "1re commande", "AWABC12", "au panier", "04/01/2027",
+                        "www.aquaworldservicing.com"):
+            self.assertIn(attendu, texte)
+        self.assertNotIn("{", texte)
+        a = M.analyser(texte)
+        self.assertEqual((a["unicode"], a["segments"]), (False, 1))
+
+    def test_l_email(self):
+        from customization_app import bons_email as E
+
+        sujet, page = E.contenu_campagne("Sami", "5 % sur une commande du site", "2027-01-04", "AWABC12", "www.aquaworldservicing.com")
+        self.assertIn("première commande", sujet)
+        for attendu in ("AWABC12", "5 % sur une commande du site", "04/01/2027", "https://www.aquaworldservicing.com",
+                        "première commande", "par téléphone", "<b>panier</b>"):
+            self.assertIn(attendu, page)
+        self.assertNotIn("filtres", page)
+
+    def test_reglages_par_defaut(self):
+        d = B.DEFAUTS
+        self.assertEqual((d["campagne_pourcent"], d["campagne_validite_jours"], d["campagne_max_par_jour"], d["campagne_lancee_le"]),
+                         (5.0, 30, 100, ""))
+        from customization_app import bons_bilan as BB
+        self.assertEqual(BB.ORIGINE_CAMPAGNE, OS.ORIGINE_CAMPAGNE)
+
+
+class TestCampagneEnBase(unittest.TestCase):
+    JOUR = "2026-12-10"
+
+    def setUp(self):
+        import frappe
+        frappe.set_user("Administrator")
+        frappe.db.savepoint("campagne")
+        self.cfg = dict(B.reglages(), campagne_pourcent=5.0, campagne_validite_jours=30, campagne_max_par_jour=2,
+                        campagne_lien="www.aquaworldservicing.com", campagne_lancee_le="2026-12-09 18:00:00")
+        frappe.db.delete(B.DOCTYPE, {"liste_appel": OS.ORIGINE_CAMPAGNE})
+
+    def tearDown(self):
+        import frappe
+        frappe.db.rollback(save_point="campagne")
+
+    def _passage(self, **k):
+        with patch("frappe.db.commit"), patch.object(B, "reglages", return_value=self.cfg), patch.object(B, "refus_paiement", return_value=None):
+            return OS.envoyer_campagne(today=self.JOUR, **k)
+
+    def test_les_candidats_n_ont_jamais_commande_et_ne_sont_pas_pros(self):
+        import frappe
+        retenus, _ecartes = OS.candidats_campagne(self.cfg)
+        self.assertTrue(retenus)
+        clients = [c["client"] for c in retenus]
+        self.assertEqual(len(clients), len(set(clients)))
+        self.assertEqual(len({c["numero"] for c in retenus}), len(retenus))      # un numéro ne reçoit qu'un code
+        for doctype in ("Sales Order", "Delivery Note", "Sales Invoice"):
+            self.assertFalse(frappe.get_all(doctype, filters={"customer": ["in", clients], "docstatus": 1}, limit=1), doctype)
+        pros = set(self.cfg["groupes_exclus_liste"]) | {"Quincaillerie", "Technicien", "Compte Pro", "Pro Grand Rayon"}
+        self.assertFalse(frappe.get_all("Customer", filters={"name": ["in", clients], "customer_group": ["in", list(pros)]}, limit=1))
+
+    def test_un_client_cree_apres_le_lancement_n_y_entre_pas(self):
+        import frappe
+        retenus, _e = OS.candidats_campagne(self.cfg)
+        dernier = retenus[0]["client"]                                           # la fiche la plus récente
+        cree_le = frappe.db.get_value("Customer", dernier, "creation")
+        avant, _e = OS.candidats_campagne(self.cfg, cree_le)
+        self.assertNotIn(dernier, [c["client"] for c in avant])
+
+    def test_le_passage_sert_n_clients_par_jour_une_seule_fois(self):
+        import frappe
+        with patch("requests.request") as site, patch("frappe.sendmail") as courriel:
+            a_blanc = self._passage(dry_run=True)
+            self.assertFalse(frappe.get_all(B.DOCTYPE, filters={"liste_appel": OS.ORIGINE_CAMPAGNE}))
+            r = self._passage()
+            suite = self._passage()
+        site.assert_not_called()                                    # dev : ni site, ni e-mail, ni SMS
+        courriel.assert_not_called()
+        self.assertEqual((a_blanc["candidats"], r["codes"], r["echecs"], r["simules"]), (2, 2, 0, True))
+        self.assertEqual(r["reste"], a_blanc["reste"] - 2)
+        bons = frappe.get_all(B.DOCTYPE, filters={"liste_appel": OS.ORIGINE_CAMPAGNE},
+                              fields=["name", "client", "motif", "type_reduction", "montant", "valable_jusquau", "statut", "sms_texte"])
+        self.assertEqual(len(bons), 4)                              # deux passages, quatre clients différents
+        self.assertEqual(len({b.client for b in bons}), 4)
+        self.assertEqual(suite["codes"], 2)
+        for b in bons:
+            self.assertEqual((b.motif, b.type_reduction, b.montant, str(b.valable_jusquau), b.statut),
+                             (OS.MOTIF_CAMPAGNE, B.POURCENT_SITE, 5.0, "2027-01-09", B.EMIS))
+            self.assertIn(b.name, b.sms_texte)
+            self.assertIn("-5%", b.sms_texte)
+        # Le code se donne aussi au téléphone : il compte parmi les bons que la commande saisie ici accepte.
+        self.assertEqual(B.bons_valides(bons[0].client, self.JOUR, avec_site=True)[0]["name"], bons[0].name)
+        self.assertTrue(B.bons_des_clients([bons[0].client])[bons[0].client]["site"])
+
+    def test_trois_echecs_de_suite_arretent_le_passage(self):
+        self.cfg["campagne_max_par_jour"] = 10
+        with patch.object(OS, "creer_code_sur_le_site", side_effect=RuntimeError("site injoignable")) as site, \
+                patch("frappe.log_error"):
+            r = self._passage()
+        self.assertEqual((r["codes"], r["echecs"], r.get("arret")), (0, 3, True))
+        self.assertEqual(site.call_count, 3)
+
+    def test_rien_tant_qu_elle_n_est_pas_lancee(self):
+        with patch.object(B, "reglages", return_value=dict(self.cfg, campagne_lancee_le="")), patch.object(OS, "envoyer_campagne") as envoi:
+            self.assertEqual(OS.passage_campagne(), {"lancee": False})
+        envoi.assert_not_called()
+        with patch.object(B, "reglages", return_value=self.cfg), patch.object(OS, "envoyer_campagne", return_value={"codes": 2}) as envoi:
+            self.assertEqual(OS.passage_campagne(), {"codes": 2})
+        envoi.assert_called_once()
+
+    def test_seule_la_direction_la_lance(self):
+        import frappe
+        self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(OS.lancer_campagne), ["POST"])
+        self.assertEqual(frappe.allowed_http_methods_for_whitelisted_func.get(OS.arreter_campagne), ["POST"])
+        autre = next((u for u in frappe.get_all("User", filters={"enabled": 1, "user_type": "System User",
+                                                                 "name": ["not in", ["Administrator", "Guest"]]}, pluck="name")
+                      if "System Manager" not in frappe.get_roles(u)), None)
+        if not autre:
+            self.skipTest("tous les utilisateurs sont de la direction")
+        frappe.set_user(autre)
+        try:
+            with self.assertRaises(frappe.PermissionError):
+                OS.lancer_campagne()
+        finally:
+            frappe.set_user("Administrator")
+
+    def test_le_cron_du_matin_la_lance(self):
+        from customization_app import bon_fidelite as BF
+
+        with patch.object(OS, "passage_du_matin", return_value={}), patch.object(BF, "passage_du_matin", return_value={}), \
+                patch.object(RB, "passage_du_matin", return_value={}), patch.object(OS, "passage_campagne", return_value={}) as campagne:
+            RB.run_cron()
+        campagne.assert_called_once()
+

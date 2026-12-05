@@ -34,6 +34,7 @@
   "col_bons2",
   "bon_fidelite",
   "offre_site",
+  "campagne_site",
   "sec_sms3",
   "relance_bon",
   "col_sms3",
@@ -197,6 +198,12 @@
    "description": "Balises : {nom_client} {pourcent} {code} {date} {lien_boutique} {signature}. Défaut si vide."
   },
   {
+   "fieldname": "campagne_site",
+   "fieldtype": "Small Text",
+   "label": "SMS « campagne : première commande »",
+   "description": "Balises : {nom_client} {pourcent} {code} {date} {lien_boutique} {signature}. Défaut si vide."
+  },
+  {
    "fieldname": "sec_sms3",
    "fieldtype": "Section Break",
    "label": "3e SMS de relance d’entretien"
@@ -221,7 +228,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-06 00:30:00.000000",
+ "modified": "2026-12-06 02:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Modeles SMS",

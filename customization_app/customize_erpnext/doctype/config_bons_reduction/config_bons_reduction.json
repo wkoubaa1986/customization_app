@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 00:30:00.000000",
+ "modified": "2026-12-06 02:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -63,7 +63,15 @@
   "offre_site_validite_jours",
   "offre_site_max_par_jour",
   "col_offre_site2",
-  "offre_site_panier_max"
+  "offre_site_panier_max",
+  "sec_campagne",
+  "campagne_pourcent",
+  "campagne_validite_jours",
+  "col_campagne",
+  "campagne_max_par_jour",
+  "campagne_lien",
+  "col_campagne2",
+  "campagne_lancee_le"
  ],
  "fields": [
   {
@@ -351,6 +359,51 @@
    "label": "Panier maximum (DT)",
    "default": "0",
    "description": "0 = pas de limite : le code vaut sur tout le panier. Sinon, au-dessus de ce montant de panier le site refuse le code."
+  },
+  {
+   "fieldname": "sec_campagne",
+   "fieldtype": "Section Break",
+   "label": "Campagne : clients qui n’ont jamais commandé",
+   "description": "Un code de réduction pour une première commande, envoyé par SMS et par e-mail à tous les clients non pros qui n’ont jamais commandé. Le code vaut sur le site (livraison comprise) et sur une commande saisie ici, jamais sur l’installation. La campagne se lance et s’arrête depuis la page « Bilan des bons »."
+  },
+  {
+   "fieldname": "campagne_pourcent",
+   "fieldtype": "Percent",
+   "label": "Réduction (%)",
+   "default": "5"
+  },
+  {
+   "fieldname": "campagne_validite_jours",
+   "fieldtype": "Int",
+   "label": "Valable (jours)",
+   "default": "30"
+  },
+  {
+   "fieldname": "col_campagne",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "campagne_max_par_jour",
+   "fieldtype": "Int",
+   "label": "Clients par jour au plus",
+   "default": "100"
+  },
+  {
+   "fieldname": "campagne_lien",
+   "fieldtype": "Data",
+   "label": "Lien du site dans le SMS",
+   "default": "www.aquaworldservicing.com"
+  },
+  {
+   "fieldname": "col_campagne2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "campagne_lancee_le",
+   "fieldtype": "Datetime",
+   "label": "Campagne lancée le",
+   "read_only": 1,
+   "description": "Vide : la campagne n’est pas lancée, rien ne part."
   }
  ],
  "track_changes": 1,

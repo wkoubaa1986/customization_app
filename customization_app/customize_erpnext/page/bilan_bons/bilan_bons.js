@@ -110,14 +110,18 @@ async function bb_charger($main) {
 		<div class="bb-bloc">
 			<h3>${__("L’offre du site des clients hors secteur")} <span class="bb-etat ${os.actif && !r.attente ? "on" : "off"}">${!os.actif ? __("Éteinte") : r.attente ? __("En attente") : __("En marche")}</span></h3>
 			<div class="bb-sous">${__("Un client hors secteur dont les filtres sont dus et qui n’a rien commandé {0} jours après le 2e SMS reçoit, par SMS et par e-mail, un code de {1} % à saisir sur le site, valable {2} jours, une seule fois ({3} clients par jour au plus). {4}",
-				[rg.delai, bb_n(os.pourcent, 1), os.jours, os.max_par_jour, os.panier_max > 0 ? __("Le code ne vaut que pour un panier de {0} DT au plus.", [bb_n(os.panier_max, 0)]) : __("Le code vaut sur tout le panier.")])}
+				[rg.delai, bb_n(os.pourcent), os.jours, os.max_par_jour, os.panier_max > 0 ? __("Le code ne vaut que pour un panier de {0} DT au plus.", [bb_n(os.panier_max, 0)]) : __("Le code vaut sur tout le panier.")])}
 				${r.attente ? `<br><b>${bb_e(r.attente)}</b>` : ""}</div>
 			<button class="btn btn-default btn-sm bb-site">${__("Qui la recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu-site bb-apercu"></div>
 		</div>
+		<div class="bb-bloc bb-campagne"><h3>${__("Campagne : les clients qui n’ont jamais commandé")}</h3>
+			<div class="bb-sous">${__("Calcul…")}</div></div>
 		<div class="bb-bloc"><h3>${__("Les bons par motif")}</h3>
 			<div class="bb-sous">${__("« Utilisés / finis » : parmi les bons utilisés ou expirés, la part qui a servi.")}</div>${bb_table(r.motifs || [], __("Motif"))}</div>
 		<div class="bb-bloc"><h3>${__("Les bons offerts à la main, par personne")}</h3>${bb_table(r.personnes || [], __("Offert par"))}</div>`);
+
+	bb_campagne($main);
 
 	$main.find(".bb-site").on("click", async function () {
 		const $b = $(this).prop("disabled", true), texte = $b.text();
@@ -166,5 +170,44 @@ async function bb_charger($main) {
 				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}<br>${__("Le tirage affiché est un exemple : il est refait au vrai passage.")}</div>
 				${(a.exemples || []).slice(0, 6).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)} — ${bb_e(x.segment)} — ${bb_e(x.groupe)} (2e SMS le ${bb_e(frappe.datetime.str_to_user(x.sms2_le))})</span>${bb_e(x.sms)}</div>`).join("")}`);
 		} finally { $b.prop("disabled", false).text(__("Qui le recevrait au prochain passage ?")); }
+	});
+}
+
+// ── Campagne « jamais commandé » (05/12/2026, customization_app.offre_site) ──
+// Un code de réduction pour une première commande, à tous les clients non pros qui n’ont jamais commandé. Elle ne part
+// que lancée ici (direction), et s’écoule à raison de N clients par jour, au passage du matin.
+async function bb_campagne($main, etat) {
+	const $bloc = $main.find(".bb-campagne");
+	let c = etat;
+	try {
+		c = c || (await frappe.call({ method: "customization_app.offre_site.etat_campagne" })).message || {};
+	} catch (e) {
+		$bloc.find(".bb-sous").text(__("La campagne n’a pas pu être lue."));
+		return;
+	}
+	const e = c.ecartes || {};
+	const motifs = [["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")], ["partenaire", __("clients du partenaire")],
+		["numero_d_un_acheteur", __("même numéro qu’un client qui a déjà commandé")], ["numero_en_double", __("fiches en double")], ["bon_en_cours", __("ont déjà un bon")]]
+		.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+	const jours = c.max_par_jour > 0 ? Math.ceil(c.reste / c.max_par_jour) : 0;
+	const direction = frappe.user.has_role("System Manager");
+	$bloc.html(`<h3>${__("Campagne : les clients qui n’ont jamais commandé")} <span class="bb-etat ${c.lancee_le ? "on" : "off"}">${c.lancee_le ? __("En marche") : __("Pas lancée")}</span></h3>
+		<div class="bb-sous">${__("Tout client non pro qui n’a jamais commandé reçoit, par SMS et par e-mail, un code de {0} % pour sa première commande, valable {1} jours, une seule fois. Le code vaut sur le site (livraison comprise) et sur une commande saisie ici ; jamais sur l’installation. {2} clients par jour au plus, au passage du matin.",
+			[bb_n(c.pourcent), c.jours, c.max_par_jour])}
+			<br><b>${__("{0} clients restent à servir", [c.reste])}</b>${jours ? " — " + __("environ {0} jours d’envoi", [jours]) : ""}.
+			${c.envoyes ? __("{0} codes déjà envoyés, {1} utilisés.", [c.envoyes, c.utilises]) : ""}
+			${c.lancee_le ? "<br>" + __("Lancée le {0}.", [bb_e(frappe.datetime.str_to_user(c.lancee_le))]) : ""}
+			${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}</div>
+		${direction ? (c.lancee_le
+			? `<button class="btn btn-default btn-sm bb-campagne-arreter">${__("Arrêter la campagne")}</button>`
+			: `<button class="btn btn-primary btn-sm bb-campagne-lancer">${__("Lancer la campagne")}</button>`) : ""}
+		<div class="bb-apercu" style="margin-top:8px">${(c.exemples || []).slice(0, 3).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)}</span>${bb_e(x.sms)}</div>`).join("")}</div>`);
+	$bloc.find(".bb-campagne-lancer").on("click", () => {
+		frappe.confirm(__("Lancer la campagne ? À partir du prochain passage du matin (10 h 15), {0} clients par jour recevront un vrai SMS avec un code de {1} %, jusqu’à ce que les {2} clients soient servis.", [c.max_par_jour, bb_n(c.pourcent), c.reste]),
+			async () => bb_campagne($main, (await frappe.call({ method: "customization_app.offre_site.lancer_campagne", type: "POST" })).message));
+	});
+	$bloc.find(".bb-campagne-arreter").on("click", () => {
+		frappe.confirm(__("Arrêter la campagne ? Plus aucun code ne partira ; ceux déjà envoyés restent valables."),
+			async () => bb_campagne($main, (await frappe.call({ method: "customization_app.offre_site.arreter_campagne", type: "POST" })).message));
 	});
 }

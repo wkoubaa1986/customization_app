@@ -29,7 +29,10 @@ de livraison est le mu-plugin aqua-delivery/coupons.php (elle ne réduit pas l'i
 n'existe que dans le PANIER, le code s'ajoute aux promotions et aux prix par paliers, et les seuils de livraison se
 calculent sur le panier après remise.
 
-`charge_du_code`, `texte_sms` et `code_utilise_dans` sont PURES.
+CAMPAGNE « JAMAIS COMMANDÉ » (05/12/2026, plus bas) : le même code, à 5 %, pour la première commande de tout client non
+pro qui n'a jamais commandé — lancée à la main depuis la page « Bilan des bons », N clients par jour.
+
+`charge_du_code`, `texte_sms`, `code_utilise_dans`, `texte_sms_campagne` et `trier_campagne` sont PURES.
 """
 from __future__ import annotations
 
@@ -43,6 +46,7 @@ from customization_app import relances_config as RC
 ORIGINE = "Offre du site automatique"       # champ « Liste d'appel » du bon : d'où il vient
 JOURS_SANS_REDITE = 365
 JOURS_SUIVI = 3                             # commandes du site relues sur 3 jours (le dimanche n'a pas de passage)
+ECHECS_DE_SUITE = 3                         # un passage s'arrête après 3 envois ratés d'affilée (panne, crédit SMS épuisé)
 MOTIFS = ("pro", "hors_relance", "refus_sms", "zone_partenaire", "a_commande", "sans_mobile", "deja_offert",
           "bon_en_cours", "paiement")
 
@@ -269,20 +273,68 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
 
 # ── Envoi ────────────────────────────────────────────────────────────────────
 
-def _creer_bon(c: dict, cfg: dict, today):
+def _creer_bon(c: dict, cfg: dict, today, motif=None, origine=None, pourcent=None, jours=None, note=None):
     doc = frappe.new_doc(B.DOCTYPE)
-    doc.update({"client": c["client"], "motif": B.MOTIF_SITE, "type_reduction": B.POURCENT_SITE,
-                "montant": flt(cfg.get("offre_site_pourcent")) or 10,
-                "valable_jusquau": add_days(today, cint(cfg.get("offre_site_validite_jours")) or 30), "liste_appel": ORIGINE,
-                "note": "Code du site : filtres dus, rien commandé depuis le 2e SMS du %s." % formatdate(c["sms2_le"], "dd/MM/yyyy")})
+    doc.update({"client": c["client"], "motif": motif or B.MOTIF_SITE, "type_reduction": B.POURCENT_SITE,
+                "montant": flt(pourcent) or flt(cfg.get("offre_site_pourcent")) or 10,
+                "valable_jusquau": add_days(today, cint(jours) or cint(cfg.get("offre_site_validite_jours")) or 30),
+                "liste_appel": origine or ORIGINE,
+                "note": note or "Code du site : filtres dus, rien commandé depuis le 2e SMS du %s." % formatdate(c["sms2_le"], "dd/MM/yyyy")})
     doc.insert(ignore_permissions=True)
     return doc
+
+
+def _envoyer_les_codes(choisis: list, cfg: dict, today, *, titre: str, texte, contenu_email, bon: dict) -> dict:
+    """Le cœur d'un envoi de codes du site : pour chaque client, le bon, le coupon sur le site, le SMS, l'e-mail, la
+    trace. `texte(nom, pourcent, code, fin)` → le SMS ; `contenu_email(nom, reduction, fin, code)` → (sujet, page) ;
+    `bon` : ce que `_creer_bon` reçoit en plus (motif, origine, pourcent, jours, note)."""
+    from customization_app import bons_email
+    from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import envoyer_sms_verifie
+
+    simule = simulation()
+    resume = {"candidats": len(choisis), "codes": 0, "emails": 0, "echecs": 0, "simules": simule}
+    de_suite = 0
+    for c in choisis:
+        frappe.db.savepoint("offre_site")
+        try:
+            doc = _creer_bon(c, cfg, today, **bon)
+            creer_code_sur_le_site(doc, cfg)                 # lève : sans code sur le site, ni bon ni message
+            sms = texte(c["nom"], doc.montant, doc.name, doc.valable_jusquau)
+            if simule:
+                etat = "simulé (dev) vers %s" % c["numero"]
+            else:
+                envoyer_sms_verifie(c["numero"], sms, tentatives=2)
+                etat = "envoyé au %s" % c["numero"]
+            sujet, page = contenu_email(c["nom"], B.texte_reduction(doc.type_reduction, doc.montant), doc.valable_jusquau, doc.name)
+            courriel = bons_email.envoyer(c["client"], sujet, page)
+            frappe.db.set_value(B.DOCTYPE, doc.name, {"sms_texte": sms, "sms_envoye_le": now_datetime()})
+            bons_email.noter_sur_le_bon(doc.name, courriel)
+            B._trace_client(c["client"], "🎁 Code du site %s offert (%s) : %s, valable jusqu'au %s. SMS : %s. E-mail : %s." % (
+                doc.name, titre, B.texte_reduction(doc.type_reduction, doc.montant), formatdate(doc.valable_jusquau, "dd/MM/yyyy"),
+                etat, courriel["etat"]))
+            frappe.db.commit()                               # un code créé sur le site ne doit jamais perdre son bon
+            resume["codes"] += 1
+            resume["emails"] += 1 if bons_email.parti(courriel) else 0
+            de_suite = 0
+        except Exception:
+            # Le code est peut-être déjà sur le site alors que le SMS n'est pas parti : sans bon ici il ne sert à
+            # personne (le client ne le connaît pas), et le client sera repris au prochain passage avec un autre code.
+            resume["echecs"] += 1
+            frappe.db.rollback(save_point="offre_site")
+            frappe.log_error(title="%s — %s" % (titre, c["client"]), message=frappe.get_traceback())
+            de_suite += 1
+            if de_suite >= ECHECS_DE_SUITE:
+                # Site injoignable, passerelle SMS en panne ou crédit épuisé : insister créerait un code orphelin sur
+                # le site par client. On s'arrête ; les clients non servis sont repris au passage suivant.
+                resume["arret"] = True
+                log("[%s] passage arrêté après %d échecs de suite" % (titre, de_suite))
+                break
+    return resume
 
 
 def envoyer(dry_run: bool = False, today=None) -> dict:
     """Le passage du jour. `dry_run` : rien n'est écrit, créé ni envoyé ; on rend les SMS tels qu'ils partiraient."""
     from customization_app import bons_email, modeles_sms
-    from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import envoyer_sms_verifie
     from customization_app.Maintenance.relance_maintenance_sms import get_relance_config
 
     today = getdate(today or nowdate())
@@ -291,45 +343,177 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
     T = modeles_sms.textes()
     boutique, _phones = get_relance_config()
     pourcent = flt(cfg.get("offre_site_pourcent")) or 10
-    simule = simulation()
-    resume = {"candidats": len(choisis), "codes": 0, "emails": 0, "echecs": 0, "simules": simule, "ecartes": ecartes}
-    apercu = []
-    for c in choisis:
-        if dry_run:
-            fin = add_days(today, cint(cfg.get("offre_site_validite_jours")) or 30)
-            apercu.append(dict(c, sms2_le=str(c["sms2_le"]), sms=texte_sms(T, c["nom"], pourcent, "AWXXXXX", fin, boutique)))
-            continue
-        frappe.db.savepoint("offre_site")
-        try:
-            bon = _creer_bon(c, cfg, today)
-            creer_code_sur_le_site(bon, cfg)                 # lève : sans code sur le site, ni bon ni message
-            texte = texte_sms(T, c["nom"], bon.montant, bon.name, bon.valable_jusquau, boutique)
-            if simule:
-                etat = "simulé (dev) vers %s" % c["numero"]
-            else:
-                envoyer_sms_verifie(c["numero"], texte, tentatives=2)
-                etat = "envoyé au %s" % c["numero"]
-            sujet, page = bons_email.contenu_offre_site(c["nom"], B.texte_reduction(bon.type_reduction, bon.montant),
-                                                        bon.valable_jusquau, bon.name, boutique, signature=T["signature"])
-            courriel = bons_email.envoyer(c["client"], sujet, page)
-            frappe.db.set_value(B.DOCTYPE, bon.name, {"sms_texte": texte, "sms_envoye_le": now_datetime()})
-            bons_email.noter_sur_le_bon(bon.name, courriel)
-            B._trace_client(c["client"], "🎁 Code du site %s offert : %s, valable jusqu'au %s. SMS : %s. E-mail : %s." % (
-                bon.name, B.texte_reduction(bon.type_reduction, bon.montant), formatdate(bon.valable_jusquau, "dd/MM/yyyy"),
-                etat, courriel["etat"]))
-            frappe.db.commit()                               # un code créé sur le site ne doit jamais perdre son bon
-            resume["codes"] += 1
-            resume["emails"] += 1 if bons_email.parti(courriel) else 0
-        except Exception:
-            # Le code est peut-être déjà sur le site alors que le SMS n'est pas parti : sans bon ici il ne sert à
-            # personne (le client ne le connaît pas), et le client sera repris au prochain passage avec un autre code.
-            resume["echecs"] += 1
-            frappe.db.rollback(save_point="offre_site")
-            frappe.log_error(title="Offre du site — %s" % c["client"], message=frappe.get_traceback())
+    if dry_run:
+        fin = add_days(today, cint(cfg.get("offre_site_validite_jours")) or 30)
+        apercu = [dict(c, sms2_le=str(c["sms2_le"]), sms=texte_sms(T, c["nom"], pourcent, "AWXXXXX", fin, boutique)) for c in choisis]
+        resume = {"candidats": len(choisis), "codes": 0, "emails": 0, "echecs": 0, "simules": simulation()}
+    else:
+        resume = _envoyer_les_codes(
+            choisis, cfg, today, titre="Offre du site",
+            texte=lambda nom, p, code, fin: texte_sms(T, nom, p, code, fin, boutique),
+            contenu_email=lambda nom, reduction, fin, code: bons_email.contenu_offre_site(nom, reduction, fin, code, boutique,
+                                                                                        signature=T["signature"]),
+            bon={})
+    resume["ecartes"] = ecartes
     log("[Offre du site] %s — %d codes (%d e-mails), %d échecs, %d en attente de la limite du jour, écartés : %s" % (
         "APERÇU" if dry_run else "passage", len(choisis) if dry_run else resume["codes"], resume["emails"], resume["echecs"],
         ecartes.get("en_attente", 0), {k: v for k, v in ecartes.items() if v and k in MOTIFS}))
     return dict(resume, apercu=apercu) if dry_run else resume
+
+
+# ── Campagne : les clients qui n'ont jamais commandé ─────────────────────────
+# SA DEMANDE (05/12/2026) : « pour tous les clients qui sont dans ma base de données, hors clients pros, techniciens,
+# quincailleries, qui n'ont jamais commandé : envoie un code de réduction de 5 %, sur le site et applicable dans ERPNext,
+# hors installation ». Une campagne, pas une règle permanente : elle se LANCE par un bouton (page « Bilan des bons »),
+# vise les fiches qui existaient ce jour-là, sert chaque client UNE fois, et s'écoule à raison de N clients par jour
+# (passage du matin). Le code est le même objet que celui de l'offre hors secteur : sur le site (livraison comprise),
+# ou tapé sur une commande saisie ici ; jamais sur l'installation.
+
+ORIGINE_CAMPAGNE = "Campagne jamais commandé"
+MOTIF_CAMPAGNE = "Campagne"
+MOTIFS_CAMPAGNE = ("partenaire", "refus_sms", "sans_mobile", "numero_d_un_acheteur", "numero_en_double", "deja_recu", "bon_en_cours")
+
+
+def texte_sms_campagne(T: dict, nom_client: str, pourcent: float, code: str, fin, lien: str) -> str:
+    from customization_app.modeles_sms import rendre
+
+    return rendre(T["campagne_site"], {"nom_client": " ".join(str(nom_client or "").split()),
+                                       "pourcent": _nombre(pourcent).replace(".", ","), "code": code,
+                                       "date": formatdate(fin, "dd/MM/yyyy"), "lien_boutique": lien or "",
+                                       "signature": T["signature"]})
+
+
+def trier_campagne(fiches: list, acheteurs: set, deja: set, en_cours: set, geres: set, refus: set) -> tuple[list, dict]:
+    """Qui reçoit le code de la campagne, parmi les fiches qui n'ont jamais commandé. PURE.
+    `fiches` : [{client, nom, numeros (mobiles valables), creation}], les plus récentes d'abord ; `acheteurs` : les
+    numéros des clients qui ONT déjà commandé (une 2e fiche du même numéro n'est pas un nouveau client)."""
+    ecartes = {m: 0 for m in MOTIFS_CAMPAGNE}
+    retenus, vus = [], set()
+    for f in fiches:
+        numeros = f.get("numeros") or []
+        if f["client"] in geres:
+            motif = "partenaire"
+        elif f["client"] in refus:
+            motif = "refus_sms"
+        elif not numeros:
+            motif = "sans_mobile"
+        elif any(n in acheteurs for n in numeros):
+            motif = "numero_d_un_acheteur"
+        elif numeros[0] in vus:
+            motif = "numero_en_double"
+        elif f["client"] in deja:
+            motif = "deja_recu"
+        elif f["client"] in en_cours:
+            motif = "bon_en_cours"
+        else:
+            motif = None
+        if motif:
+            ecartes[motif] += 1
+            continue
+        vus.add(numeros[0])
+        retenus.append({"client": f["client"], "nom": f["nom"], "numero": numeros[0]})
+    return retenus, ecartes
+
+
+def candidats_campagne(cfg: dict | None = None, avant=None) -> tuple[list, dict]:
+    """(tous les clients que la campagne doit encore servir, le compte des écartés). `avant` : seules les fiches créées
+    avant ce moment (le lancement) — un client créé après n'entre pas dans la campagne."""
+    from customization_app import partenaire_clients as PC
+    from customization_app.Maintenance.relance_maintenance_sms import traiter_numero_tel
+
+    cfg = cfg or B.reglages()
+    rc = RC.config()
+    pros = list(set(cfg["groupes_exclus_liste"]) | set(rc["groupes_b2b_liste"])) or [""]
+    lignes = frappe.db.sql(
+        """SELECT c.name, c.customer_name, c.custom_liste_telephone AS tel, c.mobile_no, c.creation,
+                  COALESCE(c.customer_group, '') IN %(pros)s AS pro,
+                  (EXISTS (SELECT 1 FROM `tabSales Order` so WHERE so.customer = c.name AND so.docstatus = 1)
+                   OR EXISTS (SELECT 1 FROM `tabDelivery Note` dn WHERE dn.customer = c.name AND dn.docstatus = 1)
+                   OR EXISTS (SELECT 1 FROM `tabSales Invoice` si WHERE si.customer = c.name AND si.docstatus = 1)) AS a_commande
+           FROM `tabCustomer` c WHERE c.disabled = 0 ORDER BY c.creation DESC""", {"pros": tuple(pros)}, as_dict=True)
+    numeros = lambda l: traiter_numero_tel(l.tel or "") or traiter_numero_tel(l.mobile_no or "") or []   # noqa: E731
+    acheteurs = set()
+    for l in lignes:
+        if l.a_commande:
+            acheteurs.update(numeros(l))
+    fiches = [{"client": l.name, "nom": l.customer_name or l.name, "numeros": numeros(l), "creation": l.creation}
+              for l in lignes if not l.a_commande and not l.pro and (not avant or l.creation < frappe.utils.get_datetime(avant))]
+    deja = set(frappe.get_all(B.DOCTYPE, filters={"liste_appel": ORIGINE_CAMPAGNE, "statut": ["!=", B.ANNULE]}, pluck="client"))
+    en_cours = set(frappe.get_all(B.DOCTYPE, filters={"statut": B.EMIS, "valable_jusquau": [">=", nowdate()]}, pluck="client"))
+    return trier_campagne(fiches, acheteurs, deja, en_cours, set(PC.clients_geres()), RC.clients_refus_sms())
+
+
+def envoyer_campagne(dry_run: bool = False, today=None) -> dict:
+    """Le passage du jour de la campagne : N clients au plus (réglage). `dry_run` : rien n'est écrit ni envoyé."""
+    from customization_app import bons_email, modeles_sms
+
+    today = getdate(today or nowdate())
+    cfg = B.reglages()
+    reste, ecartes = candidats_campagne(cfg, cfg.get("campagne_lancee_le") or None)
+    limite = max(cint(cfg.get("campagne_max_par_jour")), 0)
+    choisis = reste[:limite]
+    T = modeles_sms.textes()
+    lien = str(cfg.get("campagne_lien") or "").strip()
+    pourcent, jours = flt(cfg.get("campagne_pourcent")) or 5, cint(cfg.get("campagne_validite_jours")) or 30
+    if dry_run:
+        fin = add_days(today, jours)
+        return {"reste": len(reste), "candidats": len(choisis), "ecartes": ecartes, "simules": simulation(),
+                "apercu": [dict(c, sms=texte_sms_campagne(T, c["nom"], pourcent, "AWXXXXX", fin, lien)) for c in choisis[:6]]}
+    resume = _envoyer_les_codes(
+        choisis, dict(cfg, offre_site_panier_max=0), today, titre="Campagne « jamais commandé »",   # sans plafond de panier
+        texte=lambda nom, p, code, fin: texte_sms_campagne(T, nom, p, code, fin, lien),
+        contenu_email=lambda nom, reduction, fin, code: bons_email.contenu_campagne(nom, reduction, fin, code, lien,
+                                                                                  signature=T["signature"]),
+        bon={"motif": MOTIF_CAMPAGNE, "origine": ORIGINE_CAMPAGNE, "pourcent": pourcent, "jours": jours,
+             "note": "Campagne : client qui n'a jamais commandé."})
+    resume.update(reste=len(reste) - resume["codes"], ecartes=ecartes)
+    log("[Campagne jamais commandé] %d codes (%d e-mails), %d échecs, %d clients restants" % (
+        resume["codes"], resume["emails"], resume["echecs"], resume["reste"]))
+    return resume
+
+
+def passage_campagne():
+    """Le matin : rien tant que la campagne n'a pas été lancée par le bouton."""
+    cfg = B.reglages()
+    if not cfg.get("campagne_lancee_le"):
+        return {"lancee": False}
+    return envoyer_campagne()
+
+
+def _direction():
+    from customization_app import fiabilite_paiement as FP
+
+    if not FP.est_direction():
+        frappe.throw("Seule la direction peut lancer ou arrêter la campagne.", frappe.PermissionError)
+
+
+@frappe.whitelist()
+def etat_campagne():
+    """Pour la page « Bilan des bons » : lancée ou non, combien de servis, combien il reste, le SMS."""
+    frappe.only_for(("System Manager", "Relances"))
+    cfg = B.reglages()
+    r = envoyer_campagne(dry_run=True)
+    envoyes = frappe.db.count(B.DOCTYPE, {"liste_appel": ORIGINE_CAMPAGNE, "statut": ["!=", B.ANNULE]})
+    utilises = frappe.db.count(B.DOCTYPE, {"liste_appel": ORIGINE_CAMPAGNE, "statut": B.UTILISE})
+    return {"lancee_le": cfg.get("campagne_lancee_le") or None, "pourcent": flt(cfg.get("campagne_pourcent")) or 5,
+            "jours": cint(cfg.get("campagne_validite_jours")) or 30, "max_par_jour": cint(cfg.get("campagne_max_par_jour")),
+            "envoyes": envoyes, "utilises": utilises, "reste": r["reste"], "ecartes": r["ecartes"], "exemples": r["apercu"]}
+
+
+@frappe.whitelist(methods=["POST"])
+def lancer_campagne():
+    """Le bouton « Lancer la campagne » : à partir du prochain passage du matin, N clients par jour reçoivent leur code."""
+    _direction()
+    frappe.db.set_single_value(B.CONFIG, "campagne_lancee_le", now_datetime())
+    return etat_campagne()
+
+
+@frappe.whitelist(methods=["POST"])
+def arreter_campagne():
+    """Arrête les envois ; les codes déjà partis restent valables. Relancée, elle reprend sans resservir personne."""
+    _direction()
+    frappe.db.set_single_value(B.CONFIG, "campagne_lancee_le", None)
+    return etat_campagne()
 
 
 # ── Suivi : le code a-t-il servi ? ───────────────────────────────────────────

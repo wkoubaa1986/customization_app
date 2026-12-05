@@ -25,6 +25,7 @@ MIN_PAR_GROUPE = 30                 # en dessous, aucun verdict : le hasard seul
 ORIGINE_AUTO = "3e SMS automatique"
 ORIGINE_FIDELITE = "Fidélité automatique"   # = bon_fidelite.ORIGINE
 ORIGINE_SITE = "Offre du site automatique"  # = offre_site.ORIGINE
+ORIGINE_CAMPAGNE = "Campagne jamais commandé"   # = offre_site.ORIGINE_CAMPAGNE
 
 
 # ── Fonctions pures ──────────────────────────────────────────────────────────
@@ -155,7 +156,7 @@ def _bons() -> list:
     noms = dict(frappe.get_all("User", fields=["name", "full_name"], as_list=True))
     return [{"motif": b.motif, "statut": b.statut, "montant_applique": b.montant_applique, "valable_jusquau": b.valable_jusquau,
              "offert_par": noms.get(b.offert_par) or b.offert_par, "auto": b.liste_appel == ORIGINE_AUTO,
-             "origine": b.liste_appel if b.liste_appel in (ORIGINE_AUTO, ORIGINE_FIDELITE, ORIGINE_SITE) else None}
+             "origine": b.liste_appel if b.liste_appel in (ORIGINE_AUTO, ORIGINE_FIDELITE, ORIGINE_SITE, ORIGINE_CAMPAGNE) else None}
             for b in frappe.get_all(B.DOCTYPE, fields=["motif", "statut", "montant_applique", "valable_jusquau", "offert_par",
                                                        "liste_appel"], limit_page_length=0)]
 
