@@ -89,6 +89,79 @@ class TestCode(unittest.TestCase):
         self.assertEqual(BB.ORIGINE_SITE, OS.ORIGINE)
 
 
+class TestCodeSurUneCommandeSaisieIci(unittest.TestCase):
+    """Le client hors secteur commande par téléphone et donne son code : 10 % sur toutes les lignes, une seule fois."""
+
+    def test_dix_pour_cent_sur_chaque_ligne_livraison_comprise(self):
+        lignes = [{"prix": 50.0, "avant": 0, "qty": 2, "facteur": 1}, {"prix": 10.0, "avant": 0, "qty": 1, "facteur": 1}]
+        r, retire = B.reduire_au_pourcentage(lignes, 10)
+        self.assertEqual([(x["avant"], x["prix"], x["change"]) for x in r], [(50.0, 45.0, True), (10.0, 9.0, True)])
+        self.assertEqual(retire, 11.0)                                           # 2 × 5 + 1
+
+    def test_reenregistrer_ne_retire_pas_une_2e_fois(self):
+        lignes = [{"prix": 45.0, "avant": 50.0, "qty": 2, "facteur": 1}, {"prix": 9.0, "avant": 10.0, "qty": 1, "facteur": 1}]
+        r, retire = B.reduire_au_pourcentage(lignes, 10)
+        self.assertEqual([(x["avant"], x["prix"], x["change"]) for x in r], [(50.0, 45.0, False), (10.0, 9.0, False)])
+        self.assertEqual(retire, 11.0)
+
+    def test_un_prix_change_depuis_repart_de_ce_prix(self):
+        # la règle de prix a été rejouée (retour à 50), ou le prix retapé à 40 : le code s'applique au nouveau prix
+        r, retire = B.reduire_au_pourcentage([{"prix": 50.0, "avant": 50.0, "qty": 1, "facteur": 1},
+                                              {"prix": 40.0, "avant": 50.0, "qty": 1, "facteur": 1}], 10)
+        self.assertEqual([(x["avant"], x["prix"]) for x in r], [(50.0, 45.0), (40.0, 36.0)])
+        self.assertEqual(retire, 9.0)
+
+    def test_ligne_ajoutee_apres_et_ligne_gratuite(self):
+        r, retire = B.reduire_au_pourcentage([{"prix": 45.0, "avant": 50.0, "qty": 1, "facteur": 1},
+                                              {"prix": 20.0, "avant": 0, "qty": 1, "facteur": 1},
+                                              {"prix": 0.0, "avant": 0, "qty": 1, "facteur": 1}], 10)
+        self.assertEqual([x["prix"] for x in r], [45.0, 18.0, 0.0])
+        self.assertEqual(retire, 7.0)
+
+    def test_tva_en_plus_le_client_paie_moins_ttc(self):
+        _r, retire = B.reduire_au_pourcentage([{"prix": 100.0, "avant": 0, "qty": 1, "facteur": 1.19}], 10)
+        self.assertEqual(retire, 11.9)
+
+    def test_le_code_n_est_plus_refuse_sur_une_commande_d_ici(self):
+        bon = {"client": "C", "statut": B.EMIS, "type_reduction": B.POURCENT_SITE, "valable_jusquau": "2027-02-01"}
+        self.assertIsNone(B.raison_invalide(bon, "C", "2027-01-15"))
+        self.assertIn("expiré", B.raison_invalide(bon, "C", "2027-02-02"))
+        self.assertIn("autre client", B.raison_invalide(bon, "D", "2027-01-15"))
+
+    def test_a_la_validation_le_code_quitte_le_site(self):
+        class Bon:
+            pass
+
+        appels = []
+
+        def site(methode, chemin, **k):
+            appels.append((methode, chemin))
+            return [{"id": 77, "usage_count": 0}] if methode == "GET" else {"id": 77}
+
+        with patch.object(OS, "simulation", return_value=False), patch.object(OS, "_appel", side_effect=site):
+            self.assertEqual(OS.retirer_du_site("AWABC12"), "retiré du site")
+        self.assertEqual(appels, [("GET", "coupons"), ("DELETE", "coupons/77")])
+
+    def test_deja_servi_sur_le_site_la_validation_est_refusee(self):
+        import frappe
+        with patch.object(OS, "simulation", return_value=False), patch.object(OS, "_appel", return_value=[{"id": 77, "usage_count": 1}]):
+            with self.assertRaises(frappe.ValidationError):
+                OS.retirer_du_site("AWABC12")
+
+    def test_site_injoignable_la_vente_n_est_pas_bloquee(self):
+        with patch.object(OS, "simulation", return_value=False), patch.object(OS, "_appel", side_effect=RuntimeError("panne")), \
+                patch("frappe.log_error") as journal, patch.object(B, "_trace_client") as trace, \
+                patch("frappe.db.get_value", return_value="C"):
+            self.assertEqual(OS.retirer_du_site("AWABC12"), "site injoignable")
+        journal.assert_called_once()
+        trace.assert_called_once()
+
+    def test_sur_le_dev_aucun_appel(self):
+        with patch.object(OS, "_appel") as site:
+            self.assertEqual(OS.retirer_du_site("AWABC12"), "simulé (dev)")
+        site.assert_not_called()
+
+
 class TestEnBase(unittest.TestCase):
     JOUR = "2027-01-12"
 
@@ -171,15 +244,13 @@ class TestEnBase(unittest.TestCase):
         self.assertEqual((charge["discount_type"], charge["amount"], charge["usage_limit"], charge["date_expires"]),
                          ("percent", "10", 1, "2027-02-12T00:00:00"))
 
-    def test_un_code_du_site_ne_se_pose_pas_sur_une_commande_d_ici(self):
+    def test_un_code_du_site_ne_se_pose_pas_tout_seul_sur_une_commande_d_ici(self):
         self._envoyer()
         client = self.clients[0]
         self.assertEqual(B.bons_valides(client, self.JOUR), [])                  # rien à poser sur une commande saisie ici
         tous = B.bons_valides(client, self.JOUR, avec_site=True)
         self.assertEqual(len(tous), 1)                                           # mais il compte comme « bon en cours »
         self.assertIsNone(B.bon_a_venir(client))
-        bon = dict(tous[0], type_reduction=B.POURCENT_SITE)
-        self.assertIn("site internet", B.raison_invalide(bon, client, self.JOUR))
         self.assertEqual(B.bons_des_clients([client])[client]["reduction"], "10 % sur une commande du site")
 
     def test_le_suivi_marque_le_code_utilise(self):

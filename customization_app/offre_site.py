@@ -11,7 +11,9 @@ après le SMS 2, s'ils n'ont rien commandé, un dernier message porte un code de
 LE CODE est un « Bon de reduction » de type « Pourcentage sur le site » (motif « Offre du site ») : ERPNext le crée,
 le pose sur le site par l'API WooCommerce (coupon en pourcentage, une seule utilisation, date de fin), et le suit —
 chaque matin il relit les commandes du site de ces clients et marque le code « Utilisé » avec la commande et la remise.
-Il ne se pose jamais sur une commande saisie dans ERPNext (bons_reduction).
+Il ne se pose jamais TOUT SEUL sur une commande saisie dans ERPNext ; le client qui commande par téléphone peut le
+donner : tapé dans « Bon de réduction » de la commande, il retire son pourcentage de toutes les lignes
+(bons_reduction._appliquer_code_site), et la validation le supprime du site (`retirer_du_site`) — une annulation l'y remet.
 
 QUI N'EN REÇOIT PAS : pro, client géré par le partenaire ou dans le gouvernorat d'un partenaire (lui se déplace),
 « À requalifier » / « Perdu », refus des SMS, client qui a commandé ou été livré depuis le SMS 2, sans mobile, client qui
@@ -129,6 +131,42 @@ def creer_code_sur_le_site(bon, cfg: dict) -> str:
     _appel("POST", "coupons", json=charge_du_code(bon.name, bon.montant, bon.valable_jusquau, cfg.get("offre_site_panier_max"),
                                                  "Offre du site ERPNext — %s" % (bon.nom_client or bon.client)))
     return "créé sur le site"
+
+
+def retirer_du_site(bon: str):
+    """Le code sert sur une commande saisie ICI (client au téléphone) : il est supprimé du site pour ne pas servir deux
+    fois. LÈVE si le site dit qu'il a déjà servi là-bas. Si le site ne répond pas, la vente n'est pas bloquée : l'échec
+    est journalisé et écrit sur la fiche client, à vérifier à la main. Dev : rien (aucun appel au site)."""
+    if simulation():
+        return "simulé (dev)"
+    try:
+        trouves = _appel("GET", "coupons", params={"code": bon.lower()})
+    except Exception:
+        frappe.log_error(title="Offre du site — code %s non retiré du site" % bon, message=frappe.get_traceback())
+        B._trace_client(frappe.db.get_value(B.DOCTYPE, bon, "client"),
+                        "⚠️ Code du site %s utilisé ici, mais le site n'a pas répondu : le code y est peut-être encore actif." % bon)
+        return "site injoignable"
+    if trouves and cint(trouves[0].get("usage_count")) > 0:
+        frappe.throw("Le code %s a déjà servi sur le site : il ne peut pas être déduit une 2e fois. Retirez-le de la commande." % bon,
+                     title="Bon de réduction")
+    for c in trouves or []:
+        try:
+            _appel("DELETE", "coupons/%s" % c["id"], params={"force": "true"})
+        except Exception:
+            frappe.log_error(title="Offre du site — code %s non retiré du site" % bon, message=frappe.get_traceback())
+            return "non retiré"
+    return "retiré du site"
+
+
+def remettre_sur_le_site(bon: str):
+    """La commande saisie ici est annulée, le code redevient « Émis » : il est recréé sur le site (même code). Ne lève
+    jamais : une annulation ne doit pas échouer pour cela."""
+    try:
+        doc = frappe.get_doc(B.DOCTYPE, bon)
+        return creer_code_sur_le_site(doc, B.reglages())
+    except Exception:
+        frappe.log_error(title="Offre du site — code %s non remis sur le site" % bon, message=frappe.get_traceback())
+        return "non remis"
 
 
 # ── Lecture ──────────────────────────────────────────────────────────────────

@@ -34,8 +34,11 @@ CHAMP_MONTANT = "custom_bon_montant"
 MONTANT_FIXE = "Montant fixe"
 MO_OFFERTE = "Main d’œuvre offerte"
 # Un code à saisir sur le site internet (offre_site) : `montant` porte alors un POURCENTAGE. ERPNext le crée et le suit,
-# c'est le site qui le déduit — il ne se pose jamais sur une commande saisie ici.
+# c'est le site qui le déduit. Il ne se pose jamais TOUT SEUL sur une commande saisie ici ; mais le client qui commande
+# par téléphone peut le donner (son « oui » du 05/12/2026) : tapé dans « Bon de réduction », il retire son pourcentage
+# de TOUTES les lignes (livraison comprise), et la validation le supprime du site pour qu'il ne serve pas deux fois.
 POURCENT_SITE = "Pourcentage sur le site"
+CHAMP_AVANT_CODE = "custom_prix_avant_code"    # ligne de commande : son prix avant le code du site
 EMIS, UTILISE, EXPIRE, ANNULE = "Émis", "Utilisé", "Expiré", "Annulé"
 MOTIF_EXCUSE = "Excuse pour un retard"
 MOTIF_RELANCE = "Relance d’entretien"
@@ -135,14 +138,36 @@ def repartir(lignes: list[dict], type_reduction: str, montant: float) -> tuple[l
     return prix, round(retire, 3)
 
 
+def reduire_au_pourcentage(lignes: list[dict], pourcent: float) -> tuple[list[dict], float]:
+    """Le code du site sur une commande saisie ici : chaque ligne perd `pourcent` % de son prix. PURE.
+
+    `lignes` : [{"prix" (le prix actuel de la ligne), "avant" (son prix d'avant le code, 0 s'il n'a jamais été posé),
+    "qty", "facteur"}]. Une ligne déjà réduite (son prix = son « avant » moins le pourcentage) n'est PAS réduite une
+    2e fois : la commande se réenregistre sans que les prix glissent. Une ligne dont le prix a changé depuis (règle de
+    prix rejouée, prix retapé) repart de son nouveau prix. → ([{"avant", "prix", "change"}], ce que le client paie en moins)."""
+    p = min(max(flt(pourcent), 0.0), 100.0) / 100.0
+    out, retire = [], 0.0
+    for l in lignes:
+        prix, avant, qty, f = flt(l.get("prix")), flt(l.get("avant")), flt(l.get("qty")), flt(l.get("facteur")) or 1.0
+        if qty <= 0 or prix <= 0:
+            out.append({"avant": 0.0, "prix": prix, "change": bool(avant)})
+            continue
+        if avant > 0 and abs(prix - round(avant * (1 - p), 3)) <= TOL:
+            out.append({"avant": avant, "prix": prix, "change": False})
+        else:
+            avant, nouveau = prix, round(prix * (1 - p), 3)
+            out.append({"avant": avant, "prix": nouveau, "change": True})
+            prix = nouveau
+        retire += (avant - prix) * qty * f
+    return out, round(retire, 3)
+
+
 def raison_invalide(bon: dict, client: str | None, jour, commande: str | None = None) -> str | None:
     """Pourquoi ce bon ne peut pas servir sur cette commande — None s'il peut."""
     if not bon:
         return _("ce bon n'existe pas")
     if client and bon.get("client") != client:
         return _("il appartient à un autre client")
-    if bon.get("type_reduction") == POURCENT_SITE:
-        return _("c'est un code à saisir sur le site internet, pas un bon d'entretien")
     if bon.get("statut") == UTILISE and commande and bon.get("commande") == commande:
         return None                                  # déjà utilisé… sur cette commande-ci
     if bon.get("statut") == UTILISE:
@@ -418,6 +443,9 @@ def appliquer_sur_commande(doc, method=None):
     # Bon retiré à la main d'un brouillon : la main d’œuvre revient à son prix de liste.
     if not bon_nom:
         avant = doc.get_doc_before_save() if not doc.is_new() else None
+        if avant and avant.get(CHAMP_BON) and _code_site_pose(doc):
+            _retirer_code_site(doc)                  # c'était un code du site : chaque ligne reprend son prix d'avant
+            return
         if avant and avant.get(CHAMP_BON):
             change = False
             for l in lignes:
@@ -453,6 +481,9 @@ def appliquer_sur_commande(doc, method=None):
         raison = _("il est déjà posé sur une autre commande")
     if raison:
         frappe.throw(_("Bon de réduction {0} : {1}.").format(bon_nom, raison), title=_("Bon de réduction"))
+    if bon.type_reduction == POURCENT_SITE:
+        _appliquer_code_site(doc, bon)
+        return
     if not lignes:
         frappe.throw(_("Bon de réduction {0} : il porte sur la main d’œuvre d’entretien, et cette commande n'en a "
                        "pas. Retirez le bon, ou ajoutez la main d’œuvre.").format(bon_nom), title=_("Bon de réduction"))
@@ -474,6 +505,50 @@ def appliquer_sur_commande(doc, method=None):
             bon_nom, ("%.3f" % retire).replace(".", ",")), alert=True, indicator="green")
 
 
+def _code_site_pose(doc) -> bool:
+    return any(flt(l.get(CHAMP_AVANT_CODE)) > 0 for l in (doc.get("items") or []))
+
+
+def _retirer_code_site(doc):
+    change = False
+    for l in doc.get("items") or []:
+        avant = flt(l.get(CHAMP_AVANT_CODE))
+        if avant > 0:
+            if abs(_base_actuelle(l) - avant) > TOL:
+                _poser(l, avant)
+                change = True
+            l.set(CHAMP_AVANT_CODE, 0)
+    doc.set(CHAMP_MONTANT, 0)
+    _refaire_totaux(doc, change)
+
+
+def _appliquer_code_site(doc, bon):
+    """Le code du site donné au téléphone : son pourcentage sur toutes les lignes de la commande saisie ici."""
+    if doc.get("woocommerce_id"):
+        frappe.throw(_("Bon de réduction {0} : cette commande vient du site, le code y a déjà été déduit.").format(bon.name),
+                     title=_("Bon de réduction"))
+    if not frappe.get_meta("Sales Order Item").has_field(CHAMP_AVANT_CODE):
+        frappe.throw(_("Bon de réduction {0} : le champ « prix avant le code » manque sur les lignes de commande "
+                       "(migration à passer).").format(bon.name), title=_("Bon de réduction"))
+    lignes = list(doc.get("items") or [])
+    resultat, retire = reduire_au_pourcentage(
+        [{"prix": _base_actuelle(l), "avant": l.get(CHAMP_AVANT_CODE), "qty": l.qty,
+          "facteur": facteur_en_plus(l.get("item_tax_rate"), doc.get("taxes"))} for l in lignes], bon.montant)
+    change = False
+    for l, r in zip(lignes, resultat):
+        l.set(CHAMP_AVANT_CODE, r["avant"])
+        if r["change"] and abs(_base_actuelle(l) - r["prix"]) > TOL:
+            _poser(l, r["prix"])
+            change = True
+    _refaire_totaux(doc, change)
+    if change or abs(flt(doc.get(CHAMP_MONTANT)) - retire) > TOL:
+        doc.set(CHAMP_MONTANT, retire)
+        if not doc.flags.get("bon_sans_message"):
+            frappe.msgprint(_("Code du site {0} appliqué : {1} retirés de toutes les lignes, soit {2} DT.").format(
+                bon.name, texte_reduction(POURCENT_SITE, bon.montant).split(" sur ")[0], ("%.3f" % retire).replace(".", ",")),
+                alert=True, indicator="green")
+
+
 def _refaire_totaux(doc, change: bool):
     """ERPNext a déjà fait totaux et échéancier sur le prix plein : ils sont refaits, la dernière échéance absorbe
     l'écart (même règle que la marge minimale)."""
@@ -491,6 +566,10 @@ def marquer_utilise(doc, method=None):
     bon = _champs_presents(doc) and doc.get(CHAMP_BON)
     if not bon:
         return
+    if frappe.db.get_value(DOCTYPE, bon, "type_reduction") == POURCENT_SITE:
+        from customization_app import offre_site
+
+        offre_site.retirer_du_site(bon)              # lève si le code a déjà servi sur le site
     frappe.db.set_value(DOCTYPE, bon, {"statut": UTILISE, "commande": doc.name,
                                        "utilise_le": doc.transaction_date or nowdate(),
                                        "montant_applique": flt(doc.get(CHAMP_MONTANT))})
@@ -507,6 +586,10 @@ def liberer(doc, method=None):
     encore = getdate(fin) >= getdate(nowdate())
     frappe.db.set_value(DOCTYPE, bon, {"statut": EMIS if encore else EXPIRE,
                                        "commande": None, "utilise_le": None, "montant_applique": 0})
+    if encore and frappe.db.get_value(DOCTYPE, bon, "type_reduction") == POURCENT_SITE:
+        from customization_app import offre_site
+
+        offre_site.remettre_sur_le_site(bon)         # le code peut resservir : il revient aussi sur le site
     _trace_client(doc.customer, (_("🎁 Bon de réduction {0} de nouveau disponible : la commande {1} est annulée.") if encore
                                  else _("🎁 Bon de réduction {0} : la commande {1} est annulée, mais le bon a expiré.")).format(
         bon, doc.name))

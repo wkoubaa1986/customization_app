@@ -181,5 +181,17 @@
     setup(frm) {
       frm.set_query("custom_bon_de_reduction", () => ({ filters: { client: frm.doc.customer || "", statut: "Émis" } }));
     },
+    // Le client a un CODE DU SITE en cours (offre des clients hors secteur) : s'il commande par téléphone, on peut le
+    // lui déduire ici — le dire à qui saisit la commande, au moment où le client est choisi.
+    async customer(frm) {
+      const client = frm.doc.customer;
+      if (!client || frm.doc.custom_bon_de_reduction || frm.doc.docstatus !== 0) return;
+      try {
+        const b = ((await frappe.call({ method: M + "bons_des_clients", args: { clients: [client] } })).message || {})[client];
+        if (b && b.motif === "Offre du site" && frm.doc.customer === client)
+          frappe.show_alert({ indicator: "green", message: __("Ce client a un code du site : {0} ({1}, jusqu'au {2}). S'il vous le donne, tapez-le dans « Bon de réduction ».",
+            [`<b>${esc(b.code)}</b>`, esc(b.reduction), esc(b.jusquau)]) }, 15);
+      } catch (e) { /* une aide, jamais un blocage */ }
+    },
   });
 })();
