@@ -532,6 +532,12 @@ def _numero(client: str) -> str | None:
     return numeros[0] if numeros else None
 
 
+def _email(client: str) -> str | None:
+    from customization_app import bons_email
+
+    return bons_email.adresse(client)
+
+
 def message_sms(motif: str, nom_client: str, type_reduction: str, montant: float, fin, code: str, modeles=None) -> str:
     from customization_app import modeles_sms as M
 
@@ -564,7 +570,7 @@ def preparer(client, motif=None):
         "paiement": etat, "refus": refus_paiement(client, motif, cfg, etat),
         "avertissement": FP.avertissement(etat, motif == MOTIF_EXCUSE),
         "en_cours": bons_valides(client), "montant": montant, "montant_max": flt(cfg["montant_max"]),
-        "valable_jusquau": fin, "telephone": _numero(client), "nom_client": nom,
+        "valable_jusquau": fin, "telephone": _numero(client), "email": _email(client), "nom_client": nom,
         "sms": message_sms(motif, nom, MONTANT_FIXE, montant, fin, "AWXXXXX"),
         "motifs": [MOTIF_EXCUSE, MOTIF_RELANCE, "Geste commercial"],
     }
@@ -585,7 +591,8 @@ def apercu_sms(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusqu
 @frappe.whitelist(methods=["POST"])
 def offrir(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusquau=None, tache=None, liste_appel=None,
            sms=1, note=None):
-    """Crée le bon et prévient le client par SMS. Un seul bon en cours par client : s'il en a déjà un, on le rend."""
+    """Crée le bon et prévient le client par SMS, et par e-mail en plus si sa fiche a une adresse (bons_email).
+    `sms` = « prévenir le client » : 0 = ni SMS ni e-mail. Un seul bon en cours par client : s'il en a déjà un, on le rend."""
     cfg = reglages()
     if not peut_offrir(cfg=cfg):
         frappe.throw(_("Vous n'êtes pas dans la liste des personnes qui peuvent offrir un bon de réduction."),
@@ -603,14 +610,17 @@ def offrir(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusquau=N
                 "tache": tache or None, "liste_appel": liste_appel or None, "note": note or None})
     doc.insert(ignore_permissions=True)
 
+    from customization_app import bons_email
+
     envoi = envoyer_sms(doc) if cint(sms) else {"etat": "non demandé"}
+    courriel = bons_email.envoyer_bon(doc) if cint(sms) else {"etat": "non demandé"}
     frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer",
                     "reference_name": client,
-                    "content": _("🎁 Bon de réduction {0} offert ({1}) : {2}, valable jusqu'au {3}. SMS : {4}.").format(
+                    "content": _("🎁 Bon de réduction {0} offert ({1}) : {2}, valable jusqu'au {3}. SMS : {4}. E-mail : {5}.").format(
                         doc.name, motif, texte_reduction(doc.type_reduction, doc.montant),
-                        formatdate(doc.valable_jusquau, "dd/MM/yyyy"), envoi["etat"])}).insert(ignore_permissions=True)
+                        formatdate(doc.valable_jusquau, "dd/MM/yyyy"), envoi["etat"], courriel["etat"])}).insert(ignore_permissions=True)
     return {"bon": doc.name, "reduction": texte_reduction(doc.type_reduction, doc.montant),
-            "valable_jusquau": doc.valable_jusquau, "sms": envoi}
+            "valable_jusquau": doc.valable_jusquau, "sms": envoi, "email": courriel}
 
 
 def envoyer_sms(doc) -> dict:

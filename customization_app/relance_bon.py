@@ -320,7 +320,7 @@ def _creer_bon(c: dict, cfg: dict):
 def envoyer(dry_run: bool = False, today=None) -> dict:
     """Le passage du jour. `dry_run` : rien n'est écrit ni envoyé, on rend les SMS tels qu'ils partiraient (le tirage
     affiché n'est qu'un exemple : il sera refait au vrai passage)."""
-    from customization_app import modeles_sms
+    from customization_app import bons_email, modeles_sms
     from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import envoyer_sms_verifie
     from customization_app.Maintenance.relance_maintenance_sms import (
         _format_phones_for_message, get_relance_config, lien_rdv_pour_client, simulation_envois)
@@ -361,8 +361,14 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
             else:
                 envoyer_sms_verifie(c["numero"], texte, tentatives=2)
                 etat = "envoyé au %s" % c["numero"]
+            # L'e-mail double le SMS, pour les DEUX groupes (sinon l'essai mesurerait l'e-mail, pas le bon). Il ne lève jamais.
+            sujet, page = bons_email.contenu_relance(
+                c["nom"], c["appareil"], B.texte_reduction(bon.type_reduction, bon.montant) if bon else "",
+                bon.valable_jusquau if bon else None, bon.name if bon else "", lien, telephones, T["signature"])
+            courriel = bons_email.envoyer(c["client"], sujet, page)
             if bon:
                 frappe.db.set_value(B.DOCTYPE, bon.name, {"sms_texte": texte, "sms_envoye_le": now_datetime()})
+                bons_email.noter_sur_le_bon(bon.name, courriel)
                 frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer",
                                 "reference_name": c["client"],
                                 "content": "🎁 Bon de réduction %s offert par le 3e SMS de relance d’entretien : %s, valable "
@@ -370,7 +376,8 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
                                                              formatdate(bon.valable_jusquau, "dd/MM/yyyy"))}).insert(ignore_permissions=True)
             frappe.get_doc({"doctype": DOCTYPE, "client": c["client"], "envoye_le": today, "groupe": groupe,
                             "segment": c["segment"], "bon": bon.name if bon else None, "echeancier": c["echeancier"],
-                            "sms2_le": c["sms2_le"], "sms_etat": etat, "sms_texte": texte}).insert(ignore_permissions=True)
+                            "sms2_le": c["sms2_le"], "sms_etat": etat, "sms_texte": texte,
+                            "email_etat": courriel["etat"]}).insert(ignore_permissions=True)
             frappe.db.commit()                       # un SMS parti ne doit jamais perdre sa trace
             resume["avec_bon" if groupe == AVEC else "sans_bon"] += 1
         except Exception:

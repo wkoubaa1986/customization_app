@@ -39,8 +39,13 @@
         { fieldname: "montant", fieldtype: "Currency", label: __("Montant en dinars"), default: p.montant,
           depends_on: "eval:!doc.main_oeuvre_offerte", description: __("Au maximum {0} DT. Retiré de la main d’œuvre du prochain entretien.", [p.montant_max]) },
         { fieldname: "valable_jusquau", fieldtype: "Date", label: __("Valable jusqu'au"), default: p.valable_jusquau, reqd: 1 },
-        { fieldname: "sms", fieldtype: "Check", label: p.telephone ? __("Prévenir le client par SMS ({0})", [p.telephone]) : __("Pas de numéro de mobile sur la fiche : aucun SMS"),
-          default: p.telephone ? 1 : 0, read_only: p.telephone ? 0 : 1 },
+        // Le SMS et, si la fiche a une adresse, l'e-mail en plus : une seule case « prévenir le client ».
+        { fieldname: "sms", fieldtype: "Check",
+          label: p.telephone && p.email ? __("Prévenir le client par SMS ({0}) et par e-mail ({1})", [p.telephone, p.email])
+            : p.telephone ? __("Prévenir le client par SMS ({0})", [p.telephone])
+            : p.email ? __("Prévenir le client par e-mail ({0}) — pas de numéro de mobile sur la fiche", [p.email])
+            : __("Ni numéro de mobile ni e-mail sur la fiche : le client ne sera pas prévenu"),
+          default: p.telephone || p.email ? 1 : 0, read_only: p.telephone || p.email ? 0 : 1 },
         { fieldname: "apercu", fieldtype: "HTML" },
         { fieldname: "note", fieldtype: "Small Text", label: __("Note (facultatif)") },
       ],
@@ -56,6 +61,7 @@
           frappe.msgprint({ title: __("Bon offert"), indicator: "green",
             message: `<b>${esc(r.bon)}</b> : ${esc(r.reduction)}, ${__("valable jusqu'au")} ${dt(r.valable_jusquau)}.<br>
               ${__("SMS")} : ${esc((r.sms || {}).etat || "")}.<br>
+              ${__("E-mail")} : ${esc((r.email || {}).etat || "")}.<br>
               ${__("Rien d'autre à faire : il sera retiré tout seul de la main d’œuvre de son prochain entretien.")}` });
           if (opts.apres) opts.apres(r);
         } finally { d.enable_primary_action(); }

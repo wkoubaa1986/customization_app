@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-04 21:00:00.000000",
+ "modified": "2026-12-05 23:50:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Bon de reduction",
@@ -56,6 +56,8 @@
   "col_3",
   "sms_envoye_le",
   "sms_texte",
+  "email_envoye_le",
+  "email_a",
   "sec_usage",
   "commande",
   "utilise_le",
@@ -193,6 +195,18 @@
    "fieldname": "sms_texte",
    "fieldtype": "Small Text",
    "label": "Texte du SMS",
+   "read_only": 1
+  },
+  {
+   "fieldname": "email_envoye_le",
+   "fieldtype": "Datetime",
+   "label": "E-mail envoyé le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "email_a",
+   "fieldtype": "Data",
+   "label": "E-mail envoyé à",
    "read_only": 1
   },
   {

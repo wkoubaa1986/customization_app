@@ -13,7 +13,8 @@ redevient « Fiable ».
 QUI N'EN REÇOIT PAS : hors Grand Tunis (l'adresse du bon de livraison, à défaut celles de la fiche), pros et clients du
 partenaire (pas de bon du tout), client qui doit de l'argent ou « à surveiller » (fiabilite_paiement — le planificateur
 tourne en Administrator, il refuse donc lui-même), client qui a déjà un bon en cours (un seul à la fois), entretien déjà
-remercié. Refus des SMS ou pas de mobile : le bon est créé quand même, sans SMS — il se déduira et se voit sur sa fiche.
+remercié. Refus des SMS : le bon est créé quand même, sans SMS ni e-mail — il se déduira et se voit sur sa fiche.
+Le remerciement part par SMS et, si la fiche a une adresse, par e-mail en plus (bons_email).
 
 Rien ne part avant le jour réglé (« Les envois automatiques commencent le », 02/01/2027), et seuls les entretiens payés
 à partir de ce jour comptent : pas de remerciement rétroactif. Réglages : « Config Bons Reduction », section « Bon de
@@ -166,7 +167,7 @@ def envoyer(dry_run: bool = False, today=None, avant_le_debut: bool = False) -> 
     montant = flt(cfg.get("fidelite_montant"))
     fin = date_de_fin(today, cint(cfg.get("fidelite_validite_mois")) or 8)
     refus_sms = RC.clients_refus_sms()
-    resume = {"candidats": len(choisis), "bons": 0, "sms": 0, "echecs": 0, "ecartes": ecartes}
+    resume = {"candidats": len(choisis), "bons": 0, "sms": 0, "emails": 0, "echecs": 0, "ecartes": ecartes}
     apercu = []
     for c in choisis:
         avec_sms = c["client"] not in refus_sms
@@ -181,12 +182,13 @@ def envoyer(dry_run: bool = False, today=None, avant_le_debut: bool = False) -> 
             frappe.db.commit()                       # un SMS parti ne doit jamais perdre son bon
             resume["bons"] += 1
             resume["sms"] += 1 if str((r.get("sms") or {}).get("etat") or "").startswith(("envoyé", "simulé")) else 0
+            resume["emails"] += 1 if str((r.get("email") or {}).get("etat") or "").startswith(("envoyé", "simulé")) else 0
         except Exception:
             resume["echecs"] += 1
             frappe.db.rollback(save_point="bon_fidelite")
             frappe.log_error(title="Bon de fidélité — %s" % c["client"], message=frappe.get_traceback())
-    log("[Fidélité] %s — %d bons (%d SMS), %d échecs, écartés : %s" % (
-        "APERÇU" if dry_run else "passage", resume["bons"] if not dry_run else len(choisis), resume["sms"], resume["echecs"],
+    log("[Fidélité] %s — %d bons (%d SMS, %d e-mails), %d échecs, écartés : %s" % (
+        "APERÇU" if dry_run else "passage", resume["bons"] if not dry_run else len(choisis), resume["sms"], resume["emails"], resume["echecs"],
         {k: v for k, v in ecartes.items() if v}))
     return dict(resume, apercu=apercu) if dry_run else resume
 
