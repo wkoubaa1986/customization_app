@@ -81,6 +81,19 @@ def reglages() -> dict:
     return out
 
 
+def poser_defauts() -> list:
+    """Écrit en base les réglages qui n'y sont pas encore (jamais ceux qui y sont) : sans cela la fiche « Config
+    Relances Pros » afficherait des 0, et son premier « Enregistrer » ferait de ces 0 la règle. → les champs posés."""
+    presents = {r[0] for r in frappe.db.sql("select field from tabSingles where doctype = %s", (CONFIG,))}
+    champs = {f.fieldname for f in frappe.get_meta(CONFIG).fields}
+    poses = []
+    for champ, valeur in DEFAUTS.items():
+        if champ in champs and champ not in presents and valeur != "":
+            frappe.db.set_single_value(CONFIG, champ, valeur, update_modified=False)
+            poses.append(champ)
+    return poses
+
+
 def pas_commence(cfg: dict, today) -> str | None:
     debut = cfg.get("date_debut")
     if debut and getdate(today) < getdate(debut):

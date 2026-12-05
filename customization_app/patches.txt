@@ -221,3 +221,5 @@ customization_app.patches.bons_reduction_champs
 customization_app.patches.badges_client_champs
 # Code du site donné au téléphone (05/12/2026) : prix d'avant le code sur chaque ligne de commande.
 customization_app.patches.code_site_champ_ligne
+# Réglages de la fidélisation et des relances des pros (05/12/2026) : valeurs décidées écrites en base, rien d'écrasé.
+customization_app.patches.reglages_fidelisation_relances_pros
