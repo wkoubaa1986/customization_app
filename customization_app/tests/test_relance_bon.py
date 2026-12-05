@@ -66,6 +66,26 @@ class TestSecteurs(unittest.TestCase):
         self.assertTrue(RB.dans_nos_secteurs(None))                               # sans adresse : « Secteur 1 », comme le matin
 
 
+class TestFaitLuiMeme(unittest.TestCase):
+    """Pas de « dernier rappel » à qui a répondu « Fait lui-même » depuis le 2e SMS (05/12/2026)."""
+
+    def test_derniere_reponse_fait_lui_meme_apres_le_sms_2(self):
+        self.assertTrue(RB.a_dit_fait_lui_meme({"date": "2026-11-23", "resume_appel": "Fait lui-même"}, "2026-11-20"))
+        self.assertTrue(RB.a_dit_fait_lui_meme({"date": "2026-11-20", "resume_appel": "Fait lui-même"}, "2026-11-20"))
+
+    def test_reponse_d_un_cycle_precedent_ne_compte_pas(self):
+        self.assertFalse(RB.a_dit_fait_lui_meme({"date": "2026-05-10", "resume_appel": "Fait lui-même"}, "2026-11-20"))
+
+    def test_autre_reponse_ou_pas_d_appel(self):
+        self.assertFalse(RB.a_dit_fait_lui_meme({"date": "2026-11-23", "resume_appel": "Autres reponses"}, "2026-11-20"))
+        self.assertFalse(RB.a_dit_fait_lui_meme({"date": "2026-11-23", "resume_appel": "Ne répond pas 2ieme appel"}, "2026-11-20"))
+        self.assertFalse(RB.a_dit_fait_lui_meme(None, "2026-11-20"))
+        self.assertFalse(RB.a_dit_fait_lui_meme({"date": None, "resume_appel": "Fait lui-même"}, "2026-11-20"))
+
+    def test_le_motif_est_compte_a_part(self):
+        self.assertIn("fait_lui_meme", RB.MOTIFS)
+
+
 class TestTirage(unittest.TestCase):
     def test_moitie_moitie_toujours_equilibre(self):
         for graine in range(20):

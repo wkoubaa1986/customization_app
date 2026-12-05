@@ -13,7 +13,7 @@ Chaque rappel laisse une ligne « Relance Bon Entretien » (client, groupe, segm
 source de la page « Bilan des bons » (bons_bilan).
 
 QUI N'EN REÇOIT PAS : pros, « Non », « À requalifier » / « Perdu », géré par le partenaire, relance reportée, refus des
-SMS, rendez-vous récent ou à venir, hors secteur, appareil dont la main d'œuvre dépasse le plafond d'un bon (adoucisseur,
+SMS, rendez-vous récent ou à venir, client qui a répondu « Fait lui-même » à l'appel depuis le SMS 2, hors secteur, appareil dont la main d'œuvre dépasse le plafond d'un bon (adoucisseur,
 osmoseur commercial ou industriel), entretien payé depuis le SMS 2, client qui doit de l'argent ou « à surveiller »
 (fiabilite_paiement), bon déjà en cours, bon de relance ou 3e SMS reçu depuis un an, SMS 1 ou 2 parti le jour même.
 
@@ -38,7 +38,7 @@ HORS_SECTEUR = "Hors Secteur"
 JOURS_SANS_REDITE = 365             # un 3e SMS (et un bon de relance) par client et par an, au plus
 # Les motifs d'exclusion, dans l'ordre où ils sont attribués (un client écarté compte une fois).
 MOTIFS = ("pro", "hors_relance", "refus_sms", "rendez_vous", "sms_du_jour", "hors_secteur", "main_oeuvre_chere",
-          "entretien_fait", "sans_mobile", "deja_rappele", "bon_en_cours", "bon_recent", "paiement")
+          "entretien_fait", "fait_lui_meme", "sans_mobile", "deja_rappele", "bon_en_cours", "bon_recent", "paiement")
 
 
 def log(msg):
@@ -68,6 +68,18 @@ def visites_en_attente(lignes, today, du, au) -> list:
         if cle not in derniere or getdate(l["scheduled_date"]) > getdate(derniere[cle]["scheduled_date"]):
             derniere[cle] = l
     return [l for l in derniere.values() if l.get("custom_sms_2") and du <= getdate(l["custom_sms_2"]) <= au]
+
+
+def a_dit_fait_lui_meme(reponse: dict | None, sms2_le) -> bool:
+    """Sa DERNIÈRE réponse à un appel, depuis le SMS 2, est « Fait lui-même » : pas de « dernier rappel » pour lui. PURE.
+    `reponse` : {date, resume_appel} de sa dernière ligne appelée. Depuis le 26/11/2026 cette réponse solde la visite
+    (liste_appels) et le client sort tout seul ; ceci couvre les appels d'avant, et une visite qui n'aurait pas pu
+    être soldée — mesuré le 05/12/2026 : 34 des 165 clients du prochain passage."""
+    from customization_app.liste_appels import FAIT_LUI_MEME
+
+    if not reponse or not reponse.get("date") or not sms2_le:
+        return False
+    return (reponse.get("resume_appel") or "") == FAIT_LUI_MEME and getdate(reponse["date"]) >= getdate(sms2_le)
 
 
 def dans_nos_secteurs(secteurs) -> bool:
@@ -155,6 +167,21 @@ def _entretiens_payes(clients: list) -> dict:
     return out
 
 
+def _dernieres_reponses(clients: list) -> dict:
+    """{client: {date, resume_appel}} — la dernière ligne APPELÉE de chaque client (liste en brouillon ou validée :
+    une réponse notée suffit pour ne pas lui écrire)."""
+    if not clients:
+        return {}
+    out = {}
+    for r in frappe.db.sql(
+            """SELECT a.client, l.date, a.resume_appel FROM `tabAppelle Client` a
+               JOIN `tabListe Appelle Entretien` l ON l.name = a.parent
+               WHERE l.docstatus < 2 AND a.`a_été_appelé` = 1 AND a.client IN %s
+               ORDER BY l.date ASC, l.creation ASC""", (tuple(clients),), as_dict=True):
+        out[r.client] = {"date": r.date, "resume_appel": r.resume_appel}
+    return out
+
+
 def _deja_rappeles(depuis) -> set:
     return set(frappe.get_all(DOCTYPE, filters={"envoye_le": [">=", depuis]}, pluck="client"))
 
@@ -205,6 +232,7 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
     refus = RC.clients_refus_sms()
     rdv = RC.clients_avec_rdv(rc)
     payes = _entretiens_payes(list(par_client))
+    reponses = _dernieres_reponses(list(par_client))
     depuis = add_days(today, -JOURS_SANS_REDITE)
     rappeles = _deja_rappeles(depuis)
     bon_en_cours, bon_recent = _bons_recents(depuis)
@@ -241,6 +269,8 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
                 motif = "main_oeuvre_chere"
             elif any(j >= getdate(v["custom_sms_2"]) for j in payes.get(client, [])):
                 motif = "entretien_fait"
+            elif a_dit_fait_lui_meme(reponses.get(client), v["custom_sms_2"]):
+                motif = "fait_lui_meme"
         if not motif:
             numeros = traiter_numero_tel(f.telephones or "") or traiter_numero_tel(f.mobile_no or "")
             if not numeros:

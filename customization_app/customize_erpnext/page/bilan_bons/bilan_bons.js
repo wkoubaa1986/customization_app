@@ -108,7 +108,7 @@ async function bb_charger($main) {
 		try {
 			const a = (await frappe.call({ method: "customization_app.relance_bon.apercu" })).message || {};
 			const e = a.ecartes || {};
-			const motifs = [["paiement", __("doivent de l’argent ou à surveiller")], ["rendez_vous", __("rendez-vous récent ou pris")], ["entretien_fait", __("entretien déjà payé")],
+			const motifs = [["paiement", __("doivent de l’argent ou à surveiller")], ["rendez_vous", __("rendez-vous récent ou pris")], ["entretien_fait", __("entretien déjà payé")], ["fait_lui_meme", __("ont répondu « Fait lui-même » à l’appel")],
 				["hors_relance", __("hors relance (Non, à requalifier, partenaire, reporté)")], ["hors_secteur", __("hors secteur")], ["main_oeuvre_chere", __("main d’œuvre au-dessus du plafond d’un bon")],
 				["pro", __("pros")], ["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")], ["deja_rappele", __("3e SMS déjà reçu depuis un an")],
 				["bon_en_cours", __("ont déjà un bon")], ["bon_recent", __("bon de relance depuis un an")], ["sms_du_jour", __("SMS 1 ou 2 parti aujourd’hui")]]
