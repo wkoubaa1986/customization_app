@@ -12,8 +12,8 @@ LE CODE est un « Bon de reduction » de type « Pourcentage sur le site » (mot
 le pose sur le site par l'API WooCommerce (coupon en pourcentage, une seule utilisation, date de fin), et le suit —
 chaque matin il relit les commandes du site de ces clients et marque le code « Utilisé » avec la commande et la remise.
 Il ne se pose jamais TOUT SEUL sur une commande saisie dans ERPNext ; le client qui commande par téléphone peut le
-donner : tapé dans « Bon de réduction » de la commande, il retire son pourcentage de toutes les lignes
-(bons_reduction._appliquer_code_site), et la validation le supprime du site (`retirer_du_site`) — une annulation l'y remet.
+donner : tapé dans « Bon de réduction » de la commande, il retire son pourcentage de toutes les lignes sauf
+l'installation (bons_reduction._appliquer_code_site ; sa décision : « les 10 % ne touchent pas l'installation, partout »), et la validation le supprime du site (`retirer_du_site`) — une annulation l'y remet.
 
 QUI N'EN REÇOIT PAS : pro, client géré par le partenaire ou dans le gouvernorat d'un partenaire (lui se déplace),
 « À requalifier » / « Perdu », refus des SMS, client qui a commandé ou été livré depuis le SMS 2, sans mobile, client qui

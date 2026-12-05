@@ -118,6 +118,19 @@ class TestCodeSurUneCommandeSaisieIci(unittest.TestCase):
         self.assertEqual([x["prix"] for x in r], [45.0, 18.0, 0.0])
         self.assertEqual(retire, 7.0)
 
+    def test_l_installation_n_est_jamais_reduite(self):
+        # sa décision du 05/12/2026 : « les 10 % ne touchent pas l'installation, partout »
+        r, retire = B.reduire_au_pourcentage([{"prix": 700.0, "avant": 0, "qty": 1, "facteur": 1},
+                                              {"prix": 60.0, "avant": 0, "qty": 1, "facteur": 1, "hors_code": True},
+                                              {"prix": 10.0, "avant": 0, "qty": 1, "facteur": 1}], 10)
+        self.assertEqual([(x["avant"], x["prix"], x["change"]) for x in r], [(700.0, 630.0, True), (0.0, 60.0, False), (10.0, 9.0, True)])
+        self.assertEqual(retire, 71.0)
+        # une ligne d'installation réduite avant la règle reprend son prix
+        r, retire = B.reduire_au_pourcentage([{"prix": 54.0, "avant": 60.0, "qty": 1, "facteur": 1, "hors_code": True}], 10)
+        self.assertEqual((r[0]["avant"], r[0]["prix"], r[0]["change"], retire), (0.0, 60.0, True, 0.0))
+        from customization_app import installation_commande
+        self.assertEqual(B.PREFIXE_INSTALLATION, installation_commande.PREFIXE)
+
     def test_tva_en_plus_le_client_paie_moins_ttc(self):
         _r, retire = B.reduire_au_pourcentage([{"prix": 100.0, "avant": 0, "qty": 1, "facteur": 1.19}], 10)
         self.assertEqual(retire, 11.9)

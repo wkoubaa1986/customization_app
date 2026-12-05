@@ -36,8 +36,10 @@ MO_OFFERTE = "Main d’œuvre offerte"
 # Un code à saisir sur le site internet (offre_site) : `montant` porte alors un POURCENTAGE. ERPNext le crée et le suit,
 # c'est le site qui le déduit. Il ne se pose jamais TOUT SEUL sur une commande saisie ici ; mais le client qui commande
 # par téléphone peut le donner (son « oui » du 05/12/2026) : tapé dans « Bon de réduction », il retire son pourcentage
-# de TOUTES les lignes (livraison comprise), et la validation le supprime du site pour qu'il ne serve pas deux fois.
+# de toutes les lignes, livraison comprise, SAUF l'installation (sa décision : « les 10 % ne touchent pas l'installation,
+# partout » — le site fait de même), et la validation le supprime du site pour qu'il ne serve pas deux fois.
 POURCENT_SITE = "Pourcentage sur le site"
+PREFIXE_INSTALLATION = "M-I-"               # main d’œuvre d’installation (installation_commande.PREFIXE)
 CHAMP_AVANT_CODE = "custom_prix_avant_code"    # ligne de commande : son prix avant le code du site
 EMIS, UTILISE, EXPIRE, ANNULE = "Émis", "Utilisé", "Expiré", "Annulé"
 MOTIF_EXCUSE = "Excuse pour un retard"
@@ -142,13 +144,16 @@ def reduire_au_pourcentage(lignes: list[dict], pourcent: float) -> tuple[list[di
     """Le code du site sur une commande saisie ici : chaque ligne perd `pourcent` % de son prix. PURE.
 
     `lignes` : [{"prix" (le prix actuel de la ligne), "avant" (son prix d'avant le code, 0 s'il n'a jamais été posé),
-    "qty", "facteur"}]. Une ligne déjà réduite (son prix = son « avant » moins le pourcentage) n'est PAS réduite une
+    "qty", "facteur", "hors_code" (ligne que le code ne touche jamais : l'installation)}]. Une ligne déjà réduite (son prix = son « avant » moins le pourcentage) n'est PAS réduite une
     2e fois : la commande se réenregistre sans que les prix glissent. Une ligne dont le prix a changé depuis (règle de
     prix rejouée, prix retapé) repart de son nouveau prix. → ([{"avant", "prix", "change"}], ce que le client paie en moins)."""
     p = min(max(flt(pourcent), 0.0), 100.0) / 100.0
     out, retire = [], 0.0
     for l in lignes:
         prix, avant, qty, f = flt(l.get("prix")), flt(l.get("avant")), flt(l.get("qty")), flt(l.get("facteur")) or 1.0
+        if l.get("hors_code"):                       # réduite par une version d'avant la règle : elle reprend son prix
+            out.append({"avant": 0.0, "prix": avant if avant > 0 else prix, "change": avant > 0})
+            continue
         if qty <= 0 or prix <= 0:
             out.append({"avant": 0.0, "prix": prix, "change": bool(avant)})
             continue
@@ -523,7 +528,8 @@ def _retirer_code_site(doc):
 
 
 def _appliquer_code_site(doc, bon):
-    """Le code du site donné au téléphone : son pourcentage sur toutes les lignes de la commande saisie ici."""
+    """Le code du site donné au téléphone : son pourcentage sur les lignes de la commande saisie ici, livraison
+    comprise, installation exceptée."""
     if doc.get("woocommerce_id"):
         frappe.throw(_("Bon de réduction {0} : cette commande vient du site, le code y a déjà été déduit.").format(bon.name),
                      title=_("Bon de réduction"))
@@ -533,7 +539,8 @@ def _appliquer_code_site(doc, bon):
     lignes = list(doc.get("items") or [])
     resultat, retire = reduire_au_pourcentage(
         [{"prix": _base_actuelle(l), "avant": l.get(CHAMP_AVANT_CODE), "qty": l.qty,
-          "facteur": facteur_en_plus(l.get("item_tax_rate"), doc.get("taxes"))} for l in lignes], bon.montant)
+          "facteur": facteur_en_plus(l.get("item_tax_rate"), doc.get("taxes")),
+          "hors_code": str(l.item_code or "").startswith(PREFIXE_INSTALLATION)} for l in lignes], bon.montant)
     change = False
     for l, r in zip(lignes, resultat):
         l.set(CHAMP_AVANT_CODE, r["avant"])
@@ -544,7 +551,7 @@ def _appliquer_code_site(doc, bon):
     if change or abs(flt(doc.get(CHAMP_MONTANT)) - retire) > TOL:
         doc.set(CHAMP_MONTANT, retire)
         if not doc.flags.get("bon_sans_message"):
-            frappe.msgprint(_("Code du site {0} appliqué : {1} retirés de toutes les lignes, soit {2} DT.").format(
+            frappe.msgprint(_("Code du site {0} appliqué : {1} retirés de toutes les lignes sauf l'installation, soit {2} DT.").format(
                 bon.name, texte_reduction(POURCENT_SITE, bon.montant).split(" sur ")[0], ("%.3f" % retire).replace(".", ",")),
                 alert=True, indicator="green")
 
