@@ -29,7 +29,7 @@ de livraison est le mu-plugin aqua-delivery/coupons.php (elle ne réduit pas l'i
 n'existe que dans le PANIER, le code s'ajoute aux promotions et aux prix par paliers, et les seuils de livraison se
 calculent sur le panier après remise.
 
-CAMPAGNE « JAMAIS COMMANDÉ » (05/12/2026, plus bas) : le même code, à 5 %, pour la première commande de tout client non
+CAMPAGNE « JAMAIS COMMANDÉ » (05/12/2026, plus bas) : le même code, à 5 %, pour la prochaine commande de tout client non
 pro qui n'a jamais commandé — lancée à la main depuis la page « Bilan des bons », N clients par jour.
 
 `charge_du_code`, `texte_sms`, `code_utilise_dans`, `texte_sms_campagne` et `trier_campagne` sont PURES.
@@ -373,7 +373,41 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
 
 ORIGINE_CAMPAGNE = "Campagne jamais commandé"
 MOTIF_CAMPAGNE = "Campagne"
-MOTIFS_CAMPAGNE = ("partenaire", "refus_sms", "sans_mobile", "numero_d_un_acheteur", "numero_en_double", "deja_recu", "bon_en_cours")
+MOTIFS_CAMPAGNE = ("partenaire", "refus_sms", "sans_mobile", "numero_d_un_acheteur", "homonyme", "fiche_d_essai",
+                   "numero_en_double", "deja_recu", "bon_en_cours")
+# Doublons (son « oui » du 05/12/2026, après la mesure : ~25 fiches sur 1 409) : une fiche qui porte le numéro — mobile,
+# fixe, adresse ou contact — ou le nom complet d'un client qui a DÉJÀ commandé n'est pas un nouveau client. Un numéro
+# porté par 3 fiches ou plus est un contact collectif (ex. une association et ses membres) : il ne prouve rien.
+NUMERO_COLLECTIF = 3
+
+
+def nom_normalise(nom) -> str:
+    """« Oueslati  Mohamed » = « mohamed OUESLATI » : sans accents, sans casse, mots triés. PURE."""
+    import re
+    import unicodedata
+
+    s = unicodedata.normalize("NFKD", str(nom or "")).encode("ascii", "ignore").decode().lower()
+    return " ".join(sorted(re.sub(r"[^a-z0-9 ]", " ", s).split()))
+
+
+def nom_complet(nom) -> bool:
+    """Assez long pour qu'un même nom désigne la même personne : deux mots au moins, 8 lettres au moins. PURE."""
+    n = nom_normalise(nom)
+    return len(n.split()) >= 2 and len(n) >= 8
+
+
+def fiche_d_essai(nom) -> bool:
+    """« Test Hors zone », « Essai … » : le nom COMMENCE par test / essai (« Tunisie Test et Mesure » est une société). PURE."""
+    import re
+
+    return bool(re.match(r"\s*(test|teset|essai|demo)\b", str(nom or "").strip(), flags=re.IGNORECASE))
+
+
+def numeros_de(texte) -> set:
+    """Tous les numéros à 8 chiffres d'un texte (mobiles et fixes, +216 retiré). PURE."""
+    import re
+
+    return set(re.findall(r"(?<!\d)(?:216)?(\d{8})(?!\d)", re.sub(r"[ .\-/]", "", str(texte or ""))))
 
 
 def texte_sms_campagne(T: dict, nom_client: str, pourcent: float, code: str, fin, lien: str) -> str:
@@ -387,8 +421,10 @@ def texte_sms_campagne(T: dict, nom_client: str, pourcent: float, code: str, fin
 
 def trier_campagne(fiches: list, acheteurs: set, deja: set, en_cours: set, geres: set, refus: set) -> tuple[list, dict]:
     """Qui reçoit le code de la campagne, parmi les fiches qui n'ont jamais commandé. PURE.
-    `fiches` : [{client, nom, numeros (mobiles valables), creation}], les plus récentes d'abord ; `acheteurs` : les
-    numéros des clients qui ONT déjà commandé (une 2e fiche du même numéro n'est pas un nouveau client)."""
+    `fiches` : [{client, nom, numeros (mobiles valables), creation, numero_d_un_acheteur, homonyme}], les plus récentes
+    d'abord ; `acheteurs` : les numéros des clients qui ONT déjà commandé (une 2e fiche du même numéro n'est pas un
+    nouveau client) ; `numero_d_un_acheteur` / `homonyme` : la fiche porte un autre numéro (fixe, adresse, contact) ou
+    le nom complet d'un client qui a déjà commandé."""
     ecartes = {m: 0 for m in MOTIFS_CAMPAGNE}
     retenus, vus = [], set()
     for f in fiches:
@@ -399,8 +435,12 @@ def trier_campagne(fiches: list, acheteurs: set, deja: set, en_cours: set, geres
             motif = "refus_sms"
         elif not numeros:
             motif = "sans_mobile"
-        elif any(n in acheteurs for n in numeros):
+        elif any(n in acheteurs for n in numeros) or f.get("numero_d_un_acheteur"):
             motif = "numero_d_un_acheteur"
+        elif f.get("homonyme"):
+            motif = "homonyme"
+        elif fiche_d_essai(f.get("nom")):
+            motif = "fiche_d_essai"
         elif numeros[0] in vus:
             motif = "numero_en_double"
         elif f["client"] in deja:
@@ -441,19 +481,41 @@ def candidats_campagne(cfg: dict | None = None, avant=None) -> tuple[list, dict]
     rc = RC.config()
     pros = list(set(cfg["groupes_exclus_liste"]) | set(rc["groupes_b2b_liste"])) or [""]
     lignes = frappe.db.sql(
-        """SELECT c.name, c.customer_name, c.custom_liste_telephone AS tel, c.mobile_no, c.creation,
+        """SELECT c.name, c.customer_name, c.custom_liste_telephone AS tel, c.mobile_no, c.creation, c.disabled,
                   COALESCE(c.customer_group, '') IN %(pros)s AS pro,
                   (EXISTS (SELECT 1 FROM `tabSales Order` so WHERE so.customer = c.name AND so.docstatus = 1)
                    OR EXISTS (SELECT 1 FROM `tabDelivery Note` dn WHERE dn.customer = c.name AND dn.docstatus = 1)
                    OR EXISTS (SELECT 1 FROM `tabSales Invoice` si WHERE si.customer = c.name AND si.docstatus = 1)) AS a_commande
-           FROM `tabCustomer` c WHERE c.disabled = 0 ORDER BY c.creation DESC""", {"pros": tuple(pros)}, as_dict=True)
+           FROM `tabCustomer` c ORDER BY c.creation DESC""", {"pros": tuple(pros)}, as_dict=True)
     numeros = lambda l: traiter_numero_tel(l.tel or "") or traiter_numero_tel(l.mobile_no or "") or []   # noqa: E731
-    acheteurs = set()
+    # Tous les numéros d'une fiche : ses champs, ses adresses, ses contacts (fixes compris).
+    tous = {l.name: numeros_de(l.tel) | numeros_de(l.mobile_no) for l in lignes}
+    for requete in (
+            """SELECT dl.link_name, CONCAT_WS(' ', a.phone, a.fax) FROM `tabAddress` a JOIN `tabDynamic Link` dl
+               ON dl.parent = a.name AND dl.parenttype = 'Address' AND dl.link_doctype = 'Customer'""",
+            """SELECT dl.link_name, CONCAT_WS(' ', ct.phone, ct.mobile_no) FROM `tabContact` ct JOIN `tabDynamic Link` dl
+               ON dl.parent = ct.name AND dl.parenttype = 'Contact' AND dl.link_doctype = 'Customer'"""):
+        for client, texte in frappe.db.sql(requete):
+            if client in tous:
+                tous[client] |= numeros_de(texte)
+    # Ceux qui ont déjà commandé, fiche désactivée comprise : leurs mobiles, tous leurs numéros, leurs noms complets.
+    acheteurs, numeros_acheteurs, noms_acheteurs = set(), set(), set()
     for l in lignes:
         if l.a_commande:
             acheteurs.update(numeros(l))
-    fiches = [{"client": l.name, "nom": l.customer_name or l.name, "numeros": numeros(l), "creation": l.creation}
-              for l in lignes if not l.a_commande and not l.pro and (not avant or l.creation < frappe.utils.get_datetime(avant))]
+            numeros_acheteurs |= tous[l.name]
+            if nom_complet(l.customer_name):
+                noms_acheteurs.add(nom_normalise(l.customer_name))
+    visees = [l for l in lignes if not l.disabled and not l.a_commande and not l.pro
+              and (not avant or l.creation < frappe.utils.get_datetime(avant))]
+    porteurs = {}
+    for l in visees:
+        for n in tous[l.name]:
+            porteurs[n] = porteurs.get(n, 0) + 1
+    fiches = [{"client": l.name, "nom": l.customer_name or l.name, "numeros": numeros(l), "creation": l.creation,
+               "numero_d_un_acheteur": any(n in numeros_acheteurs and porteurs[n] < NUMERO_COLLECTIF for n in tous[l.name]),
+               "homonyme": nom_complet(l.customer_name) and nom_normalise(l.customer_name) in noms_acheteurs}
+              for l in visees]
     deja = deja_servis(frappe.get_all(B.DOCTYPE, filters={"liste_appel": ORIGINE_CAMPAGNE, "statut": ["!=", B.ANNULE]},
                                       fields=["client", "creation"], as_list=True, limit_page_length=0),
                        avant, now_datetime(), cfg.get("campagne_redite_mois"))

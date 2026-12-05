@@ -174,7 +174,7 @@ async function bb_charger($main) {
 }
 
 // ── Campagne « jamais commandé » (05/12/2026, customization_app.offre_site) ──
-// Un code de réduction pour une première commande, à tous les clients non pros qui n’ont jamais commandé. Elle ne part
+// Un code de réduction pour leur prochaine commande, à tous les clients non pros qui n’ont jamais commandé. Elle ne part
 // que lancée ici (direction), et s’écoule à raison de N clients par jour, au passage du matin.
 async function bb_campagne($main, etat) {
 	const $bloc = $main.find(".bb-campagne");
@@ -187,12 +187,13 @@ async function bb_campagne($main, etat) {
 	}
 	const e = c.ecartes || {};
 	const motifs = [["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")], ["partenaire", __("clients du partenaire")],
-		["numero_d_un_acheteur", __("même numéro qu’un client qui a déjà commandé")], ["numero_en_double", __("fiches en double")], ["bon_en_cours", __("ont déjà un bon")]]
+		["numero_d_un_acheteur", __("même numéro qu’un client qui a déjà commandé")], ["homonyme", __("même nom qu’un client qui a déjà commandé")],
+		["numero_en_double", __("fiches en double")], ["fiche_d_essai", __("fiches d’essai")], ["bon_en_cours", __("ont déjà un bon")]]
 		.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
 	const jours = c.max_par_jour > 0 ? Math.ceil(c.reste / c.max_par_jour) : 0;
 	const direction = frappe.user.has_role("System Manager");
 	$bloc.html(`<h3>${__("Campagne : les clients qui n’ont jamais commandé")} <span class="bb-etat ${c.lancee_le ? "on" : "off"}">${c.lancee_le ? __("En marche") : __("Pas lancée")}</span></h3>
-		<div class="bb-sous">${__("Tout client non pro qui n’a jamais commandé reçoit, par SMS et par e-mail, un code de {0} % pour sa première commande, valable {1} jours, une seule fois. Le code vaut sur le site (livraison comprise) et sur une commande saisie ici ; jamais sur l’installation. {2} clients par jour au plus, au passage du matin.",
+		<div class="bb-sous">${__("Tout client non pro qui n’a jamais commandé reçoit, par SMS et par e-mail, un code de {0} % pour sa prochaine commande, valable {1} jours, une seule fois. Le code vaut sur le site (livraison comprise) et sur une commande saisie ici ; jamais sur l’installation. {2} clients par jour au plus, au passage du matin.",
 			[bb_n(c.pourcent), c.jours, c.max_par_jour])}
 			${c.redite_mois > 0 ? __("À un nouveau lancement, un client qui n’a toujours pas commandé reçoit un nouveau code si le sien a plus de {0} mois.", [c.redite_mois])
 				: __("Un client ne reçoit jamais de deuxième code.")}

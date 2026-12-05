@@ -206,7 +206,7 @@
   {
    "fieldname": "campagne_site",
    "fieldtype": "Small Text",
-   "label": "SMS « campagne : première commande »",
+   "label": "SMS « campagne : clients qui n’ont jamais commandé »",
    "description": "Balises : {nom_client} {pourcent} {code} {date} {lien_boutique} {signature}. Défaut si vide."
   },
   {
@@ -269,7 +269,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-06 04:00:00.000000",
+ "modified": "2026-12-06 05:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Modeles SMS",

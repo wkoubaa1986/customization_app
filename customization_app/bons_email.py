@@ -117,13 +117,13 @@ def contenu_offre_site(nom_client: str, reduction: str, fin, code: str, lien_bou
 
 def contenu_campagne(nom_client: str, reduction: str, fin, code: str, lien_boutique: str = "", telephones: str = "",
                      signature: str = "") -> tuple[str, str]:
-    """(sujet, page) de la campagne « jamais commandé » (offre_site) : un code du site pour une première commande. PURE."""
+    """(sujet, page) de la campagne « jamais commandé » (offre_site) : un code du site pour la prochaine commande. PURE."""
     _sujet, page = contenu_offre_site(nom_client, reduction, fin, code, _lien_complet(lien_boutique), telephones, signature)
-    page = page.replace("Vos filtres sont à changer", "Un code de réduction pour votre première commande").replace(
+    page = page.replace("Vos filtres sont à changer", "Un code de réduction pour votre prochaine commande").replace(
         "Il est temps de remplacer les filtres de votre appareil. Pour vous, un code de réduction sur notre site.",
-        "Aqua World vous offre un code de réduction pour votre première commande sur notre site. "
+        "Aqua World vous offre un code de réduction pour votre prochaine commande sur notre site. "
         "Vous pouvez aussi nous le donner par téléphone.")
-    return "Aqua World vous offre un code de réduction pour votre première commande", page
+    return "Aqua World vous offre un code de réduction pour votre prochaine commande", page
 
 
 def _lien_complet(lien: str) -> str:

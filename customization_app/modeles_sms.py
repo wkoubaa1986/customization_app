@@ -73,11 +73,12 @@ DEFAUTS = {
                   "jusqu'au {date}.\n"
                   "{lien_boutique}\n"
                   "{signature}",
-    # 05/12/2026 : campagne « jamais commandé » (offre_site) — un code du site pour une première commande.
+    # 05/12/2026 : campagne « jamais commandé » (offre_site) — un code du site. « Prochaine commande », pas « 1re » (son
+    # « oui » du 05/12/2026) : 657 fiches viennent de l'ancienne base et 376 ont déjà passé une commande annulée depuis.
     # Un seul SMS (≤ 160 caractères) tant que le nom ne dépasse pas 29 lettres (94 % des clients visés, mesure du
     # 05/12/2026) : pas de signature, le nom de la maison est dans la phrase. Plus de mille envois : chaque segment compte.
     "campagne_site": "Bonjour {nom_client},\n"
-                     "Aqua World : -{pourcent}% sur votre 1re commande, code {code} a saisir au panier, jusqu'au {date}.\n"
+                     "Aqua World : -{pourcent}% sur votre prochaine commande, code {code} au panier, jusqu'au {date}.\n"
                      "{lien_boutique}",
     # 05/12/2026 : relances automatiques des clients pros (relances_pro) — un message selon la situation du client dans
     # « Clients Pro ». {offre} = la phrase « pro_offre » quand un code est offert, rien sinon ; une ligne vide est retirée.

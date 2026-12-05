@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 03:00:00.000000",
+ "modified": "2026-12-06 05:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -365,7 +365,7 @@
    "fieldname": "sec_campagne",
    "fieldtype": "Section Break",
    "label": "Campagne : clients qui n’ont jamais commandé",
-   "description": "Un code de réduction pour une première commande, envoyé par SMS et par e-mail à tous les clients non pros qui n’ont jamais commandé. Le code vaut sur le site (livraison comprise) et sur une commande saisie ici, jamais sur l’installation. La campagne se lance et s’arrête depuis la page « Bilan des bons »."
+   "description": "Un code de réduction pour leur prochaine commande, envoyé par SMS et par e-mail à tous les clients non pros qui n’ont jamais commandé. Le code vaut sur le site (livraison comprise) et sur une commande saisie ici, jamais sur l’installation. La campagne se lance et s’arrête depuis la page « Bilan des bons »."
   },
   {
    "fieldname": "campagne_pourcent",

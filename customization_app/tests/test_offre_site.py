@@ -309,7 +309,7 @@ class TestEnBase(unittest.TestCase):
 
 
 class TestCampagneJamaisCommande(unittest.TestCase):
-    """Campagne du 05/12/2026 : un code de 5 % pour la première commande de tout client non pro qui n'a jamais commandé."""
+    """Campagne du 05/12/2026 : un code de 5 % pour la prochaine commande de tout client non pro qui n'a jamais commandé."""
 
     def _fiche(self, client, *numeros):
         return {"client": client, "nom": client, "numeros": list(numeros), "creation": None}
@@ -320,8 +320,27 @@ class TestCampagneJamaisCommande(unittest.TestCase):
                   self._fiche("H", "20000008"), self._fiche("I", "20000009")]
         retenus, ecartes = OS.trier_campagne(fiches, acheteurs={"20000004"}, deja={"F"}, en_cours={"G"}, geres={"H"}, refus={"B"})
         self.assertEqual(retenus, [{"client": "A", "nom": "A", "numero": "20000001"}, {"client": "I", "nom": "I", "numero": "20000009"}])
-        self.assertEqual(ecartes, {"partenaire": 1, "refus_sms": 1, "sans_mobile": 1, "numero_d_un_acheteur": 1,
-                                   "numero_en_double": 1, "deja_recu": 1, "bon_en_cours": 1})
+        self.assertEqual(ecartes, {"partenaire": 1, "refus_sms": 1, "sans_mobile": 1, "numero_d_un_acheteur": 1, "homonyme": 0,
+                                   "fiche_d_essai": 0, "numero_en_double": 1, "deja_recu": 1, "bon_en_cours": 1})
+
+    def test_les_doublons_d_un_client_qui_a_deja_commande(self):
+        fiches = [dict(self._fiche("Mejri Wahid", "20000001"), homonyme=True),
+                  dict(self._fiche("VEGA CABLES", "20000002"), numero_d_un_acheteur=True),     # son fixe est celui d'un acheteur
+                  self._fiche("Test Hors zone", "20000003"), self._fiche("Tunisie Test Et Mesure", "20000004")]
+        retenus, ecartes = OS.trier_campagne(fiches, set(), set(), set(), set(), set())
+        self.assertEqual([c["client"] for c in retenus], ["Tunisie Test Et Mesure"])       # une vraie société
+        self.assertEqual((ecartes["homonyme"], ecartes["numero_d_un_acheteur"], ecartes["fiche_d_essai"]), (1, 1, 1))
+
+    def test_noms_et_numeros(self):
+        self.assertEqual(OS.nom_normalise("Oueslati  Mohamed"), OS.nom_normalise("mohamed OUESLATI"))
+        self.assertEqual(OS.nom_normalise("Béja Sté"), "beja ste")
+        self.assertTrue(OS.nom_complet("Mejri Wahid"))
+        self.assertFalse(OS.nom_complet("Mohamed"))                  # un prénom seul ne désigne personne
+        self.assertFalse(OS.nom_complet("Ali B"))
+        self.assertTrue(OS.fiche_d_essai("Test Hors zone"))
+        self.assertTrue(OS.fiche_d_essai(" essai Salma"))
+        self.assertFalse(OS.fiche_d_essai("Tunisie Test Et Mesure"))
+        self.assertEqual(OS.numeros_de("71 253 255 / +216 20.000.001\n9876"), {"71253255", "20000001"})
 
     def test_un_nouveau_code_au_lancement_suivant_pas_avant_six_mois(self):
         bons = [("ancien", "2026-01-10 10:15:00"), ("recent", "2026-09-01 10:15:00"), ("de_ce_lancement", "2026-12-11 10:15:00")]
@@ -338,7 +357,7 @@ class TestCampagneJamaisCommande(unittest.TestCase):
         from customization_app import modeles_sms as M
         frappe.set_user("Administrator")
         texte = OS.texte_sms_campagne(M.textes(), "Mohamed Amine  Ben Abdallah", 5.0, "AWABC12", "2027-01-04", "www.aquaworldservicing.com")
-        for attendu in ("Bonjour Mohamed Amine Ben Abdallah,", "-5%", "1re commande", "AWABC12", "au panier", "04/01/2027",
+        for attendu in ("Bonjour Mohamed Amine Ben Abdallah,", "-5%", "prochaine commande", "AWABC12", "au panier", "04/01/2027",
                         "www.aquaworldservicing.com"):
             self.assertIn(attendu, texte)
         self.assertNotIn("{", texte)
@@ -349,9 +368,9 @@ class TestCampagneJamaisCommande(unittest.TestCase):
         from customization_app import bons_email as E
 
         sujet, page = E.contenu_campagne("Sami", "5 % sur une commande du site", "2027-01-04", "AWABC12", "www.aquaworldservicing.com")
-        self.assertIn("première commande", sujet)
+        self.assertIn("prochaine commande", sujet)
         for attendu in ("AWABC12", "5 % sur une commande du site", "04/01/2027", "https://www.aquaworldservicing.com",
-                        "première commande", "par téléphone", "<b>panier</b>"):
+                        "prochaine commande", "par téléphone", "<b>panier</b>"):
             self.assertIn(attendu, page)
         self.assertNotIn("filtres", page)
 
