@@ -106,7 +106,9 @@ def contenu_offre_site(nom_client: str, reduction: str, fin, code: str, lien_bou
     bouton = ('<p style="margin:0 0 14px"><a href="%s" style="display:inline-block;padding:10px 18px;border-radius:8px;'
               'background:#0f4c81;color:#ffffff;text-decoration:none;font-weight:700">Commander sur le site</a></p>'
               % escape_html(lien_boutique)) if lien_boutique else ""
-    usage = '<p style="margin:0 0 14px">Saisissez ce code dans votre panier, au moment de valider la commande.</p>'
+    # Le champ « code promo » du site n'existe que dans le PANIER, pas sur la page de commande (session du site, 05/12/2026).
+    usage = ('<p style="margin:0 0 14px">Saisissez ce code dans votre <b>panier</b>, avant de passer à la page de commande. '
+             'La réduction s’applique aussi aux frais de livraison.</p>')
     return ("Vos filtres sont à changer — un code de réduction pour vous",
             _page("Vos filtres sont à changer", ["Bonjour %s," % escape_html(nom),
                                                  "Il est temps de remplacer les filtres de votre appareil. Pour vous, un code de réduction sur notre site."],

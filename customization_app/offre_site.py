@@ -21,6 +21,12 @@ Rien ne part avant le jour réglé (« Les envois automatiques commencent le »)
 section « Offre du site ». Passage : chaque matin avec le 3e SMS (relance_bon.run_cron).
 ⛔ DEV : ni SMS, ni e-mail, ni appel au site — tout est simulé (le dev ne vise jamais la vraie boutique).
 
+ESSAYÉ SUR LE SITE D'ESSAI le 05/12/2026 (coupon awessai1, commande 8629 passée par la session du site) : article
+1,700 → 1,530, livraison 10,000 → 9,000, 2e utilisation refusée ; ERPNext y relit 1,170 de remise. Côté site : la règle
+de livraison est le mu-plugin aqua-delivery/coupons.php (elle ne réduit pas l'installation), le champ « code promo »
+n'existe que dans le PANIER, le code s'ajoute aux promotions et aux prix par paliers, et les seuils de livraison se
+calculent sur le panier après remise.
+
 `charge_du_code`, `texte_sms` et `code_utilise_dans` sont PURES.
 """
 from __future__ import annotations

@@ -50,6 +50,10 @@ class TestCode(unittest.TestCase):
         commande["meta_data"] = [{"key": "aw_remise_livraison_montant", "value": "0.800"}, {"key": "autre", "value": "9"}]
         self.assertEqual(OS.code_utilise_dans(commande, "AWABC12"), 10.8)        # la part retirée de la livraison compte
         self.assertIsNone(OS.code_utilise_dans({}, "AWABC12"))
+        # la commande d'essai 8629 du site d'essai (05/12/2026), telle que l'API la rend
+        essai = {"coupon_lines": [{"code": "awessai1", "discount": "0.170", "discount_tax": "0.000"}],
+                 "meta_data": [{"key": "aw_remise_livraison_montant", "value": "1.000"}]}
+        self.assertEqual(OS.code_utilise_dans(essai, "AWESSAI1"), 1.17)
         self.assertIsNone(OS.code_utilise_dans(None, "AWABC12"))
 
     def test_le_sms(self):
@@ -57,7 +61,7 @@ class TestCode(unittest.TestCase):
         from customization_app import modeles_sms as M
         frappe.set_user("Administrator")
         texte = OS.texte_sms(M.textes(), "Sami  Essai", 10.0, "AWABC12", "2027-02-01", "https://exemple.tn")
-        for attendu in ("Bonjour Sami Essai,", "-10%", "AWABC12", "01/02/2027", "https://exemple.tn"):
+        for attendu in ("Bonjour Sami Essai,", "-10%", "AWABC12", "dans le panier", "01/02/2027", "https://exemple.tn"):
             self.assertIn(attendu, texte)
         self.assertNotIn("{", texte)
         a = M.analyser(texte)
@@ -69,7 +73,8 @@ class TestCode(unittest.TestCase):
 
         sujet, page = E.contenu_offre_site("Sami", "10 % sur une commande du site", "2027-02-01", "AWABC12", "https://exemple.tn")
         self.assertIn("filtres", sujet)
-        for attendu in ("AWABC12", "10 % sur une commande du site", "01/02/2027", "Commander sur le site", "https://exemple.tn"):
+        for attendu in ("AWABC12", "10 % sur une commande du site", "01/02/2027", "Commander sur le site", "https://exemple.tn",
+                        "<b>panier</b>", "frais de livraison"):
             self.assertIn(attendu, page)
 
     def test_le_texte_de_la_reduction(self):

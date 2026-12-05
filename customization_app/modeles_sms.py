@@ -69,7 +69,8 @@ DEFAUTS = {
                     "{signature}",
     # 05/12/2026 : offre du site (offre_site) — client hors secteur dont les filtres sont dus, rien commandé après 2 SMS.
     "offre_site": "Bonjour {nom_client},\n"
-                  "Vos filtres sont a changer : -{pourcent}% sur notre site avec le code {code}, jusqu'au {date}.\n"
+                  "Vos filtres sont a changer : -{pourcent}% sur notre site, code {code} a saisir dans le panier, "
+                  "jusqu'au {date}.\n"
                   "{lien_boutique}\n"
                   "{signature}",
     # 04/12/2026 : 3e SMS de relance d'entretien (relance_bon), 14 jours après le 2e — avec un bon, ou le même sans bon.
