@@ -49,12 +49,20 @@ def _nombre(v) -> str:
     return ("%.3f" % flt(v)).rstrip("0").rstrip(".")
 
 
+META_LIVRAISON = "aw_remise_livraison"       # sur le coupon : « oui » = le même pourcentage sur la livraison
+META_REMISE_LIVRAISON = "aw_remise_livraison_montant"   # sur la commande du site : ce que le code a retiré de la livraison (TTC)
+
+
 def charge_du_code(code: str, pourcent: float, fin, panier_max: float = 0, description: str = "") -> dict:
     """Le coupon WooCommerce du bon. PURE. Une seule utilisation, non cumulable. WooCommerce arrête un code à 00:00 de sa
-    date de fin : on lui donne le LENDEMAIN du dernier jour, pour que le dernier jour compte entier."""
+    date de fin : on lui donne le LENDEMAIN du dernier jour, pour que le dernier jour compte entier.
+    « 10 % sur tout son panier, y compris la livraison s'il y en a » (sa décision du 05/12/2026) : un coupon WooCommerce
+    ne touche pas la livraison de lui-même ; la marque META_LIVRAISON demande au site d'y retirer le même pourcentage
+    (règle côté site, tenue par la session du site)."""
     charge = {"code": str(code).lower(), "discount_type": "percent", "amount": _nombre(pourcent), "individual_use": True,
               "usage_limit": 1, "usage_limit_per_user": 1, "date_expires": "%sT00:00:00" % add_days(getdate(fin), 1),
-              "description": description or "Offre du site ERPNext"}
+              "description": description or "Offre du site ERPNext",
+              "meta_data": [{"key": META_LIVRAISON, "value": "oui"}]}
     if flt(panier_max) > 0:
         charge["maximum_amount"] = _nombre(panier_max)
     return charge
@@ -70,10 +78,13 @@ def texte_sms(T: dict, nom_client: str, pourcent: float, code: str, fin, lien_bo
 
 
 def code_utilise_dans(commande_du_site: dict | None, code: str) -> float | None:
-    """La remise (TTC) que ce code a faite sur cette commande du site — None s'il n'y est pas. PURE."""
+    """La remise (TTC) que ce code a faite sur cette commande du site, livraison comprise si le site l'a notée
+    (META_REMISE_LIVRAISON) — None s'il n'y est pas. PURE."""
     for l in (commande_du_site or {}).get("coupon_lines") or []:
         if str(l.get("code") or "").lower() == str(code).lower():
-            return round(flt(l.get("discount")) + flt(l.get("discount_tax")), 3)
+            livraison = sum(flt(m.get("value")) for m in (commande_du_site.get("meta_data") or [])
+                            if m.get("key") == META_REMISE_LIVRAISON)
+            return round(flt(l.get("discount")) + flt(l.get("discount_tax")) + livraison, 3)
     return None
 
 

@@ -38,6 +38,7 @@ class TestCode(unittest.TestCase):
                          ("awabc12", "percent", "10", 1, 1, True))
         self.assertEqual(c["date_expires"], "2027-02-02T00:00:00")                # le 01/02 compte entier
         self.assertNotIn("maximum_amount", c)                                    # 0 = tout le panier
+        self.assertEqual(c["meta_data"], [{"key": "aw_remise_livraison", "value": "oui"}])   # la livraison aussi
         self.assertEqual(OS.charge_du_code("AWABC12", 12.5, "2027-02-01", 300)["maximum_amount"], "300")
         self.assertEqual(OS.charge_du_code("AWABC12", 12.5, "2027-02-01")["amount"], "12.5")
 
@@ -46,6 +47,8 @@ class TestCode(unittest.TestCase):
                                      {"code": "awabc12", "discount": "8.403", "discount_tax": "1.597"}]}
         self.assertEqual(OS.code_utilise_dans(commande, "AWABC12"), 10.0)
         self.assertIsNone(OS.code_utilise_dans(commande, "AWZZZ99"))
+        commande["meta_data"] = [{"key": "aw_remise_livraison_montant", "value": "0.800"}, {"key": "autre", "value": "9"}]
+        self.assertEqual(OS.code_utilise_dans(commande, "AWABC12"), 10.8)        # la part retirée de la livraison compte
         self.assertIsNone(OS.code_utilise_dans({}, "AWABC12"))
         self.assertIsNone(OS.code_utilise_dans(None, "AWABC12"))
 
