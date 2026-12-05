@@ -79,6 +79,21 @@ DEFAUTS = {
     "campagne_site": "Bonjour {nom_client},\n"
                      "Aqua World : -{pourcent}% sur votre 1re commande, code {code} a saisir au panier, jusqu'au {date}.\n"
                      "{lien_boutique}",
+    # 05/12/2026 : relances automatiques des clients pros (relances_pro) — un message selon la situation du client dans
+    # « Clients Pro ». {offre} = la phrase « pro_offre » quand un code est offert, rien sinon ; une ligne vide est retirée.
+    "pro_retard": "Bonjour {nom_client},\n"
+                  "Cela fait {jours} jours sans commande chez Aqua World. Vos prix pro : {lien_fiche}\n"
+                  "{contact}",
+    "pro_palier": "Bonjour {nom_client},\n"
+                  "Il vous manque {manque} DT HT d'achats avant le {date} pour passer a {taux}% de ristourne Aqua World.\n"
+                  "{lien_fiche}",
+    "pro_bienvenue": "Bonjour {nom_client},\n"
+                     "Votre compte pro Aqua World est ouvert, vos prix pro : {lien_fiche}\n"
+                     "{offre}",
+    "pro_perdu": "Bonjour {nom_client},\n"
+                 "Cela fait longtemps ! Vos prix pro Aqua World : {lien_fiche}\n"
+                 "{offre}",
+    "pro_offre": "-{pourcent}% sur votre prochaine commande, code {code}, jusqu'au {date}.",
     # 04/12/2026 : 3e SMS de relance d'entretien (relance_bon), 14 jours après le 2e — avec un bon, ou le même sans bon.
     "relance_bon": "Bonjour {nom_client},\n"
                    "L'entretien de {appareil} attend toujours. Pour vous : {reduction}, jusqu'au {date}. Bon {code}.\n"
@@ -105,6 +120,11 @@ BALISES = {
     "bon_fidelite": "{nom_client} {reduction} {date} {code} {signature}",
     "offre_site": "{nom_client} {pourcent} {code} {date} {lien_boutique} {signature}",
     "campagne_site": "{nom_client} {pourcent} {code} {date} {lien_boutique} {signature}",
+    "pro_retard": "{nom_client} {jours} {lien_fiche} {contact} {signature}",
+    "pro_palier": "{nom_client} {manque} {taux} {date} {lien_fiche} {contact} {signature}",
+    "pro_bienvenue": "{nom_client} {lien_fiche} {offre} {contact} {signature}",
+    "pro_perdu": "{nom_client} {lien_fiche} {offre} {contact} {signature}",
+    "pro_offre": "{pourcent} {code} {date}",
     "relance_bon": "{nom_client} {appareil} {reduction} {date} {code} {suite} {signature}",
     "relance_rappel": "{nom_client} {appareil} {suite} {signature}",
 }

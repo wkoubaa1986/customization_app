@@ -273,13 +273,14 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
 
 # ── Envoi ────────────────────────────────────────────────────────────────────
 
-def _creer_bon(c: dict, cfg: dict, today, motif=None, origine=None, pourcent=None, jours=None, note=None):
+def _creer_bon(c: dict, cfg: dict, today, motif=None, origine=None, pourcent=None, jours=None, note=None, pros=False):
     doc = frappe.new_doc(B.DOCTYPE)
+    doc.flags.pros_acceptes = bool(pros)             # relances_pro : un code pour un client pro
     doc.update({"client": c["client"], "motif": motif or B.MOTIF_SITE, "type_reduction": B.POURCENT_SITE,
                 "montant": flt(pourcent) or flt(cfg.get("offre_site_pourcent")) or 10,
                 "valable_jusquau": add_days(today, cint(jours) or cint(cfg.get("offre_site_validite_jours")) or 30),
                 "liste_appel": origine or ORIGINE,
-                "note": note or "Code du site : filtres dus, rien commandé depuis le 2e SMS du %s." % formatdate(c["sms2_le"], "dd/MM/yyyy")})
+                "note": note or "Code du site : filtres dus, rien commandé depuis le 2e SMS du %s." % formatdate(c.get("sms2_le"), "dd/MM/yyyy")})
     doc.insert(ignore_permissions=True)
     return doc
 

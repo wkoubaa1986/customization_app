@@ -38,7 +38,13 @@
   "sec_sms3",
   "relance_bon",
   "col_sms3",
-  "relance_rappel"
+  "relance_rappel",
+  "sec_pros",
+  "pro_retard",
+  "pro_palier",
+  "pro_bienvenue",
+  "pro_perdu",
+  "pro_offre"
  ],
  "fields": [
   {
@@ -223,12 +229,47 @@
    "fieldtype": "Small Text",
    "label": "3e SMS sans bon",
    "description": "Balises : {nom_client} {appareil} {suite} {signature}. Défaut si vide."
+  },
+  {
+   "fieldname": "sec_pros",
+   "fieldtype": "Section Break",
+   "label": "Relances automatiques des clients pros"
+  },
+  {
+   "fieldname": "pro_retard",
+   "fieldtype": "Small Text",
+   "label": "SMS « pro en retard sur son rythme »",
+   "description": "Balises : {nom_client} {jours} {lien_fiche} {contact} {signature}. Défaut si vide."
+  },
+  {
+   "fieldname": "pro_palier",
+   "fieldtype": "Small Text",
+   "label": "SMS « pro proche du palier de ristourne »",
+   "description": "Balises : {nom_client} {manque} {taux} {date} {lien_fiche} {contact} {signature}. Défaut si vide."
+  },
+  {
+   "fieldname": "pro_bienvenue",
+   "fieldtype": "Small Text",
+   "label": "SMS « pro qui n’a jamais acheté »",
+   "description": "Balises : {nom_client} {lien_fiche} {offre} {contact} {signature}. Défaut si vide."
+  },
+  {
+   "fieldname": "pro_perdu",
+   "fieldtype": "Small Text",
+   "label": "SMS « pro perdu »",
+   "description": "Balises : {nom_client} {lien_fiche} {offre} {contact} {signature}. Défaut si vide."
+  },
+  {
+   "fieldname": "pro_offre",
+   "fieldtype": "Small Text",
+   "label": "La phrase du code offert ({offre})",
+   "description": "Balises : {pourcent} {code} {date}. Défaut si vide."
   }
  ],
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-06 02:00:00.000000",
+ "modified": "2026-12-06 04:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Modeles SMS",

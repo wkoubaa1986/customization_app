@@ -105,6 +105,13 @@ class ClientsB2B {
         .forEach((l) => (e.currentTarget.checked ? this.selection.add(l.client) : this.selection.delete(l.client)));
       this.rendre_liste();
     });
+    // Relances automatiques des pros et demandes reçues du site (customization_app.relances_pro) : deux encarts repliés,
+    // construits ici (jamais dans le gabarit .html : une apostrophe droite y rend la page blanche).
+    $(`<details class="b2b-card b2b-aide" id="b2b-relances"><summary>📩 Relances automatiques</summary><div class="corps"></div></details>
+       <details class="b2b-card b2b-aide" id="b2b-demandes"><summary>📥 Demandes reçues du site</summary><div class="corps"></div></details>`)
+      .insertBefore(this.$root.find("#b2b-kpis"));
+    this.$root.on("click", ".b2b-regler", (e) => { e.preventDefault(); this.regler_relances(); });
+    this.$root.on("click", ".b2b-demande-appelee", (e) => this.demande_appelee($(e.currentTarget).data("doctype"), $(e.currentTarget).data("nom")));
     this.charger();
   }
 
@@ -132,6 +139,8 @@ class ClientsB2B {
     (this.donnees.commerciaux || []).forEach((n) => $c.append(`<option value="${b2b_esc(n)}">${b2b_esc(n)}</option>`));
     $c.val(val || "");
     this.rendre();
+    this.charger_relances();
+    this.charger_demandes();
   }
 
   lignes_visibles() {
@@ -255,6 +264,10 @@ class ClientsB2B {
         : '<span class="b2b-muted">—</span>';
       const badges = (l.alertes || []).map((a) => `<span class="b2b-badge a${(alertes[a] || {}).poids || 1}" title="${b2b_esc((alertes[a] || {}).explication)}">${b2b_esc((alertes[a] || {}).libelle || a)}</span>`).join(" ")
         || '<span class="b2b-badge ok">RAS</span>';
+      // Badge Paiement (badges_client) sous le nom ; dernière relance automatique (relances_pro) sous les alertes.
+      const bp = l.badge_paiement || {};
+      const ra = l.relance_auto;
+      const relance = ra ? `<br><span class="b2b-visite-res" title="${b2b_esc(ra.detail || "")}">📩 ${b2b_esc(ra.type)} · ${b2b_date(ra.le)}${ra.livre_le ? ` → livré le ${b2b_date(ra.livre_le)}` : ""}</span>` : "";
       const v = l.visite || {};
       let visite = l.derniere_visite ? b2b_j(l.jours_depuis_visite) : '<span class="b2b-muted">jamais</span>';
       if (v.derniere) {
@@ -271,6 +284,7 @@ class ClientsB2B {
       return `<tr class="b2b-ligne" data-client="${b2b_esc(l.client)}">
         <td class="coche"><input type="checkbox" class="b2b-coche" data-client="${b2b_esc(l.client)}" ${this.selection.has(l.client) ? "checked" : ""}></td>
         <td><div class="b2b-nom">${b2b_esc(l.nom)}</div>
+            ${bp.badge && window.aw_badges ? window.aw_badges.pastille(bp.badge, bp.detail) + "<br>" : ""}
             <span class="b2b-badge groupe">${b2b_esc(l.groupe)}</span>
             <span class="b2b-muted">${b2b_esc(l.commercial || "sans commercial")}${l.telephone ? " · " + b2b_esc(l.telephone) : ""}</span></td>
         <td>${zone}${!grouper ? `<br><span class="b2b-muted">${b2b_esc(b2b_secteur(l))}</span>` : ""}${g.lien ? ` <a href="${b2b_esc(g.lien)}" target="_blank" title="Google Maps">🗺</a>` : ""}${km}</td>
@@ -284,7 +298,7 @@ class ClientsB2B {
         <td>${fiche}</td>
         <td>${rist}</td>
         <td>${visite}</td>
-        <td>${badges}</td>
+        <td>${badges}${relance}</td>
         <td class="b2b-actions" style="white-space:nowrap;">
           <button class="btn btn-xs btn-default b2b-historique" data-client="${b2b_esc(l.client)}" title="Historique client">📜</button>
           <button class="btn btn-xs btn-default b2b-visite" data-client="${b2b_esc(l.client)}" title="Noter une visite">🤝</button>
@@ -313,6 +327,137 @@ class ClientsB2B {
         <div class="b2b-muted" style="padding:6px 8px;">${lignes.length} client(s)</div>`
       : '<div class="b2b-vide">Aucun client pour ces filtres.</div>');
     this.maj_selection();
+  }
+
+  // ---------------------------------------------------------------- relances automatiques des pros
+
+  async charger_relances(etat) {
+    const $d = this.$root.find("#b2b-relances");
+    let r = etat;
+    try {
+      r = r || (await frappe.call({ method: "customization_app.relances_pro.etat" })).message || {};
+    } catch (e) {
+      $d.find(".corps").html('<div class="b2b-vide">Les relances automatiques n’ont pas pu être lues.</div>');
+      return;
+    }
+    this.relances = r;
+    const rg = r.reglage || {}, pt = r.par_type || {}, e = r.ecartes || {};
+    const etat_txt = !r.actif ? "Éteintes" : r.attente ? "En attente" : "En marche";
+    const repartition = Object.entries(pt).filter(([, n]) => n).map(([t, n]) => `${n} « ${b2b_esc(t)} »`).join(", ");
+    $d.find("summary").html(`📩 Relances automatiques <span class="b2b-badge ${r.actif && !r.attente ? "ok" : "a1"}">${etat_txt}</span>
+      <span class="b2b-muted" style="font-weight:400;"> ${r.attente ? b2b_esc(r.attente) + " " : ""}Au prochain passage : ${r.candidats || 0} message(s)${e.en_attente ? `, ${e.en_attente} autres les jours suivants` : ""}.</span>`);
+    const motifs = [["paiement", "chèque impayé ou mauvais payeur"], ["refus_sms", "refusent les SMS"], ["sans_mobile", "sans numéro de mobile"],
+      ["recent", `déjà relancés depuis moins de ${rg.jours_entre_messages} jours`], ["deja_dit", "déjà prévenus pour cette situation"], ["bon_en_cours", "ont déjà un code en cours"]]
+      .filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+    const oui = (v) => (Number(v) ? "✅" : "⛔");
+    const code = (p) => (Number(p) > 0 ? `avec un code de ${Number(p)} %, hors installation` : "sans code");
+    const bilan = (r.bilan || []).map((b) => `« ${b2b_esc(b.type)} » : ${b.envoyes} envoyé(s), ${b.livres} client(s) livré(s) ensuite`).join(" · ");
+    $d.find(".corps").html(`<div style="font-size:12.5px;margin-top:10px;line-height:1.55;">
+      Chaque matin (10 h 15), un pro des groupes <b>${b2b_esc((r.groupes || []).join(", ") || "aucun")}</b> reçoit un SMS, et un e-mail s’il a une adresse, selon sa situation dans ce tableau.
+      Un seul message à la fois, jamais deux en moins de <b>${rg.jours_entre_messages} jours</b>, <b>${rg.max_par_jour}</b> par jour au plus (les plus gros clients d’abord), rien pour un client au badge « Chèque impayé » ou « Mauvais payeur ».
+      <ul style="padding-left:18px;margin:8px 0;">
+        <li>${oui(rg.palier_actif)} <b>Palier de ristourne</b> : il lui manque au plus ${Number(rg.palier_part)} % du palier suivant — « Il vous manque 521 DT… ». Sans remise.</li>
+        <li>${oui(rg.bienvenue_actif)} <b>Jamais acheté</b> : présentation de son espace pro, ${code(rg.bienvenue_pourcent)}.</li>
+        <li>${oui(rg.perdu_actif)} <b>Perdu</b> : a déjà acheté, rien depuis 12 mois, ${code(rg.perdu_pourcent)}.</li>
+        <li>${oui(rg.retard_actif)} <b>En retard</b> : silence plus long que 1,5 × son rythme et d’au moins ${rg.retard_jours_min} jours — « Cela fait N jours sans commande ». Sans remise.</li>
+      </ul>
+      <b>Au prochain passage : ${r.candidats || 0} message(s)</b>${repartition ? ` (${repartition})` : ""}${e.en_attente ? ` — ${e.en_attente} autres attendent les jours suivants` : ""}.
+      ${motifs ? `<br>Écartés : ${motifs}.` : ""}
+      ${bilan ? `<br><b>Bilan</b> — ${bilan}.` : ""}
+      ${r.simules ? '<br><span class="b2b-muted">Sur ce poste de développement, rien ne part : les envois sont simulés.</span>' : ""}
+      <div style="margin-top:8px;">
+        ${r.peut_regler ? '<button class="btn btn-default btn-xs b2b-regler">⚙ Régler</button> <a class="btn btn-default btn-xs" href="/app/config-modeles-sms" target="_blank">✏️ Textes des SMS</a>' : ""}
+        <a class="btn btn-default btn-xs" href="/app/relance-pro" target="_blank">📜 Journal des relances</a>
+      </div>
+      ${(r.exemples || []).length ? `<h6 style="margin-top:12px;">Les messages du prochain passage</h6>` : ""}
+      ${(r.exemples || []).slice(0, 8).map((x) => `<div class="b2b-note" style="background:var(--bg-light-gray,#f8fafc);border-color:var(--border-color,#e2e8f0);white-space:pre-wrap;"><b>${b2b_esc(x.nom)}</b> <span class="b2b-muted">· ${b2b_esc(x.groupe)} · ${b2b_esc(x.type)} · ${b2b_esc(x.detail || "")}</span>\n${b2b_esc(x.sms)}</div>`).join("")}
+    </div>`);
+  }
+
+  regler_relances() {
+    const r = this.relances || {}, rg = r.reglage || {};
+    const tous = (this.donnees || {}).groupes || [];
+    const coches = String(rg.groupes || "").split("\n").map((g) => g.trim());
+    const dlg = new frappe.ui.Dialog({
+      title: "Régler les relances automatiques des pros",
+      fields: [
+        { fieldname: "actif", fieldtype: "Check", label: "Relances en marche", default: Number(rg.actif) ? 1 : 0 },
+        { fieldname: "date_debut", fieldtype: "Date", label: "Les envois commencent le", default: rg.date_debut, reqd: 1 },
+        { fieldtype: "Column Break" },
+        { fieldname: "jours_entre_messages", fieldtype: "Int", label: "Jours au moins entre deux messages au même client", default: rg.jours_entre_messages },
+        { fieldname: "max_par_jour", fieldtype: "Int", label: "Messages par jour au plus", default: rg.max_par_jour },
+        { fieldtype: "Section Break", label: "Groupes concernés" },
+        ...tous.map((g, i) => ({ fieldname: "groupe_" + i, fieldtype: "Check", label: g, default: coches.includes(g) ? 1 : 0 })),
+        { fieldtype: "Section Break", label: "Palier de ristourne — sans remise" },
+        { fieldname: "palier_actif", fieldtype: "Check", label: "Prévenir le client proche du palier suivant", default: Number(rg.palier_actif) ? 1 : 0 },
+        { fieldtype: "Column Break" },
+        { fieldname: "palier_part", fieldtype: "Float", label: "Proche = il manque au plus (% du palier)", default: rg.palier_part },
+        { fieldtype: "Section Break", label: "En retard sur son rythme — sans remise" },
+        { fieldname: "retard_actif", fieldtype: "Check", label: "Relancer le client en retard", default: Number(rg.retard_actif) ? 1 : 0 },
+        { fieldtype: "Column Break" },
+        { fieldname: "retard_jours_min", fieldtype: "Int", label: "Pas avant (jours sans livraison)", default: rg.retard_jours_min },
+        { fieldtype: "Section Break", label: "Jamais acheté, et perdu (rien depuis 12 mois)" },
+        { fieldname: "bienvenue_actif", fieldtype: "Check", label: "Écrire au pro qui n’a jamais acheté", default: Number(rg.bienvenue_actif) ? 1 : 0 },
+        { fieldname: "bienvenue_pourcent", fieldtype: "Float", label: "Code offert (%), 0 = sans code", default: rg.bienvenue_pourcent },
+        { fieldtype: "Column Break" },
+        { fieldname: "perdu_actif", fieldtype: "Check", label: "Écrire au pro perdu", default: Number(rg.perdu_actif) ? 1 : 0 },
+        { fieldname: "perdu_pourcent", fieldtype: "Float", label: "Code offert (%), 0 = sans code", default: rg.perdu_pourcent },
+        { fieldtype: "Column Break" },
+        { fieldname: "code_validite_jours", fieldtype: "Int", label: "Code valable (jours)", default: rg.code_validite_jours },
+        { fieldname: "redite_mois", fieldtype: "Int", label: "Pas deux fois en moins de (mois)", default: rg.redite_mois },
+        { fieldtype: "Section Break" },
+        { fieldname: "lien_fiche", fieldtype: "Data", label: "Lien de l’espace pro dans les messages", default: rg.lien_fiche,
+          description: "Vide : " + (r.lien || "") },
+      ],
+      primary_action_label: "Enregistrer",
+      primary_action: async (v) => {
+        const valeurs = Object.assign({}, v, { groupes: tous.filter((g, i) => v["groupe_" + i]) });
+        ["actif", "palier_actif", "retard_actif", "bienvenue_actif", "perdu_actif"].forEach((k) => { valeurs[k] = v[k] ? 1 : 0; });
+        ["bienvenue_pourcent", "perdu_pourcent", "max_par_jour"].forEach((k) => { valeurs[k] = v[k] || 0; });
+        valeurs.lien_fiche = v.lien_fiche || "";
+        const res = await frappe.call({ method: "customization_app.relances_pro.regler", type: "POST", args: { valeurs }, freeze: true });
+        dlg.hide();
+        frappe.show_alert({ message: "Réglage enregistré", indicator: "green" });
+        this.charger_relances(res.message);
+      },
+    });
+    dlg.show();
+  }
+
+  // ---------------------------------------------------------------- demandes reçues du site
+
+  async charger_demandes(donnees) {
+    const $d = this.$root.find("#b2b-demandes");
+    let r = donnees;
+    try {
+      r = r || (await frappe.call({ method: "customization_app.relances_pro.demandes" })).message || {};
+    } catch (e) {
+      $d.find(".corps").html('<div class="b2b-vide">Les demandes du site n’ont pas pu être lues.</div>');
+      return;
+    }
+    const liste = r.demandes || [];
+    $d.find("summary").html(`📥 Demandes reçues du site <span class="b2b-badge ${r.nouvelles ? "a3" : "ok"}">${r.nouvelles ? r.nouvelles + " à appeler" : "aucune en attente"}</span>
+      <span class="b2b-muted" style="font-weight:400;"> ${liste.length} demande(s) sur ${r.jours} jours : « Devenir client pro » et candidatures de techniciens partenaires.</span>`);
+    if (r.nouvelles) $d.attr("open", "open");
+    $d.find(".corps").html(liste.length ? `<div class="b2b-scroll" style="margin-top:10px;"><table class="b2b-table"><thead><tr>
+        <th>Reçue</th><th>Demande</th><th>Qui</th><th>Téléphone</th><th>Lieu</th><th>État</th><th></th></tr></thead><tbody>
+        ${liste.map((d) => `<tr>
+          <td>${b2b_j(d.jours)}<br><span class="b2b-muted">${b2b_date(d.recu_le)}</span></td>
+          <td><span class="b2b-badge groupe">${b2b_esc(d.genre)}</span>${d.aussi_client_pro ? '<br><span class="b2b-muted">veut aussi être client pro</span>' : ""}</td>
+          <td><div class="b2b-nom">${b2b_esc(d.qui)}</div><span class="b2b-muted">${b2b_esc(d.contact || "")}</span>
+            ${d.client ? `<br><span class="b2b-badge ok" title="Ce numéro est déjà sur une fiche client">déjà client : ${b2b_esc(d.client)}${d.client_groupe ? " (" + b2b_esc(d.client_groupe) + ")" : ""}</span>` : ""}</td>
+          <td>${d.telephone ? `<a href="tel:${b2b_esc(d.telephone)}">${b2b_esc(d.telephone)}</a>` : "—"}</td>
+          <td>${b2b_esc(d.lieu || "—")}</td>
+          <td><span class="b2b-badge ${d.nouvelle ? "a3" : "a1"}">${d.nouvelle ? "À appeler" : b2b_esc(d.statut)}</span></td>
+          <td style="white-space:nowrap;">${d.nouvelle ? `<button class="btn btn-xs btn-default b2b-demande-appelee" data-doctype="${b2b_esc(d.doctype)}" data-nom="${b2b_esc(d.nom)}">✅ Appelé</button>` : ""}
+            <a class="btn btn-xs btn-default" href="/app/${d.doctype === "Lead" ? "lead" : "candidature-partenaire"}/${encodeURIComponent(d.nom)}" target="_blank" title="Ouvrir la demande">↗</a></td>
+        </tr>`).join("")}</tbody></table></div>`
+      : '<div class="b2b-vide">Aucune demande reçue du site sur la période.</div>');
+  }
+
+  async demande_appelee(doctype, nom) {
+    const r = await frappe.call({ method: "customization_app.relances_pro.demande_appelee", type: "POST", args: { doctype, nom }, freeze: true });
+    this.charger_demandes(r.message);
   }
 
   // ---------------------------------------------------------------- tournée commerciale

@@ -429,6 +429,9 @@ def run_cron():
     run_safely("Cron - bon de fidélité des clients fiables", bon_fidelite.passage_du_matin)
     run_safely("Cron - offre du site des clients hors secteur", offre_site.passage_du_matin)
     run_safely("Cron - campagne des clients qui n’ont jamais commandé", offre_site.passage_campagne)
+    from customization_app import relances_pro
+
+    run_safely("Cron - relances automatiques des clients pros", relances_pro.passage_du_matin)
     return run_safely("Cron - 3e SMS de relance d’entretien", passage_du_matin)
 
 

@@ -1,0 +1,187 @@
+{
+ "actions": [],
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "name": "Relance Pro",
+ "creation": "2026-12-06 04:00:00.000000",
+ "modified": "2026-12-06 04:00:00.000000",
+ "allow_rename": 0,
+ "autoname": "format:RPRO-{YYYY}-{#####}",
+ "naming_rule": "Expression",
+ "title_field": "nom_client",
+ "in_create": 1,
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Responsable B2B"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Sales Manager"
+  }
+ ],
+ "fields": [
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "options": "Customer",
+   "label": "Client",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "nom_client",
+   "fieldtype": "Data",
+   "label": "Nom du client",
+   "fetch_from": "client.customer_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "groupe",
+   "fieldtype": "Data",
+   "label": "Groupe",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "type",
+   "fieldtype": "Select",
+   "label": "Message",
+   "options": "En retard\nPalier de ristourne\nJamais acheté\nPerdu",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "envoye_le",
+   "fieldtype": "Datetime",
+   "label": "Envoyé le",
+   "in_list_view": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "detail",
+   "fieldtype": "Data",
+   "label": "Pourquoi",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "cle",
+   "fieldtype": "Data",
+   "label": "Clé",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_envoi",
+   "fieldtype": "Section Break",
+   "label": "Envoi"
+  },
+  {
+   "fieldname": "numero",
+   "fieldtype": "Data",
+   "label": "Numéro",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sms_etat",
+   "fieldtype": "Data",
+   "label": "SMS",
+   "read_only": 1
+  },
+  {
+   "fieldname": "email_etat",
+   "fieldtype": "Data",
+   "label": "E-mail",
+   "read_only": 1
+  },
+  {
+   "fieldname": "bon",
+   "fieldtype": "Link",
+   "options": "Bon de reduction",
+   "label": "Code de réduction",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sms_texte",
+   "fieldtype": "Small Text",
+   "label": "Texte du SMS",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_suite",
+   "fieldtype": "Section Break",
+   "label": "Et ensuite"
+  },
+  {
+   "fieldname": "a_commande_le",
+   "fieldtype": "Date",
+   "label": "Livré de nouveau le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "livraison",
+   "fieldtype": "Link",
+   "options": "Delivery Note",
+   "label": "Bon de livraison",
+   "read_only": 1
+  }
+ ],
+ "field_order": [
+  "client",
+  "nom_client",
+  "groupe",
+  "col_1",
+  "type",
+  "envoye_le",
+  "detail",
+  "cle",
+  "sec_envoi",
+  "numero",
+  "sms_etat",
+  "email_etat",
+  "bon",
+  "col_2",
+  "sms_texte",
+  "sec_suite",
+  "a_commande_le",
+  "livraison"
+ ]
+}

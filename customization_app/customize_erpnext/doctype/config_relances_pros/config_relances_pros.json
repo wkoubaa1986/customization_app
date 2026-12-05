@@ -1,0 +1,182 @@
+{
+ "actions": [],
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "name": "Config Relances Pros",
+ "creation": "2026-12-06 04:00:00.000000",
+ "modified": "2026-12-06 04:00:00.000000",
+ "issingle": 1,
+ "track_changes": 1,
+ "permissions": [
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "Responsable B2B"
+  }
+ ],
+ "fields": [
+  {
+   "fieldname": "sec_general",
+   "fieldtype": "Section Break",
+   "label": "Relances automatiques des clients pros",
+   "description": "Chaque matin, un pro reçoit un SMS (et un e-mail s’il a une adresse) selon sa situation dans l’écran « Clients Pro ». Ce réglage se modifie aussi depuis cet écran, bouton « Régler »."
+  },
+  {
+   "fieldname": "actif",
+   "fieldtype": "Check",
+   "label": "Relances en marche",
+   "default": "1"
+  },
+  {
+   "fieldname": "date_debut",
+   "fieldtype": "Date",
+   "label": "Les envois commencent le",
+   "default": "2027-01-02"
+  },
+  {
+   "fieldname": "col_g",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "jours_entre_messages",
+   "fieldtype": "Int",
+   "label": "Jours au moins entre deux messages au même client",
+   "default": "30"
+  },
+  {
+   "fieldname": "max_par_jour",
+   "fieldtype": "Int",
+   "label": "Messages par jour au plus",
+   "default": "20"
+  },
+  {
+   "fieldname": "col_g2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "groupes",
+   "fieldtype": "Small Text",
+   "label": "Groupes concernés (un par ligne)",
+   "default": "Technicien\nQuincaillerie\nCompte Pro\nPro Grand Rayon"
+  },
+  {
+   "fieldname": "lien_fiche",
+   "fieldtype": "Data",
+   "label": "Lien de l’espace pro dans les messages",
+   "description": "Vide : l’adresse de connexion de la fiche client."
+  },
+  {
+   "fieldname": "sec_messages",
+   "fieldtype": "Section Break",
+   "label": "Les quatre messages"
+  },
+  {
+   "fieldname": "retard_actif",
+   "fieldtype": "Check",
+   "label": "« En retard » : silence plus long que 1,5 × son rythme",
+   "default": "1"
+  },
+  {
+   "fieldname": "retard_jours_min",
+   "fieldtype": "Int",
+   "label": "« En retard » : pas avant (jours sans livraison)",
+   "default": "30"
+  },
+  {
+   "fieldname": "palier_actif",
+   "fieldtype": "Check",
+   "label": "« Palier de ristourne » : proche du palier suivant",
+   "default": "1"
+  },
+  {
+   "fieldname": "palier_part",
+   "fieldtype": "Percent",
+   "label": "Proche = il manque au plus (% du palier)",
+   "default": "25"
+  },
+  {
+   "fieldname": "col_m",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bienvenue_actif",
+   "fieldtype": "Check",
+   "label": "« Jamais acheté » : présentation de l’espace pro",
+   "default": "1"
+  },
+  {
+   "fieldname": "bienvenue_pourcent",
+   "fieldtype": "Percent",
+   "label": "Code offert (%), 0 = sans code",
+   "default": "5"
+  },
+  {
+   "fieldname": "perdu_actif",
+   "fieldtype": "Check",
+   "label": "« Perdu » : rien depuis 12 mois",
+   "default": "1"
+  },
+  {
+   "fieldname": "perdu_pourcent",
+   "fieldtype": "Percent",
+   "label": "Code offert (%), 0 = sans code",
+   "default": "5"
+  },
+  {
+   "fieldname": "col_m2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "code_validite_jours",
+   "fieldtype": "Int",
+   "label": "Code valable (jours)",
+   "default": "30"
+  },
+  {
+   "fieldname": "redite_mois",
+   "fieldtype": "Int",
+   "label": "« Jamais acheté » / « Perdu » : pas deux fois en moins de (mois)",
+   "default": "6"
+  }
+ ],
+ "field_order": [
+  "sec_general",
+  "actif",
+  "date_debut",
+  "col_g",
+  "jours_entre_messages",
+  "max_par_jour",
+  "col_g2",
+  "groupes",
+  "lien_fiche",
+  "sec_messages",
+  "retard_actif",
+  "retard_jours_min",
+  "palier_actif",
+  "palier_part",
+  "col_m",
+  "bienvenue_actif",
+  "bienvenue_pourcent",
+  "perdu_actif",
+  "perdu_pourcent",
+  "col_m2",
+  "code_validite_jours",
+  "redite_mois"
+ ]
+}

@@ -125,6 +125,8 @@ def palier(ca_ht_annee: float, paliers: list) -> dict | None:
     if prochain:
         out["prochain"] = {"taux": float(prochain["taux"]), "seuil": float(prochain["minimum"]),
                            "manque": round(float(prochain["minimum"]) - ca_ht_annee, 3)}
+        if prochain.get("fin"):                          # fin de la période de ristourne (relances_pro : « avant le … »)
+            out["prochain"]["fin"] = str(prochain["fin"])
     return out
 
 
@@ -180,7 +182,7 @@ def _debut_periode(periode: str, aujourd_hui: date) -> date:
 def _paliers_par_groupe(aujourd_hui: date) -> dict:
     rows = frappe.db.sql(
         """select r.group_client, p.montant_ht_minimum minimum, p.montant_ht_maximum maximum,
-                  p.`pourcentage_de_réduction` taux
+                  p.`pourcentage_de_réduction` taux, r.`valable_jusquà` fin
            from `tabRistourne` r join `tabPalier ristourne` p on p.parent = r.name
            where r.docstatus = 1 and ifnull(r.client, '') = ''
              and %(j)s between r.valable_de and r.`valable_jusquà`""", {"j": aujourd_hui}, as_dict=True)
@@ -255,6 +257,25 @@ def secteurs() -> list:
     return [{"nom": r.name, "description": r.description or ""} for r in sorted(rows, key=cle)]
 
 
+def _champs_badge_paiement() -> list:
+    """Les deux champs du badge Paiement sur la fiche client, s'ils existent (posés par badges_client)."""
+    meta = frappe.get_meta("Customer")
+    return [c for c in ("custom_badge_paiement", "custom_badge_paiement_detail") if meta.has_field(c)]
+
+
+def _dernieres_relances(noms: list) -> dict:
+    """{client: {type, le, detail, livre_le}} — la dernière relance automatique envoyée à chaque pro (relances_pro)."""
+    if not noms or not frappe.db.exists("DocType", "Relance Pro"):
+        return {}
+    out = {}
+    for r in frappe.get_all("Relance Pro", filters={"client": ["in", noms]},
+                            fields=["client", "type", "envoye_le", "detail", "a_commande_le"],
+                            order_by="envoye_le desc", limit_page_length=0):
+        out.setdefault(r.client, {"type": r.type, "le": str(r.envoye_le)[:10], "detail": r.detail,
+                                  "livre_le": str(r.a_commande_le) if r.a_commande_le else None})
+    return out
+
+
 def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: date | None = None) -> dict:
     aujourd_hui = aujourd_hui or _d(nowdate())
     debut = _debut_periode(periode, aujourd_hui)
@@ -269,7 +290,7 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
         "Customer", filters=filtres,
         fields=["name", "customer_name", "customer_group", "mobile_no", "custom_telephone", "territory",
                 "custom_derniere_visite", "custom_autoriser_accès_fiche_client as acces_fiche",
-                "custom_gere_par_partenaire as partenaire"],
+                "custom_gere_par_partenaire as partenaire", *_champs_badge_paiement()],
         limit_page_length=0)
     if not clients:
         return {"lignes": [], "kpis": {}, "rythmes_groupe": {}}
@@ -322,6 +343,7 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
            where docstatus = 1 and customer in %(c)s and posting_date >= %(d)s group by customer""",
         {"c": noms, "d": jan1}, as_dict=True)}
     paliers = _paliers_par_groupe(aujourd_hui)
+    relances = _dernieres_relances(noms)
     visites = _visites_par_client(noms, aujourd_hui)
     geo = _geo_par_client(noms)
 
@@ -380,6 +402,9 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
             "client": n, "nom": c.customer_name, "groupe": c.customer_group,
             "telephone": c.mobile_no or c.custom_telephone or "", "territoire": c.territory,
             "commercial": commerciaux.get(n), "partenaire": bool(c.partenaire),
+            # Badge Paiement (badges_client, sa demande du 05/12/2026) : « Chèque impayé », « Mauvais payeur »…
+            "badge_paiement": {"badge": c.get("custom_badge_paiement") or "", "detail": c.get("custom_badge_paiement_detail") or ""},
+            "relance_auto": relances.get(n),            # la dernière relance automatique (relances_pro)
             "acces_fiche": bool(c.acces_fiche),
             "ca_ht": round(ca_periode.get(n, 0.0), 3),
             "nb_bl": nb_periode.get(n, 0),

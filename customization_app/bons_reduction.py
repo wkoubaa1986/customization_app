@@ -243,9 +243,10 @@ def peut_offrir(utilisateur: str | None = None, cfg: dict | None = None) -> bool
     return utilisateur in ((cfg or reglages()).get("utilisateurs") or [])
 
 
-def _client_exclu(client: str, cfg: dict) -> str | None:
+def _client_exclu(client: str, cfg: dict, pros: bool = False) -> str | None:
+    """`pros` : la relance automatique des pros (relances_pro) offre, elle, un code à un client pro."""
     groupe = frappe.db.get_value("Customer", client, "customer_group")
-    if groupe and groupe in cfg["groupes_exclus_liste"]:
+    if not pros and groupe and groupe in cfg["groupes_exclus_liste"]:
         return _("Client du groupe « {0} » : il a déjà la ristourne, pas de bon de réduction.").format(groupe)
     # Client du partenaire (sa décision du 05/12/2026) : pas de bon — on prévient le partenaire (rattrapage).
     from customization_app import partenaire_clients as PC
@@ -308,7 +309,7 @@ def controler(doc):
     else:
         doc.montant = 0
     if doc.is_new():
-        exclu = _client_exclu(doc.client, cfg) or refus_paiement(doc.client, doc.motif, cfg)
+        exclu = _client_exclu(doc.client, cfg, pros=bool(doc.flags.get("pros_acceptes"))) or refus_paiement(doc.client, doc.motif, cfg)
         if exclu:
             frappe.throw(exclu, title=_("Bon de réduction"))
 
