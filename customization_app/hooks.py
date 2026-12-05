@@ -766,7 +766,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   # type d'intervention, employé, statut, durée, date planifiée.
                   _js("sales_order_tache_details.js"),
                   # 📜 Historique client + « 🔧 À proposer » : listes d'appels, rattrapage, commandes à traiter.
-                  _js("historique_client.js"),
+                  # Dossier client : entretien, contrôle PPM et historique des réparations atelier.
+                  _js("historique_client.js") + "&revision=dossier-atelier-20261204",
                   # 🎁 Bon de réduction : fenêtre « Offrir un bon » (liste d'appel, intervention, fiche client).
                   _js("bon_reduction.js"),
                   # 🏷 Badges de comportement des clients (paiement, entretien) : fiche client, commande, cartes d'appel.

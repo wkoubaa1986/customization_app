@@ -5,7 +5,9 @@ lampe UV, résine d'adoucisseur, cartouches du porte-filtre.
 
 LES RÈGLES (validées par l'utilisateur le 07/10/2026)
 -----------------------------------------------------
-- Osmoseur : PP, UDF, CTO tous les 6 mois ; T33, Minéral, Alcalin tous les ans ; membrane tous les 24 mois.
+- Osmoseur : PP, UDF, CTO tous les 6 mois ; T33, Minéral, Alcalin tous les ans.
+- Membrane (correction du 04/12/2026) : contrôle du PPM de l'eau produite ; remplacement seulement au-dessus de
+  200 ppm. Une durée écoulée ou un rapport libre ambigu ne suffisent jamais à autoriser le remplacement.
 - Lampe UV : tous les 9 mois, SAUF si le client a l'activation automatique (Relais 24 V « Rel-24V », l'ancien capteur
   « Acc029-A », ou un osmoseur « UV Automatique »).
 - Adoucisseur : résine tous les 3 ans, en proposant d'abord un test de dureté.
@@ -19,7 +21,8 @@ COMMENT
 -------
 On lit les lignes de commande (et leurs lignes « emballées » : un pack ou un osmoseur vendu en ensemble y détaille son
 contenu tel qu'il était à la vente). Chaque ligne produit des événements datés : « pièce achetée » ou « machine posée,
-qui implique telles pièces ». Pour chaque pièce, le compteur part du plus récent des deux ; échéance = départ + intervalle.
+qui implique telles pièces ». Pour les pièces à intervalle, le compteur part du plus récent des deux ; échéance = départ
++ intervalle. La membrane garde sa date de référence, mais demande un contrôle PPM sans échéance de remplacement.
 
 ⚠️ LES COMMANDES, PAS LES BL. Les ventes faites par le partenaire Economiq ont un BL de main d'œuvre seulement (les
 produits sont à lui) : lire les BL ferait croire que ses clients n'achètent jamais de cartouches.
@@ -27,10 +30,12 @@ produits sont à lui) : lire les BL ferait croire que ses clients n'achètent ja
 le 16/08/2025, et 7 579 lignes de 2025 portent encore les anciens noms.
 
 Les intervalles, l'activation et les messages se règlent dans « Config Relances » → table « Pièces à proposer » (vide =
-DEFAUT_PIECES). La reconnaissance des articles, elle, est ici : elle dépend des codes du catalogue.
+DEFAUT_PIECES). La condition PPM de la membrane prime sur son ancien intervalle. La reconnaissance des articles, elle,
+est ici : elle dépend des codes du catalogue.
 """
 from __future__ import annotations
 
+import math
 import re
 import statistics
 
@@ -41,6 +46,7 @@ from frappe.utils import add_months, cint, date_diff, getdate, nowdate
 
 FIXE = "Fixe"
 HISTORIQUE = "Selon historique"
+MESSAGE_MEMBRANE = "Contrôler le PPM de l’eau produite. Remplacement à proposer uniquement au-dessus de 200 ppm."
 
 DEFAUT_PIECES = [
     {"cle": "pp", "libelle": "Cartouche PP (sédiments)", "intervalle_mois": 6, "mode": FIXE, "actif": 1, "message": ""},
@@ -49,7 +55,9 @@ DEFAUT_PIECES = [
     {"cle": "t33", "libelle": "Post-filtre T33", "intervalle_mois": 12, "mode": FIXE, "actif": 1, "message": ""},
     {"cle": "mineral", "libelle": "Cartouche minérale", "intervalle_mois": 12, "mode": FIXE, "actif": 1, "message": ""},
     {"cle": "alcalin", "libelle": "Cartouche alcaline", "intervalle_mois": 12, "mode": FIXE, "actif": 1, "message": ""},
-    {"cle": "membrane", "libelle": "Membrane d’osmose", "intervalle_mois": 24, "mode": FIXE, "actif": 1, "message": ""},
+    # Ancien intervalle conservé pour la compatibilité des réglages ; jamais utilisé comme décision de remplacement.
+    {"cle": "membrane", "libelle": "Membrane d’osmose", "intervalle_mois": 24, "mode": FIXE, "actif": 1,
+     "message": MESSAGE_MEMBRANE},
     # Pas de rappel quand l'UV de l'osmoseur a l'activation automatique (Relais 24 V) : règle dans `calculer`.
     {"cle": "lampe_uv", "libelle": "Lampe UV", "intervalle_mois": 9, "mode": FIXE, "actif": 1, "message": ""},
     {"cle": "resine", "libelle": "Résine de l’adoucisseur", "intervalle_mois": 36, "mode": FIXE, "actif": 1,
@@ -213,6 +221,28 @@ def _rythme(dates: list, defaut: int) -> tuple[int, bool]:
     return max(1, min(24, mois)), True
 
 
+def remplacement_membrane_autorise(mesure) -> bool:
+    """Seuil métier pur, pour une future mesure structurée et vérifiée ; jamais de lecture d'un texte libre.
+
+    Aucune source structurée de mesure n'est disponible actuellement : `calculer` reste donc en contrôle.
+    La provenance, la machine et la date devront être validées avant tout branchement à cette fonction.
+    """
+    if not isinstance(mesure, dict) or mesure.get("unite") != "ppm" or mesure.get("point") != "eau_produite":
+        return False
+    valeur = mesure.get("valeur")
+    if isinstance(valeur, bool) or not isinstance(valeur, (int, float)):
+        return False
+    try:
+        return math.isfinite(valeur) and valeur > 200
+    except (OverflowError, TypeError, ValueError):
+        return False
+
+
+def _ordre_piece(piece: dict) -> tuple:
+    """Les contrôles sans date suivent les pièces datées, dans un ordre stable."""
+    return (not bool(piece.get("echeance")), piece.get("echeance") or "", piece["cle"])
+
+
 def calculer(evenements: list, regles: dict, aujourd_hui=None, libelles: dict | None = None) -> list:
     """Les pièces suivies et leur échéance. PURE.
 
@@ -223,11 +253,14 @@ def calculer(evenements: list, regles: dict, aujourd_hui=None, libelles: dict | 
     today = getdate(aujourd_hui or nowdate())
     libelles = libelles or {}
     achats, poses, machines = {}, {}, set()
+    references = {}
     auto_uv = False
     for e in evenements:
         d = getdate(e["date"]) if e.get("date") else None
         if not d:
             continue
+        for cle, articles in (e.get("articles_par_piece") or {}).items():
+            references.setdefault((d, e.get("code"), cle), set()).update(a for a in articles if a)
         for k in e.get("achat") or ():
             achats.setdefault(k, []).append((d, e.get("code")))
         m = e.get("machine")
@@ -259,6 +292,18 @@ def calculer(evenements: list, regles: dict, aujourd_hui=None, libelles: dict | 
         dernier_achat = max(achats.get(cle, []), default=None)
         derniere_pose = max(poses.get(cle, []), default=None)
         depart = max([x for x in (dernier_achat, derniere_pose) if x], key=lambda x: x[0])
+        origine = "achat" if dernier_achat and dernier_achat[0] >= depart[0] else "pose"
+        articles_reference = sorted(references.get((depart[0], depart[1], cle), set()))
+        if cle == "membrane":
+            # Aucun champ de mesure fiable en base. Les notes « Tds 235 » sans unité/point/machine
+            # ne sont pas interprétées : l'ancien compteur de 24 mois devient un contrôle, pas un achat.
+            out.append({"cle": cle, "libelle": regle.get("libelle") or "Membrane d’osmose",
+                        "depuis": str(depart[0]), "article_depart": depart[1] or "", "origine": origine,
+                        "articles_reference": articles_reference, "echeance": "", "statut": "controle",
+                        "retard_jours": 0, "intervalle_mois": 0, "appris": False, "message": MESSAGE_MEMBRANE,
+                        "type_suivi": "controle_ppm", "changement_conditionnel": True,
+                        "remplacement_autorise": False, "action": "controler_ppm", "mesure_ppm": None})
+            continue
         intervalle, appris = cint(regle.get("intervalle_mois")) or 6, False
         # Porte-filtre : le rythme du client. Les cartouches 10" partagées avec l'osmoseur gardent la règle de
         # l'osmoseur dès qu'il en a un ; sans osmoseur, elles suivent aussi le rythme du client.
@@ -276,7 +321,6 @@ def calculer(evenements: list, regles: dict, aujourd_hui=None, libelles: dict | 
             statut = "ancien" if jours > 2 * intervalle * 30.44 else "retard"
         else:
             statut = "bientot" if -jours <= JOURS_BIENTOT else "ok"
-        origine = "achat" if dernier_achat and dernier_achat[0] >= depart[0] else "pose"
         if cle.startswith("pf:"):
             libelle = libelles.get(cle[3:]) or cle[3:]
         elif cle.startswith("lampe_uv:"):
@@ -284,9 +328,10 @@ def calculer(evenements: list, regles: dict, aujourd_hui=None, libelles: dict | 
         else:
             libelle = regle.get("libelle") or cle
         out.append({"cle": cle, "libelle": libelle, "depuis": str(depart[0]), "article_depart": depart[1] or "",
+                    "articles_reference": articles_reference,
                     "origine": origine, "echeance": str(echeance), "statut": statut, "retard_jours": max(0, jours),
                     "intervalle_mois": intervalle, "appris": appris, "message": regle.get("message") or ""})
-    out.sort(key=lambda p: (p["echeance"], p["cle"]))
+    out.sort(key=_ordre_piece)
     return out
 
 
@@ -312,7 +357,7 @@ def regrouper(pieces: list) -> list:
                     "echeance": ref["echeance"], "membres": [p["cle"] for p in lot]})
         restantes = [p for p in restantes if p not in lot]
     out += restantes
-    out.sort(key=lambda p: (p["echeance"], p["cle"]))
+    out.sort(key=_ordre_piece)
     return out
 
 
@@ -416,6 +461,10 @@ def evenements_par_client(clients: list) -> tuple[dict, dict]:
                 if machine:
                     break
         achat = set(pieces_de_l_article(l.item_code, l.item_group))
+        articles_par_piece = {}
+        for x in contenu:
+            for cle in pieces_de_l_article(x.item_code, x.item_group):
+                articles_par_piece.setdefault(cle, set()).add(x.item_code)
         # Le contenu d'une MACHINE (membrane, minéral, cartouches du porte-filtre neuf) est « posé avec elle » : il est
         # déjà dans `machine["pieces"]`. Le contenu d'un PACK d'entretien, lui, est un achat de pièces.
         if not machine:
@@ -424,7 +473,8 @@ def evenements_par_client(clients: list) -> tuple[dict, dict]:
         auto = l.item_code in ARTICLES_AUTO_UV or any(c in ARTICLES_AUTO_UV for c in codes_contenu)
         if achat or machine or auto:
             par_client.setdefault(l.customer, []).append(
-                {"date": l.d, "achat": achat, "machine": machine, "auto_uv": auto, "code": l.item_code})
+                {"date": l.d, "achat": achat, "machine": machine, "auto_uv": auto, "code": l.item_code,
+                 "articles_par_piece": {cle: sorted(codes) for cle, codes in articles_par_piece.items()}})
     return par_client, noms
 
 
