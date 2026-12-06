@@ -83,7 +83,7 @@ function bb_table(lignes, premier) {
 async function bb_charger($main) {
 	$main.data("charge", 1);
 	const r = (await frappe.call({ method: "customization_app.bons_bilan.bilan" })).message || {};
-	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {}, os = r.offre_site || {}, rt = r.retour || {};
+	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {}, os = r.offre_site || {}, rt = r.retour || {}, hs = r.hors || {};
 	// La remise en service (06/12/2026) : ce que le 3e SMS offre à ceux qui ne font pas d’entretien — tout est réglable.
 	const offre_retour = (rt.type === "Montant fixe" ? __("{0} DT de réduction sur la main d’œuvre", [bb_n(rt.montant, 0)]) : __("la main d’œuvre offerte"))
 		+ (rt.complet ? " " + __("s’ils changent tous les filtres dus sur leur machine") : "");
@@ -128,6 +128,15 @@ async function bb_charger($main) {
 			<button class="btn btn-default btn-sm bb-site">${__("Qui la recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu-site bb-apercu"></div>
 		</div>
+		<div class="bb-bloc">
+			<h3>${__("Les clients « Hors service »")} <span class="bb-etat ${hs.actif ? "on" : "off"}">${hs.actif ? __("En marche") : __("Éteint")}</span></h3>
+			<div class="bb-sous">${__("Leur fiche dit « Non » à l’entretien et ils n’ont rien payé depuis un an : sans ce passage, ils ne reçoivent plus rien. {0} {1} Rien pour un client qui n’a plus d’appareil, qui refuse les SMS ou qui doit de l’argent. {2} clients par jour au plus, pas deux envois en moins de {3} mois.",
+				[hs.filtres ? __("« Fait lui-même » et vrais refus : le code de l’offre du site ({0} % sur une commande), à partir du jour de départ de l’offre du site.", [bb_n(os.pourcent)]) : "",
+					hs.remise ? __("Injoignables et réponses jamais triées : un seul SMS « Remise en service » ({0}), puis plus rien.", [offre_retour]) : "",
+					hs.max_par_jour, hs.mois])}</div>
+			<button class="btn btn-default btn-sm bb-hors">${__("Qui recevrait quoi au prochain passage ?")}</button>
+			<div class="bb-apercu-hors bb-apercu"></div>
+		</div>
 		<div class="bb-bloc bb-campagne"><h3>${__("Campagne : les clients qui n’ont jamais commandé")}</h3>
 			<div class="bb-sous">${__("Calcul…")}</div></div>
 		<div class="bb-bloc"><h3>${__("Les bons par motif")}</h3>
@@ -161,6 +170,23 @@ async function bb_charger($main) {
 				${e.en_attente ? " — " + __("{0} autres attendent les jours suivants (limite du jour)", [e.en_attente]) : ""}.
 				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}</div>
 				${(a.exemples || []).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)}${x.gouvernorats ? " — " + bb_e(x.gouvernorats) : ""} (2e SMS le ${bb_e(frappe.datetime.str_to_user(x.sms2_le))})</span>${bb_e(x.sms)}</div>`).join("")}`);
+		} finally { $b.prop("disabled", false).text(texte); }
+	});
+
+	$main.find(".bb-hors").on("click", async function () {
+		const $b = $(this).prop("disabled", true), texte = $b.text();
+		$b.text(__("Calcul…"));
+		try {
+			const a = (await frappe.call({ method: "customization_app.hors_service.apercu" })).message || {};
+			const e = a.ecartes || {}, at = a.attente || {};
+			const motifs = [["sans_appareil", __("n’ont plus d’appareil")], ["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")],
+				["exclu", __("pros ou clients du partenaire")], ["bon_en_cours", __("ont déjà un bon")], ["deja_recu", __("déjà servis")], ["paiement", __("doivent de l’argent ou à surveiller")]]
+				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+			$main.find(".bb-apercu-hors").html(`<div class="bb-sous" style="margin:0 0 6px"><b>${__("{0} clients à servir en tout : {1} codes filtres, {2} remises en service", [e.total || 0, e.filtres || 0, e.remise || 0])}</b>
+				— ${__("{0} au prochain passage", [a.candidats])}.
+				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}
+				${at.filtres ? "<br><b>" + bb_e(at.filtres) + "</b>" : ""}${at.remise ? "<br><b>" + bb_e(at.remise) + "</b>" : ""}</div>
+				${(a.exemples || []).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)} — ${x.envoi === "filtres" ? __("code filtres") : __("remise en service")} — ${bb_e(x.reponse)}</span>${bb_e(x.sms)}</div>`).join("")}`);
 		} finally { $b.prop("disabled", false).text(texte); }
 	});
 

@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 18:00:00.000000",
+ "modified": "2026-12-06 21:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -76,6 +76,13 @@
   "seul_mois",
   "col_seul2",
   "offre_site_fait_seul",
+  "sec_hors",
+  "hors_actif",
+  "hors_filtres",
+  "hors_remise",
+  "col_hors",
+  "hors_max_par_jour",
+  "hors_redite_mois",
   "sec_offre_site",
   "offre_site_actif",
   "offre_site_date_debut",
@@ -457,6 +464,48 @@
    "label": "Leur envoyer l’offre du site",
    "default": "1",
    "description": "S’il n’a rien racheté 14 jours après le 2e SMS : le même code que les clients hors secteur, une fois par an au plus."
+  },
+  {
+   "fieldname": "sec_hors",
+   "fieldtype": "Section Break",
+   "label": "Clients « Hors service »",
+   "description": "Badge « Hors service » : la fiche dit « Non » à l’entretien (ou « Perdu ») et aucun entretien n’a été payé depuis un an. Sans ce passage, ils ne reçoivent plus rien. Jamais d’envoi à un client qui n’a plus d’appareil, qui refuse les SMS, qui doit de l’argent, à un pro ou à un client du partenaire."
+  },
+  {
+   "fieldname": "hors_actif",
+   "fieldtype": "Check",
+   "label": "Leur écrire",
+   "default": "1"
+  },
+  {
+   "fieldname": "hors_filtres",
+   "fieldtype": "Check",
+   "label": "Code du site à ceux qui ne veulent pas de technicien",
+   "default": "1",
+   "description": "« Fait lui-même » et vrais refus : le code de l’offre du site (même pourcentage, même validité), à partir du jour de départ de l’offre du site."
+  },
+  {
+   "fieldname": "hors_remise",
+   "fieldtype": "Check",
+   "label": "Un SMS « Remise en service » aux injoignables",
+   "default": "1",
+   "description": "Ne répond pas, réponse jamais triée, jamais appelé : un seul SMS avec le bon de remise en service, puis plus rien. Hors de nos gouvernorats : le code du site à la place."
+  },
+  {
+   "fieldname": "col_hors",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "hors_max_par_jour",
+   "fieldtype": "Int",
+   "label": "Clients par jour au plus",
+   "default": "10"
+  },
+  {
+   "fieldname": "hors_redite_mois",
+   "fieldtype": "Int",
+   "label": "Pas deux envois en moins de (mois)",
+   "default": "12"
   },
   {
    "fieldname": "sec_offre_site",

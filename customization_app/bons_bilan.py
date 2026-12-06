@@ -190,6 +190,10 @@ def bilan():
                            "attente": OS.pas_commencee(cfg, today),
                            "peut_regler": "System Manager" in frappe.get_roles(),
                            "fait_seul": bool(cint(cfg.get("offre_site_fait_seul")) and cint(cfg.get("seul_actif")))},
+            # les clients « Hors service » (hors_service, 06/12/2026) : code filtres ou un SMS de remise en service
+            "hors": {"actif": bool(cint(cfg.get("hors_actif"))), "filtres": bool(cint(cfg.get("hors_filtres"))),
+                     "remise": bool(cint(cfg.get("hors_remise"))), "max_par_jour": cint(cfg.get("hors_max_par_jour")),
+                     "mois": cint(cfg.get("hors_redite_mois")) or 12},
             # la remise en service du 3e SMS (06/12/2026) : ce qu'on offre à ceux qui ne font pas d'entretien
             "retour": dict(RB.offre(cfg), mois=cint(cfg.get("retour_mois")) or 12, une_fois=bool(cint(cfg.get("retour_une_fois")))),
             "jours_suivi": JOURS_SUIVI, "min_par_groupe": MIN_PAR_GROUPE,

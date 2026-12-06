@@ -83,6 +83,9 @@ DEFAUTS = {
     # « Fait lui-même » (badges_client) : il achète ses cartouches sans payer de technicien depuis `seul_mois` mois.
     # Pas de bon à domicile ni de 3e SMS pour lui ; l'offre du site (10 %) s'il n'a rien racheté après les 2 SMS.
     "seul_actif": 1, "seul_mois": 12, "offre_site_fait_seul": 1,
+    # Clients « Hors service » (hors_service, 06/12/2026 : « les vrais refus : envoie un bon de remise filtres ») : le
+    # code du site à ceux qui ne veulent pas de technicien, un seul SMS « Remise en service » aux injoignables.
+    "hors_actif": 1, "hors_filtres": 1, "hors_remise": 1, "hors_max_par_jour": 10, "hors_redite_mois": 12,
     # « La fidélisation, on l'applique sur tous nos secteurs d'activité » (06/12/2026 ; Grand Tunis seul le 05/12) :
     # bon de fidélité ET 3e SMS.
     "zone_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis\nBizerte\nNabeul",

@@ -492,6 +492,9 @@ def run_cron():
     from customization_app import relances_pro
 
     run_safely("Cron - relances automatiques des clients pros", relances_pro.passage_du_matin)
+    from customization_app import hors_service
+
+    run_safely("Cron - clients « Hors service » : code filtres ou remise en service", hors_service.passage_du_matin)
     return run_safely("Cron - 3e SMS de relance d’entretien", passage_du_matin)
 
 

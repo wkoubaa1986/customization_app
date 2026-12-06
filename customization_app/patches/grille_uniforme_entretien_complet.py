@@ -8,7 +8,7 @@ Ses décisions du 06/12/2026 :
 
 Les deux réglages ne sont changés que s'ils portent encore la valeur d'AVANT (15 DT ; les quatre gouvernorats du Grand
 Tunis) : une valeur retouchée à la main entre-temps est laissée telle quelle. Les nouveaux réglages (fidélité à temps,
-remise en service, entretien complet, « fait lui-même ») reçoivent leurs valeurs décidées par `poser_defauts`.
+remise en service, entretien complet, « fait lui-même », clients « Hors service ») reçoivent leurs valeurs décidées par `poser_defauts`.
 Les envois automatiques restent retenus par leurs dates et leurs cases : ce patch n'envoie rien.
 
 Idempotent ; une ligne dit ce qui a été fait.
