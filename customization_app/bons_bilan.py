@@ -165,6 +165,8 @@ def _bons() -> list:
 def bilan():
     frappe.only_for(("System Manager", "Relances"))
     today = nowdate()
+    from customization_app import offre_site as OS
+
     cfg = B.reglages()
     motifs, personnes = resumer_bons(_bons(), today)
     return {"essai": resumer_essai(_lignes_essai(), today), "motifs": motifs, "personnes": personnes,
@@ -175,7 +177,11 @@ def bilan():
             "offre_site": {"actif": bool(cint(cfg.get("offre_site_actif"))), "pourcent": flt(cfg.get("offre_site_pourcent")),
                            "jours": cint(cfg.get("offre_site_validite_jours")) or 30,
                            "max_par_jour": cint(cfg.get("offre_site_max_par_jour")),
-                           "panier_max": flt(cfg.get("offre_site_panier_max"))},
+                           "panier_max": flt(cfg.get("offre_site_panier_max")),
+                           # sa date à elle, qu'il change lui-même (06/12/2026)
+                           "debut": str(cfg.get("offre_site_date_debut") or cfg.get("date_debut") or ""),
+                           "attente": OS.pas_commencee(cfg, today),
+                           "peut_regler": "System Manager" in frappe.get_roles()},
             "jours_suivi": JOURS_SUIVI, "min_par_groupe": MIN_PAR_GROUPE,
             "reglage": {"actif": bool(cint(cfg.get("sms3_actif"))), "part_bon": flt(cfg.get("sms3_part_bon")),
                         "delai": cint(cfg.get("sms3_delai_jours")), "max_par_jour": cint(cfg.get("sms3_max_par_jour")),

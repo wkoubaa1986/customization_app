@@ -108,10 +108,11 @@ async function bb_charger($main) {
 			<div class="bb-apercu-fidelite bb-apercu"></div>
 		</div>
 		<div class="bb-bloc">
-			<h3>${__("L’offre du site des clients hors secteur")} <span class="bb-etat ${os.actif && !r.attente ? "on" : "off"}">${!os.actif ? __("Éteinte") : r.attente ? __("En attente") : __("En marche")}</span></h3>
+			<h3>${__("L’offre du site des clients hors secteur")} <span class="bb-etat ${os.actif && !os.attente ? "on" : "off"}">${!os.actif ? __("Éteinte") : os.attente ? __("En attente") : __("En marche")}</span></h3>
 			<div class="bb-sous">${__("Un client hors secteur dont les filtres sont dus et qui n’a rien commandé {0} jours après le 2e SMS reçoit, par SMS et par e-mail, un code de {1} % à saisir sur le site, valable {2} jours, une seule fois ({3} clients par jour au plus). {4}",
 				[rg.delai, bb_n(os.pourcent), os.jours, os.max_par_jour, os.panier_max > 0 ? __("Le code ne vaut que pour un panier de {0} DT au plus.", [bb_n(os.panier_max, 0)]) : __("Le code vaut sur tout le panier.")])}
-				${r.attente ? `<br><b>${bb_e(r.attente)}</b>` : ""}</div>
+				<br><b>${os.attente ? bb_e(os.attente) : __("Commencée le {0}.", [frappe.datetime.str_to_user(os.debut)])}</b></div>
+			${os.peut_regler ? `<button class="btn btn-default btn-sm bb-site-date">📅 ${__("Changer la date de départ")}</button> ` : ""}
 			<button class="btn btn-default btn-sm bb-site">${__("Qui la recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu-site bb-apercu"></div>
 		</div>
@@ -122,6 +123,17 @@ async function bb_charger($main) {
 		<div class="bb-bloc"><h3>${__("Les bons offerts à la main, par personne")}</h3>${bb_table(r.personnes || [], __("Offert par"))}</div>`);
 
 	bb_campagne($main);
+
+	// 📅 la date de départ de l’offre du site : il la règle lui-même, selon ses arrivages (06/12/2026)
+	$main.find(".bb-site-date").on("click", () => {
+		frappe.prompt([{ fieldname: "date", fieldtype: "Date", label: __("L’offre du site commence le"), default: os.debut, reqd: 1,
+			description: __("Avant ce jour, aucun code ne part. Cette date ne change rien au 3e SMS ni au bon de fidélité.") }],
+			async (v) => {
+				await frappe.call({ method: "customization_app.offre_site.changer_la_date", type: "POST", args: { date: v.date } });
+				frappe.show_alert({ message: __("Date de départ enregistrée."), indicator: "green" });
+				bb_charger($main);
+			}, __("Date de départ de l’offre du site"), __("Enregistrer"));
+	});
 
 	$main.find(".bb-site").on("click", async function () {
 		const $b = $(this).prop("disabled", true), texte = $b.text();

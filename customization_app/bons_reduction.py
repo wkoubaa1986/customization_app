@@ -72,6 +72,9 @@ DEFAUTS = {
     # n'a rien commandé après les 2 SMS reçoit un code de 10 % sur sa prochaine commande du site, valable 30 jours.
     "offre_site_actif": 1, "offre_site_pourcent": 10.0, "offre_site_validite_jours": 30, "offre_site_panier_max": 0.0,
     "offre_site_max_par_jour": 20,
+    # « Rends le lancement à une date que je peux changer moi-même : j'attends un nouvel arrivage » (06/12/2026) :
+    # l'offre du site a SA date, indépendante de celle des envois d'entretien (3e SMS, bon de fidélité).
+    "offre_site_date_debut": "2027-01-02",
     # Campagne « jamais commandé » (offre_site, sa demande du 05/12/2026) : 5 % sur le site et sur une commande saisie
     # ici, hors installation, à tous les clients non pros qui n'ont jamais commandé. Lancée par un bouton.
     "campagne_pourcent": 5.0, "campagne_validite_jours": 30, "campagne_max_par_jour": 100, "campagne_redite_mois": 6,

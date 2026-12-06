@@ -182,7 +182,7 @@ class TestEnBase(unittest.TestCase):
         import frappe
         frappe.set_user("Administrator")
         frappe.db.savepoint("offre_site")
-        self.cfg = dict(B.reglages(), date_debut="2027-01-02", offre_site_actif=1, offre_site_pourcent=10.0,
+        self.cfg = dict(B.reglages(), date_debut="2027-01-02", offre_site_date_debut="2027-01-02", offre_site_actif=1, offre_site_pourcent=10.0,
                         offre_site_validite_jours=30, offre_site_max_par_jour=20, offre_site_panier_max=0.0)
         exclus = self.cfg["groupes_exclus_liste"] or [""]
         self.clients = frappe.get_all("Customer", filters={"disabled": 0, "customer_group": ["not in", exclus],
@@ -292,12 +292,34 @@ class TestEnBase(unittest.TestCase):
         site.assert_not_called()
 
     def test_rien_avant_le_jour_regle_ni_si_eteint(self):
-        with patch.object(B, "reglages", return_value=dict(self.cfg, date_debut="2999-01-01")), patch.object(OS, "envoyer") as envoi:
+        with patch.object(B, "reglages", return_value=dict(self.cfg, offre_site_date_debut="2999-01-01")), patch.object(OS, "envoyer") as envoi:
             self.assertTrue(OS.passage_du_matin()["attente"])
         envoi.assert_not_called()
-        with patch.object(B, "reglages", return_value=dict(self.cfg, date_debut="2020-01-01", offre_site_actif=0)), patch.object(OS, "envoyer") as envoi:
+        with patch.object(B, "reglages", return_value=dict(self.cfg, offre_site_date_debut="2020-01-01", offre_site_actif=0)), patch.object(OS, "envoyer") as envoi:
             self.assertFalse(OS.passage_du_matin()["actif"])
         envoi.assert_not_called()
+
+    def test_l_offre_du_site_a_sa_propre_date(self):
+        """Sa demande du 06/12/2026 : il règle lui-même le départ de l'offre du site (arrivage attendu), sans toucher
+        à la date des envois d'entretien."""
+        # la date générale est loin, celle de l'offre est passée : l'offre part
+        with patch.object(B, "reglages", return_value=dict(self.cfg, date_debut="2999-01-01", offre_site_date_debut="2020-01-01")), \
+                patch.object(OS, "envoyer", return_value={"codes": 0}) as envoi:
+            self.assertNotIn("attente", OS.passage_du_matin())
+        envoi.assert_called_once()
+        # l'inverse : la date générale est passée, celle de l'offre non → rien
+        with patch.object(B, "reglages", return_value=dict(self.cfg, date_debut="2020-01-01", offre_site_date_debut="2999-01-01")), \
+                patch.object(OS, "envoyer") as envoi:
+            self.assertTrue(OS.passage_du_matin()["attente"])
+        envoi.assert_not_called()
+
+    def test_la_phrase_d_attente_de_l_offre(self):
+        self.assertEqual(OS.pas_commencee({"offre_site_date_debut": "2027-02-15"}, "2027-02-14"), "L’offre du site commence le 15/02/2027.")
+        self.assertIsNone(OS.pas_commencee({"offre_site_date_debut": "2027-02-15"}, "2027-02-15"))
+        # date de l'offre vidée : la date générale reprend la main ; rien du tout : pas d'attente
+        self.assertTrue(OS.pas_commencee({"offre_site_date_debut": "", "date_debut": "2027-01-02"}, "2026-12-06"))
+        self.assertIsNone(OS.pas_commencee({}, "2026-12-06"))
+        self.assertEqual(B.DEFAUTS["offre_site_date_debut"], "2027-01-02")
 
     def test_le_cron_du_matin_le_lance(self):
         from customization_app import bon_fidelite as BF

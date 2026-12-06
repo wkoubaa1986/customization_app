@@ -650,12 +650,34 @@ def _marquer_utilise(bon: str, client: str, commande: str | None, jour, remise: 
                     if commande else "🎁 Code du site %s utilisé sur le site (commande non retrouvée ici)." % bon)
 
 
+def pas_commencee(cfg: dict | None, jour) -> str | None:
+    """L'offre du site n'a pas encore commencé → la phrase à montrer ; None si elle a commencé. PURE.
+
+    Elle a SA date (`offre_site_date_debut`, sa demande du 06/12/2026 : il la règle lui-même selon ses arrivages),
+    indépendante de celle du 3e SMS et du bon de fidélité. Date vidée : on retombe sur la date générale."""
+    cfg = cfg or {}
+    debut = cfg.get("offre_site_date_debut") or cfg.get("date_debut")
+    if not debut or getdate(jour) >= getdate(debut):
+        return None
+    return "L’offre du site commence le %s." % formatdate(getdate(debut), "dd/MM/yyyy")
+
+
+@frappe.whitelist(methods=["POST"])
+def changer_la_date(date):
+    """Le jour où l'offre du site commence, changé depuis la page « Bilan des bons » (direction seule)."""
+    frappe.only_for("System Manager")
+    jour = getdate(date)
+    frappe.db.set_single_value(B.CONFIG, "offre_site_date_debut", jour)
+    frappe.clear_cache(doctype=B.CONFIG)
+    return {"debut": str(jour), "attente": pas_commencee({"offre_site_date_debut": jour}, nowdate())}
+
+
 def passage_du_matin():
     cfg = B.reglages()
     suivi = suivre_les_codes()                       # même offre éteinte : les codes déjà partis sont suivis
     if not cint(cfg.get("offre_site_actif")):
         return {"actif": False, "suivi": suivi}
-    attente = B.pas_commence(cfg, nowdate())         # pas avant le jour réglé
+    attente = pas_commencee(cfg, nowdate())          # pas avant SON jour réglé
     if attente:
         return {"actif": True, "attente": attente, "suivi": suivi}
     return dict(envoyer(), suivi=suivi)

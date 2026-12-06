@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 05:00:00.000000",
+ "modified": "2026-12-06 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -58,6 +58,7 @@
   "fidelite_validite_mois",
   "sec_offre_site",
   "offre_site_actif",
+  "offre_site_date_debut",
   "offre_site_pourcent",
   "col_offre_site",
   "offre_site_validite_jours",
@@ -105,7 +106,7 @@
    "label": "Les envois automatiques commencent le",
    "default": "2027-01-02",
    "reqd": 1,
-   "description": "Avant ce jour, aucun envoi automatique ne part (3e SMS, bon de fidélité, offre du site), même si sa case est cochée. « Offrir un bon » à la main marche dès maintenant."
+   "description": "Avant ce jour, aucun envoi automatique d’entretien ne part (3e SMS, bon de fidélité), même si sa case est cochée. « Offrir un bon » à la main marche dès maintenant. L’offre du site a sa propre date, plus bas."
   },
   {
    "fieldname": "col_debut",
@@ -327,6 +328,13 @@
    "label": "Envoyer l’offre du site",
    "default": "1",
    "description": "Décoché : rien ne part."
+  },
+  {
+   "fieldname": "offre_site_date_debut",
+   "fieldtype": "Date",
+   "label": "L’offre du site commence le",
+   "default": "2027-01-02",
+   "description": "Avant ce jour, aucun code du site ne part aux clients hors secteur. Cette date ne dépend pas de celle des envois d’entretien : changez-la selon vos arrivages. Elle se change aussi depuis la page « Bilan des bons »."
   },
   {
    "fieldname": "offre_site_pourcent",
