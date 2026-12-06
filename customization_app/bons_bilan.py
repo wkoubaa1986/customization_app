@@ -178,6 +178,8 @@ def bilan():
     motifs, personnes = resumer_bons(_bons(), today)
     return {"essai": resumer_essai(_lignes_essai(), today), "motifs": motifs, "personnes": personnes,
             "attente": B.pas_commence(cfg, today),
+            # le jour de départ des envois automatiques, que la direction change depuis la page (07/12/2026)
+            "debut": str(cfg.get("date_debut") or ""), "peut_regler": "System Manager" in frappe.get_roles(),
             "fidelite": {"actif": bool(cint(cfg.get("fidelite_actif"))), "montant": flt(cfg.get("fidelite_montant")),
                          "mois": cint(cfg.get("fidelite_a_temps_mois")) or 7,
                          "plein_tarif": bool(cint(cfg.get("fidelite_plein_tarif"))),
@@ -196,7 +198,9 @@ def bilan():
             # les clients « Hors service » (hors_service, 06/12/2026) : code filtres ou un SMS de remise en service
             "hors": {"actif": bool(cint(cfg.get("hors_actif"))), "filtres": bool(cint(cfg.get("hors_filtres"))),
                      "remise": bool(cint(cfg.get("hors_remise"))), "max_par_jour": cint(cfg.get("hors_max_par_jour")),
-                     "mois": cint(cfg.get("hors_redite_mois")) or 12},
+                     "mois": cint(cfg.get("hors_redite_mois")) or 12,
+                     # chaque envoi a son jour de départ : les codes celui de l'offre du site, la remise le jour général
+                     "attente": {"filtres": OS.pas_commencee(cfg, today), "remise": B.pas_commence(cfg, today)}},
             # le rythme des SMS (06/12/2026) : code filtres après un rappel sans réponse, réveil avec remise en service
             "suite": {"actif": bool(cint(cfg.get("suite_actif"))), "delai": cint(cfg.get("suite_delai_jours")) or 30,
                       "age_max": cint(cfg.get("suite_age_max_jours")) or 60, "max_par_jour": cint(cfg.get("suite_max_par_jour")),

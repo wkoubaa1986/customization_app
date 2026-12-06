@@ -87,6 +87,10 @@ async function bb_charger($main) {
 	// La remise en service (06/12/2026) : ce que le 3e SMS offre à ceux qui ne font pas d’entretien — tout est réglable.
 	const offre_retour = (rt.type === "Montant fixe" ? __("{0} DT de réduction sur la main d’œuvre", [bb_n(rt.montant, 0)]) : __("la main d’œuvre offerte"))
 		+ (rt.complet ? " " + __("s’ils changent tous les filtres dus sur leur machine") : "");
+	// 📅 le jour de départ des envois automatiques (3e SMS, bon de fidélité, remise en service) : un seul, changé d’ici (07/12/2026)
+	const bouton_date = r.peut_regler ? `<button class="btn btn-default btn-sm bb-date">📅 ${__("Changer la date de départ")}</button> ` : "";
+	const depart = r.attente ? bb_e(r.attente) : (r.debut ? __("Envois automatiques commencés le {0}.", [frappe.datetime.str_to_user(r.debut)]) : "");
+	const hs_at = hs.attente || {}, hs_attend = (!hs.filtres || hs_at.filtres) && (!hs.remise || hs_at.remise);
 	const titres_segments = {
 		"Premier entretien": __("Premier entretien (n’a jamais payé d’entretien) — remise en service"),
 		"Retour": __("Retour (plus d’entretien payé depuis {0} mois) — remise en service", [rt.mois || 12]),
@@ -98,9 +102,9 @@ async function bb_charger($main) {
 			<h3>${__("Le 3e SMS de relance d’entretien")} <span class="bb-etat ${rg.actif && !r.attente ? "on" : "off"}">${!rg.actif ? __("Éteint") : r.attente ? __("En attente") : __("En marche")}</span></h3>
 			<div class="bb-sous">${__("{0} jours après le 2e SMS, sans entretien ni rendez-vous : un dernier rappel, {1} clients par jour au plus. Le bon va à ceux qui ne font pas d’entretien — jamais payé, ou plus rien depuis {2} mois : {3} % d’entre eux, tirés au sort, y trouvent {4} (valable {5} jours{6}) ; les autres reçoivent le même rappel sans bon. Un client seulement en retard reçoit le rappel sans bon.",
 				[rg.delai, rg.max_par_jour, rt.mois || 12, bb_n(rg.part_bon, 0), offre_retour, rg.validite, rt.une_fois ? __(", une seule fois par client") : ""])}
-				${r.attente ? `<br><b>${bb_e(r.attente)} ${__("Aucun 3e SMS avant ce jour. « Offrir un bon » à la main marche déjà.")}</b>` : ""}
+				${r.attente ? `<br><b>${bb_e(r.attente)} ${__("Aucun 3e SMS avant ce jour. « Offrir un bon » à la main marche déjà.")}</b>` : (depart ? `<br><b>${depart}</b>` : "")}
 				${rg.actif ? "" : `<br><b>${__("Rien ne part tant que la case « Envoyer le 3e SMS » du réglage des bons n’est pas cochée.")}</b>`}</div>
-			<button class="btn btn-default btn-sm bb-voir">${__("Qui le recevrait au prochain passage ?")}</button>
+			${bouton_date}<button class="btn btn-default btn-sm bb-voir">${__("Qui le recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu"></div>
 			${vide ? `<div class="bb-vide" style="margin-top:10px">${__("Aucun 3e SMS envoyé pour l’instant : les résultats apparaîtront ici.")}</div>`
 				: (r.essai || []).map((s) => `<div class="bb-seg"><h4>${bb_e(titres_segments[s.segment] || s.segment)}</h4>
@@ -114,8 +118,8 @@ async function bb_charger($main) {
 					fd.grand ? " " + __("Réservé au grand entretien de l’année (T33, minéral ou alcalin à changer).") : "",
 					fd.complet ? " " + __("Le bon ne se retire que si tous les filtres dus sont changés.") : "",
 					bb_e((fd.zone || []).join(", ") || __("tous"))])}
-				${r.attente ? `<br><b>${bb_e(r.attente)}</b>` : ""}</div>
-			<button class="btn btn-default btn-sm bb-fidelite">${r.attente ? __("Qui l’aurait reçu cette semaine ?") : __("Qui le recevrait au prochain passage ?")}</button>
+				${depart ? `<br><b>${depart}</b>` : ""}</div>
+			${bouton_date}<button class="btn btn-default btn-sm bb-fidelite">${r.attente ? __("Qui l’aurait reçu cette semaine ?") : __("Qui le recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu-fidelite bb-apercu"></div>
 		</div>
 		<div class="bb-bloc">
@@ -129,12 +133,14 @@ async function bb_charger($main) {
 			<div class="bb-apercu-site bb-apercu"></div>
 		</div>
 		<div class="bb-bloc">
-			<h3>${__("Les clients « Hors service »")} <span class="bb-etat ${hs.actif ? "on" : "off"}">${hs.actif ? __("En marche") : __("Éteint")}</span></h3>
+			<h3>${__("Les clients « Hors service »")} <span class="bb-etat ${hs.actif && !hs_attend ? "on" : "off"}">${!hs.actif ? __("Éteint") : hs_attend ? __("En attente") : __("En marche")}</span></h3>
 			<div class="bb-sous">${__("Leur fiche dit « Non » à l’entretien et ils n’ont rien payé depuis un an : sans ce passage, ils ne reçoivent plus rien. {0} {1} Rien pour un client qui n’a plus d’appareil, qui refuse les SMS ou qui doit de l’argent. {2} clients par jour au plus, pas deux envois en moins de {3} mois.",
 				[hs.filtres ? __("« Fait lui-même » et vrais refus : le code de l’offre du site ({0} % sur une commande), à partir du jour de départ de l’offre du site.", [bb_n(os.pourcent)]) : "",
 					hs.remise ? __("Injoignables et réponses jamais triées : un seul SMS « Remise en service » ({0}), puis plus rien.", [offre_retour]) : "",
-					hs.max_par_jour, hs.mois])}</div>
-			<button class="btn btn-default btn-sm bb-hors">${__("Qui recevrait quoi au prochain passage ?")}</button>
+					hs.max_par_jour, hs.mois])}
+				${hs.filtres && hs_at.filtres ? "<br><b>" + __("Codes filtres : {0}", [bb_e(hs_at.filtres)]) + "</b>" : ""}
+				${hs.remise && hs_at.remise ? "<br><b>" + __("Remise en service : {0}", [bb_e(hs_at.remise)]) + "</b>" : ""}</div>
+			${hs.remise ? bouton_date : ""}<button class="btn btn-default btn-sm bb-hors">${__("Qui recevrait quoi au prochain passage ?")}</button>
 			<div class="bb-apercu-hors bb-apercu"></div>
 		</div>
 		<div class="bb-bloc">
@@ -158,6 +164,16 @@ async function bb_charger($main) {
 
 	bb_campagne($main);
 	bb_avis($main);
+
+	$main.find(".bb-date").on("click", () => {
+		frappe.prompt([{ fieldname: "date", fieldtype: "Date", label: __("Les envois automatiques commencent le"), default: r.debut, reqd: 1,
+			description: __("Une seule date pour le 3e SMS, le bon de fidélité et la remise en service (clients « Hors service », SMS de réveil). Avant ce jour, rien ne part. L’offre du site et le SMS d’avis ont chacun leur date, sur leur bloc.") }],
+			async (v) => {
+				await frappe.call({ method: "customization_app.bons_reduction.changer_la_date", type: "POST", args: { date: v.date } });
+				frappe.show_alert({ message: __("Date de départ enregistrée."), indicator: "green" });
+				bb_charger($main);
+			}, __("Date de départ des envois automatiques"), __("Enregistrer"));
+	});
 
 	// 📅 la date de départ de l’offre du site : il la règle lui-même, selon ses arrivages (06/12/2026)
 	$main.find(".bb-site-date").on("click", () => {

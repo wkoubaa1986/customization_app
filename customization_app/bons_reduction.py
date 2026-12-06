@@ -158,6 +158,19 @@ def pas_commence(cfg: dict | None, jour) -> str | None:
     return "Les envois automatiques de bons commencent le %s." % formatdate(getdate(debut), "dd/MM/yyyy")
 
 
+@frappe.whitelist(methods=["POST"])
+def changer_la_date(date):
+    """Le jour où les envois AUTOMATIQUES commencent (3e SMS, bon de fidélité, remise en service des clients « Hors
+    service » et du SMS de réveil), changé depuis la page « Bilan des bons » (direction seule) — sa question du
+    07/12/2026 : « sur les autres trucs, comment je peux paramétrer les dates de mise en service ? ». L'offre du site
+    et le SMS d'avis ont chacun LEUR date (offre_site.changer_la_date, avis_entretien.regler)."""
+    frappe.only_for("System Manager")
+    jour = getdate(date)
+    frappe.db.set_single_value(CONFIG, "date_debut", jour)
+    frappe.clear_cache(doctype=CONFIG)
+    return {"debut": str(jour), "attente": pas_commence({"date_debut": jour}, nowdate())}
+
+
 def repartir(lignes: list[dict], type_reduction: str, montant: float) -> tuple[list[float], float]:
     """Les prix unitaires de la main d’œuvre une fois le bon retiré, et le montant RÉELLEMENT retiré de ce que le
     client paie.

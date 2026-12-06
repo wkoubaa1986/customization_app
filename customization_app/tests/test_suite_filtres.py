@@ -173,3 +173,35 @@ class TestReveilAvecRemise(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestDateDeDepart(unittest.TestCase):
+    """07/12/2026 : « comment je peux paramétrer les dates de mise en service ? » — la date générale se change depuis
+    la page « Bilan des bons », comme celle de l'offre du site ; direction seule."""
+
+    def test_la_direction_change_la_date_generale(self):
+        import frappe
+
+        with patch.object(frappe, "only_for") as garde, patch.object(frappe.db, "set_single_value") as ecrit, \
+                patch.object(frappe, "clear_cache"), patch.object(B, "nowdate", return_value="2026-12-07"):
+            r = B.changer_la_date("2027-02-01")
+        garde.assert_called_once_with("System Manager")
+        ecrit.assert_called_once_with(B.CONFIG, "date_debut", datetime.date(2027, 2, 1))
+        self.assertEqual(r["debut"], "2027-02-01")
+        self.assertIn("01/02/2027", r["attente"])
+
+    def test_une_date_passee_met_en_marche(self):
+        import frappe
+
+        with patch.object(frappe, "only_for"), patch.object(frappe.db, "set_single_value"), patch.object(frappe, "clear_cache"), \
+                patch.object(B, "nowdate", return_value="2026-12-07"):
+            self.assertIsNone(B.changer_la_date("2026-12-07")["attente"])
+
+    def test_elle_ne_touche_ni_l_offre_du_site_ni_l_avis(self):
+        from customization_app import avis_entretien as AV
+        from customization_app import offre_site as OS
+
+        cfg = {"date_debut": "2026-12-07", "offre_site_date_debut": "2027-01-02", "avis_date_debut": "2027-01-02"}
+        self.assertIsNone(B.pas_commence(cfg, "2026-12-07"))
+        self.assertTrue(OS.pas_commencee(cfg, "2026-12-07"))
+        self.assertTrue(AV.pas_commence(cfg, "2026-12-07"))
