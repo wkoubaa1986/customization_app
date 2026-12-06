@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 23:00:00.000000",
+ "modified": "2026-12-07 00:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -92,6 +92,15 @@
   "offre_site_max_par_jour",
   "col_offre_site2",
   "offre_site_panier_max",
+  "sec_suite",
+  "suite_actif",
+  "suite_delai_jours",
+  "suite_age_max_jours",
+  "col_suite",
+  "suite_max_par_jour",
+  "suite_redite_mois",
+  "col_suite2",
+  "reveil_remise",
   "sec_campagne",
   "campagne_pourcent",
   "campagne_validite_jours",
@@ -570,6 +579,57 @@
    "label": "Panier maximum (DT)",
    "default": "0",
    "description": "0 = pas de limite : le code vaut sur tout le panier. Sinon, au-dessus de ce montant de panier le site refuse le code."
+  },
+  {
+   "fieldname": "sec_suite",
+   "fieldtype": "Section Break",
+   "label": "Code filtres après un rappel sans réponse (automatique)",
+   "description": "30 jours après le 3e SMS ou le SMS de réveil, le client qui n’a ni commandé ni pris rendez-vous reçoit le code de l’offre du site (même pourcentage, même validité, même jour de départ). Il reste dans les listes d’appel."
+  },
+  {
+   "fieldname": "suite_actif",
+   "fieldtype": "Check",
+   "label": "Envoyer le code filtres après un rappel sans réponse",
+   "default": "1"
+  },
+  {
+   "fieldname": "suite_delai_jours",
+   "fieldtype": "Int",
+   "label": "Jours après le rappel",
+   "default": "30"
+  },
+  {
+   "fieldname": "suite_age_max_jours",
+   "fieldtype": "Int",
+   "label": "Plus de code au-delà de (jours après le rappel)",
+   "default": "60"
+  },
+  {
+   "fieldname": "col_suite",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "suite_max_par_jour",
+   "fieldtype": "Int",
+   "label": "Clients par jour au plus",
+   "default": "20"
+  },
+  {
+   "fieldname": "suite_redite_mois",
+   "fieldtype": "Int",
+   "label": "Pas deux codes filtres en moins de (mois)",
+   "default": "12"
+  },
+  {
+   "fieldname": "col_suite2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "reveil_remise",
+   "fieldtype": "Check",
+   "label": "Le SMS de réveil porte la remise en service",
+   "default": "1",
+   "description": "Clients « À requalifier » : le SMS de réveil offre la remise en service à ceux qui y ont droit, au lieu du simple rappel."
   },
   {
    "fieldname": "sec_campagne",

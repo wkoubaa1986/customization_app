@@ -208,8 +208,11 @@ def _ouverts(cfg: dict, today) -> dict:
     return {FILTRES: OS.pas_commencee(cfg, today), REMISE: B.pas_commence(cfg, today)}
 
 
-def _envoyer_remises(choisis: list, cfg: dict, today) -> dict:
-    """Un SMS « Remise en service » (et l'e-mail) avec son bon, à chacun."""
+def _envoyer_remises(choisis: list, cfg: dict, today, origine: str = ORIGINE,
+                     titre: str = "client « Hors service », remise en service") -> dict:
+    """Un SMS « Remise en service » (et l'e-mail) avec son bon, à chacun. → {bons, emails, echecs, faits: [{client, bon,
+    sms}]}. `origine` / `titre` : le SMS de réveil des « À requalifier » passe par ici aussi (Maintenance/sms_reveil),
+    avec sa propre origine ; chaque client peut porter sa `note` de bon."""
     from customization_app import bons_email, modeles_sms
     from customization_app.Maintenance.relance_maintenance_sms import (
         _format_phones_for_message, get_relance_config, lien_rdv_pour_client)
@@ -221,14 +224,14 @@ def _envoyer_remises(choisis: list, cfg: dict, today) -> dict:
     telephones = _format_phones_for_message(phones or [])
     simule = OS.simulation()
     o = RB.offre(cfg)
-    resume = {"bons": 0, "emails": 0, "echecs": 0}
+    resume = {"bons": 0, "emails": 0, "echecs": 0, "faits": []}
     for c in choisis:
         frappe.db.savepoint("hors_service")
         try:
             doc = frappe.new_doc(B.DOCTYPE)
             doc.update({"client": c["client"], "motif": B.MOTIF_RETOUR, "type_reduction": o["type"], "montant": o["montant"],
-                        "valable_jusquau": add_days(today, cint(cfg.get("validite_appel_jours")) or 30), "liste_appel": ORIGINE,
-                        "note": "Remise en service offerte à un client « Hors service » (%s)." % c["reponse"]})
+                        "valable_jusquau": add_days(today, cint(cfg.get("validite_appel_jours")) or 30), "liste_appel": origine,
+                        "note": c.get("note") or "Remise en service offerte à un client « Hors service » (%s)." % c["reponse"]})
             if B.champ_complet():
                 doc.set(B.CHAMP_COMPLET, 1 if o["complet"] else 0)
             doc.insert(ignore_permissions=True)
@@ -246,16 +249,18 @@ def _envoyer_remises(choisis: list, cfg: dict, today) -> dict:
             courriel = bons_email.envoyer(c["client"], sujet, page)
             frappe.db.set_value(B.DOCTYPE, doc.name, {"sms_texte": texte, "sms_envoye_le": now_datetime()})
             bons_email.noter_sur_le_bon(doc.name, courriel)
-            B._trace_client(c["client"], "🎁 Bon %s offert (client « Hors service », remise en service) : %s, valable jusqu'au %s. "
-                                         "SMS : %s. E-mail : %s." % (doc.name, reduction, formatdate(doc.valable_jusquau, "dd/MM/yyyy"),
+            B._trace_client(c["client"], "🎁 Bon %s offert (%s) : %s, valable jusqu'au %s. "
+                                         "SMS : %s. E-mail : %s." % (doc.name, titre, reduction,
+                                                                     formatdate(doc.valable_jusquau, "dd/MM/yyyy"),
                                                                      etat, courriel["etat"]))
             frappe.db.commit()                       # un SMS parti ne doit jamais perdre son bon
             resume["bons"] += 1
+            resume["faits"].append({"client": c["client"], "bon": doc.name, "sms": texte})
             resume["emails"] += 1 if bons_email.parti(courriel) else 0
         except Exception:
             resume["echecs"] += 1
             frappe.db.rollback(save_point="hors_service")
-            frappe.log_error(title="Hors service — remise en service de %s" % c["client"], message=frappe.get_traceback())
+            frappe.log_error(title="Remise en service (%s) — %s" % (origine, c["client"]), message=frappe.get_traceback())
     return resume
 
 

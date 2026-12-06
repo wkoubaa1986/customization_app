@@ -26,6 +26,9 @@ ORIGINE_AUTO = "3e SMS automatique"
 ORIGINE_FIDELITE = "Fidélité automatique"   # = bon_fidelite.ORIGINE
 ORIGINE_SITE = "Offre du site automatique"  # = offre_site.ORIGINE
 ORIGINE_CAMPAGNE = "Campagne jamais commandé"   # = offre_site.ORIGINE_CAMPAGNE
+ORIGINE_SUITE = "Code filtres après rappel"     # = suite_filtres.ORIGINE
+ORIGINE_REVEIL = "SMS de réveil"                # = sms_reveil.ORIGINE_REMISE
+ORIGINES = (ORIGINE_AUTO, ORIGINE_FIDELITE, ORIGINE_SITE, ORIGINE_CAMPAGNE, ORIGINE_SUITE, ORIGINE_REVEIL)
 
 
 # ── Fonctions pures ──────────────────────────────────────────────────────────
@@ -160,7 +163,7 @@ def _bons() -> list:
     noms = dict(frappe.get_all("User", fields=["name", "full_name"], as_list=True))
     return [{"motif": b.motif, "statut": b.statut, "montant_applique": b.montant_applique, "valable_jusquau": b.valable_jusquau,
              "offert_par": noms.get(b.offert_par) or b.offert_par, "auto": b.liste_appel == ORIGINE_AUTO,
-             "origine": b.liste_appel if b.liste_appel in (ORIGINE_AUTO, ORIGINE_FIDELITE, ORIGINE_SITE, ORIGINE_CAMPAGNE) else None}
+             "origine": b.liste_appel if b.liste_appel in ORIGINES else None}
             for b in frappe.get_all(B.DOCTYPE, fields=["motif", "statut", "montant_applique", "valable_jusquau", "offert_par",
                                                        "liste_appel"], limit_page_length=0)]
 
@@ -194,6 +197,10 @@ def bilan():
             "hors": {"actif": bool(cint(cfg.get("hors_actif"))), "filtres": bool(cint(cfg.get("hors_filtres"))),
                      "remise": bool(cint(cfg.get("hors_remise"))), "max_par_jour": cint(cfg.get("hors_max_par_jour")),
                      "mois": cint(cfg.get("hors_redite_mois")) or 12},
+            # le rythme des SMS (06/12/2026) : code filtres après un rappel sans réponse, réveil avec remise en service
+            "suite": {"actif": bool(cint(cfg.get("suite_actif"))), "delai": cint(cfg.get("suite_delai_jours")) or 30,
+                      "age_max": cint(cfg.get("suite_age_max_jours")) or 60, "max_par_jour": cint(cfg.get("suite_max_par_jour")),
+                      "mois": cint(cfg.get("suite_redite_mois")) or 12, "reveil_remise": bool(cint(cfg.get("reveil_remise")))},
             # la remise en service du 3e SMS (06/12/2026) : ce qu'on offre à ceux qui ne font pas d'entretien
             "retour": dict(RB.offre(cfg), mois=cint(cfg.get("retour_mois")) or 12, une_fois=bool(cint(cfg.get("retour_une_fois")))),
             "jours_suivi": JOURS_SUIVI, "min_par_groupe": MIN_PAR_GROUPE,

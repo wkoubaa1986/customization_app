@@ -13,7 +13,17 @@ relecture du 26/11/2026) : avec le même délai pour les deux, un client sans r�
 Le texte (« cela fait plus d'un an que … n'a pas été entretenu ») parle de l'entretien, pas du contact : il reste vrai
 en règle générale, un client n'est « À requalifier » qu'après 3 mois d'échéance sans entretien depuis sa dernière visite
 faite (visites semestrielles), et un achat d'entretien le réactive. À 90 j ou moins, relire ce texte (Config Modeles
-SMS)."""
+SMS).
+
+06/12/2026 — LE RÉVEIL PORTE LA REMISE EN SERVICE (son « oui » au rythme des SMS) : au lieu du simple rappel, le client
+qui y a droit reçoit le SMS « Remise en service » avec son bon (main d'œuvre offerte si entretien complet : le même
+bon que le 3e SMS, relance_bon.offre). Y a droit : client de nos secteurs et de nos gouvernorats, un seul appareil
+dont la main d'œuvre tient sous le plafond d'un bon, pas d'entretien payé depuis `retour_mois` mois, remise en service
+jamais reçue (`retour_une_fois`), pas de bon en cours, ni pro ni client du partenaire, qui ne doit rien — et les envois
+automatiques ont commencé (`date_debut`). Les autres gardent le réveil simple ; les clients « Hors service » et
+« Fait lui-même » aussi (hors_service et l'offre du site s'occupent d'eux). Réglage : case « Le SMS de réveil porte la
+remise en service » de « Config Bons Reduction ». Sans réponse, le code filtres part 30 jours après (suite_filtres).
+`motif_sans_remise` est PURE."""
 from __future__ import annotations
 
 import frappe
@@ -25,6 +35,10 @@ from customization_app.utils.run_safely import run_safely
 JOURS_SILENCE = 365            # règle d'origine (15/10/2026) : un réveil par an au plus (écart minimal entre deux réveils)
 JOURS_REVEIL_DEFAUT = 180      # décision du 25/11/2026 : réglage « jours_reveil_requalifies » (1er réveil après l'appel)
 REVEIL_PAR_JOUR = 20
+ORIGINE_REMISE = "SMS de réveil"   # champ « Liste d'appel » du bon de remise en service porté par le réveil
+# Pourquoi un réveil reste un simple rappel, dans l'ordre où les motifs sont attribués.
+SANS_REMISE = ("eteint", "pas_commence", "hors_service", "fait_lui_meme", "hors_secteur", "hors_zone", "main_oeuvre_chere",
+               "entretien_recent", "deja_remis", "bon_en_cours", "exclu", "paiement")
 
 
 def log(msg):
@@ -102,6 +116,80 @@ def message_reveil(modeles, nom_client, appareil, lien_rdv, telephones) -> str:
                                                       "signature": modeles["signature"]})
 
 
+def motif_sans_remise(actif, commence, badge, en_secteur, hors_zone, sous_plafond, sans_entretien, deja_remis,
+                      bon_en_cours, exclu, paiement_ok=True) -> str | None:
+    """Pourquoi ce réveil ne porte PAS la remise en service (un des SANS_REMISE) — None : il la porte. PURE.
+    `badge` : badge Entretien de la fiche ; `sans_entretien` : aucun entretien payé depuis `retour_mois` mois."""
+    from customization_app import badges_client as BC
+
+    if not actif:
+        return "eteint"
+    if not commence:
+        return "pas_commence"
+    if badge == BC.HORS:
+        return "hors_service"                # hors_service lui a écrit, ou va le faire : une seule offre
+    if badge == BC.FAIT_SEUL:
+        return "fait_lui_meme"               # il change ses cartouches seul : pas de technicien
+    if not en_secteur:
+        return "hors_secteur"
+    if hors_zone:
+        return "hors_zone"
+    if not sous_plafond:
+        return "main_oeuvre_chere"
+    if not sans_entretien:
+        return "entretien_recent"
+    if deja_remis:
+        return "deja_remis"
+    if bon_en_cours:
+        return "bon_en_cours"
+    if exclu:
+        return "exclu"
+    if not paiement_ok:
+        return "paiement"
+    return None
+
+
+def remises_du_reveil(liste: list, today, cfg_bons: dict | None = None) -> dict:
+    """{client: {"appareil": texte du SMS}} pour ceux dont le réveil porte la remise en service, {client: motif}
+    (un des SANS_REMISE) pour les autres. `liste` : les candidats du jour (20 au plus : le contrôle de paiement,
+    le plus coûteux, se fait client par client)."""
+    from customization_app import bon_fidelite as BF
+    from customization_app import bons_reduction as B
+    from customization_app import fiabilite_paiement as FP
+    from customization_app import hors_service as HS
+    from customization_app import relance_bon as RB
+
+    cfg = cfg_bons or B.reglages()
+    noms = [c.name for c in liste]
+    actif, commence = bool(cint(cfg.get("reveil_remise"))), not B.pas_commence(cfg, today)
+    if not noms or not actif or not commence:
+        return {n: ("eteint" if not actif else "pas_commence") for n in noms}
+    fiches = RB._fiches(noms)
+    appareils = HS._appareils(noms, RC.config().get("familles") or RC.familles())
+    badges = {}
+    if frappe.get_meta("Customer").has_field("custom_badge_entretien"):
+        badges = dict(frappe.get_all("Customer", filters={"name": ["in", noms]}, fields=["name", "custom_badge_entretien"],
+                                     as_list=True))
+    payes = RB._entretiens_payes(noms)
+    deja_remis = RB._deja_remis_en_service() if cint(cfg.get("retour_une_fois")) else set()
+    en_cours = set(frappe.get_all(B.DOCTYPE, filters={"client": ["in", noms], "statut": B.EMIS, "valable_jusquau": [">=", today]},
+                                  pluck="client"))
+    zone, retour_mois = BF.zone(cfg), cint(cfg.get("retour_mois")) or 12
+    out = {}
+    for n in noms:
+        f = fiches.get(n)
+        appareil, sous_plafond = appareils.get(n) or ("", False)
+        motif = motif_sans_remise(
+            True, True, badges.get(n) or "", bool(f and RB.dans_nos_secteurs(f.secteurs)),
+            bool(f and RB.hors_de_la_zone(f.gouvernorats, zone)), sous_plafond,
+            RB.segment_du_client(payes.get(n), today, retour_mois) in RB.SEGMENTS_AVEC_BON,
+            n in deja_remis, n in en_cours, bool(B._client_exclu(n, cfg)))
+        if not motif and FP.etat(n, cfg)["niveau"] != FP.OK:
+            motif = "paiement"
+        out[n] = motif or {"appareil": appareil}
+    return out
+
+
 def envoyer_reveils(dry_run: bool = False) -> dict:
     from customization_app.Maintenance.relance_maintenance_sms import (
         _format_phones_for_message, envoyer_sms_winsms, get_relance_config, lien_rdv_pour_client, simulation_envois, traiter_numero_tel)
@@ -112,37 +200,76 @@ def envoyer_reveils(dry_run: bool = False) -> dict:
     _site, phones = get_relance_config()
     telephones = _format_phones_for_message(phones or [])
     simulation = simulation_envois()
-    resume = {"candidats": 0, "envoyes": 0, "sans_numero": 0, "echecs": 0, "simules": simulation}
-    for c in candidats(today, cfg):
+    resume = {"candidats": 0, "envoyes": 0, "sans_numero": 0, "echecs": 0, "simules": simulation, "remises": 0}
+    liste = candidats(today, cfg)
+    cfg_bons, remises = None, {}
+    try:                                             # la remise en service ne doit jamais empêcher le réveil de partir
+        from customization_app import bons_reduction as B
+        from customization_app import relance_bon as RB
+
+        cfg_bons = B.reglages()
+        remises = remises_du_reveil(liste, today, cfg_bons)
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "SMS réveil — remise en service")
+    apercu = []
+    for c in liste:
         resume["candidats"] += 1
         numeros = traiter_numero_tel(c.telephones)
         if not numeros:
             resume["sans_numero"] += 1
             continue
-        texte = message_reveil(modeles, c.customer_name or c.name, appareil_du_client(c.name, fams),
-                               lien_rdv_pour_client(c.name, c.secteurs), telephones)
-        if dry_run:
-            log(f"[REVEIL dry] {c.name} -> {numeros[0]} : {texte[:90]!r}")
-            continue
-        ok = False
-        if simulation:
-            ok = True
-            log(f"[SIMULÉ dev] SMS réveil -> {numeros[0]} ({c.name})")
+        nom, lien = c.customer_name or c.name, lien_rdv_pour_client(c.name, c.secteurs)
+        offre = remises.get(c.name)
+        if isinstance(offre, dict):                  # le réveil porte la remise en service
+            if dry_run:
+                o = RB.offre(cfg_bons)
+                texte = RB.texte_sms(modeles, RB.AVEC, o["type"], nom, offre["appareil"], o["montant"],
+                                     add_days(today, cint(cfg_bons.get("validite_appel_jours")) or 30), "AWXXXXX", lien,
+                                     telephones, complet=o["complet"])
+                log(f"[REVEIL dry, remise en service] {c.name} -> {numeros[0]} : {texte[:90]!r}")
+                apercu.append({"client": c.name, "nom": nom, "remise": True, "motif": None, "sms": texte})
+                continue
+            from customization_app import hors_service as HS
+
+            r = HS._envoyer_remises(
+                [{"client": c.name, "nom": nom, "numero": numeros[0], "appareil": offre["appareil"],
+                  "secteurs": c.secteurs or "", "reponse": "",
+                  "note": "Remise en service offerte par le SMS de réveil (client « À requalifier », aucun contact "
+                          "depuis au moins %d j)." % jours}],
+                cfg_bons, today, origine=ORIGINE_REMISE, titre="SMS de réveil, remise en service")
+            if not r["bons"]:
+                resume["echecs"] += 1
+                continue
+            texte = r["faits"][0]["sms"]
+            resume["remises"] += 1
         else:
-            try:
-                ok = (envoyer_sms_winsms(numeros[0], texte).json() or {}).get("message") == "Successfully Send"
-            except Exception:
-                frappe.log_error(frappe.get_traceback(), f"SMS réveil {c.name}")
-        if not ok:
-            resume["echecs"] += 1
-            continue
+            texte = message_reveil(modeles, nom, appareil_du_client(c.name, fams), lien, telephones)
+            if dry_run:
+                log(f"[REVEIL dry] {c.name} -> {numeros[0]} : {texte[:90]!r}")
+                apercu.append({"client": c.name, "nom": nom, "remise": False, "motif": offre, "sms": texte})
+                continue
+            ok = False
+            if simulation:
+                ok = True
+                log(f"[SIMULÉ dev] SMS réveil -> {numeros[0]} ({c.name})")
+            else:
+                try:
+                    ok = (envoyer_sms_winsms(numeros[0], texte).json() or {}).get("message") == "Successfully Send"
+                except Exception:
+                    frappe.log_error(frappe.get_traceback(), f"SMS réveil {c.name}")
+            if not ok:
+                resume["echecs"] += 1
+                continue
         frappe.db.set_value("Customer", c.name, "custom_sms_reveil_le", today)
         frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer", "reference_name": c.name,
                         "content": texte_trace(today, jours, texte)}).insert(ignore_permissions=True)
+        if isinstance(offre, dict):
+            frappe.db.commit()                       # le bon est déjà enregistré : la date du réveil ne doit pas se perdre
         resume["envoyes"] += 1
     log("[REVEIL SUMMARY] %s (délai %d j)" % (resume, jours))
-    if not dry_run:
-        _noter_entonnoir(resume, jours)
+    if dry_run:
+        return dict(resume, apercu=apercu)
+    _noter_entonnoir(resume, jours)
     return resume
 
 
@@ -155,9 +282,12 @@ def compteurs_entonnoir(resume, jours) -> dict:
     """Ce que l'entonnoir garde d'un passage. Les vrais compteurs sont des nombres (l'entonnoir les additionne d'un
     passage à l'autre le même jour) ; le délai et le mode sont du TEXTE, qu'il remplace (relecture du 26/11/2026 : en
     nombres, un passage à 10:05 et un à la main affichaient « jours = 360, simules = 2 »). PURE."""
-    return {"candidats": cint(resume.get("candidats")), "envoyes": cint(resume.get("envoyes")),
-            "sans_numero": cint(resume.get("sans_numero")), "echecs": cint(resume.get("echecs")),
-            "delai": "%d j" % cint(jours), "mode": "simulé" if resume.get("simules") else "réel"}
+    out = {"candidats": cint(resume.get("candidats")), "envoyes": cint(resume.get("envoyes")),
+           "sans_numero": cint(resume.get("sans_numero")), "echecs": cint(resume.get("echecs")),
+           "delai": "%d j" % cint(jours), "mode": "simulé" if resume.get("simules") else "réel"}
+    if cint(resume.get("remises")):                  # réveils qui portaient la remise en service (06/12/2026)
+        out["remises"] = cint(resume.get("remises"))
+    return out
 
 
 def _noter_entonnoir(resume, jours):
@@ -171,3 +301,23 @@ def _noter_entonnoir(resume, jours):
 
 def run_cron():
     return run_safely("Cron - SMS de réveil", envoyer_reveils)
+
+
+@frappe.whitelist()
+def apercu():
+    """Qui serait réveillé au prochain passage, avec ou sans remise en service, et le SMS — sans rien écrire (page
+    « Bilan des bons »)."""
+    frappe.only_for(("System Manager", "Relances"))
+    from customization_app import bons_reduction as B
+
+    cfg = B.reglages()
+    r = envoyer_reveils(dry_run=True)
+    lignes = r.get("apercu") or []
+    motifs = {}
+    for l in lignes:
+        if l["motif"]:
+            motifs[l["motif"]] = motifs.get(l["motif"], 0) + 1
+    return {"actif": bool(cint(cfg.get("reveil_remise"))), "attente": B.pas_commence(cfg, nowdate()),
+            "jours": jours_reveil(), "par_jour": REVEIL_PAR_JOUR, "candidats": r["candidats"],
+            "avec_remise": sum(1 for l in lignes if l["remise"]), "sans_remise": motifs,
+            "exemples": [{"nom": l["nom"], "remise": l["remise"], "sms": l["sms"]} for l in lignes[:6]]}

@@ -113,6 +113,12 @@ DEFAUTS = {
     "avis_actif": 1, "avis_date_debut": "2027-01-02", "avis_public": "Clients fiables seulement",
     "avis_lien_google": "https://g.page/r/CaM78NIhQtRPEBM/review",
     "avis_delai_jours": 1, "avis_redite_mois": 12, "avis_max_par_jour": 20,
+    # Rythme des SMS (06/12/2026, son « oui ») : le code filtres part `suite_delai_jours` jours après un rappel resté
+    # sans réponse (3e SMS ou SMS de réveil), une fois tous les `suite_redite_mois` mois (suite_filtres) ; le SMS de
+    # réveil des « À requalifier » porte la remise en service (Maintenance/sms_reveil). Pourcentage, validité et jour
+    # de départ du code : ceux de l'offre du site.
+    "suite_actif": 1, "suite_delai_jours": 30, "suite_age_max_jours": 60, "suite_max_par_jour": 20, "suite_redite_mois": 12,
+    "reveil_remise": 1,
 }
 
 

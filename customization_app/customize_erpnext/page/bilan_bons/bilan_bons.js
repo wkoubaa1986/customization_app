@@ -83,7 +83,7 @@ function bb_table(lignes, premier) {
 async function bb_charger($main) {
 	$main.data("charge", 1);
 	const r = (await frappe.call({ method: "customization_app.bons_bilan.bilan" })).message || {};
-	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {}, os = r.offre_site || {}, rt = r.retour || {}, hs = r.hors || {};
+	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {}, os = r.offre_site || {}, rt = r.retour || {}, hs = r.hors || {}, st = r.suite || {};
 	// La remise en service (06/12/2026) : ce que le 3e SMS offre à ceux qui ne font pas d’entretien — tout est réglable.
 	const offre_retour = (rt.type === "Montant fixe" ? __("{0} DT de réduction sur la main d’œuvre", [bb_n(rt.montant, 0)]) : __("la main d’œuvre offerte"))
 		+ (rt.complet ? " " + __("s’ils changent tous les filtres dus sur leur machine") : "");
@@ -136,6 +136,17 @@ async function bb_charger($main) {
 					hs.max_par_jour, hs.mois])}</div>
 			<button class="btn btn-default btn-sm bb-hors">${__("Qui recevrait quoi au prochain passage ?")}</button>
 			<div class="bb-apercu-hors bb-apercu"></div>
+		</div>
+		<div class="bb-bloc">
+			<h3>${__("Le code filtres après un rappel sans réponse")} <span class="bb-etat ${st.actif && !os.attente ? "on" : "off"}">${!st.actif ? __("Éteint") : os.attente ? __("En attente") : __("En marche")}</span></h3>
+			<div class="bb-sous">${__("{0} jours après le 3e SMS ou le SMS de réveil, le client qui n’a ni commandé ni pris rendez-vous reçoit, par SMS et par e-mail, le code de l’offre du site ({1} % sur une commande, valable {2} jours). {3} clients par jour au plus, pas deux codes filtres en moins de {4} mois. Ce client reste dans les listes d’appel. Jamais deux SMS au même client en moins de 7 jours.",
+				[st.delai, bb_n(os.pourcent), os.jours, st.max_par_jour, st.mois])}
+				<br>${st.reveil_remise ? __("Clients « À requalifier » : le SMS de réveil porte la remise en service ({0}) quand le client y a droit ; les autres reçoivent le réveil simple.", [offre_retour]) : __("Le SMS de réveil des clients « À requalifier » reste un simple rappel (case décochée dans le réglage).")}
+				${os.attente ? "<br><b>" + bb_e(os.attente) + " " + __("Le code filtres attend ce jour.") + "</b>" : ""}
+				${rg.actif ? "" : "<br><b>" + __("Le code qui suit le 3e SMS ne part que si le 3e SMS part : sa case n’est pas cochée.") + "</b>"}</div>
+			<button class="btn btn-default btn-sm bb-suite">${__("Qui recevrait le code au prochain passage ?")}</button>
+			<button class="btn btn-default btn-sm bb-reveil">${__("Qui serait réveillé au prochain passage ?")}</button>
+			<div class="bb-apercu-suite bb-apercu"></div>
 		</div>
 		<div class="bb-bloc bb-campagne"><h3>${__("Campagne : les clients qui n’ont jamais commandé")}</h3>
 			<div class="bb-sous">${__("Calcul…")}</div></div>
@@ -190,6 +201,45 @@ async function bb_charger($main) {
 				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}
 				${at.filtres ? "<br><b>" + bb_e(at.filtres) + "</b>" : ""}${at.remise ? "<br><b>" + bb_e(at.remise) + "</b>" : ""}</div>
 				${(a.exemples || []).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)} — ${x.envoi === "filtres" ? __("code filtres") : __("remise en service")} — ${bb_e(x.reponse)}</span>${bb_e(x.sms)}</div>`).join("")}`);
+		} finally { $b.prop("disabled", false).text(texte); }
+	});
+
+	// le rythme des SMS (06/12/2026) : code filtres 30 jours après un rappel, réveil avec remise en service
+	$main.find(".bb-suite").on("click", async function () {
+		const $b = $(this).prop("disabled", true), texte = $b.text();
+		$b.text(__("Calcul…"));
+		try {
+			const a = (await frappe.call({ method: "customization_app.suite_filtres.apercu" })).message || {};
+			const e = a.ecartes || {};
+			const motifs = [["revenu", __("ont commandé ou sont revenus depuis le rappel")], ["rendez_vous", __("ont un rendez-vous")],
+				["perdu", __("perdus ou « Non » à l’entretien")], ["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")],
+				["exclu", __("pros ou clients du partenaire")], ["zone_partenaire", __("dans le gouvernorat d’un partenaire")],
+				["sms_recent", __("ont un SMS de relance à moins de 7 jours")], ["bon_en_cours", __("ont encore un bon valable")],
+				["deja_recu", __("code filtres déjà reçu")], ["paiement", __("doivent de l’argent ou à surveiller")]]
+				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+			$main.find(".bb-apercu-suite").html(`<div class="bb-sous" style="margin:0 0 6px"><b>${__("{0} clients au prochain passage", [a.candidats || 0])}</b>${e.en_attente ? " — " + __("{0} autres attendent les jours suivants (limite du jour)", [e.en_attente]) : ""}.
+				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}
+				${a.attente ? "<br><b>" + bb_e(a.attente) + "</b>" : ""}</div>
+				${(a.exemples || []).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)} — ${x.source === "3e SMS" ? __("3e SMS") : __("SMS de réveil")} ${__("le")} ${bb_e(frappe.datetime.str_to_user(x.rappel_le))}</span>${bb_e(x.sms)}</div>`).join("")}`);
+		} finally { $b.prop("disabled", false).text(texte); }
+	});
+
+	$main.find(".bb-reveil").on("click", async function () {
+		const $b = $(this).prop("disabled", true), texte = $b.text();
+		$b.text(__("Calcul…"));
+		try {
+			const a = (await frappe.call({ method: "customization_app.Maintenance.sms_reveil.apercu" })).message || {};
+			const e = a.sans_remise || {};
+			const motifs = [["pas_commence", __("les envois automatiques n’ont pas commencé")], ["eteint", __("case décochée")],
+				["hors_service", __("clients « Hors service » (servis à part)")], ["fait_lui_meme", __("font l’entretien eux-mêmes")],
+				["hors_secteur", __("hors secteur")], ["hors_zone", __("hors de nos gouvernorats")], ["main_oeuvre_chere", __("main d’œuvre au-dessus du plafond, ou plusieurs appareils")],
+				["entretien_recent", __("entretien payé récemment")], ["deja_remis", __("remise en service déjà reçue")], ["bon_en_cours", __("ont déjà un bon")],
+				["exclu", __("pros ou clients du partenaire")], ["paiement", __("doivent de l’argent ou à surveiller")]]
+				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+			$main.find(".bb-apercu-suite").html(`<div class="bb-sous" style="margin:0 0 6px"><b>${__("{0} clients « À requalifier » au prochain passage, dont {1} avec la remise en service", [a.candidats || 0, a.avec_remise || 0])}</b>
+				— ${__("premier réveil {0} jours après le dernier appel, puis un par an ; {1} par jour au plus", [a.jours, a.par_jour])}.
+				${motifs ? "<br>" + __("Réveil simple : {0}.", [motifs]) : ""}</div>
+				${(a.exemples || []).map((x) => `<div class="bb-sms"><span class="q">${bb_e(x.nom)} — ${x.remise ? __("remise en service") : __("réveil simple")}</span>${bb_e(x.sms)}</div>`).join("")}`);
 		} finally { $b.prop("disabled", false).text(texte); }
 	});
 

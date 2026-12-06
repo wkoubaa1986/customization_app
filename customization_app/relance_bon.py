@@ -495,6 +495,9 @@ def run_cron():
     from customization_app import hors_service
 
     run_safely("Cron - clients « Hors service » : code filtres ou remise en service", hors_service.passage_du_matin)
+    from customization_app import suite_filtres
+
+    run_safely("Cron - code filtres après un rappel sans réponse", suite_filtres.passage_du_matin)
     from customization_app import avis_entretien
 
     run_safely("Cron - SMS d’avis après entretien", avis_entretien.passage_du_matin)
