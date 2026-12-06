@@ -64,6 +64,14 @@ class TestPalier(unittest.TestCase):
         self.assertEqual((p["taux"], p["seuil"]), (2.0, 2000.0))
         self.assertEqual(p["prochain"], {"taux": 4.0, "seuil": 5000.0, "manque": 1800.0})
 
+    def test_le_bareme_propre_au_client_passe_avant_celui_du_groupe(self):
+        # 06/12/2026 : un barème peut être fait pour un seul client (page Ristournes) — tableau et relance « palier » le suivent.
+        import inspect
+        source = inspect.getsource(B)
+        self.assertIn("paliers_client.get(n) or paliers.get(c.customer_group)", source)
+        self.assertIn("ifnull(r.client, '') != ''", inspect.getsource(B._paliers_par_client))
+        self.assertIn("ifnull(r.client, '') = ''", inspect.getsource(B._paliers_par_groupe))
+
     def test_dernier_palier(self):
         self.assertNotIn("prochain", B.palier(9000.0, self.PALIERS))
 

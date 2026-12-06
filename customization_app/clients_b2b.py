@@ -192,6 +192,22 @@ def _paliers_par_groupe(aujourd_hui: date) -> dict:
     return out
 
 
+def _paliers_par_client(aujourd_hui: date) -> dict:
+    """Les clients qui ont un barème À EUX (page Ristournes, 06/12/2026) : il passe avant celui de leur groupe,
+    comme dans le calcul de la ristourne. Sans cela le tableau et la relance « palier » leur parleraient du
+    barème du groupe."""
+    rows = frappe.db.sql(
+        """select r.client, p.montant_ht_minimum minimum, p.montant_ht_maximum maximum,
+                  p.`pourcentage_de_réduction` taux, r.`valable_jusquà` fin
+           from `tabRistourne` r join `tabPalier ristourne` p on p.parent = r.name
+           where r.docstatus = 1 and ifnull(r.client, '') != ''
+             and %(j)s between r.valable_de and r.`valable_jusquà`""", {"j": aujourd_hui}, as_dict=True)
+    out = defaultdict(list)
+    for r in rows:
+        out[r.client].append(r)
+    return out
+
+
 def _visites_par_client(noms: list, aujourd_hui: date) -> dict:
     """Pour chaque client : sa dernière visite commerciale réalisée et sa prochaine visite planifiée (tournee.py)."""
     if not noms or not frappe.db.table_exists("Visite Commerciale"):
@@ -343,6 +359,7 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
            where docstatus = 1 and customer in %(c)s and posting_date >= %(d)s group by customer""",
         {"c": noms, "d": jan1}, as_dict=True)}
     paliers = _paliers_par_groupe(aujourd_hui)
+    paliers_client = _paliers_par_client(aujourd_hui)
     relances = _dernieres_relances(noms)
     visites = _visites_par_client(noms, aujourd_hui)
     geo = _geo_par_client(noms)
@@ -428,7 +445,7 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
             "ca_ht_annee": round(ca_annee.get(n, 0.0), 3),
             "ristourne": {"acquise": round(float(ra.annual_amount or 0), 3) if ra else None,
                           "utilisee": round(utilisees.get(n, 0.0), 3),
-                          "palier": palier(ca_annee.get(n, 0.0), paliers.get(c.customer_group))},
+                          "palier": palier(ca_annee.get(n, 0.0), paliers_client.get(n) or paliers.get(c.customer_group))},
             "derniere_visite": str(c.custom_derniere_visite) if c.custom_derniere_visite else None,
             "jours_depuis_visite": (aujourd_hui - _d(c.custom_derniere_visite)).days
             if c.custom_derniere_visite else None,
