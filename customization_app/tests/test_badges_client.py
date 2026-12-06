@@ -164,7 +164,7 @@ class TestLegende(unittest.TestCase):
     def test_tous_les_badges_sont_expliques(self):
         vus = [b["badge"] for f in BC.legende_des_badges() for b in f["badges"]]
         self.assertEqual(vus, [BC.IMPAYE, BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
-                               BC.HORS, BC.PARTENAIRE])
+                               BC.FAIT_SEUL, BC.HORS, BC.PARTENAIRE])
         self.assertTrue(all(b["phrase"] for f in BC.legende_des_badges() for b in f["badges"]))
 
     def test_les_seuils_regles_sont_dans_le_texte(self):
@@ -179,6 +179,46 @@ class TestLegende(unittest.TestCase):
         self.assertIn("8 relances sans aucun entretien", phrases[BC.COUTEUX])
         self.assertIn("3 rendez-vous annulés", phrases[BC.COUTEUX])
         self.assertIn("aucun entretien depuis un an", phrases[BC.HORS])
+
+    def test_fait_lui_meme_dit_son_seuil(self):
+        _paiement, entretien = BC.legende_des_badges(seul_mois=9)
+        phrases = {b["badge"]: b["phrase"] for b in entretien["badges"]}
+        self.assertIn("9", phrases[BC.FAIT_SEUL])
+
+
+class TestFaitLuiMeme(unittest.TestCase):
+    """06/12/2026 : il achète ses cartouches sans payer d'entretien — on lui propose ses filtres, pas un rendez-vous."""
+
+    def test_le_badge(self):
+        b = BC.badge_entretien({"suivi": True, "fait_seul": True, "cartouches_le": "12/10/2026", "relances": 9, "entretiens": 0})
+        self.assertEqual(b["badge"], BC.FAIT_SEUL)
+        self.assertIn("12/10/2026", b["detail"])
+        self.assertIn(BC.FAIT_SEUL, BC.ENTRETIENS)
+
+    def test_il_passe_avant_hors_service_mais_apres_le_partenaire(self):
+        self.assertEqual(BC.badge_entretien({"suivi": True, "fait_seul": True, "refus": True})["badge"], BC.FAIT_SEUL)
+        self.assertEqual(BC.badge_entretien({"suivi": True, "fait_seul": True, "partenaire": True})["badge"], BC.PARTENAIRE)
+        self.assertEqual(BC.badge_entretien({"suivi": False, "fait_seul": True})["badge"], "")      # client non suivi : rien
+
+    def test_seules_les_cartouches_achetees_seules_comptent(self):
+        cartouche, machine = {"code": "C-10'-PP", "cartouche": True}, {"code": "AP-5", "machine": True}
+        self.assertTrue(BC.cartouches_achetees_seules([cartouche]))
+        self.assertTrue(BC.cartouches_achetees_seules([cartouche, {"code": "M-75"}]))      # M-75 : une membrane, pas un service
+        # mesuré le 06/12/2026 : 101 clients n'avaient de cartouches que sur le bon de livraison de leur machine neuve
+        self.assertFalse(BC.cartouches_achetees_seules([cartouche, machine]))
+        for service in ("M-E-OD", "M-I-OD", "M-R-OD", "m-r-od"):                            # posées par nous
+            self.assertFalse(BC.cartouches_achetees_seules([cartouche, {"code": service}]), service)
+        self.assertFalse(BC.cartouches_achetees_seules([{"code": "ROBINET"}]))
+        self.assertFalse(BC.cartouches_achetees_seules([]))
+
+    def test_sans_la_mesure_rien_ne_change(self):
+        self.assertEqual(BC.badge_entretien({"suivi": True, "relances": 0, "entretiens": 2})["badge"], BC.FIABLE)
+        self.assertEqual(BC.badge_entretien({"suivi": True, "refus": True})["badge"], BC.HORS)
+
+    def test_le_site_et_les_ecrans_le_connaissent(self):
+        import os
+        js = open(os.path.join(os.path.dirname(BC.__file__), "public", "js", "badges_client.js"), encoding="utf-8").read()
+        self.assertIn('"Fait lui-même"', js)
 
 
 if __name__ == "__main__":

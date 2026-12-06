@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 12:00:00.000000",
+ "modified": "2026-12-06 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -51,11 +51,31 @@
   "sms3_age_max_jours",
   "col_sms3b",
   "sms3_max_par_jour",
+  "sec_retour",
+  "retour_mois",
+  "retour_une_fois",
+  "col_retour",
+  "retour_type",
+  "retour_montant",
+  "col_retour2",
+  "complet_retour",
   "sec_fidelite",
   "fidelite_actif",
   "fidelite_montant",
+  "fidelite_a_temps_mois",
   "col_fidelite",
+  "fidelite_plein_tarif",
+  "fidelite_grand_entretien",
+  "col_fidelite2",
+  "fidelite_rdv_prolonge",
+  "complet_fidelite",
   "fidelite_validite_mois",
+  "sec_seul",
+  "seul_actif",
+  "col_seul",
+  "seul_mois",
+  "col_seul2",
+  "offre_site_fait_seul",
   "sec_offre_site",
   "offre_site_actif",
   "offre_site_date_debut",
@@ -116,8 +136,8 @@
    "fieldname": "zone_gouvernorats",
    "fieldtype": "Small Text",
    "label": "Gouvernorats des bons automatiques",
-   "default": "Ariana\nBen Arous\nManouba\nTunis",
-   "description": "Un par ligne. Le bon de fidélité et le 3e SMS ne partent que pour ces gouvernorats."
+   "default": "Ariana\nBen Arous\nManouba\nTunis\nBizerte\nNabeul",
+   "description": "Un par ligne : tous nos secteurs d’activité. Le bon de fidélité et le 3e SMS ne partent que pour ces gouvernorats."
   },
   {
    "fieldname": "sec_montants",
@@ -144,7 +164,8 @@
    "fieldname": "montant_appel",
    "fieldtype": "Currency",
    "label": "Relance d’entretien (DT)",
-   "default": "15"
+   "default": "10",
+   "description": "Le bon offert à la main pendant un appel. 10 DT comme les autres bons à domicile."
   },
   {
    "fieldname": "validite_appel_jours",
@@ -209,7 +230,7 @@
    "fieldname": "sec_badges",
    "fieldtype": "Section Break",
    "label": "Badge Entretien des clients",
-   "description": "Chaque nuit, chaque client suivi reçoit un badge d’après ses 24 derniers mois : Fiable, À relancer, Coûteux, Nouveau ou Hors service. Un client devient « Coûteux » dès qu’il dépasse l’un des trois seuils ci-dessous. Le badge Paiement (Mauvais payeur, Dette en cours, À surveiller) suit les seuils de la section « Mauvais payeurs »."
+   "description": "Chaque nuit, chaque client suivi reçoit un badge d’après ses 24 derniers mois : Fiable, À relancer, Coûteux, Nouveau, Fait lui-même ou Hors service. Un client devient « Coûteux » dès qu’il dépasse l’un des trois seuils ci-dessous. Le badge Paiement (Mauvais payeur, Dette en cours, À surveiller) suit les seuils de la section « Mauvais payeurs »."
   },
   {
    "fieldname": "badge_annulations",
@@ -243,7 +264,7 @@
    "fieldname": "sec_sms3",
    "fieldtype": "Section Break",
    "label": "3e SMS de relance d’entretien (automatique)",
-   "description": "Le client n’a ni fait son entretien ni pris rendez-vous après le 2e SMS : un dernier rappel part tout seul. Une partie des clients, tirée au sort, y trouve un bon (main d’œuvre offerte pour un premier entretien, sinon le montant du bon de relance) ; les autres reçoivent le même rappel sans bon, pour mesurer ce que le bon rapporte. Résultats : page « Bilan des bons »."
+   "description": "Le client n’a ni fait son entretien ni pris rendez-vous après le 2e SMS : un dernier rappel part tout seul. Parmi ceux qui ne font pas d’entretien (section « Remise en service »), une partie tirée au sort y trouve un bon ; les autres reçoivent le même rappel sans bon, pour mesurer ce que le bon rapporte. Un client qui a payé un entretien récemment et qui est seulement en retard reçoit toujours le rappel sans bon. Rien pour un client « Fait lui-même ». Résultats : page « Bilan des bons »."
   },
   {
    "fieldname": "sms3_actif",
@@ -290,7 +311,7 @@
    "fieldname": "sec_fidelite",
    "fieldtype": "Section Break",
    "label": "Bon de fidélité (automatique)",
-   "description": "Un client au badge « Fiable » qui paie un entretien reçoit le lendemain matin un SMS (et un e-mail) de remerciement avec un bon sur la main d’œuvre de son prochain entretien. Seulement dans les gouvernorats de la section « Démarrage ». Pas de bon pour un pro, un client du partenaire, un client qui doit de l’argent ou qui a déjà un bon."
+   "description": "Un client au badge « Fiable » qui paie un entretien reçoit le lendemain matin un SMS (et un e-mail) de remerciement avec un bon sur la main d’œuvre de son prochain entretien, à condition de revenir à temps. Seulement dans les gouvernorats de la section « Démarrage ». Pas de bon pour un pro, un client du partenaire, un client qui doit de l’argent ou qui a déjà un bon."
   },
   {
    "fieldname": "fidelite_actif",
@@ -306,15 +327,136 @@
    "default": "10"
   },
   {
+   "fieldname": "fidelite_a_temps_mois",
+   "fieldtype": "Int",
+   "label": "« À temps » : entretien suivant au plus tard (mois)",
+   "default": "7",
+   "description": "Le bon vaut jusqu’à ce nombre de mois après l’entretien payé. Un entretien revient tous les six mois et demi environ."
+  },
+  {
    "fieldname": "col_fidelite",
    "fieldtype": "Column Break"
   },
   {
+   "fieldname": "fidelite_plein_tarif",
+   "fieldtype": "Check",
+   "label": "Seulement après un entretien payé sans bon",
+   "default": "1",
+   "description": "Coché : un bon un entretien sur deux. Décoché : un bon après chaque entretien payé."
+  },
+  {
+   "fieldname": "fidelite_grand_entretien",
+   "fieldtype": "Check",
+   "label": "Réservé au grand entretien de l’année",
+   "default": "1",
+   "description": "Coché : pas de bon si aucun filtre annuel (T33, minéral, alcalin) ne sera à changer d’ici la date limite. Un client sans filtre annuel connu le reçoit quand même."
+  },
+  {
+   "fieldname": "col_fidelite2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "fidelite_rdv_prolonge",
+   "fieldtype": "Check",
+   "label": "Un rendez-vous pris à temps garde le bon",
+   "default": "1",
+   "description": "Le client a réservé avant la date limite pour un jour d’après (planning plein) : le bon reste valable jusqu’au jour du rendez-vous."
+  },
+  {
+   "fieldname": "complet_fidelite",
+   "fieldtype": "Check",
+   "label": "Seulement pour un entretien complet",
+   "default": "1",
+   "description": "Le bon ne se déduit que si tous les filtres à changer chez ce client sont sur la commande (ceux de SA machine)."
+  },
+  {
    "fieldname": "fidelite_validite_mois",
    "fieldtype": "Int",
-   "label": "Valable (mois)",
+   "label": "Valable (mois) — ancien réglage",
    "default": "8",
-   "description": "Un entretien revient tous les six mois et demi environ."
+   "hidden": 1
+  },
+  {
+   "fieldname": "sec_retour",
+   "fieldtype": "Section Break",
+   "label": "Remise en service (le bon du 3e SMS)",
+   "description": "Le bon que le 3e SMS offre à un client qui ne fait pas d’entretien : il n’en a jamais payé, ou pas depuis le nombre de mois ci-dessous. Valable le nombre de jours du bon de relance (section « Montants proposés »)."
+  },
+  {
+   "fieldname": "retour_mois",
+   "fieldtype": "Int",
+   "label": "Sans entretien payé depuis (mois)",
+   "default": "12"
+  },
+  {
+   "fieldname": "retour_une_fois",
+   "fieldtype": "Check",
+   "label": "Une seule fois par client",
+   "default": "1",
+   "description": "Un client qui l’a déjà reçue ne reçoit plus que le rappel sans bon."
+  },
+  {
+   "fieldname": "col_retour",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "retour_type",
+   "fieldtype": "Select",
+   "label": "Ce qui est offert",
+   "options": "Main d’œuvre offerte\nMontant fixe",
+   "default": "Main d’œuvre offerte"
+  },
+  {
+   "fieldname": "retour_montant",
+   "fieldtype": "Currency",
+   "label": "Montant (DT)",
+   "default": "15",
+   "depends_on": "eval:doc.retour_type == 'Montant fixe'",
+   "description": "15 DT = la moitié de la main d’œuvre d’un osmoseur domestique."
+  },
+  {
+   "fieldname": "col_retour2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "complet_retour",
+   "fieldtype": "Check",
+   "label": "Seulement pour un entretien complet",
+   "default": "1",
+   "description": "Le bon ne se déduit que si tous les filtres à changer chez ce client sont sur la commande : la réduction est payée par les filtres vendus."
+  },
+  {
+   "fieldname": "sec_seul",
+   "fieldtype": "Section Break",
+   "label": "Clients qui font l’entretien eux-mêmes",
+   "description": "Badge « Fait lui-même » : le client a acheté des cartouches et n’a payé aucun entretien sur la période. Il ne reçoit ni 3e SMS ni bon à domicile ; on lui propose ses filtres."
+  },
+  {
+   "fieldname": "seul_actif",
+   "fieldtype": "Check",
+   "label": "Reconnaître ces clients",
+   "default": "1"
+  },
+  {
+   "fieldname": "col_seul",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "seul_mois",
+   "fieldtype": "Int",
+   "label": "Période regardée (mois)",
+   "default": "12"
+  },
+  {
+   "fieldname": "col_seul2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "offre_site_fait_seul",
+   "fieldtype": "Check",
+   "label": "Leur envoyer l’offre du site",
+   "default": "1",
+   "description": "S’il n’a rien racheté 14 jours après le 2e SMS : le même code que les clients hors secteur, une fois par an au plus."
   },
   {
    "fieldname": "sec_offre_site",

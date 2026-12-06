@@ -223,3 +223,5 @@ customization_app.patches.badges_client_champs
 customization_app.patches.code_site_champ_ligne
 # Réglages de la fidélisation et des relances des pros (05/12/2026) : valeurs décidées écrites en base, rien d'écrasé.
 customization_app.patches.reglages_fidelisation_relances_pros
+# Grille uniforme des bons et « entretien complet » (06/12/2026) : 10 DT, tous nos secteurs, badge « Fait lui-même ».
+customization_app.patches.grille_uniforme_entretien_complet

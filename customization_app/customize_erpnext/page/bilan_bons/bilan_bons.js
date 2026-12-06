@@ -83,26 +83,37 @@ function bb_table(lignes, premier) {
 async function bb_charger($main) {
 	$main.data("charge", 1);
 	const r = (await frappe.call({ method: "customization_app.bons_bilan.bilan" })).message || {};
-	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {}, os = r.offre_site || {};
+	const rg = r.reglage || {}, jours = r.jours_suivi || 30, fd = r.fidelite || {}, os = r.offre_site || {}, rt = r.retour || {};
+	// La remise en service (06/12/2026) : ce que le 3e SMS offre à ceux qui ne font pas d’entretien — tout est réglable.
+	const offre_retour = (rt.type === "Montant fixe" ? __("{0} DT de réduction sur la main d’œuvre", [bb_n(rt.montant, 0)]) : __("la main d’œuvre offerte"))
+		+ (rt.complet ? " " + __("s’ils changent tous les filtres dus sur leur machine") : "");
+	const titres_segments = {
+		"Premier entretien": __("Premier entretien (n’a jamais payé d’entretien) — remise en service"),
+		"Retour": __("Retour (plus d’entretien payé depuis {0} mois) — remise en service", [rt.mois || 12]),
+		"Déjà client": __("Déjà client (seulement en retard) — rappel sans bon"),
+	};
 	const vide = !(r.essai || []).some((s) => s.avec.rappeles + s.sans.rappeles);
 	$main.html(`
 		<div class="bb-bloc">
 			<h3>${__("Le 3e SMS de relance d’entretien")} <span class="bb-etat ${rg.actif && !r.attente ? "on" : "off"}">${!rg.actif ? __("Éteint") : r.attente ? __("En attente") : __("En marche")}</span></h3>
-			<div class="bb-sous">${__("{0} jours après le 2e SMS, sans entretien ni rendez-vous : un dernier rappel, {1} clients par jour au plus. {2} % tirés au sort y trouvent un bon (main d’œuvre offerte pour un premier entretien, {3} DT pour un déjà client, {4} jours) ; les autres reçoivent le même rappel sans bon.",
-				[rg.delai, rg.max_par_jour, bb_n(rg.part_bon, 0), bb_n(rg.montant, 0), rg.validite])}
+			<div class="bb-sous">${__("{0} jours après le 2e SMS, sans entretien ni rendez-vous : un dernier rappel, {1} clients par jour au plus. Le bon va à ceux qui ne font pas d’entretien — jamais payé, ou plus rien depuis {2} mois : {3} % d’entre eux, tirés au sort, y trouvent {4} (valable {5} jours{6}) ; les autres reçoivent le même rappel sans bon. Un client seulement en retard reçoit le rappel sans bon.",
+				[rg.delai, rg.max_par_jour, rt.mois || 12, bb_n(rg.part_bon, 0), offre_retour, rg.validite, rt.une_fois ? __(", une seule fois par client") : ""])}
 				${r.attente ? `<br><b>${bb_e(r.attente)} ${__("Aucun 3e SMS avant ce jour. « Offrir un bon » à la main marche déjà.")}</b>` : ""}
 				${rg.actif ? "" : `<br><b>${__("Rien ne part tant que la case « Envoyer le 3e SMS » du réglage des bons n’est pas cochée.")}</b>`}</div>
 			<button class="btn btn-default btn-sm bb-voir">${__("Qui le recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu"></div>
 			${vide ? `<div class="bb-vide" style="margin-top:10px">${__("Aucun 3e SMS envoyé pour l’instant : les résultats apparaîtront ici.")}</div>`
-				: (r.essai || []).map((s) => `<div class="bb-seg"><h4>${bb_e(s.segment === "Premier entretien" ? __("Premier entretien (n’a jamais payé d’entretien) — main d’œuvre offerte") : __("Déjà client — réduction en dinars"))}</h4>
-					<div class="bb-duo">${bb_groupe(__("Avec bon"), s.avec, "avec", jours)}${bb_groupe(__("Sans bon (même rappel)"), s.sans, "", jours)}</div>
+				: (r.essai || []).map((s) => `<div class="bb-seg"><h4>${bb_e(titres_segments[s.segment] || s.segment)}</h4>
+					<div class="bb-duo">${s.sans_essai ? "" : bb_groupe(__("Avec bon"), s.avec, "avec", jours)}${bb_groupe(s.sans_essai ? __("Rappel sans bon") : __("Sans bon (même rappel)"), s.sans, "", jours)}</div>
 					<div class="bb-verdict ${bb_e(s.verdict.ton)}">${bb_e(s.verdict.phrase)}</div></div>`).join("")}
 		</div>
 		<div class="bb-bloc">
 			<h3>${__("Le bon de fidélité des clients « Fiable »")} <span class="bb-etat ${fd.actif && !r.attente ? "on" : "off"}">${!fd.actif ? __("Éteint") : r.attente ? __("En attente") : __("En marche")}</span></h3>
-			<div class="bb-sous">${__("Un client au badge « Fiable » qui paie un entretien reçoit le lendemain matin un SMS de remerciement avec un bon de {0} DT sur son prochain entretien, valable {1} mois. Gouvernorats : {2}. Pas de bon pour un pro, un client du partenaire, un client qui doit de l’argent ou qui a déjà un bon.",
-				[bb_n(fd.montant, 0), fd.mois, bb_e((fd.zone || []).join(", ") || __("tous"))])}
+			<div class="bb-sous">${__("Un client au badge « Fiable » qui paie un entretien{0} reçoit le lendemain matin un SMS de remerciement avec un bon de {1} DT sur son prochain entretien, s’il revient à temps : au plus tard {2} mois après cet entretien (un rendez-vous pris avant cette date garde le bon jusqu’au jour du rendez-vous).{3}{4} Gouvernorats : {5}. Pas de bon pour un pro, un client du partenaire, un client qui doit de l’argent ou qui a déjà un bon.",
+				[fd.plein_tarif ? " " + __("à plein tarif (sans bon)") : "", bb_n(fd.montant, 0), fd.mois,
+					fd.grand ? " " + __("Réservé au grand entretien de l’année (T33, minéral ou alcalin à changer).") : "",
+					fd.complet ? " " + __("Le bon ne se retire que si tous les filtres dus sont changés.") : "",
+					bb_e((fd.zone || []).join(", ") || __("tous"))])}
 				${r.attente ? `<br><b>${bb_e(r.attente)}</b>` : ""}</div>
 			<button class="btn btn-default btn-sm bb-fidelite">${r.attente ? __("Qui l’aurait reçu cette semaine ?") : __("Qui le recevrait au prochain passage ?")}</button>
 			<div class="bb-apercu-fidelite bb-apercu"></div>
@@ -111,6 +122,7 @@ async function bb_charger($main) {
 			<h3>${__("L’offre du site des clients hors secteur")} <span class="bb-etat ${os.actif && !os.attente ? "on" : "off"}">${!os.actif ? __("Éteinte") : os.attente ? __("En attente") : __("En marche")}</span></h3>
 			<div class="bb-sous">${__("Un client hors secteur dont les filtres sont dus et qui n’a rien commandé {0} jours après le 2e SMS reçoit, par SMS et par e-mail, un code de {1} % à saisir sur le site, valable {2} jours, une seule fois ({3} clients par jour au plus). {4}",
 				[rg.delai, bb_n(os.pourcent), os.jours, os.max_par_jour, os.panier_max > 0 ? __("Le code ne vaut que pour un panier de {0} DT au plus.", [bb_n(os.panier_max, 0)]) : __("Le code vaut sur tout le panier.")])}
+				${os.fait_seul ? "<br>" + __("Elle va aussi aux clients de nos secteurs au badge « Fait lui-même » (ils achètent leurs cartouches et les changent eux-mêmes).") : ""}
 				<br><b>${os.attente ? bb_e(os.attente) : __("Commencée le {0}.", [frappe.datetime.str_to_user(os.debut)])}</b></div>
 			${os.peut_regler ? `<button class="btn btn-default btn-sm bb-site-date">📅 ${__("Changer la date de départ")}</button> ` : ""}
 			<button class="btn btn-default btn-sm bb-site">${__("Qui la recevrait au prochain passage ?")}</button>
@@ -159,7 +171,8 @@ async function bb_charger($main) {
 			const a = (await frappe.call({ method: "customization_app.bon_fidelite.apercu" })).message || {};
 			const e = a.ecartes || {};
 			const motifs = [["pas_fiable", __("n’ont pas le badge « Fiable »")], ["hors_zone", __("hors des gouvernorats concernés")], ["exclu", __("pros ou clients du partenaire")],
-				["paiement", __("doivent de l’argent ou à surveiller")], ["bon_en_cours", __("ont déjà un bon")], ["deja_remercie", __("déjà remerciés pour cet entretien")]]
+				["paiement", __("doivent de l’argent ou à surveiller")], ["bon_en_cours", __("ont déjà un bon")], ["deja_remercie", __("déjà remerciés pour cet entretien")],
+				["avec_bon", __("entretien payé avec un bon (pas à plein tarif)")], ["petit_entretien", __("prochain entretien sans filtre annuel à changer")]]
 				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
 			$main.find(".bb-apercu-fidelite").html(`<div class="bb-sous" style="margin:0 0 6px"><b>${__("{0} clients, sur les entretiens payés depuis {1} jours", [a.candidats, a.jours])}</b>.
 				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}</div>
@@ -172,8 +185,8 @@ async function bb_charger($main) {
 		try {
 			const a = (await frappe.call({ method: "customization_app.relance_bon.apercu" })).message || {};
 			const e = a.ecartes || {};
-			const motifs = [["paiement", __("doivent de l’argent ou à surveiller")], ["rendez_vous", __("rendez-vous récent ou pris")], ["entretien_fait", __("entretien déjà payé")], ["fait_lui_meme", __("ont répondu « Fait lui-même » à l’appel")],
-				["hors_relance", __("hors relance (Non, à requalifier, partenaire, reporté)")], ["hors_secteur", __("hors secteur")], ["hors_zone", __("hors du Grand Tunis (Bizerte, Nabeul)")], ["main_oeuvre_chere", __("main d’œuvre au-dessus du plafond d’un bon")],
+			const motifs = [["paiement", __("doivent de l’argent ou à surveiller")], ["rendez_vous", __("rendez-vous récent ou pris")], ["entretien_fait", __("entretien déjà payé")], ["fait_lui_meme", __("font l’entretien eux-mêmes (réponse à l’appel ou badge)")],
+				["hors_relance", __("hors relance (Non, à requalifier, partenaire, reporté)")], ["hors_secteur", __("hors secteur")], ["hors_zone", __("hors des gouvernorats concernés")], ["main_oeuvre_chere", __("main d’œuvre au-dessus du plafond d’un bon")],
 				["pro", __("pros")], ["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")], ["deja_rappele", __("3e SMS déjà reçu depuis un an")],
 				["bon_en_cours", __("ont déjà un bon")], ["bon_recent", __("bon de relance depuis un an")], ["sms_du_jour", __("SMS 1 ou 2 parti aujourd’hui")]]
 				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");

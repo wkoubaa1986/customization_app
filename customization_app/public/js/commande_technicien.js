@@ -58,6 +58,13 @@
         .ct-pay input, .ct-pay select { height:44px; font-size:15px; border-radius:8px; border:1px solid var(--border-color,#d1d8dd); padding:0 10px; width:100%; }
         .ct-reste { font-weight:700; margin-top:8px; } .ct-reste.ko { color:#b02a37; } .ct-reste.ok { color:#166534; }
         .ct-muted { color:#6b7280; font-size:12px; }
+        .ct-prop { display:flex; align-items:center; gap:10px; padding:8px 2px; border-bottom:1px solid #eef1f5; }
+        .ct-prop .txt { flex:1 1 auto; min-width:0; }
+        .ct-prop button { min-height:40px; min-width:92px; border-radius:8px; border:1px solid #171717; background:#fff; font-weight:600; font-size:13px; }
+        .ct-prop button.fait { border-color:#86efac; background:#dcfce7; color:#14532d; }
+        .ct-quand { display:inline-block; font-size:11px; font-weight:700; padding:1px 8px; border-radius:999px; background:#fee2e2; color:#7f1d1d; }
+        .ct-quand.bientot { background:#fef9c3; color:#713f12; } .ct-quand.ancien { background:#e5e7eb; color:#374151; }
+        .ct-tout { margin-top:10px; min-height:46px; font-weight:700; }
         .ct-vide { color:#6b7280; text-align:center; padding:14px 0; font-size:13px; }`;
         document.head.appendChild(s);
     }
@@ -95,7 +102,10 @@
               ${c.bon && c.bon.attente ? `<div class="ct-bon attente">🎁 ${__("Bon {0} en attente.", [esc(c.bon.code)])}<br>
                 <span style="font-weight:400">${esc(c.bon.attente)} ${__("Il ne se déduit pas aujourd’hui.")}</span></div>` : ""}
               ${c.bon && !c.bon.attente ? `<div class="ct-bon">🎁 ${__("Ce client a un bon : {0}.", [esc(c.bon.reduction)])}<br>
-                <span style="font-weight:400">${__("Il se déduit tout seul de la main d’œuvre d’entretien. Annoncez-le au client. Bon {0}, valable jusqu’au {1}.", [esc(c.bon.code), esc(c.bon.jusquau)])}</span></div>` : ""}
+                <span style="font-weight:400">${c.bon.complet
+                    ? __("Il se déduit de la main d’œuvre {0}. Annoncez-le au client. Bon {1}, valable jusqu’au {2}.", [esc(c.bon.condition || __("pour un entretien complet")), esc(c.bon.code), esc(c.bon.jusquau)])
+                    : __("Il se déduit tout seul de la main d’œuvre d’entretien. Annoncez-le au client. Bon {0}, valable jusqu’au {1}.", [esc(c.bon.code), esc(c.bon.jusquau)])}</span></div>` : ""}
+              <div class="ct-propose"></div>
               <div class="ct-sec"><h5>🧺 ${__("Articles de la commande")}</h5><div class="ct-panier"></div>
                 <div class="ct-totaux"></div></div>
               <div class="ct-sec"><h5>➕ ${__("Ajouter un article")}</h5>
@@ -143,7 +153,40 @@
                 $(e.currentTarget).siblings(".ct-alerte").text(manque).toggle(!!manque);
             });
             $c.on("click", ".ct-complet", (e) => { e.preventDefault(); this.d.hide(); if (this.opts.formulaire) this.opts.formulaire(); });
-            this.peindre_panier(); this.peindre_reglement();
+            $c.on("click", ".ct-prop button[data-prop]", (e) => this.ajouter_propose(Number($(e.currentTarget).attr("data-prop"))));
+            $c.on("click", ".ct-tout", () => this.ajouter_propose(null));
+            this.peindre_panier(); this.peindre_propose(); this.peindre_reglement();
+        }
+
+        // ── 🔧 Entretien proposé (06/12/2026) : les filtres dus chez ce client, à ajouter d'un geste
+        dans_le_panier(code) { return this.panier.some((l) => l.item_code === code); }
+
+        peindre_propose() {
+            const p = this.ctx.propose, $p = this.$c.find(".ct-propose");
+            if (!p || (!(p.lignes || []).length && !(p.controles || []).length)) { $p.empty(); return; }
+            const lignes = p.lignes || [];
+            const restent = lignes.filter((l) => l.article && !this.dans_le_panier(l.article.item_code)).length;
+            $p.html(`<div class="ct-sec"><h5>🔧 ${__("Entretien proposé")}${(p.machines || []).length ? " — " + esc(p.machines.join(", ")) : ""}</h5>
+              ${lignes.length ? `<div class="ct-muted" style="margin-bottom:4px">${__("Les filtres à changer chez ce client, d’après ses achats. Proposez-les tous ; retirez ce qu’il refuse.")}</div>` : ""}
+              ${lignes.map((l, i) => {
+                const a = l.article, fait = a && this.dans_le_panier(a.item_code);
+                return `<div class="ct-prop">
+                  ${a && a.image ? `<img class="ct-img" loading="lazy" src="${esc(a.image)}" alt="">` : `<span class="ct-img">🧴</span>`}
+                  <div class="txt"><div class="ct-nom">${esc(l.libelle)} <span class="ct-quand ${esc(l.statut)}">${esc(l.quand)}</span></div>
+                    <div class="ct-sub">${a ? esc(a.item_name) + " · " + (a.prix == null ? __("sans prix") : n3(a.prix))
+                        + " · " + (a.hors_stock ? `<span class="ct-badge">${__("hors de mon stock")}</span>` : __("mon stock") + " : " + n3(a.stock).replace(/,000$/, ""))
+                      : esc(l.note || "")}</div></div>
+                  ${a ? `<button type="button" data-prop="${i}" class="${fait ? "fait" : ""}">${fait ? "✓ " + __("Ajouté") : "➕ " + __("Ajouter")}</button>` : ""}</div>`;
+              }).join("")}
+              ${(p.controles || []).map((k) => `<div class="ct-prop"><span class="ct-img">🔬</span><div class="txt"><div class="ct-nom">${esc(k.libelle)}</div><div class="ct-sub">${esc(k.message)}</div></div></div>`).join("")}
+              ${restent > 1 ? `<button type="button" class="btn btn-primary btn-block ct-tout">➕ ${__("Tout ajouter ({0})", [restent])}</button>` : ""}</div>`);
+        }
+
+        ajouter_propose(i) {
+            const lignes = ((this.ctx.propose || {}).lignes || []).filter((l, n) => l.article && (i == null || n === i));
+            let n = 0;
+            lignes.forEach((l) => { if (!this.dans_le_panier(l.article.item_code)) { this.ajouter(Object.assign({}, l.article), true); n += 1; } });
+            if (n) { frappe.show_alert({ message: n > 1 ? __("{0} filtres ajoutés", [n]) : __("Filtre ajouté"), indicator: "green" }, 2); this.change(); }
         }
 
         // ── articles
@@ -217,7 +260,7 @@
         }
 
         // Le panier (ou la remise) a changé : le total affiché est périmé jusqu'à la réponse du serveur.
-        change() { this.perime = true; this.peindre_panier(); this.peindre_reglement(); this.calculer(); }
+        change() { this.perime = true; this.peindre_panier(); this.peindre_propose(); this.peindre_reglement(); this.calculer(); }
 
         peindre_panier() {
             const exact = {};
@@ -246,6 +289,8 @@
               </div>`;
             this.$c.find(".ct-totaux").html(!this.panier.length ? "" : case_remise + (r
                 ? `${r.bon && r.bon.montant > 0 ? `<div class="ct-sous bon"><span>🎁 ${__("Bon de réduction {0}", [esc(r.bon.code)])}</span><span>− ${n3(r.bon.montant)}</span></div>` : ""}
+                   ${r.bon_incomplet ? `<div class="ct-bon attente">🎁 ${__("Bon {0} ({1}) pas encore déduit.", [esc(r.bon_incomplet.code), esc(r.bon_incomplet.reduction)])}<br>
+                     <span style="font-weight:400">${__("Il demande l’entretien complet. Il manque : {0}.", [esc(r.bon_incomplet.phrase)])}</span></div>` : ""}
                    ${r.remise > 0 ? `<div class="ct-sous"><span>${__("Remise")}</span><span>− ${n3(r.remise)}</span></div>` : ""}
                    ${maj > 0 ? `<div class="ct-sous"><span>${__("Majoration carte ({0} %)", [String((c.carte || {}).taux).replace(".", ",")])}</span><span>+ ${n3(maj)}</span></div>` : ""}
                    <div class="ct-total"><span>${__("Total à payer")}</span><span>${n3(r.base + maj)} DT</span></div>

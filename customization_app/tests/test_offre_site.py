@@ -27,7 +27,8 @@ class TestTroisiemeSmsGrandTunis(unittest.TestCase):
     def test_la_zone_est_celle_de_tous_les_bons_automatiques(self):
         from customization_app import bon_fidelite as BF
 
-        self.assertEqual(sorted(BF.zone(B.DEFAUTS)), ZONE)
+        # 06/12/2026 : « la fidélisation sur tous nos secteurs d'activité » — Bizerte et Nabeul s'ajoutent au Grand Tunis
+        self.assertEqual(sorted(BF.zone(B.DEFAUTS)), sorted(ZONE + ["Bizerte", "Nabeul"]))
         self.assertNotIn("fidelite_gouvernorats", B.DEFAUTS)
 
 

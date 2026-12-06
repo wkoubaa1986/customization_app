@@ -45,7 +45,7 @@ from __future__ import annotations
 import json
 
 import frappe
-from frappe.utils import add_days, cint, date_diff, flt, formatdate, now_datetime, nowdate
+from frappe.utils import add_days, add_months, cint, date_diff, flt, formatdate, now_datetime, nowdate
 
 from customization_app import fiabilite_paiement as FP
 from customization_app.utils.run_safely import run_safely
@@ -53,8 +53,12 @@ from customization_app.utils.run_safely import run_safely
 IMPAYE, MAUVAIS, DOIT, SURVEILLER = "Chèque impayé", "Mauvais payeur", "Dette en cours", "À surveiller"
 FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS = "Fiable", "À relancer", "Coûteux", "Nouveau", "Hors service"
 PARTENAIRE = "Suivi par le partenaire"   # pas un jugement : une mention (grise) sur les clients gérés par le partenaire
+# 06/12/2026 : il achète ses cartouches et les change lui-même. Mesuré : 561 particuliers en 12 mois, que les autres
+# règles rangeaient à tort en « Nouveau » (311) ou « À relancer » (124) — on leur proposait un technicien.
+FAIT_SEUL = "Fait lui-même"
+MAIN_OEUVRE = ("M-E-", "M-I-", "M-R-")      # entretien, installation, réparation — « M-75 » est une membrane, pas un service
 PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER)
-ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS, PARTENAIRE)
+ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, FAIT_SEUL, HORS, PARTENAIRE)
 
 JOURNAL = "Badge Client Journal"
 CHAMPS = ("custom_badge_paiement", "custom_badge_paiement_detail", "custom_badge_entretien",
@@ -117,6 +121,10 @@ def badge_entretien(m: dict | None, annulations_max: int = 2, relances_par_entre
         return {"badge": PARTENAIRE, "detail": "Client du partenaire : c’est lui qui le relance, pas nous."}
     if not m.get("suivi"):
         return {"badge": "", "detail": ""}
+    if m.get("fait_seul"):                           # avant « Hors service » : son « non » veut souvent dire « je le fais »
+        return {"badge": FAIT_SEUL, "detail": "Il achète ses cartouches et les change lui-même%s. Lui proposer ses "
+                                              "filtres, pas un rendez-vous." % (
+                                                  " (dernier achat le %s)" % m["cartouches_le"] if m.get("cartouches_le") else "")}
     revenu = bool(m.get("refus")) and m.get("dernier_jours") is not None and 0 <= cint(m["dernier_jours"]) <= RETOUR_JOURS
     if m.get("refus") and not revenu:
         return {"badge": HORS, "detail": "A dit non au service d’entretien, ou client perdu."}
@@ -223,8 +231,53 @@ def mesures_entretien(clients: list | None = None, cfg: dict | None = None, toda
                 GROUP BY custom_client""", p):
         if client in out:
             out[client]["annulations"] = cint(n)
+    # « Fait lui-même » : des cartouches achetées (bon de livraison validé) depuis `seul_mois` mois, et aucun entretien
+    # payé sur la même période. Réglage « Fait lui-même » de Config Bons Reduction ; coupé : personne.
+    if cint(cfg.get("seul_actif")):
+        mois = cint(cfg.get("seul_mois")) or 12
+        for client, le in _achats_de_cartouches(clients, add_months(today, -mois), today).items():
+            m = out.get(client)
+            if m and not (m.get("dernier_jours") is not None and cint(m["dernier_jours"]) <= mois * 30.44):
+                m["fait_seul"] = True
+                m["cartouches_le"] = formatdate(le, "dd/MM/yyyy")
     for client in du_partenaire:
         out[client] = {"partenaire": True}
+    return out
+
+
+def cartouches_achetees_seules(lignes: list | None) -> bool:
+    """Ce bon de livraison porte des cartouches que le client changera LUI-MÊME : au moins une cartouche, et ni machine
+    (elles vont avec l'appareil neuf) ni main d'œuvre (c'est nous qui les avons posées). PURE.
+    `lignes` : [{code, cartouche (bool), machine (bool)}]."""
+    lignes = lignes or []
+    if any(l.get("machine") or str(l.get("code") or "").upper().startswith(MAIN_OEUVRE) for l in lignes):
+        return False
+    return any(l.get("cartouche") for l in lignes)
+
+
+def _achats_de_cartouches(clients: list | None, depuis, today) -> dict:
+    """{client: date de son dernier bon de livraison de cartouches achetées seules} sur la période — cartouches
+    d'osmoseur ou de porte-filtre, reconnues comme dans pieces_a_changer (codes et groupes du catalogue)."""
+    from customization_app import pieces_a_changer as PC
+
+    filtre = "AND dn.customer IN %(clients)s" if clients else ""
+    bons = {}
+    for r in frappe.db.sql(
+            f"""SELECT dn.name, dn.customer, dn.posting_date, i.item_code, it.item_group
+                FROM `tabDelivery Note` dn
+                JOIN `tabDelivery Note Item` i ON i.parent = dn.name
+                LEFT JOIN `tabItem` it ON it.name = i.item_code
+                WHERE dn.docstatus = 1 AND dn.is_return = 0 AND dn.posting_date BETWEEN %(depuis)s AND %(today)s {filtre}""",
+            {"depuis": depuis, "today": today, "clients": tuple(clients or ())}, as_dict=True):
+        code, groupe = r.item_code or "", r.item_group or ""
+        cles = PC.pieces_de_l_article(code, groupe)
+        bons.setdefault((r.customer, r.name, r.posting_date), []).append({
+            "code": code, "machine": bool(PC.machine_de_la_ligne(code, groupe, [])),
+            "cartouche": any(c in ("pp", "udf", "cto", "t33", "mineral", "alcalin") or c.startswith("pf:") for c in cles)})
+    out = {}
+    for (client, _bl, le), lignes in bons.items():
+        if cartouches_achetees_seules(lignes) and (client not in out or le > out[client]):
+            out[client] = le
     return out
 
 
@@ -425,7 +478,8 @@ def pour_clients(clients):
 
 def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_RETARD_SOCIETES,
                        relances_paiement: int = FP.RELANCES_MAX, annulations_max: int = 2,
-                       relances_par_entretien: float = 3.0, relances_sans_entretien: int = 6) -> list[dict]:
+                       relances_par_entretien: float = 3.0, relances_sans_entretien: int = 6,
+                       seul_mois: int = 12) -> list[dict]:
     """Ce que veut dire chaque badge, écrit avec les seuils en vigueur (ceux de badge_paiement / badge_entretien et
     de fiabilite_paiement.juger) : si un réglage change, l'explication affichée change avec lui. PURE."""
     par = ("%g" % flt(relances_par_entretien)).replace(".", ",")
@@ -451,6 +505,9 @@ def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_
                                          "%d relances sans aucun entretien, ou %d rendez-vous annulés de son fait."
                                          % (par, relances_sans_entretien, annulations_max)},
             {"badge": NOUVEAU, "phrase": "Pas encore d’historique : aucun entretien payé et moins de %d relances." % CYCLE},
+            {"badge": FAIT_SEUL, "phrase": "Il achète ses cartouches et les change lui-même : des cartouches achetées seules "
+                                           "(sans machine ni main d’œuvre) et aucun entretien payé depuis %d mois. On lui propose ses filtres, pas un "
+                                           "rendez-vous." % seul_mois},
             {"badge": HORS, "phrase": "Il a dit non au service d’entretien, ou c’est un client perdu, et il n’a payé aucun "
                                       "entretien depuis un an."},
             {"badge": PARTENAIRE, "phrase": "Client du partenaire : c’est lui qui le relance, pas nous."},
@@ -464,7 +521,7 @@ def legende():
     cfg = reglages()
     return legende_des_badges(int(flt(cfg.get("jours_retard")) or FP.JOURS_RETARD),
                               int(flt(cfg.get("jours_retard_societes")) or FP.JOURS_RETARD_SOCIETES),
-                              FP.RELANCES_MAX, *_seuils_entretien(cfg))
+                              FP.RELANCES_MAX, *_seuils_entretien(cfg), seul_mois=cint(cfg.get("seul_mois")) or 12)
 
 
 @frappe.whitelist()

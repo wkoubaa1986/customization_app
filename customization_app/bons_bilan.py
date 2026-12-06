@@ -74,7 +74,7 @@ def resumer_essai(lignes: list, today) -> list:
     `lignes` : [{segment, groupe, envoye_le, venu_le (ou None), marge, remise}]."""
     today = getdate(today)
     out = []
-    for segment in (RB.PREMIER, RB.DEJA):
+    for segment in RB.SEGMENTS:
         groupes = {}
         for g in (RB.AVEC, RB.SANS):
             L = [l for l in lignes if l["segment"] == segment and l["groupe"] == g]
@@ -85,8 +85,12 @@ def resumer_essai(lignes: list, today) -> list:
                           "marge": round(sum(flt(l.get("marge")) for l in venus), 3),
                           "remise": round(sum(flt(l.get("remise")) for l in venus), 3),
                           "marge_par_client": round(sum(flt(l.get("marge")) for l in venus) / len(suivis), 1) if suivis else 0.0}
-        out.append({"segment": segment, "avec": groupes[RB.AVEC], "sans": groupes[RB.SANS],
-                    "verdict": verdict(groupes[RB.AVEC], groupes[RB.SANS])})
+        # « Déjà client » ne reçoit plus de bon (06/12/2026) : rien à comparer, on suit seulement combien viennent
+        sans_essai = segment not in RB.SEGMENTS_AVEC_BON and not groupes[RB.AVEC]["rappeles"]
+        out.append({"segment": segment, "avec": groupes[RB.AVEC], "sans": groupes[RB.SANS], "sans_essai": sans_essai,
+                    "verdict": {"ton": "neutre", "phrase": "Rappel sans bon pour tout ce groupe : rien à comparer, on suit "
+                                                           "seulement combien viennent."} if sans_essai
+                    else verdict(groupes[RB.AVEC], groupes[RB.SANS])})
     return out
 
 
@@ -172,7 +176,10 @@ def bilan():
     return {"essai": resumer_essai(_lignes_essai(), today), "motifs": motifs, "personnes": personnes,
             "attente": B.pas_commence(cfg, today),
             "fidelite": {"actif": bool(cint(cfg.get("fidelite_actif"))), "montant": flt(cfg.get("fidelite_montant")),
-                         "mois": cint(cfg.get("fidelite_validite_mois")) or 8,
+                         "mois": cint(cfg.get("fidelite_a_temps_mois")) or 7,
+                         "plein_tarif": bool(cint(cfg.get("fidelite_plein_tarif"))),
+                         "grand": bool(cint(cfg.get("fidelite_grand_entretien"))),
+                         "complet": bool(cint(cfg.get("complet_fidelite"))),
                          "zone": [g.strip() for g in str(cfg.get("zone_gouvernorats") or "").split("\n") if g.strip()]},
             "offre_site": {"actif": bool(cint(cfg.get("offre_site_actif"))), "pourcent": flt(cfg.get("offre_site_pourcent")),
                            "jours": cint(cfg.get("offre_site_validite_jours")) or 30,
@@ -181,7 +188,10 @@ def bilan():
                            # sa date à elle, qu'il change lui-même (06/12/2026)
                            "debut": str(cfg.get("offre_site_date_debut") or cfg.get("date_debut") or ""),
                            "attente": OS.pas_commencee(cfg, today),
-                           "peut_regler": "System Manager" in frappe.get_roles()},
+                           "peut_regler": "System Manager" in frappe.get_roles(),
+                           "fait_seul": bool(cint(cfg.get("offre_site_fait_seul")) and cint(cfg.get("seul_actif")))},
+            # la remise en service du 3e SMS (06/12/2026) : ce qu'on offre à ceux qui ne font pas d'entretien
+            "retour": dict(RB.offre(cfg), mois=cint(cfg.get("retour_mois")) or 12, une_fois=bool(cint(cfg.get("retour_une_fois")))),
             "jours_suivi": JOURS_SUIVI, "min_par_groupe": MIN_PAR_GROUPE,
             "reglage": {"actif": bool(cint(cfg.get("sms3_actif"))), "part_bon": flt(cfg.get("sms3_part_bon")),
                         "delai": cint(cfg.get("sms3_delai_jours")), "max_par_jour": cint(cfg.get("sms3_max_par_jour")),

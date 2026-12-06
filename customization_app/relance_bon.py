@@ -5,16 +5,22 @@ creation_liste_appelle). Mesuré sur la base du 03/12/2026 : 200 à 320 clients 
 l'entretien ni pris rendez-vous 14 jours après le SMS 2, et sans rien de plus 17 % des déjà clients viennent dans les
 30 jours suivants, 3,7 % de ceux qui n'ont jamais payé d'entretien.
 
-CE MODULE envoie alors UN dernier rappel (cron du matin, lundi–samedi), et tire au sort qui y trouve un bon :
-  - « Premier entretien » (jamais payé d'entretien) : la main d'œuvre offerte ;
-  - « Déjà client » : le montant du bon de relance (15 DT) ;
+CE MODULE envoie alors UN dernier rappel (cron du matin, lundi–samedi), et tire au sort qui y trouve un bon.
+Depuis le 06/12/2026 (« ramener les clients qui ne font pas d'entretien, ça fait gagner la vente des pièces ») le bon
+est une REMISE EN SERVICE, réservée à ceux qui ne font pas d'entretien :
+  - « Premier entretien » (jamais payé d'entretien) et « Retour » (dernier entretien payé depuis plus de `retour_mois`
+    mois, 12 par défaut) : la main d'œuvre offerte (ou `retour_montant` DT : réglage `retour_type`), une seule fois
+    par client (`retour_une_fois`), et seulement si tous les filtres dus sont changés (`complet_retour`,
+    entretien_complet) — la réduction se paie par les filtres vendus ;
+  - « Déjà client » (entretien payé depuis moins de 12 mois, simplement en retard) : le rappel SANS bon, toujours —
+    un bon ne récompense pas un retard (avant : 15 DT) ;
   - groupe « Sans bon » : le même rappel, sans bon — l'essai mesure le bon, pas l'effet d'un SMS de plus.
 Chaque rappel laisse une ligne « Relance Bon Entretien » (client, groupe, segment, bon) : la mémoire du tirage et la
 source de la page « Bilan des bons » (bons_bilan).
 
 QUI N'EN REÇOIT PAS : pros, « Non », « À requalifier » / « Perdu », géré par le partenaire, relance reportée, refus des
 SMS, rendez-vous récent ou à venir, client qui a répondu « Fait lui-même » à l'appel depuis le SMS 2, hors secteur,
-hors du Grand Tunis (réglage « Gouvernorats des bons automatiques » : Bizerte et Nabeul n'en reçoivent pas), appareil dont la main d'œuvre dépasse le plafond d'un bon (adoucisseur,
+hors de nos secteurs d'activité (réglage « Gouvernorats des bons automatiques »), client « Fait lui-même », appareil dont la main d'œuvre dépasse le plafond d'un bon (adoucisseur,
 osmoseur commercial ou industriel), entretien payé depuis le SMS 2, client qui doit de l'argent ou « à surveiller »
 (fiabilite_paiement), bon déjà en cours, bon de relance ou 3e SMS reçu depuis un an, SMS 1 ou 2 parti le jour même.
 
@@ -33,8 +39,11 @@ from customization_app.utils.run_safely import run_safely
 
 DOCTYPE = "Relance Bon Entretien"
 AVEC, SANS = "Avec bon", "Sans bon"
-PREMIER, DEJA = "Premier entretien", "Déjà client"
+PREMIER, DEJA, RETOUR = "Premier entretien", "Déjà client", "Retour"
+SEGMENTS = (PREMIER, RETOUR, DEJA)
+SEGMENTS_AVEC_BON = (PREMIER, RETOUR)   # ceux qui ne font pas d'entretien : la remise en service
 MOTIF_PREMIER = "Premier entretien"
+MOTIF_RETOUR = B.MOTIF_RETOUR
 HORS_SECTEUR = "Hors Secteur"
 JOURS_SANS_REDITE = 365             # un 3e SMS (et un bon de relance) par client et par an, au plus
 # Les motifs d'exclusion, dans l'ordre où ils sont attribués (un client écarté compte une fois).
@@ -116,15 +125,37 @@ def tirer(clients: list, deja_avec: int, deja_sans: int, part_bon: float, hasard
     return out
 
 
-def reduction_sms(segment: str, montant: float) -> str:
-    """Le bon, tel que le SMS le dit (alphabet GSM)."""
-    if segment == PREMIER:
-        return "la main-d'oeuvre de votre entretien gratuite"
-    return "%s sur la main-d'oeuvre" % B.texte_reduction(B.MONTANT_FIXE, montant, sms=True)
+def segment_du_client(entretiens: list | None, today, retour_mois: int) -> str:
+    """« Premier entretien » (aucun entretien payé), « Retour » (le dernier date de `retour_mois` mois ou plus) ou
+    « Déjà client » (il en a payé un plus récemment : il est seulement en retard). PURE."""
+    from frappe.utils import add_months
+
+    jours = [getdate(j) for j in entretiens or [] if j]
+    if not jours:
+        return PREMIER
+    return RETOUR if max(jours) <= getdate(add_months(getdate(today), -max(cint(retour_mois), 1))) else DEJA
 
 
-def texte_sms(T: dict, groupe: str, segment: str, nom_client: str, appareil: str, montant: float, fin, code: str,
-              lien_rdv: str, telephones: str) -> str:
+def offre(cfg: dict) -> dict:
+    """La remise en service telle que réglée : {type, montant, complet}. PURE."""
+    fixe = (cfg.get("retour_type") or "") == B.MONTANT_FIXE
+    return {"type": B.MONTANT_FIXE if fixe else B.MO_OFFERTE, "montant": flt(cfg.get("retour_montant")) if fixe else 0.0,
+            "complet": bool(cint(cfg.get("complet_retour")))}
+
+
+def reduction_sms(type_reduction: str, montant: float, complet: bool = False) -> str:
+    """Le bon, tel que le SMS le dit (alphabet GSM). `complet` : il vaut pour un entretien complet (tous les filtres
+    dus changés) — dit en trois mots, JAMAIS plus long que la formule sans condition : le rappel est au ras des 2 SMS
+    (306 caractères), et la phrase longue le faisait passer à 3 (essai du 06/12/2026, 315 caractères). Le détail des
+    filtres, c'est le technicien qui le donne, sur son écran."""
+    if type_reduction == B.MO_OFFERTE:
+        return "main-d'oeuvre gratuite si entretien complet" if complet else "la main-d'oeuvre de votre entretien gratuite"
+    montant_dit = B.texte_reduction(B.MONTANT_FIXE, montant, sms=True)
+    return "%s si entretien complet" % montant_dit if complet else "%s sur la main-d'oeuvre" % montant_dit
+
+
+def texte_sms(T: dict, groupe: str, type_reduction: str, nom_client: str, appareil: str, montant: float, fin, code: str,
+              lien_rdv: str, telephones: str, complet: bool = False) -> str:
     """Le 3e SMS. PURE. Avec lien de rendez-vous si le portail est ouvert à ce client, sinon nos numéros."""
     from customization_app.modeles_sms import rendre
 
@@ -133,7 +164,7 @@ def texte_sms(T: dict, groupe: str, segment: str, nom_client: str, appareil: str
     valeurs = {"nom_client": " ".join(str(nom_client or "").split()), "appareil": appareil, "suite": suite,
                "signature": T["signature"]}
     if groupe == AVEC:
-        valeurs.update(reduction=reduction_sms(segment, montant), date=formatdate(fin, "dd/MM/yyyy"), code=code)
+        valeurs.update(reduction=reduction_sms(type_reduction, montant, complet), date=formatdate(fin, "dd/MM/yyyy"), code=code)
         return rendre(T["relance_bon"], valeurs)
     return rendre(T["relance_rappel"], valeurs)
 
@@ -206,6 +237,21 @@ def _bons_recents(depuis) -> tuple[set, set]:
     return en_cours, recents
 
 
+def _deja_remis_en_service() -> set:
+    """Les clients qui ont déjà reçu la remise en service (ou l'ancien bon de premier entretien), quel que soit le jour."""
+    return set(frappe.get_all(B.DOCTYPE, filters={"motif": ["in", [MOTIF_RETOUR, MOTIF_PREMIER]], "statut": ["!=", B.ANNULE]},
+                              pluck="client"))
+
+
+def _font_eux_memes() -> set:
+    """Les clients au badge « Fait lui-même » (badges_client) : pas de rappel pour un technicien."""
+    from customization_app import badges_client as BC
+
+    if not cint(B.reglages().get("seul_actif")) or not frappe.get_meta("Customer").has_field("custom_badge_entretien"):
+        return set()
+    return set(frappe.get_all("Customer", filters={"custom_badge_entretien": BC.FAIT_SEUL}, pluck="name", limit_page_length=0))
+
+
 def _compte_des_groupes(segment: str, depuis) -> tuple[int, int]:
     lignes = dict(frappe.db.sql("select groupe, count(*) from `tabRelance Bon Entretien` where segment = %s and envoye_le >= %s "
                                 "group by groupe", (segment, depuis)))
@@ -250,6 +296,9 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
     bon_en_cours, bon_recent = _bons_recents(depuis)
     groupes_exclus = set(cfg["groupes_exclus_liste"]) | set(rc["groupes_b2b_liste"])
     plafond = flt(cfg["montant_max"])
+    seuls = _font_eux_memes()
+    deja_remis = _deja_remis_en_service() if cint(cfg.get("retour_une_fois")) else set()
+    retour_mois = cint(cfg.get("retour_mois")) or 12
     familles_articles = {}
     from customization_app import bon_fidelite
 
@@ -286,7 +335,7 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
                 motif = "main_oeuvre_chere"
             elif any(j >= getdate(v["custom_sms_2"]) for j in payes.get(client, [])):
                 motif = "entretien_fait"
-            elif a_dit_fait_lui_meme(reponses.get(client), v["custom_sms_2"]):
+            elif client in seuls or a_dit_fait_lui_meme(reponses.get(client), v["custom_sms_2"]):
                 motif = "fait_lui_meme"
         if not motif:
             numeros = traiter_numero_tel(f.telephones or "") or traiter_numero_tel(f.mobile_no or "")
@@ -301,8 +350,11 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
         if motif:
             ecartes[motif] += 1
             continue
+        segment = segment_du_client(payes.get(client), today, retour_mois)
         retenus.append({"client": client, "nom": f.customer_name or client, "numero": numeros[0], "secteurs": f.secteurs or "",
-                        "segment": DEJA if payes.get(client) else PREMIER, "echeancier": v["parent"],
+                        "segment": segment, "echeancier": v["parent"],
+                        # la remise en service : ceux qui ne font pas d'entretien, une seule fois
+                        "bon_possible": segment in SEGMENTS_AVEC_BON and client not in deja_remis,
                         "sms2_le": getdate(v["custom_sms_2"]), "appareil": texte_appareil(familles, fams)})
 
     # Les plus récents d'abord ; le contrôle de paiement (plus coûteux) seulement jusqu'à la limite du jour.
@@ -324,12 +376,14 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
 
 def _creer_bon(c: dict, cfg: dict):
     jours = cint(cfg["validite_appel_jours"]) or 30
+    o = offre(cfg)
     doc = frappe.new_doc(B.DOCTYPE)
-    doc.update({"client": c["client"], "motif": MOTIF_PREMIER if c["segment"] == PREMIER else B.MOTIF_RELANCE,
-                "type_reduction": B.MO_OFFERTE if c["segment"] == PREMIER else B.MONTANT_FIXE,
-                "montant": 0 if c["segment"] == PREMIER else flt(cfg["montant_appel"]),
+    doc.update({"client": c["client"], "motif": MOTIF_PREMIER if c["segment"] == PREMIER else MOTIF_RETOUR,
+                "type_reduction": o["type"], "montant": o["montant"],
                 "valable_jusquau": add_days(nowdate(), jours), "liste_appel": "3e SMS automatique",
-                "note": "Bon du 3e SMS de relance d'entretien (tirage au sort)."})
+                "note": "Remise en service offerte par le 3e SMS de relance d'entretien (tirage au sort)."})
+    if B.champ_complet():
+        doc.set(B.CHAMP_COMPLET, 1 if o["complet"] else 0)
     doc.insert(ignore_permissions=True)
     return doc
 
@@ -354,10 +408,12 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
               "simules": bool(simulation), "ecartes": ecartes}
     apercu = []
 
-    groupes = {}
-    for segment in (PREMIER, DEJA):
+    o = offre(cfg)
+    groupes = {c["client"]: SANS for c in choisis}       # « Déjà client », ou remise en service déjà reçue : rappel seul
+    for segment in SEGMENTS_AVEC_BON:
         avec, sans = _compte_des_groupes(segment, depuis)
-        groupes.update(tirer([c["client"] for c in choisis if c["segment"] == segment], avec, sans, cfg["sms3_part_bon"]))
+        groupes.update(tirer([c["client"] for c in choisis if c["segment"] == segment and c.get("bon_possible")],
+                             avec, sans, cfg["sms3_part_bon"]))
 
     for c in choisis:
         groupe = groupes[c["client"]]
@@ -366,13 +422,15 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
         try:
             lien = lien_rdv_pour_client(c["client"], c["secteurs"])
             if dry_run:
-                texte = texte_sms(T, groupe, c["segment"], c["nom"], c["appareil"], flt(cfg["montant_appel"]),
-                                  add_days(nowdate(), cint(cfg["validite_appel_jours"]) or 30), "AWXXXXX", lien, telephones)
+                texte = texte_sms(T, groupe, o["type"], c["nom"], c["appareil"], o["montant"],
+                                  add_days(nowdate(), cint(cfg["validite_appel_jours"]) or 30), "AWXXXXX", lien, telephones,
+                                  complet=o["complet"])
                 apercu.append(dict(c, groupe=groupe, sms=texte, sms2_le=str(c["sms2_le"])))
                 continue
             bon = _creer_bon(c, cfg) if groupe == AVEC else None
-            texte = texte_sms(T, groupe, c["segment"], c["nom"], c["appareil"], flt(bon.montant) if bon else 0,
-                              bon.valable_jusquau if bon else None, bon.name if bon else "", lien, telephones)
+            texte = texte_sms(T, groupe, bon.type_reduction if bon else o["type"], c["nom"], c["appareil"],
+                              flt(bon.montant) if bon else 0, bon.valable_jusquau if bon else None, bon.name if bon else "",
+                              lien, telephones, complet=bool(bon and cint(bon.get(B.CHAMP_COMPLET))))
             if simulation:
                 etat = "simulé (dev) vers %s" % c["numero"]
             else:
@@ -380,7 +438,8 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
                 etat = "envoyé au %s" % c["numero"]
             # L'e-mail double le SMS, pour les DEUX groupes (sinon l'essai mesurerait l'e-mail, pas le bon). Il ne lève jamais.
             sujet, page = bons_email.contenu_relance(
-                c["nom"], c["appareil"], B.texte_reduction(bon.type_reduction, bon.montant) if bon else "",
+                c["nom"], c["appareil"],
+                B.texte_reduction(bon.type_reduction, bon.montant, complet=bool(cint(bon.get(B.CHAMP_COMPLET)))) if bon else "",
                 bon.valable_jusquau if bon else None, bon.name if bon else "", lien, telephones, T["signature"])
             courriel = bons_email.envoyer(c["client"], sujet, page)
             if bon:
@@ -389,7 +448,8 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
                 frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer",
                                 "reference_name": c["client"],
                                 "content": "🎁 Bon de réduction %s offert par le 3e SMS de relance d’entretien : %s, valable "
-                                           "jusqu'au %s." % (bon.name, B.texte_reduction(bon.type_reduction, bon.montant),
+                                           "jusqu'au %s." % (bon.name, B.texte_reduction(bon.type_reduction, bon.montant,
+                                                                                         complet=bool(cint(bon.get(B.CHAMP_COMPLET)))),
                                                              formatdate(bon.valable_jusquau, "dd/MM/yyyy"))}).insert(ignore_permissions=True)
             frappe.get_doc({"doctype": DOCTYPE, "client": c["client"], "envoye_le": today, "groupe": groupe,
                             "segment": c["segment"], "bon": bon.name if bon else None, "echeancier": c["echeancier"],

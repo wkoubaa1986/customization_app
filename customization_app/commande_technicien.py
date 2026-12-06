@@ -179,16 +179,29 @@ def preparer(tache):
     from customization_app import majoration_carte as MC
     from customization_app import sous_traitant as ST
 
+    from customization_app import entretien_propose as EP
+
     doc, emp = _contexte(tache)
     liste = _liste_de_prix(doc.custom_client)
-    mo = ST.main_oeuvre_par_defaut(doc.get("custom_type_dintervention"))
+    type_intervention = doc.get("custom_type_dintervention")
+    mo = ST.main_oeuvre_par_defaut(type_intervention)
+    # 06/12/2026 : la main d'œuvre selon la MACHINE du client (adoucisseur, filtre UV, porte-filtre), pas toujours
+    # « osmoseur domestique ». Sans machine connue, le défaut du type reste.
+    selon_machine = EP.main_oeuvre(doc.custom_client, type_intervention)
+    if selon_machine and (not mo or mo["item_code"] != selon_machine):
+        i = frappe.db.get_value("Item", selon_machine, ["item_name", "image", "stock_uom"], as_dict=True)
+        mo = {"item_code": selon_machine, "item_name": i.item_name, "image": i.image, "uom": i.stock_uom, "stock": None,
+              "service": True, "selon_machine": True}
     if mo:
         mo["prix"] = _prix([mo["item_code"]], liste).get(mo["item_code"]) or mo.get("prix") or 0
+    # « Entretien proposé » : les filtres dus chez ce client, avec l'article et ce qu'il en a dans son stock.
+    propose = (EP.proposer(doc.custom_client, ST._mon_stock(emp), lambda codes: _prix(codes, liste), _magasin())
+               if type_intervention in ("Entretien", "Réparation") else None)
     return {"tache": doc.name, "client": doc.custom_client,
             "nom_client": frappe.db.get_value("Customer", doc.custom_client, "customer_name") or doc.custom_client,
             "date": nowdate(), "type": doc.get("custom_type_dintervention") or "", "entrepot": emp.custom_warehouse or "",
             "liste_prix": liste, "modes": list(MODES), "regles": REGLES, "mode_carte": MODE_CARTE,
-            "carte": MC.taux_pour_ecran(), "main_oeuvre": mo,
+            "carte": MC.taux_pour_ecran(), "main_oeuvre": mo, "propose": propose,
             # 🎁 le bon de réduction du client, annoncé dès l'ouverture : il sera déduit de la main d’œuvre d’entretien
             "bon": _bon_a_venir(doc.custom_client),
             # une remise se justifie, comme sur la clôture mobile du sous-traitant (mêmes motifs, même règle)
@@ -333,6 +346,8 @@ def _resume(so, lignes: list) -> dict:
     majoration = flt(so.get("custom_majoration_carte"), 3)
     bon = so.get("custom_bon_de_reduction")
     return {"bon": {"code": bon, "montant": flt(so.get("custom_bon_montant"), 3)} if bon else None,
+            # un bon « entretien complet » qui attend : ce qui manque à la commande pour qu'il se déduise
+            "bon_incomplet": so.flags.get("bon_incomplet") or None,
             "total": flt(so.grand_total, 3), "ht": flt(so.net_total, 3),
             # `base` : le total SANS la majoration carte — c'est lui que les règlements saisis doivent couvrir.
             "base": flt(flt(so.grand_total) - majoration, 3), "remise": flt(so.get("discount_amount"), 3),

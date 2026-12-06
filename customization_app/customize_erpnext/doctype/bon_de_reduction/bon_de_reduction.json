@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 00:30:00.000000",
+ "modified": "2026-12-06 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Bon de reduction",
@@ -46,6 +46,7 @@
   "motif",
   "type_reduction",
   "montant",
+  "entretien_complet",
   "col_2",
   "valable_jusquau",
   "offert_par",
@@ -116,7 +117,7 @@
    "fieldname": "motif",
    "fieldtype": "Select",
    "label": "Motif",
-   "options": "Excuse pour un retard\nRelance d’entretien\nPremier entretien\nClient décroché\nFidélité\nAvis sur le site\nCampagne\nGeste commercial\nOffre du site",
+   "options": "Excuse pour un retard\nRelance d’entretien\nPremier entretien\nRemise en service\nClient décroché\nFidélité\nAvis sur le site\nCampagne\nGeste commercial\nOffre du site",
    "reqd": 1,
    "in_list_view": 1,
    "in_standard_filter": 1
@@ -138,6 +139,15 @@
    "mandatory_depends_on": "eval:doc.type_reduction!='Main d’œuvre offerte'",
    "in_list_view": 1,
    "description": "Montant fixe : retiré de la main d’œuvre d’entretien de la prochaine commande, jamais plus que cette main d’œuvre. Pourcentage sur le site : le pourcentage du code, déduit par le site."
+  },
+  {
+   "fieldname": "entretien_complet",
+   "fieldtype": "Check",
+   "label": "Seulement pour un entretien complet",
+   "default": "0",
+   "in_standard_filter": 1,
+   "depends_on": "eval:doc.type_reduction!='Pourcentage sur le site'",
+   "description": "Coché : le bon ne se déduit que si tous les filtres à changer chez ce client (ceux de sa machine) sont sur la commande. Décochez pour le déduire dans tous les cas."
   },
   {
    "fieldname": "col_2",

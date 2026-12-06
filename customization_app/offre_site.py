@@ -210,9 +210,13 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
         if getdate(v["custom_sms_2"]) > getdate(c["custom_sms_2"]):
             par_client[v["customer"]] = v
     fiches = RB._fiches(list(par_client))
-    # Seulement les clients dont TOUTES les adresses sont « Hors Secteur » : les autres relèvent du 3e SMS.
+    # Les clients dont TOUTES les adresses sont « Hors Secteur » (les autres relèvent du 3e SMS) — et, depuis le
+    # 06/12/2026, ceux de nos secteurs au badge « Fait lui-même » : ils changent leurs cartouches seuls, on leur propose
+    # donc leurs filtres, pas un technicien (réglage « Aussi aux clients qui font l'entretien eux-mêmes »).
+    seuls = RB._font_eux_memes() if cint(cfg.get("offre_site_fait_seul")) else set()
     concernes = {c: v for c, v in par_client.items()
-                 if fiches.get(c) and (fiches[c].secteurs or "").strip() and not RB.dans_nos_secteurs(fiches[c].secteurs)}
+                 if fiches.get(c) and (c in seuls or ((fiches[c].secteurs or "").strip()
+                                                      and not RB.dans_nos_secteurs(fiches[c].secteurs)))}
     if not concernes:
         return [], ecartes
 
@@ -254,7 +258,8 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
             ecartes[motif] += 1
             continue
         retenus.append({"client": client, "nom": f.customer_name or client, "numero": numeros[0], "echeancier": v["parent"],
-                        "sms2_le": getdate(v["custom_sms_2"]), "gouvernorats": ", ".join(gouvernorats)})
+                        "sms2_le": getdate(v["custom_sms_2"]), "gouvernorats": ", ".join(gouvernorats),
+                        "fait_seul": client in seuls})
 
     retenus.sort(key=lambda r: (r["sms2_le"], r["client"]), reverse=True)
     limite = max(cint(cfg.get("offre_site_max_par_jour")), 0)

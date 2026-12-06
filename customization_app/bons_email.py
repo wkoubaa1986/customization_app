@@ -59,7 +59,7 @@ def _rendez_vous(lien_rdv: str, telephones: str) -> str:
 
 
 def contenu_bon(motif: str, nom_client: str, reduction: str, fin, code: str, lien_rdv: str = "", telephones: str = "",
-                signature: str = "") -> tuple[str, str]:
+                signature: str = "", complet: bool = False) -> tuple[str, str]:
     """(sujet, page) de l'e-mail d'un bon offert. PURE. `reduction` : « 10 DT de réduction » / « la main d’œuvre offerte »."""
     nom = " ".join(str(nom_client or "").split())
     if motif == MOTIF_EXCUSE:
@@ -72,6 +72,9 @@ def contenu_bon(motif: str, nom_client: str, reduction: str, fin, code: str, lie
         sujet, titre = "Aqua World vous offre un bon pour votre prochain entretien", "Un bon pour votre prochain entretien"
         phrase = "Aqua World vous offre un bon de réduction sur votre prochain entretien."
     usage = "Vous n’avez rien à faire : le bon est retiré tout seul de la main d’œuvre de votre prochain entretien."
+    if complet:                                      # entretien_complet : la condition est dite en clair
+        usage += (" Il vaut pour un entretien complet : le jour de la visite, le technicien vous indique les filtres "
+                  "à changer, et le bon s’applique quand ils sont tous changés.")
     return sujet, _page(titre, ["Bonjour %s," % escape_html(nom), phrase], _carte(code, reduction, fin),
                         '<p style="margin:0 0 14px">%s</p>' % usage + _rendez_vous(lien_rdv, telephones), signature, telephones)
 
@@ -200,8 +203,9 @@ def envoyer_bon(doc) -> dict:
     except Exception:
         lien = ""
     signature, telephones = _coordonnees()
+    complet = bool(frappe.utils.cint(doc.get(B.CHAMP_COMPLET)))
     sujet, page = contenu_bon(doc.motif, doc.nom_client or doc.client, B.texte_reduction(doc.type_reduction, doc.montant),
-                              doc.valable_jusquau, doc.name, lien, telephones, signature)
+                              doc.valable_jusquau, doc.name, lien, telephones, signature, complet=complet)
     envoi = envoyer(doc.client, sujet, page)
     noter_sur_le_bon(doc.name, envoi)
     return envoi

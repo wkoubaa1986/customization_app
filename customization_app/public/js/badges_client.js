@@ -18,6 +18,7 @@
     "À relancer": ["🔵", "#dbeafe", "#93c5fd", "#1e3a8a"],
     "Coûteux": ["🟤", "#ffedd5", "#fdba74", "#7c2d12"],
     "Nouveau": ["⚪", "#f1f5f9", "#cbd5e1", "#334155"],
+    "Fait lui-même": ["🔧", "#ede9fe", "#c4b5fd", "#4c1d95"],
     "Hors service": ["⚫", "#e5e7eb", "#9ca3af", "#1f2937"],
     "Suivi par le partenaire": ["🤝", "#f3f4f6", "#d1d5db", "#4b5563"],
   };
@@ -36,6 +37,7 @@
     "Coûteux": "يتعّب",
     "Nouveau": "جديد",
     "Hors service": "ما عادش معانا",
+    "Fait lui-même": "يبدّل وحدو",                    // « il change tout seul » (06/12/2026, ma proposition)
   };
   const arabe = (badge) => ARABE[badge] || "";
 

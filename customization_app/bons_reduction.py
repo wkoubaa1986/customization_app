@@ -46,6 +46,8 @@ MOTIF_EXCUSE = "Excuse pour un retard"
 MOTIF_RELANCE = "Relance d’entretien"
 MOTIF_FIDELITE = "Fidélité"                 # bon automatique des clients « Fiable » (bon_fidelite)
 MOTIF_SITE = "Offre du site"                # code de réduction du site pour un client hors secteur (offre_site)
+MOTIF_RETOUR = "Remise en service"          # client sans entretien depuis longtemps : le 3e SMS (relance_bon)
+CHAMP_COMPLET = "entretien_complet"         # bon qui ne vaut que si tous les filtres dus sont changés (entretien_complet)
 PREFIXE_MO = "M-E-"                      # main d’œuvre d’entretien (M-E-OD, M-E-PF, M-E-Ad…)
 TOL = 0.0005
 
@@ -54,7 +56,8 @@ ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
 
 DEFAUTS = {
     "montant_excuse": 10.0, "validite_excuse_jours": 365,
-    "montant_appel": 15.0, "validite_appel_jours": 30,   # 30 j (05/12/2026) : le planning est parfois plein
+    # 10 DT (06/12/2026, grille uniforme : « un bon à domicile = 10 DT », 15 avant) ; 30 j : le planning est parfois plein
+    "montant_appel": 10.0, "validite_appel_jours": 30,
     "montant_max": 30.0,
     "seuil_dette": 5.0, "jours_retard": 60,          # mauvais payeurs (fiabilite_paiement)
     "jours_retard_societes": 90,                     # sociétés (sur facture) et clients pros : délai toléré plus long
@@ -66,8 +69,23 @@ DEFAUTS = {
     # Bon de fidélité (bon_fidelite, ses décisions du 05/12/2026) : un client « Fiable » qui paie un entretien reçoit
     # 10 DT sur le suivant, valables 8 mois.
     "fidelite_actif": 1, "fidelite_montant": 10.0, "fidelite_validite_mois": 8,
-    # « Les bons automatiques, seulement sur le Grand Tunis » (sa décision du 05/12/2026) : bon de fidélité ET 3e SMS.
-    "zone_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis",
+    # Nouvelle règle du 06/12/2026 (ses mots : « un entretien à plein tarif, et un autre réservé à temps ») : le bon
+    # naît après un entretien payé SANS bon, il vaut jusqu'à `fidelite_a_temps_mois` mois après cet entretien, un
+    # rendez-vous pris avant cette date le garde jusqu'au jour du rendez-vous, et il est réservé au grand entretien
+    # annuel (celui où T33, minéral ou alcalin sont dus). Chaque condition se coupe dans le réglage.
+    "fidelite_a_temps_mois": 7, "fidelite_plein_tarif": 1, "fidelite_grand_entretien": 1, "fidelite_rdv_prolonge": 1,
+    # « Entretien complet » (entretien_complet) : le bon ne se retire que si tous les filtres dus sont changés.
+    "complet_fidelite": 1, "complet_retour": 1,
+    # « Remise en service » (relance_bon, 06/12/2026) : le client sans entretien payé depuis `retour_mois` mois (ou
+    # jamais) reçoit au 3e SMS la main d'œuvre offerte (ou `retour_montant` DT si le type est « Montant fixe »), une
+    # seule fois. Un client seulement en retard reçoit le rappel sans bon : un bon ne récompense pas un retard.
+    "retour_mois": 12, "retour_type": "Main d’œuvre offerte", "retour_montant": 15.0, "retour_une_fois": 1,
+    # « Fait lui-même » (badges_client) : il achète ses cartouches sans payer de technicien depuis `seul_mois` mois.
+    # Pas de bon à domicile ni de 3e SMS pour lui ; l'offre du site (10 %) s'il n'a rien racheté après les 2 SMS.
+    "seul_actif": 1, "seul_mois": 12, "offre_site_fait_seul": 1,
+    # « La fidélisation, on l'applique sur tous nos secteurs d'activité » (06/12/2026 ; Grand Tunis seul le 05/12) :
+    # bon de fidélité ET 3e SMS.
+    "zone_gouvernorats": "Ariana\nBen Arous\nManouba\nTunis\nBizerte\nNabeul",
     # Offre du site (offre_site, ses décisions du 05/12/2026) : un client HORS SECTEUR dont les filtres sont dus et qui
     # n'a rien commandé après les 2 SMS reçoit un code de 10 % sur sa prochaine commande du site, valable 30 jours.
     "offre_site_actif": 1, "offre_site_pourcent": 10.0, "offre_site_validite_jours": 30, "offre_site_panier_max": 0.0,
@@ -191,16 +209,34 @@ def raison_invalide(bon: dict, client: str | None, jour, commande: str | None = 
     return None
 
 
-def texte_reduction(type_reduction: str, montant: float, sms: bool = False) -> str:
-    """« 15 DT de réduction » / « la main d’œuvre offerte » ; version SMS sans caractère hors GSM-7."""
+def texte_reduction(type_reduction: str, montant: float, sms: bool = False, complet: bool = False) -> str:
+    """« 15 DT de réduction » / « la main d’œuvre offerte » ; version SMS sans caractère hors GSM-7.
+    `complet` : le bon ne vaut que pour un entretien complet (tous les filtres dus changés) — dit en court dans un SMS."""
     if type_reduction == POURCENT_SITE:
         p = ("%.1f" % flt(montant)).rstrip("0").rstrip(".").replace(".", ",")
         return ("-%s%% sur notre site" if sms else _("%s %% sur une commande du site")) % p
+    if sms:
+        suite = " (entretien complet)" if complet else ""
+    else:
+        suite = _(" pour un entretien complet (tous les filtres dus changés)") if complet else ""
     if type_reduction == MO_OFFERTE:
         # SMS : « gratuite », pour ne pas écrire « vous offre la main-d'oeuvre offerte ».
-        return "la main-d'oeuvre gratuite" if sms else _("la main d’œuvre offerte")
+        return ("la main-d'oeuvre gratuite" if sms else _("la main d’œuvre offerte")) + suite
     m = ("%.3f" % flt(montant)).rstrip("0").rstrip(".").replace(".", ",")
-    return ("%s DT de reduction" if sms else _("%s DT de réduction")) % m
+    return (("%s DT de reduction" if sms else _("%s DT de réduction")) % m) + suite
+
+
+def champ_complet() -> bool:
+    """Le champ « entretien complet » existe sur le bon (faux entre le déploiement du code et la migration)."""
+    try:
+        return bool(frappe.get_meta(DOCTYPE).has_field(CHAMP_COMPLET))
+    except Exception:
+        return False
+
+
+def _champs_bon(*champs) -> list:
+    """Les champs à lire sur un bon, avec « entretien complet » s'il existe."""
+    return list(champs) + ([CHAMP_COMPLET] if champ_complet() else [])
 
 
 def est_main_oeuvre_entretien(item_code: str | None) -> bool:
@@ -326,8 +362,8 @@ def bons_valides(client: str, jour=None, avec_site: bool = False) -> list[dict]:
     if not avec_site:
         filtres["type_reduction"] = ["!=", POURCENT_SITE]
     return frappe.get_all(DOCTYPE, filters=filtres,
-                          fields=["name", "code", "client", "statut", "motif", "type_reduction", "montant",
-                                  "valable_jusquau", "commande"],
+                          fields=_champs_bon("name", "code", "client", "statut", "motif", "type_reduction", "montant",
+                                             "valable_jusquau", "commande"),
                           order_by="valable_jusquau asc, creation asc")
 
 
@@ -343,10 +379,11 @@ def bons_des_clients(clients):
     out = {}
     try:
         for b in frappe.get_all(DOCTYPE, filters={"client": ["in", clients], "statut": EMIS, "valable_jusquau": [">=", nowdate()]},
-                                fields=["name", "client", "motif", "type_reduction", "montant", "valable_jusquau"],
+                                fields=_champs_bon("name", "client", "motif", "type_reduction", "montant", "valable_jusquau"),
                                 order_by="valable_jusquau desc, creation desc", limit_page_length=0):
             # le plus proche de sa fin en dernier : c'est lui qui reste (comme bons_valides, qui le sert en premier)
-            out[b.client] = {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant), "motif": b.motif,
+            out[b.client] = {"code": b.name, "motif": b.motif, "complet": bool(cint(b.get(CHAMP_COMPLET))),
+                             "reduction": texte_reduction(b.type_reduction, b.montant, complet=bool(cint(b.get(CHAMP_COMPLET)))),
                              "site": b.type_reduction == POURCENT_SITE,
                              "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")}
     except Exception:
@@ -361,6 +398,13 @@ def bon_a_venir(client: str | None) -> dict | None:
         if not _pris_ailleurs(b.name, None):
             out = {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
                    "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")}
+            if cint(b.get(CHAMP_COMPLET)):           # il ne vaut que si tous les filtres dus sont changés : on dit lesquels
+                from customization_app import entretien_complet as EC
+
+                etat = EC.etat_client(client)
+                out.update(complet=True, connu=etat["connu"], dus=etat["dus"],
+                           condition=(_("si vous changez {0}").format(EC.noms(etat["dus"])) if etat["dus"] else
+                                      _("avec le changement des filtres") if not etat["connu"] else ""))
             attente = _bon_en_attente(client)
             if attente:
                 out["attente"] = attente
@@ -383,13 +427,14 @@ def bons_pour_journee(clients: list, commandes: list) -> dict:
     if clients:
         bons = frappe.get_all(DOCTYPE, filters={"client": ["in", clients], "statut": EMIS, "valable_jusquau": [">=", nowdate()],
                                                 "type_reduction": ["!=", POURCENT_SITE]},
-                              fields=["name", "client", "type_reduction", "montant", "valable_jusquau"],
+                              fields=_champs_bon("name", "client", "type_reduction", "montant", "valable_jusquau"),
                               order_by="valable_jusquau asc, creation asc")
         pris = set(frappe.get_all("Sales Order", filters={CHAMP_BON: ["in", [b.name for b in bons]], "docstatus": ["<", 2]},
                                   pluck=CHAMP_BON)) if bons else set()
         for b in bons:
             if b.name not in pris:
                 out["clients"].setdefault(b.client, {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
+                                                     "complet": bool(cint(b.get(CHAMP_COMPLET))),
                                                      "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")})
         for client, bon in out["clients"].items():       # peu de clients ont un bon : un contrôle par client
             attente = _bon_en_attente(client)
@@ -481,15 +526,32 @@ def appliquer_sur_commande(doc, method=None):
                 frappe.msgprint(_("Bon de réduction {0} non appliqué. {1}").format(libres[0].name, attente),
                                 alert=True, indicator="orange")
             return
-        bon_nom = libres[0].name
+        # Un bon « entretien complet » ne se pose que si tous les filtres dus sont sur la commande ; sinon il attend
+        # (la commande s'enregistre sans lui, et l'écran dit ce qui manque).
+        choisi, incomplet = None, None
+        for b in libres:
+            manque = _manque_pour_complet(doc, b)
+            if not manque:
+                choisi = b
+                break
+            incomplet = incomplet or {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
+                                      "manque": manque["manque"], "phrase": manque["phrase"]}
+        if not choisi:
+            doc.flags.bon_incomplet = incomplet
+            if not doc.flags.get("bon_sans_message"):
+                frappe.msgprint(_("Bon de réduction {0} ({1}) en attente : il demande l’entretien complet. Il manque : "
+                                  "{2}. Ajoutez-les, puis saisissez {0} dans « Bon de réduction ».").format(
+                    incomplet["code"], incomplet["reduction"], incomplet["phrase"]), alert=True, indicator="orange")
+            return
+        bon_nom = choisi.name
         doc.set(CHAMP_BON, bon_nom)
     elif _bon_nouveau_sur(doc):
         attente = _bon_en_attente(doc.customer)
         if attente:
             frappe.throw(_("Bon de réduction {0} : {1}").format(bon_nom, attente), title=_("Bon de réduction"))
 
-    bon = frappe.db.get_value(DOCTYPE, bon_nom, ["name", "code", "client", "statut", "type_reduction", "montant",
-                                                 "valable_jusquau", "commande"], as_dict=True)
+    bon = frappe.db.get_value(DOCTYPE, bon_nom, _champs_bon("name", "code", "client", "statut", "type_reduction", "montant",
+                                                            "valable_jusquau", "commande"), as_dict=True)
     raison = raison_invalide(bon, doc.customer, doc.transaction_date or nowdate(), doc.name)
     if not raison and _pris_ailleurs(bon_nom, None if doc.is_new() else doc.name):
         raison = _("il est déjà posé sur une autre commande")
@@ -498,6 +560,10 @@ def appliquer_sur_commande(doc, method=None):
     if bon.type_reduction == POURCENT_SITE:
         _appliquer_code_site(doc, bon)
         return
+    manque = _manque_pour_complet(doc, bon)
+    if manque:                                       # bon tapé à la main, ou filtre retiré d'un brouillon qui le portait
+        frappe.throw(_("Bon de réduction {0} : il demande l’entretien complet, et il manque sur cette commande : {1}. "
+                       "Ajoutez-les, ou retirez le bon.").format(bon_nom, manque["phrase"]), title=_("Bon de réduction"))
     if not lignes:
         frappe.throw(_("Bon de réduction {0} : il porte sur la main d’œuvre d’entretien, et cette commande n'en a "
                        "pas. Retirez le bon, ou ajoutez la main d’œuvre.").format(bon_nom), title=_("Bon de réduction"))
@@ -517,6 +583,16 @@ def appliquer_sur_commande(doc, method=None):
             return
         frappe.msgprint(_("Bon de réduction {0} appliqué : {1} DT retirés de la main d’œuvre d’entretien.").format(
             bon_nom, ("%.3f" % retire).replace(".", ",")), alert=True, indicator="green")
+
+
+def _manque_pour_complet(doc, bon) -> dict | None:
+    """Ce bon demande l'entretien complet et la commande ne l'est pas → {manque, phrase} ; None s'il peut se poser."""
+    if not bon or bon.get("type_reduction") == POURCENT_SITE or not cint(bon.get(CHAMP_COMPLET)):
+        return None
+    from customization_app import entretien_complet as EC
+
+    c = EC.controle_commande(doc)
+    return {"manque": c["manque"], "phrase": c["phrase"]} if c["manque"] else None
 
 
 def _code_site_pose(doc) -> bool:
@@ -626,12 +702,13 @@ def historique(client: str) -> list[dict]:
     """TOUS les bons du client, le plus récent d'abord — pour l'historique client (📜) : un bon utilisé, expiré ou
     annulé n'est jamais effacé."""
     bons = frappe.get_all(DOCTYPE, filters={"client": client},
-                          fields=["name", "statut", "motif", "type_reduction", "montant", "valable_jusquau", "creation",
-                                  "offert_par", "commande", "utilise_le", "montant_applique", "note"],
+                          fields=_champs_bon("name", "statut", "motif", "type_reduction", "montant", "valable_jusquau", "creation",
+                                             "offert_par", "commande", "utilise_le", "montant_applique", "note"),
                           order_by="creation desc", limit_page_length=50)
     noms = {u.name: u.full_name for u in frappe.get_all("User", filters={"name": ["in", list({b.offert_par for b in bons if b.offert_par})]},
                                                          fields=["name", "full_name"])} if bons else {}
-    return [{"code": b.name, "statut": b.statut, "motif": b.motif, "reduction": texte_reduction(b.type_reduction, b.montant),
+    return [{"code": b.name, "statut": b.statut, "motif": b.motif,
+             "reduction": texte_reduction(b.type_reduction, b.montant, complet=bool(cint(b.get(CHAMP_COMPLET)))),
              "offert_le": str(b.creation)[:10], "offert_par": noms.get(b.offert_par) or b.offert_par or "",
              "jusquau": str(b.valable_jusquau or ""), "commande": b.commande or "",
              "utilise_le": str(b.utilise_le or ""), "retire": flt(b.montant_applique, 3), "note": b.note or ""} for b in bons]
@@ -659,7 +736,8 @@ def _email(client: str) -> str | None:
     return bons_email.adresse(client)
 
 
-def message_sms(motif: str, nom_client: str, type_reduction: str, montant: float, fin, code: str, modeles=None) -> str:
+def message_sms(motif: str, nom_client: str, type_reduction: str, montant: float, fin, code: str, modeles=None,
+                complet: bool = False) -> str:
     from customization_app import modeles_sms as M
 
     T = modeles or M.textes()
@@ -669,7 +747,8 @@ def message_sms(motif: str, nom_client: str, type_reduction: str, montant: float
         lien = ""
     modele = "bon_excuse" if motif == MOTIF_EXCUSE else "bon_fidelite" if motif == MOTIF_FIDELITE else "bon_offert"
     return M.rendre(T[modele], {
-        "nom_client": " ".join(str(nom_client or "").split()), "reduction": texte_reduction(type_reduction, montant, sms=True),
+        "nom_client": " ".join(str(nom_client or "").split()),
+        "reduction": texte_reduction(type_reduction, montant, sms=True, complet=complet),
         "date": formatdate(fin, "dd/MM/yyyy"), "code": code, "lien_rdv": lien, "signature": T["signature"]})
 
 
@@ -711,7 +790,7 @@ def apercu_sms(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusqu
 
 @frappe.whitelist(methods=["POST"])
 def offrir(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusquau=None, tache=None, liste_appel=None,
-           sms=1, note=None):
+           sms=1, note=None, entretien_complet=0):
     """Crée le bon et prévient le client par SMS, et par e-mail en plus si sa fiche a une adresse (bons_email).
     `sms` = « prévenir le client » : 0 = ni SMS ni e-mail. Un seul bon en cours par client : s'il en a déjà un, on le rend."""
     cfg = reglages()
@@ -729,6 +808,8 @@ def offrir(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusquau=N
                 "montant": flt(montant) if montant not in (None, "") else propose,
                 "valable_jusquau": valable_jusquau or add_days(nowdate(), jours),
                 "tache": tache or None, "liste_appel": liste_appel or None, "note": note or None})
+    if champ_complet():
+        doc.set(CHAMP_COMPLET, 1 if cint(entretien_complet) else 0)
     doc.insert(ignore_permissions=True)
 
     from customization_app import bons_email
@@ -738,9 +819,9 @@ def offrir(client, motif, montant=None, main_oeuvre_offerte=0, valable_jusquau=N
     frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer",
                     "reference_name": client,
                     "content": _("🎁 Bon de réduction {0} offert ({1}) : {2}, valable jusqu'au {3}. SMS : {4}. E-mail : {5}.").format(
-                        doc.name, motif, texte_reduction(doc.type_reduction, doc.montant),
+                        doc.name, motif, texte_reduction(doc.type_reduction, doc.montant, complet=bool(cint(doc.get(CHAMP_COMPLET)))),
                         formatdate(doc.valable_jusquau, "dd/MM/yyyy"), envoi["etat"], courriel["etat"])}).insert(ignore_permissions=True)
-    return {"bon": doc.name, "reduction": texte_reduction(doc.type_reduction, doc.montant),
+    return {"bon": doc.name, "reduction": texte_reduction(doc.type_reduction, doc.montant, complet=bool(cint(doc.get(CHAMP_COMPLET)))),
             "valable_jusquau": doc.valable_jusquau, "sms": envoi, "email": courriel}
 
 
@@ -750,7 +831,7 @@ def envoyer_sms(doc) -> dict:
 
     numero = _numero(doc.client)
     texte = message_sms(doc.motif, doc.nom_client or doc.client, doc.type_reduction, doc.montant,
-                        doc.valable_jusquau, doc.name)
+                        doc.valable_jusquau, doc.name, complet=bool(cint(doc.get(CHAMP_COMPLET))))
     if not numero:
         etat = "pas de numéro de mobile sur la fiche"
     elif simulation_dev():

@@ -112,38 +112,83 @@ class TestTirage(unittest.TestCase):
 class TestTextes(unittest.TestCase):
     T = dict(M.DEFAUTS)
 
-    def _sms(self, groupe, segment, lien="https://x.tn/rdv"):
-        return RB.texte_sms(self.T, groupe, segment, " Ahmed  Ben Salah ", "votre osmoseur domestique", 15,
-                            "2026-12-19", "AWK6VK3", lien, "55 111 222")
+    def _sms(self, groupe, type_reduction, lien="https://x.tn/rdv", complet=False):
+        return RB.texte_sms(self.T, groupe, type_reduction, " Ahmed  Ben Salah ", "votre osmoseur domestique", 15,
+                            "2026-12-19", "AWK6VK3", lien, "55 111 222", complet=complet)
 
-    def test_deja_client_avec_bon(self):
-        t = self._sms(RB.AVEC, RB.DEJA)
+    def test_bon_d_un_montant(self):
+        t = self._sms(RB.AVEC, B.MONTANT_FIXE)
         self.assertIn("Bonjour Ahmed Ben Salah,", t)
         self.assertIn("15 DT de reduction sur la main-d'oeuvre, jusqu'au 19/12/2026. Bon AWK6VK3.", t)
         self.assertIn("https://x.tn/rdv", t)
 
-    def test_premier_entretien_main_d_oeuvre_gratuite(self):
-        t = self._sms(RB.AVEC, RB.PREMIER)
+    def test_remise_en_service_main_d_oeuvre_gratuite(self):
+        t = self._sms(RB.AVEC, B.MO_OFFERTE)
         self.assertIn("la main-d'oeuvre de votre entretien gratuite, jusqu'au 19/12/2026", t)
         self.assertNotIn("DT de reduction", t)
 
+    def test_le_sms_dit_la_condition_de_l_entretien_complet(self):
+        t = self._sms(RB.AVEC, B.MO_OFFERTE, complet=True)
+        self.assertIn("Pour vous : main-d'oeuvre gratuite si entretien complet, jusqu'au 19/12/2026", t)
+        self.assertEqual(RB.reduction_sms(B.MONTANT_FIXE, 15, True), "15 DT de reduction si entretien complet")
+        self.assertNotIn("complet", RB.reduction_sms(B.MONTANT_FIXE, 15))
+        self.assertNotIn("complet", RB.reduction_sms(B.MO_OFFERTE, 0))
+        # la condition ne rallonge jamais le SMS : il est au ras des deux SMS
+        for type_reduction in (B.MO_OFFERTE, B.MONTANT_FIXE):
+            self.assertLessEqual(len(RB.reduction_sms(type_reduction, 15, True)), len(RB.reduction_sms(type_reduction, 15)))
+
+    def test_le_vrai_rappel_tient_en_deux_sms(self):
+        # essai du 06/12/2026 sur le dev : la condition dite en long donnait 315 caractères, soit 3 SMS
+        for type_reduction in (B.MO_OFFERTE, B.MONTANT_FIXE):
+            t = RB.texte_sms(self.T, RB.AVEC, type_reduction, "Mohamed Ben Abdallah", "votre osmoseur domestique", 15, "2027-01-05",
+                             "AWK6VK3", "https://erp.exemple-societe.tn/rdv", "98511119, 51511918 ou 56511406", complet=True)
+            a = M.analyser(t)
+            self.assertLessEqual(a["segments"], 2, (len(t), t))
+
     def test_sans_bon_meme_rappel_sans_le_bon(self):
-        t = self._sms(RB.SANS, RB.DEJA)
+        t = self._sms(RB.SANS, B.MO_OFFERTE)
         self.assertIn("L'entretien de votre osmoseur domestique attend toujours.", t)
         for mot in ("Bon ", "reduction", "gratuite", "AWK6VK3", "{"):
             self.assertNotIn(mot, t)
 
     def test_sans_portail_nos_numeros(self):
-        t = self._sms(RB.AVEC, RB.DEJA, lien="")
+        t = self._sms(RB.AVEC, B.MONTANT_FIXE, lien="")
         self.assertIn("55 111 222", t)
         self.assertNotIn("RDV en ligne", t)
 
     def test_alphabet_gsm_et_deux_sms_au_plus(self):
         for groupe in (RB.AVEC, RB.SANS):
-            for segment in (RB.PREMIER, RB.DEJA):
-                a = M.analyser(self._sms(groupe, segment))
-                self.assertFalse(a["unicode"], a["hors_gsm"])
-                self.assertLessEqual(a["segments"], 2)
+            for type_reduction in (B.MO_OFFERTE, B.MONTANT_FIXE):
+                for complet in (False, True):
+                    a = M.analyser(self._sms(groupe, type_reduction, complet=complet))
+                    self.assertFalse(a["unicode"], a["hors_gsm"])
+                    self.assertLessEqual(a["segments"], 2, (groupe, type_reduction, complet))
+
+
+class TestRemiseEnService(unittest.TestCase):
+    """06/12/2026 : le bon du 3e SMS va à ceux qui ne font PAS d'entretien (jamais, ou plus depuis un an)."""
+
+    def test_les_trois_segments(self):
+        self.assertEqual(RB.segment_du_client([], JOUR, 12), RB.PREMIER)
+        self.assertEqual(RB.segment_du_client(None, JOUR, 12), RB.PREMIER)
+        self.assertEqual(RB.segment_du_client(["2025-12-04"], JOUR, 12), RB.RETOUR)          # un an pile : il revient
+        self.assertEqual(RB.segment_du_client(["2025-12-05"], JOUR, 12), RB.DEJA)            # moins d'un an : en retard, sans bon
+        self.assertEqual(RB.segment_du_client(["2024-01-01", "2026-06-01"], JOUR, 12), RB.DEJA)   # le DERNIER compte
+        self.assertEqual(RB.segment_du_client(["2026-06-01"], JOUR, 6), RB.RETOUR)           # le seuil est un réglage
+        self.assertEqual(RB.segment_du_client(["2026-11-20"], JOUR, 0), RB.DEJA)             # réglage vidé : un mois, jamais zéro
+
+    def test_seuls_ceux_qui_ne_font_pas_d_entretien_ont_le_bon(self):
+        self.assertEqual(RB.SEGMENTS_AVEC_BON, (RB.PREMIER, RB.RETOUR))
+        self.assertNotIn(RB.DEJA, RB.SEGMENTS_AVEC_BON)
+        self.assertEqual(set(RB.SEGMENTS), {RB.PREMIER, RB.RETOUR, RB.DEJA})
+
+    def test_l_offre_est_un_reglage(self):
+        self.assertEqual(RB.offre(B.DEFAUTS), {"type": B.MO_OFFERTE, "montant": 0.0, "complet": True})
+        self.assertEqual(RB.offre({"retour_type": B.MONTANT_FIXE, "retour_montant": 12, "complet_retour": 0}),
+                         {"type": B.MONTANT_FIXE, "montant": 12.0, "complet": False})
+        self.assertEqual(RB.offre({})["type"], B.MO_OFFERTE)                                # réglage vide : la règle voulue
+        self.assertEqual((B.DEFAUTS["retour_mois"], B.DEFAUTS["retour_une_fois"]), (12, 1))
+        self.assertEqual(RB.MOTIF_RETOUR, "Remise en service")
 
 
 def ligne(segment, groupe, envoye, venu=None, marge=0, remise=0):
@@ -161,6 +206,15 @@ class TestBilan(unittest.TestCase):
         self.assertEqual((a["rappeles"], a["suivis"], a["venus"], a["taux"], a["deja_venus"]), (3, 2, 1, 50.0, 2))
         self.assertEqual((a["marge"], a["remise"], a["marge_par_client"]), (40.0, 15.0, 20.0))
         self.assertEqual(deja["verdict"]["ton"], "attente")
+        self.assertFalse(deja["sans_essai"])                                        # d'anciens bons « Déjà client » : comparés
+
+    def test_deja_client_sans_bon_rien_a_comparer(self):
+        resume = {s["segment"]: s for s in BB.resumer_essai([ligne(RB.DEJA, RB.SANS, "2026-10-20"), ligne(RB.RETOUR, RB.SANS, "2026-10-20")], JOUR)}
+        self.assertEqual(list(resume), [RB.PREMIER, RB.RETOUR, RB.DEJA])
+        self.assertTrue(resume[RB.DEJA]["sans_essai"])
+        self.assertEqual(resume[RB.DEJA]["verdict"]["ton"], "neutre")
+        self.assertFalse(resume[RB.RETOUR]["sans_essai"])                           # la remise en service, elle, est comparée
+        self.assertEqual(resume[RB.RETOUR]["verdict"]["ton"], "attente")
 
     def test_verdicts(self):
         self.assertEqual(BB.verdict({"suivis": 29, "venus": 20, "marge": 900}, {"suivis": 200, "venus": 10, "marge": 500})["ton"], "attente")

@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-05 23:50:00.000000",
+ "modified": "2026-12-06 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Relance Bon Entretien",
@@ -86,7 +86,7 @@
   {
    "fieldname": "segment",
    "fieldtype": "Select",
-   "options": "Premier entretien\nDéjà client",
+   "options": "Premier entretien\nRetour\nDéjà client",
    "label": "Client",
    "in_list_view": 1,
    "in_standard_filter": 1,
