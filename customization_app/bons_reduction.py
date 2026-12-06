@@ -106,6 +106,13 @@ DEFAUTS = {
     # offert à la main par une personne autorisée marche tout de suite. (Première version, le matin même : la date
     # bloquait tout, au 01/01/2027.)
     "date_debut": "2027-01-02",
+    # SMS d'avis après entretien (avis_entretien, 06/12/2026 : « voici le lien, laisse-le paramétrable », « on commence
+    # par les clients déjà fiables et on étend petit à petit », « le démarrage de l'avis, laisse-le paramétrable ») :
+    # le lendemain d'un entretien payé, un SMS avec un lien — content → la fiche Google, pas content → les personnes
+    # du tableau `avis_alertes` sont prévenues. Il a SA date de départ.
+    "avis_actif": 1, "avis_date_debut": "2027-01-02", "avis_public": "Clients fiables seulement",
+    "avis_lien_google": "https://g.page/r/CaM78NIhQtRPEBM/review",
+    "avis_delai_jours": 1, "avis_redite_mois": 12, "avis_max_par_jour": 20,
 }
 
 
@@ -250,13 +257,17 @@ def est_main_oeuvre_entretien(item_code: str | None) -> bool:
 
 def reglages() -> dict:
     """Le réglage en vigueur, défauts compris ; ne lève jamais (sans base : les défauts)."""
-    out = dict(DEFAUTS, utilisateurs=[])
+    out = dict(DEFAUTS, utilisateurs=[], avis_alertes=[])
     try:
         for champ, valeur in frappe.db.sql("select field, value from tabSingles where doctype = %s", (CONFIG,)):
             if champ in DEFAUTS and valeur not in (None, ""):
                 out[champ] = valeur if isinstance(DEFAUTS[champ], str) else flt(valeur)
-        out["utilisateurs"] = frappe.get_all("Config Bons Reduction Utilisateur", filters={"parent": CONFIG},
-                                             pluck="utilisateur")
+        # deux tableaux de personnes dans le même réglage : ceux qui offrent un bon, ceux qu'un client mécontent
+        # prévient (avis_entretien). `parentfield` les sépare — sans lui, être prévenu donnerait le droit d'offrir.
+        for ligne in frappe.get_all("Config Bons Reduction Utilisateur", filters={"parent": CONFIG},
+                                    fields=["parentfield", "utilisateur"], order_by="idx asc"):
+            if ligne.parentfield in ("utilisateurs", "avis_alertes"):
+                out[ligne.parentfield].append(ligne.utilisateur)
     except Exception:
         pass
     out["groupes_exclus_liste"] = [g.strip() for g in str(out["groupes_exclus"]).split("\n") if g.strip()]

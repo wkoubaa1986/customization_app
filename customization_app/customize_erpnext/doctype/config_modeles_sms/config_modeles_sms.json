@@ -35,6 +35,7 @@
   "bon_fidelite",
   "offre_site",
   "campagne_site",
+  "avis_entretien",
   "sec_sms3",
   "relance_bon",
   "col_sms3",
@@ -210,6 +211,12 @@
    "description": "Balises : {nom_client} {pourcent} {code} {date} {lien_boutique} {signature}. Défaut si vide."
   },
   {
+   "fieldname": "avis_entretien",
+   "fieldtype": "Small Text",
+   "label": "SMS d’avis après entretien",
+   "description": "Balises : {nom_client} {lien_avis} {signature}. Défaut si vide. Le lien fait 54 signes : gardez le texte court pour rester en un seul SMS."
+  },
+  {
    "fieldname": "sec_sms3",
    "fieldtype": "Section Break",
    "label": "3e SMS de relance d’entretien"
@@ -269,7 +276,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-06 05:00:00.000000",
+ "modified": "2026-12-06 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Modeles SMS",

@@ -104,6 +104,11 @@ DEFAUTS = {
                       "L'entretien de {appareil} attend toujours.\n"
                       "{suite}\n"
                       "{signature}",
+    # 06/12/2026 : SMS d'avis du lendemain d'un entretien payé (avis_entretien). UN seul SMS tant que le nom ne dépasse
+    # pas 29 lettres : pas de signature, le nom de la maison est dans la phrase ; le lien fait à lui seul 54 signes.
+    "avis_entretien": "Bonjour {nom_client},\n"
+                      "Aqua World : votre entretien s'est bien passe ? Dites-le-nous :\n"
+                      "{lien_avis}",
 }
 
 BALISES = {
@@ -128,6 +133,7 @@ BALISES = {
     "pro_offre": "{pourcent} {code} {date}",
     "relance_bon": "{nom_client} {appareil} {reduction} {date} {code} {suite} {signature}",
     "relance_rappel": "{nom_client} {appareil} {suite} {signature}",
+    "avis_entretien": "{nom_client} {lien_avis} {signature}",
 }
 
 _BALISE = re.compile(r"\{(\w+)\}")

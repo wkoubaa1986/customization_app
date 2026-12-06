@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 21:00:00.000000",
+ "modified": "2026-12-06 23:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Bons Reduction",
@@ -100,7 +100,18 @@
   "campagne_max_par_jour",
   "campagne_lien",
   "col_campagne2",
-  "campagne_lancee_le"
+  "campagne_lancee_le",
+  "sec_avis",
+  "avis_actif",
+  "avis_date_debut",
+  "avis_public",
+  "col_avis",
+  "avis_lien_google",
+  "avis_delai_jours",
+  "avis_redite_mois",
+  "avis_max_par_jour",
+  "col_avis2",
+  "avis_alertes"
  ],
  "fields": [
   {
@@ -611,6 +622,75 @@
    "label": "Campagne lancée le",
    "read_only": 1,
    "description": "Vide : la campagne n’est pas lancée, rien ne part."
+  },
+  {
+   "fieldname": "sec_avis",
+   "fieldtype": "Section Break",
+   "label": "Avis après entretien (SMS automatique)",
+   "description": "Le lendemain d’un entretien payé, le client reçoit un SMS court avec un lien : « Content » le mène à notre fiche Google, « Pas content » prévient les personnes ci-dessous, qui le rappellent. Aucun bon n’est donné contre un avis (règle de Google)."
+  },
+  {
+   "fieldname": "avis_actif",
+   "fieldtype": "Check",
+   "label": "Envoyer le SMS d’avis",
+   "default": "1"
+  },
+  {
+   "fieldname": "avis_date_debut",
+   "fieldtype": "Date",
+   "label": "Les SMS d’avis commencent le",
+   "default": "2027-01-02",
+   "description": "Avant ce jour, aucun SMS d’avis ne part. Seuls les entretiens payés à partir de ce jour comptent. Cette date se change aussi depuis la page « Bilan des bons »."
+  },
+  {
+   "fieldname": "avis_public",
+   "fieldtype": "Select",
+   "label": "À qui",
+   "options": "Clients fiables seulement\nFiables et à relancer\nTous les clients",
+   "default": "Clients fiables seulement",
+   "description": "Pour commencer petit : d’abord les clients au badge « Fiable », puis élargir."
+  },
+  {
+   "fieldname": "col_avis",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "avis_lien_google",
+   "fieldtype": "Data",
+   "label": "Lien de notre fiche Google (donner un avis)",
+   "default": "https://g.page/r/CaM78NIhQtRPEBM/review",
+   "length": 255
+  },
+  {
+   "fieldname": "avis_delai_jours",
+   "fieldtype": "Int",
+   "label": "Jours après l’entretien",
+   "default": "1",
+   "description": "1 = le lendemain matin."
+  },
+  {
+   "fieldname": "avis_redite_mois",
+   "fieldtype": "Int",
+   "label": "Pas deux SMS au même client en moins de (mois)",
+   "default": "12",
+   "description": "0 = à chaque entretien."
+  },
+  {
+   "fieldname": "avis_max_par_jour",
+   "fieldtype": "Int",
+   "label": "Clients par jour au plus",
+   "default": "20"
+  },
+  {
+   "fieldname": "col_avis2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "avis_alertes",
+   "fieldtype": "Table",
+   "label": "Qui est prévenu d’un client pas content",
+   "options": "Config Bons Reduction Utilisateur",
+   "description": "Ces personnes voient une barre en haut de leur écran tant qu’un client mécontent n’a pas été rappelé."
   }
  ],
  "track_changes": 1,

@@ -1,0 +1,252 @@
+{
+ "actions": [],
+ "creation": "2026-12-06 23:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-06 23:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Avis Entretien",
+ "owner": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "allow_rename": 0,
+ "autoname": "format:AVIS-{YYYY}-{#####}",
+ "naming_rule": "Expression",
+ "editable_grid": 1,
+ "title_field": "nom_client",
+ "in_create": 1,
+ "field_order": [
+  "client",
+  "nom_client",
+  "badge",
+  "col_1",
+  "bon_de_livraison",
+  "entretien_le",
+  "tache",
+  "technicien",
+  "nom_technicien",
+  "sec_reponse",
+  "reponse",
+  "repondu_le",
+  "google_clique_le",
+  "col_2",
+  "commentaire",
+  "sec_suite",
+  "traite",
+  "traite_par",
+  "traite_le",
+  "col_3",
+  "suite",
+  "sec_envoi",
+  "envoye_le",
+  "sms_etat",
+  "col_4",
+  "jeton",
+  "sms_texte"
+ ],
+ "fields": [
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "label": "Client",
+   "options": "Customer",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "nom_client",
+   "fieldtype": "Data",
+   "label": "Nom du client",
+   "fetch_from": "client.customer_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "badge",
+   "fieldtype": "Data",
+   "label": "Badge Entretien le jour du SMS",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "bon_de_livraison",
+   "fieldtype": "Link",
+   "label": "Bon de livraison de l’entretien",
+   "options": "Delivery Note",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "entretien_le",
+   "fieldtype": "Date",
+   "label": "Entretien du",
+   "read_only": 1
+  },
+  {
+   "fieldname": "tache",
+   "fieldtype": "Link",
+   "label": "Tâche",
+   "options": "Tache de travail",
+   "read_only": 1
+  },
+  {
+   "fieldname": "technicien",
+   "fieldtype": "Link",
+   "label": "Technicien",
+   "options": "Employee",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "nom_technicien",
+   "fieldtype": "Data",
+   "label": "Nom du technicien",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "sec_reponse",
+   "fieldtype": "Section Break",
+   "label": "Réponse du client"
+  },
+  {
+   "fieldname": "reponse",
+   "fieldtype": "Select",
+   "label": "Réponse",
+   "options": "\nContent\nPas content",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Vide : le client n’a pas encore répondu."
+  },
+  {
+   "fieldname": "repondu_le",
+   "fieldtype": "Datetime",
+   "label": "Répondu le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "google_clique_le",
+   "fieldtype": "Datetime",
+   "label": "A ouvert la fiche Google le",
+   "read_only": 1,
+   "description": "Le client a touché le bouton vers Google. Google ne dit pas s’il a écrit son avis."
+  },
+  {
+   "fieldname": "col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "commentaire",
+   "fieldtype": "Small Text",
+   "label": "Ce que dit le client",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_suite",
+   "fieldtype": "Section Break",
+   "label": "Suite donnée (client pas content)"
+  },
+  {
+   "fieldname": "traite",
+   "fieldtype": "Check",
+   "label": "Traité",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "traite_par",
+   "fieldtype": "Link",
+   "label": "Traité par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "traite_le",
+   "fieldtype": "Datetime",
+   "label": "Traité le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "suite",
+   "fieldtype": "Small Text",
+   "label": "Ce qui a été fait",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_envoi",
+   "fieldtype": "Section Break",
+   "label": "Le SMS"
+  },
+  {
+   "fieldname": "envoye_le",
+   "fieldtype": "Date",
+   "label": "SMS envoyé le",
+   "read_only": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "sms_etat",
+   "fieldtype": "Data",
+   "label": "Envoi",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_4",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "jeton",
+   "fieldtype": "Data",
+   "label": "Code du lien",
+   "read_only": 1,
+   "unique": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "sms_texte",
+   "fieldtype": "Small Text",
+   "label": "SMS envoyé",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Relances"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "Sales Manager"
+  }
+ ]
+}

@@ -745,6 +745,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("situation_mensuelle_clic.js"),  # graphes Situation Mensuelle et Pertes et Profits → page de détail
                   _js("bl_magasin_alerte.js"),  # bandeau rouge du magasinier principal : BL à approuver / à vérifier
                   _js("conges_a_valider.js"),  # barre orange des valideurs de congés (Congés RH) : demandes à valider
+                  # barre rouge des personnes prévenues d'un client « Pas content » de son entretien (avis_entretien).
+                  _js("avis_pas_content.js"),
                   # barre jaune puis rouge des participants d'une réunion (1 h avant) ; empile aussi les autres barres.
                   _js("reunion_barre.js"),
                   _js("liste_prix_documents_list.js"),  # liste des listes de prix : bouton vers l'assistant

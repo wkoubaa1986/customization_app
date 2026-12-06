@@ -225,3 +225,5 @@ customization_app.patches.code_site_champ_ligne
 customization_app.patches.reglages_fidelisation_relances_pros
 # Grille uniforme des bons et « entretien complet » (06/12/2026) : 10 DT, tous nos secteurs, badge « Fait lui-même ».
 customization_app.patches.grille_uniforme_entretien_complet
+# SMS d'avis après entretien (06/12/2026) : réglages décidés et personnes prévenues d'un client pas content.
+customization_app.patches.avis_entretien_reglages

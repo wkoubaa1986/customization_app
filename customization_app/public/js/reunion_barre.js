@@ -9,7 +9,8 @@
 // et fait descendre le Desk de leur hauteur totale (.main-section, --navbar-height, .sticky-top).
 (() => {
   const API = "customization_app.reunion_activite";
-  const ORDRE = [".rb-bandeau", ".sm-bandeau", ".cg-bandeau", ".bm-bandeau"];   // .bm : bordereaux manquants (bank_retenue_sync)
+  // .av : client pas content de son entretien (avis_pas_content.js) ; .bm : bordereaux manquants (bank_retenue_sync)
+  const ORDRE = [".rb-bandeau", ".av-bandeau", ".sm-bandeau", ".cg-bandeau", ".bm-bandeau"];
   let reunions = [], ecart = 0, avant_min = 60, rouge_min = 15, $b = null;
 
   const style = `<style id="rb-style">

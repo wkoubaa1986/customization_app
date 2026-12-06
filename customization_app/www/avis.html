@@ -1,0 +1,128 @@
+{% extends "templates/base.html" %}
+
+{% block title %}Votre avis — Aqua World & Servicing{% endblock %}
+
+{% block content %}
+<style>
+  body { background: #f1f5f9; }
+  .av-page { max-width: 460px; margin: 20px auto 60px; padding: 0 14px; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .av-carte { background: #fff; border-radius: 14px; padding: 22px 18px; box-shadow: 0 4px 18px rgba(15, 23, 42, .08); text-align: center; }
+  .av-logo { font-weight: 800; color: #0e7490; font-size: 18px; margin-bottom: 14px; }
+  .av-titre { font-size: 21px; font-weight: 800; color: #0f172a; margin: 6px 0 4px; line-height: 1.25; }
+  .av-sous { color: #64748b; font-size: 14px; margin-bottom: 18px; }
+  .av-duo { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .av-choix { border: 2px solid #e2e8f0; background: #fff; border-radius: 14px; padding: 18px 6px; font-size: 16px; font-weight: 700;
+    color: #0f172a; cursor: pointer; }
+  .av-choix span { display: block; font-size: 42px; line-height: 1.1; margin-bottom: 6px; }
+  .av-choix.oui { border-color: #86efac; background: #f0fdf4; } .av-choix.non { border-color: #fecaca; background: #fef2f2; }
+  .av-choix:disabled, .av-bouton:disabled { opacity: .55; }
+  .av-bouton { display: block; width: 100%; box-sizing: border-box; border: none; border-radius: 12px; padding: 15px 10px; font-size: 16.5px;
+    font-weight: 800; color: #fff; background: #0e7490; cursor: pointer; text-decoration: none; margin-top: 14px; }
+  .av-bouton.google { background: #f59e0b; color: #422006; }
+  .av-zone { width: 100%; box-sizing: border-box; min-height: 110px; border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px;
+    font-size: 15.5px; font-family: inherit; margin-top: 8px; }
+  .av-note { font-size: 13px; color: #64748b; margin-top: 16px; }
+  .av-note a, .av-lien { color: #0e7490; font-weight: 600; text-decoration: none; background: none; border: none; cursor: pointer; font-size: 13px; padding: 0; }
+  .av-erreur { color: #b91c1c; font-size: 13.5px; margin-top: 10px; display: none; }
+</style>
+<div class="av-page">
+  <div class="av-carte">
+    <div class="av-logo">Aqua World &amp; Servicing</div>
+    <div id="av-contenu"></div>
+    <div class="av-erreur" id="av-erreur"></div>
+    {% if tel_support %}<div class="av-note">Une question ? <a href="tel:{{ tel_support }}">{{ tel_support }}</a></div>{% endif %}
+  </div>
+</div>
+<script>
+(function () {
+  var code = {{ code | tojson }};
+  var etat = {{ etat | tojson }};
+  var API = "/api/method/customization_app.avis_entretien.";
+  var el = document.getElementById("av-contenu"), err = document.getElementById("av-erreur");
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function erreur(t) { err.textContent = t || ""; err.style.display = t ? "block" : "none"; }
+
+  // Le jeton CSRF est posé par Frappe à la fin du <body> : il n’est lu qu’au moment de l’appel (après un clic).
+  function appeler(methode, corps) {
+    erreur("");
+    var entetes = { "Content-Type": "application/json", "Accept": "application/json" };
+    if (window.frappe && frappe.csrf_token && frappe.csrf_token !== "None") entetes["X-Frappe-CSRF-Token"] = frappe.csrf_token;
+    corps.c = code;
+    return fetch(API + methode, { method: "POST", headers: entetes, body: JSON.stringify(corps) })
+      .then(function (r) { if (!r.ok) throw new Error("refus"); return r.json(); })
+      .then(function (d) { return d.message || {}; });
+  }
+  function rate() { erreur("Cela n’a pas marché. Vérifiez votre connexion et réessayez."); }
+
+  function lien_google(petit) {
+    if (!etat.lien_google) return "";
+    return petit
+      ? '<div class="av-note">Vous pouvez aussi <a href="' + esc(etat.lien_google) + '" id="av-google" rel="noopener">laisser un avis sur Google</a>.</div>'
+      : '<a class="av-bouton google" href="' + esc(etat.lien_google) + '" id="av-google" rel="noopener">⭐ Donner mon avis sur Google</a>';
+  }
+  function brancher_google() {
+    var a = document.getElementById("av-google");
+    if (!a) return;
+    a.addEventListener("click", function (e) {
+      e.preventDefault();
+      var aller = function () { window.location.href = etat.lien_google; };
+      appeler("clic_google", {}).then(aller, aller);      // le clic est noté, puis le client part chez Google
+    });
+  }
+  function se_reprendre() {
+    return '<div class="av-note"><button type="button" class="av-lien" id="av-retour">Je me suis trompé de bouton</button></div>';
+  }
+  function brancher_retour() {
+    var b = document.getElementById("av-retour");
+    if (b) b.addEventListener("click", function () { etat.reponse = ""; peindre(); });
+  }
+
+  function peindre() {
+    if (!etat || !etat.valide) {
+      el.innerHTML = '<div class="av-titre">Ce lien n’est plus valable.</div><div class="av-sous">Merci de votre confiance.</div>';
+      return;
+    }
+    var quoi = "Votre entretien" + (etat.le ? " du " + esc(etat.le) : "") + (etat.technicien ? " avec " + esc(etat.technicien) : "");
+    if (etat.reponse === "Content") {
+      el.innerHTML = '<div class="av-titre">Merci ' + esc(etat.nom) + ' !</div>'
+        + '<div class="av-sous">' + (etat.lien_google ? "Un mot sur Google nous aide beaucoup. Cela prend une minute." : "Votre réponse est bien enregistrée.") + '</div>'
+        + lien_google(false) + se_reprendre();
+      brancher_google(); brancher_retour();
+      return;
+    }
+    if (etat.reponse === "Pas content") {
+      el.innerHTML = etat.commente
+        ? '<div class="av-titre">Merci, c’est bien reçu.</div><div class="av-sous">Un responsable vous rappelle très vite.</div>' + lien_google(true)
+        : '<div class="av-titre">Nous sommes désolés.</div><div class="av-sous">Dites-nous ce qui n’a pas été : un responsable vous rappelle.</div>'
+          + '<textarea class="av-zone" id="av-mot" maxlength="600" placeholder="Écrivez ici…"></textarea>'
+          + '<button type="button" class="av-bouton" id="av-envoyer">Envoyer</button>' + lien_google(true) + se_reprendre();
+      brancher_google(); brancher_retour();
+      var b = document.getElementById("av-envoyer");
+      if (b) b.addEventListener("click", function () {
+        var mot = document.getElementById("av-mot").value.trim();
+        if (!mot) { erreur("Écrivez quelques mots, puis touchez Envoyer."); return; }
+        b.disabled = true;
+        appeler("commenter", { texte: mot }).then(function (r) {
+          if (r.commente) { etat.commente = true; peindre(); } else { b.disabled = false; rate(); }
+        }, function () { b.disabled = false; rate(); });
+      });
+      return;
+    }
+    el.innerHTML = '<div class="av-sous" style="margin-bottom:4px">Bonjour ' + esc(etat.nom) + '</div>'
+      + '<div class="av-titre">' + quoi + ' s’est bien passé ?</div><div class="av-sous">Touchez un bouton.</div>'
+      + '<div class="av-duo"><button type="button" class="av-choix oui" data-r="Content"><span>😊</span>Content</button>'
+      + '<button type="button" class="av-choix non" data-r="Pas content"><span>😞</span>Pas content</button></div>';
+    Array.prototype.forEach.call(el.querySelectorAll(".av-choix"), function (b) {
+      b.addEventListener("click", function () {
+        var tous = el.querySelectorAll(".av-choix");
+        Array.prototype.forEach.call(tous, function (x) { x.disabled = true; });
+        appeler("repondre", { reponse: b.getAttribute("data-r") }).then(function (r) {
+          if (r.valide) { etat = r; peindre(); } else { etat = { valide: false }; peindre(); }
+        }, function () { Array.prototype.forEach.call(tous, function (x) { x.disabled = false; }); rate(); });
+      });
+    });
+  }
+  peindre();
+})();
+</script>
+{% endblock %}

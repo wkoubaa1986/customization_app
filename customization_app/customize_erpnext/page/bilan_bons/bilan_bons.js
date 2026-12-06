@@ -139,11 +139,14 @@ async function bb_charger($main) {
 		</div>
 		<div class="bb-bloc bb-campagne"><h3>${__("Campagne : les clients qui n’ont jamais commandé")}</h3>
 			<div class="bb-sous">${__("Calcul…")}</div></div>
+		<div class="bb-bloc bb-avis"><h3>${__("Avis après entretien")}</h3>
+			<div class="bb-sous">${__("Calcul…")}</div></div>
 		<div class="bb-bloc"><h3>${__("Les bons par motif")}</h3>
 			<div class="bb-sous">${__("« Utilisés / finis » : parmi les bons utilisés ou expirés, la part qui a servi.")}</div>${bb_table(r.motifs || [], __("Motif"))}</div>
 		<div class="bb-bloc"><h3>${__("Les bons offerts à la main, par personne")}</h3>${bb_table(r.personnes || [], __("Offert par"))}</div>`);
 
 	bb_campagne($main);
+	bb_avis($main);
 
 	// 📅 la date de départ de l’offre du site : il la règle lui-même, selon ses arrivages (06/12/2026)
 	$main.find(".bb-site-date").on("click", () => {
@@ -263,5 +266,69 @@ async function bb_campagne($main, etat) {
 	$bloc.find(".bb-campagne-arreter").on("click", () => {
 		frappe.confirm(__("Arrêter la campagne ? Plus aucun code ne partira ; ceux déjà envoyés restent valables."),
 			async () => bb_campagne($main, (await frappe.call({ method: "customization_app.offre_site.arreter_campagne", type: "POST" })).message));
+	});
+}
+
+// ── Avis après entretien (06/12/2026, customization_app.avis_entretien) ──
+// Le lendemain d’un entretien payé, un SMS demande au client s’il est content : « Content » → la fiche Google,
+// « Pas content » → les personnes du réglage sont prévenues. Ici : l’état, les réponses par technicien, les mécontents.
+async function bb_avis($main, etat) {
+	const $bloc = $main.find(".bb-avis");
+	let a = etat;
+	try {
+		a = a || (await frappe.call({ method: "customization_app.avis_entretien.bilan" })).message || {};
+	} catch (e) {
+		$bloc.find(".bb-sous").text(__("Les avis n’ont pas pu être lus."));
+		return;
+	}
+	const t = (a.resume || {}).total || {}, tech = (a.resume || {}).techniciens || [];
+	const ligne = (l) => `<tr><td>${bb_e(l.titre)}</td><td>${l.envoyes}</td><td>${l.reponses}${l.envoyes ? " (" + bb_n(l.taux_reponse, 1) + " %)" : ""}</td>
+		<td>${l.contents}</td><td>${l.pas_contents}</td><td>${l.google}</td></tr>`;
+	$bloc.html(`<h3>${__("Avis après entretien")} <span class="bb-etat ${a.actif && !a.attente ? "on" : "off"}">${!a.actif ? __("Éteint") : a.attente ? __("En attente") : __("En marche")}</span></h3>
+		<div class="bb-sous">${__("{0} après un entretien payé, le client reçoit un SMS court avec un lien : « Content » le mène à notre fiche Google, « Pas content » lui laisse dire pourquoi. Envoyé à : {1}. {2} clients par jour au plus{3}. Jamais à un pro, à un client du partenaire ni à un client qui refuse les SMS. Aucun bon n’est donné contre un avis.",
+			[a.delai === 1 ? __("Le lendemain matin") : __("{0} jours", [a.delai]), "<b>" + bb_e(__(a.public)).toLowerCase() + "</b>", a.max_par_jour,
+				a.redite > 0 ? __(", pas deux SMS au même client en moins de {0} mois", [a.redite]) : ""])}
+			<br>${__("Un client pas content prévient : {0}.", [bb_e((a.prevenus || []).join(", ") || __("personne (à régler)"))])}
+			<br><b>${a.attente ? bb_e(a.attente) : __("Commencés le {0}.", [frappe.datetime.str_to_user(a.debut)])}</b>
+			${a.lien ? "" : "<br><b>" + __("Le lien de la fiche Google manque : rien ne part.") + "</b>"}</div>
+		${a.peut_regler ? `<button class="btn btn-default btn-sm bb-avis-regler">⚙️ ${__("Régler la date, le public, le lien")}</button> ` : ""}
+		<button class="btn btn-default btn-sm bb-avis-voir">${a.attente ? __("Qui l’aurait reçu cette semaine ?") : __("Qui le recevrait au prochain passage ?")}</button>
+		<div class="bb-apercu bb-apercu-avis"></div>
+		${t.envoyes ? `<div class="bb-seg"><table class="bb-table"><thead><tr><th>${__("Technicien")}</th><th>${__("SMS envoyés")}</th><th>${__("Réponses")}</th>
+				<th>${__("Contents")}</th><th>${__("Pas contents")}</th><th>${__("Ont ouvert Google")}</th></tr></thead>
+				<tbody>${tech.map(ligne).join("")}${tech.length > 1 ? ligne(Object.assign({}, t, { titre: __("Tous") })) : ""}</tbody></table></div>`
+			: `<div class="bb-vide" style="margin-top:10px">${__("Aucun SMS d’avis envoyé pour l’instant : les réponses apparaîtront ici.")}</div>`}
+		${(a.mecontents || []).length ? `<div class="bb-seg"><h4>${__("Les derniers clients pas contents")}</h4>
+			${a.mecontents.map((m) => `<div class="bb-sms"><span class="q">${bb_e(m.nom)} — ${__("entretien du {0}", [bb_e(frappe.datetime.str_to_user(m.le))])}${m.technicien ? " — " + bb_e(m.technicien) : ""}
+				— ${m.traite ? "✅ " + __("traité par {0}", [bb_e(m.traite_par)]) : "⏳ " + __("à rappeler")}</span>${bb_e(m.commentaire || __("(il n’a rien écrit)"))}${m.suite ? "\n→ " + bb_e(m.suite) : ""}</div>`).join("")}</div>` : ""}`);
+
+	$bloc.find(".bb-avis-regler").on("click", () => {
+		frappe.prompt([
+			{ fieldname: "date", fieldtype: "Date", label: __("Les SMS d’avis commencent le"), default: a.debut, reqd: 1,
+				description: __("Avant ce jour, aucun SMS d’avis ne part.") },
+			{ fieldname: "public", fieldtype: "Select", label: __("À qui"), options: (a.publics || []).join("\n"), default: a.public, reqd: 1,
+				description: __("Pour commencer petit : d’abord les clients fiables, puis élargir.") },
+			{ fieldname: "lien", fieldtype: "Data", label: __("Lien de notre fiche Google (donner un avis)"), default: a.lien, reqd: 1 }],
+			async (v) => {
+				const r = (await frappe.call({ method: "customization_app.avis_entretien.regler", type: "POST", args: v })).message;
+				frappe.show_alert({ message: __("Réglage enregistré."), indicator: "green" });
+				bb_avis($main, r);
+			}, __("Régler le SMS d’avis"), __("Enregistrer"));
+	});
+
+	$bloc.find(".bb-avis-voir").on("click", async function () {
+		const $b = $(this).prop("disabled", true), texte = $b.text();
+		$b.text(__("Calcul…"));
+		try {
+			const x = (await frappe.call({ method: "customization_app.avis_entretien.apercu" })).message || {};
+			const e = x.ecartes || {};
+			const motifs = [["public", __("hors du public choisi (badge)")], ["deja_demande", __("avis déjà demandé")], ["exclu", __("pros ou clients du partenaire")],
+				["refus_sms", __("refusent les SMS")], ["sans_mobile", __("sans numéro de mobile")]]
+				.filter((m) => e[m[0]]).map((m) => `${e[m[0]]} ${m[1]}`).join(" · ");
+			$bloc.find(".bb-apercu-avis").html(`<div class="bb-sous" style="margin:0 0 6px"><b>${__("{0} clients, sur les entretiens payés depuis {1} jours", [x.candidats, x.jours])}</b>
+				${e.en_attente ? " — " + __("{0} autres attendent les jours suivants (limite du jour)", [e.en_attente]) : ""}.
+				${motifs ? "<br>" + __("Écartés : {0}.", [motifs]) : ""}</div>
+				${(x.exemples || []).map((c) => `<div class="bb-sms"><span class="q">${bb_e(c.nom)} — ${__("entretien du {0}", [bb_e(frappe.datetime.str_to_user(c.le))])}${c.technicien ? " — " + bb_e(c.technicien) : ""}${c.badge ? " — " + bb_e(c.badge) : ""}</span>${bb_e(c.sms)}</div>`).join("")}`);
+		} finally { $b.prop("disabled", false).text(texte); }
 	});
 }
