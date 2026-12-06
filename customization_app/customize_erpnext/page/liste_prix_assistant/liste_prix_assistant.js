@@ -583,8 +583,11 @@ class ListePrixAssistant {
         ${(m.sans_prix || []).length ? `<p class="text-muted">${m.sans_prix.length} article(s) sans prix écarté(s).</p>` : ""}
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px">
           ${(m.pdf || []).map((p) => `<a class="btn btn-default" target="_blank" href="${lpa_esc(p.url)}">${libelles[p.format] || lpa_esc(p.format)}</a>`).join("")}
+          <button type="button" class="btn btn-default" id="lpa-lien">🔗 Lien à envoyer au client</button>
           <a class="btn btn-default" href="/app/liste-prix-documents/${encodeURIComponent(m.name)}">Ouvrir le document</a>
         </div>`);
+      // Les deux PDF ci-dessus demandent d’être connecté : pour le client, un lien à clé (liste_prix_documents_list.js).
+      d.fields_dict.corps.$wrapper.find("#lpa-lien").on("click", () => window.aw_liens_liste_prix(m.name));
       d.show();
     });
   }
