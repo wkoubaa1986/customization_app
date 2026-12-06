@@ -208,6 +208,60 @@ def _paliers_par_client(aujourd_hui: date) -> dict:
     return out
 
 
+CHAMP_COMPTE_LIE = "custom_ristourne_avec"      # booking_ristourne.comptes_lies : « Ristourne comptée avec »
+
+
+def _comptes_lies(noms: list) -> dict:
+    """Les clients de `noms` comptés avec d'autres comptes pour la ristourne (plusieurs entités d'un même client,
+    06/12/2026) : {client: {"principal": compte principal, "membres": [tous les comptes, le principal en premier]}}.
+    Vide tant que le champ n'existe pas."""
+    if not noms or not frappe.db.has_column("Customer", CHAMP_COMPTE_LIE):
+        return {}
+    familles = defaultdict(list)
+    for lie, chef in frappe.db.sql(
+            f"select name, `{CHAMP_COMPTE_LIE}` from `tabCustomer` where ifnull(`{CHAMP_COMPTE_LIE}`, '') != ''"):
+        if lie != chef:
+            familles[chef].append(lie)
+    voulus, out = set(noms), {}
+    for chef, lies in familles.items():
+        membres = [chef] + sorted(lies)
+        for m in membres:
+            if m in voulus:
+                out[m] = {"principal": chef, "membres": membres}
+    return out
+
+
+def _ristourne_commune(lies: dict, jan1: date, aujourd_hui: date) -> dict:
+    """Pour chaque compte principal : les achats de l'année de TOUS ses comptes, leur cagnotte commune et ce qu'ils
+    en ont pris — les mêmes sommes que booking_ristourne (calcul, commande, page Ristournes)."""
+    membres = sorted({m for x in lies.values() for m in x["membres"]})
+    if not membres:
+        return {}
+    chef_de = {m: x["principal"] for x in lies.values() for m in x["membres"]}
+    out = {chef: {"ca": 0.0, "acquise": None, "utilisee": 0.0, "groupe": None, "noms": {}} for chef in set(chef_de.values())}
+    for nom, affiche, groupe in frappe.db.sql(
+            "select name, customer_name, customer_group from `tabCustomer` where name in %(c)s", {"c": membres}):
+        out[chef_de[nom]]["noms"][nom] = affiche or nom
+        if nom == chef_de[nom]:
+            out[nom]["groupe"] = groupe
+    for client, ht in frappe.db.sql(
+            """select customer, sum(base_net_total) from `tabDelivery Note`
+               where docstatus = 1 and customer in %(c)s and posting_date between %(d)s and %(j)s group by customer""",
+            {"c": membres, "d": jan1, "j": aujourd_hui}):
+        out[chef_de[client]]["ca"] += float(ht or 0)
+    for client, montant in frappe.db.sql(
+            """select customer, sum(annual_amount) from `tabRistourne Active`
+               where docstatus = 1 and customer in %(c)s and %(j)s between valid_from and valid_to group by customer""",
+            {"c": membres, "j": aujourd_hui}):
+        out[chef_de[client]]["acquise"] = (out[chef_de[client]]["acquise"] or 0.0) + float(montant or 0)
+    for client, montant in frappe.db.sql(
+            """select customer, sum(applied_amount) from `tabRistourne used`
+               where docstatus = 1 and customer in %(c)s and posting_date >= %(d)s group by customer""",
+            {"c": membres, "d": jan1}):
+        out[chef_de[client]]["utilisee"] += float(montant or 0)
+    return out
+
+
 def _visites_par_client(noms: list, aujourd_hui: date) -> dict:
     """Pour chaque client : sa dernière visite commerciale réalisée et sa prochaine visite planifiée (tournee.py)."""
     if not noms or not frappe.db.table_exists("Visite Commerciale"):
@@ -360,6 +414,8 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
         {"c": noms, "d": jan1}, as_dict=True)}
     paliers = _paliers_par_groupe(aujourd_hui)
     paliers_client = _paliers_par_client(aujourd_hui)
+    lies = _comptes_lies(noms)
+    communs = _ristourne_commune(lies, jan1, aujourd_hui) if lies else {}
     relances = _dernieres_relances(noms)
     visites = _visites_par_client(noms, aujourd_hui)
     geo = _geo_par_client(noms)
@@ -415,6 +471,18 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
         nb_bl_12m = sum(1 for d in achats.get(n, []) if d >= debut_12m)
         t = tendance(par_mois.get(n, {}), aujourd_hui)
         ra = ristournes.get(n)
+        # Ristourne : seul, ou avec ses comptes liés (achats additionnés, barème du compte principal, cagnotte commune).
+        lie = lies.get(n)
+        if lie:
+            commun = communs[lie["principal"]]
+            ca_ristourne, acquise, utilisee = commun["ca"], commun["acquise"], commun["utilisee"]
+            grille = paliers_client.get(lie["principal"]) or paliers.get(commun["groupe"])
+            avec = [commun["noms"].get(m) or m for m in lie["membres"] if m != n]
+        else:
+            ca_ristourne, utilisee = ca_annee.get(n, 0.0), utilisees.get(n, 0.0)
+            acquise = float(ra.annual_amount or 0) if ra else None
+            grille = paliers_client.get(n) or paliers.get(c.customer_group)
+            avec = []
         l = {
             "client": n, "nom": c.customer_name, "groupe": c.customer_group,
             "telephone": c.mobile_no or c.custom_telephone or "", "territoire": c.territory,
@@ -443,9 +511,10 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
             "listes_prix": int(listes[n].nb) if n in listes else 0,
             "derniere_liste": str(listes[n].derniere) if n in listes else None,
             "ca_ht_annee": round(ca_annee.get(n, 0.0), 3),
-            "ristourne": {"acquise": round(float(ra.annual_amount or 0), 3) if ra else None,
-                          "utilisee": round(utilisees.get(n, 0.0), 3),
-                          "palier": palier(ca_annee.get(n, 0.0), paliers_client.get(n) or paliers.get(c.customer_group))},
+            "ristourne": {"acquise": round(acquise, 3) if acquise is not None else None,
+                          "utilisee": round(utilisee, 3),
+                          "comptes_lies": avec, "ca_commun": round(ca_ristourne, 3) if avec else None,
+                          "palier": palier(ca_ristourne, grille)},
             "derniere_visite": str(c.custom_derniere_visite) if c.custom_derniere_visite else None,
             "jours_depuis_visite": (aujourd_hui - _d(c.custom_derniere_visite)).days
             if c.custom_derniere_visite else None,

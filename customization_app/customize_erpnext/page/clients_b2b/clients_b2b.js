@@ -559,6 +559,7 @@ class ClientsB2B {
         <div class="case"><div class="t">Fiche client</div><div class="v">${l.derniere_connexion ? b2b_j(l.jours_depuis_connexion) : "jamais"}</div><div class="b2b-muted">${l.connexions_90} connexions / 90 j</div></div>
         <div class="case"><div class="t">Ristourne ${new Date().getFullYear()}</div><div class="v">${p ? p.taux + " %" : "—"}</div>
           <div class="b2b-muted">CA année ${b2b_m(l.ca_ht_annee)}${p && p.prochain ? ` · +${b2b_m(p.prochain.manque)} pour ${p.prochain.taux} %` : ""}${r.acquise != null ? ` · acquise ${b2b_m(r.acquise)}, utilisée ${b2b_m(r.utilisee)}` : ""}</div>
+          ${(r.comptes_lies || []).length ? `<div class="b2b-muted">Compté avec ${b2b_esc(r.comptes_lies.join(", "))} : ${b2b_m(r.ca_commun)} d’achats à eux tous, une seule cagnotte.</div>` : ""}
           ${b2b_voit_ristournes() ? '<div style="margin-top:4px;"><a class="btn btn-xs btn-default" href="/app/ristournes" target="_blank" title="Barèmes, gains et cagnottes">💰 Ristournes</a></div>' : ""}</div>
         <div class="case"><div class="t">Commercial</div><div class="v" style="font-size:13px">${b2b_esc(l.commercial || "—")}</div><div class="b2b-muted">visite ${l.derniere_visite ? b2b_date(l.derniere_visite) : "jamais"}</div></div>
         <div class="case"><div class="t">Zone</div><div class="v" style="font-size:13px">${b2b_esc(b2b_secteur(l))}</div>

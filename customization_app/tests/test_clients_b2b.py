@@ -72,6 +72,32 @@ class TestPalier(unittest.TestCase):
         self.assertIn("ifnull(r.client, '') != ''", inspect.getsource(B._paliers_par_client))
         self.assertIn("ifnull(r.client, '') = ''", inspect.getsource(B._paliers_par_groupe))
 
+    def test_comptes_lies_un_seul_calcul(self):
+        """06/12/2026 : « grouper plusieurs comptes au même calcul de ristourne, ils ont plusieurs entités ». Le
+        palier (et la relance « il vous manque… ») se lit sur les achats de TOUS les comptes, avec le barème du
+        compte principal ; la cagnotte est commune."""
+        from unittest.mock import patch
+        import inspect
+        with patch.object(B.frappe.db, "has_column", return_value=False):
+            self.assertEqual(B._comptes_lies(["A"]), {})                          # avant la migration : personne n'est lié
+        with patch.object(B.frappe.db, "has_column", return_value=True), \
+                patch.object(B.frappe.db, "sql", return_value=[("B", "A"), ("C", "A"), ("Z", "Y")]):
+            lies = B._comptes_lies(["A", "B", "X"])
+        self.assertEqual(lies, {"A": {"principal": "A", "membres": ["A", "B", "C"]},
+                                "B": {"principal": "A", "membres": ["A", "B", "C"]}})
+        reponses = iter([[("A", "Alpha", "Compte Pro"), ("B", "Beta", "Autres"), ("C", "Gamma", "Autres")],
+                         [("A", 30000.0), ("B", 25000.0)],                      # achats de l'année
+                         [("A", 500.0), ("B", 100.0)],                          # cagnottes (B avait la sienne avant la liaison)
+                         [("B", 40.0), ("C", 10.0)]])                           # remises prises
+        with patch.object(B.frappe.db, "sql", side_effect=lambda *a, **k: next(reponses)):
+            commun = B._ristourne_commune(lies, date(2026, 1, 1), date(2026, 12, 6))
+        self.assertEqual(set(commun), {"A"})
+        self.assertEqual((commun["A"]["ca"], commun["A"]["acquise"], commun["A"]["utilisee"], commun["A"]["groupe"]),
+                         (55000.0, 600.0, 50.0, "Compte Pro"))
+        source = inspect.getsource(B._charger)
+        self.assertIn('paliers_client.get(lie["principal"]) or paliers.get(commun["groupe"])', source)
+        self.assertIn('"palier": palier(ca_ristourne, grille)', source)
+
     def test_la_page_mene_aux_ristournes(self):
         # Sa demande du 06/12/2026 : le bouton de la page Ristournes sur Clients B2B (en tête, et dans la fiche d'un client).
         import os
