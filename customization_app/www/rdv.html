@@ -360,6 +360,9 @@
         </div>
       </div>
       <h2><span id="rdv-salut">Bonjour</span> <span id="rdv-nom"></span> <span id="rdv-coucou">👋</span></h2>
+      <!-- 🎁 Le bon de réduction en cours du client (bons_reduction.bon_du_portail) -->
+      <div id="rdv-bon" style="display:none;margin:0 0 12px;padding:10px 12px;border-radius:10px;background:#dcfce7;
+           color:#14532d;font-size:13.5px;border:1px solid #86efac"></div>
       <div class="rdv-onglets">
         <button type="button" class="actif" data-onglet="panneau-reserver">📅 Réserver</button>
         <button type="button" data-onglet="panneau-commandes">🧾 Commandes</button>
@@ -593,6 +596,9 @@
     seance = res;
     jeton = seance.jeton;
     $("rdv-nom").textContent = seance.nom || "";
+    // 🎁 son bon de réduction en cours : le texte vient du serveur (textContent : rien n’est interprété)
+    $("rdv-bon").textContent = seance.bon ? "🎁 " + seance.bon.phrase : "";
+    $("rdv-bon").style.display = seance.bon ? "block" : "none";
     rendre_types();
     rendre_commandes_installables();
     rendre_adresses();

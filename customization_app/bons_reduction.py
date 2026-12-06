@@ -410,7 +410,7 @@ def bon_a_venir(client: str | None) -> dict | None:
     technicien). None s'il n'en a pas de libre."""
     for b in bons_valides(client) if client else []:
         if not _pris_ailleurs(b.name, None):
-            out = {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant),
+            out = {"code": b.name, "reduction": texte_reduction(b.type_reduction, b.montant), "type": b.type_reduction,
                    "jusquau": formatdate(b.valable_jusquau, "dd/MM/yyyy")}
             if cint(b.get(CHAMP_COMPLET)):           # il ne vaut que si tous les filtres dus sont changés : on dit lesquels
                 from customization_app import entretien_complet as EC
@@ -424,6 +424,37 @@ def bon_a_venir(client: str | None) -> dict | None:
                 out["attente"] = attente
             return out
     return None
+
+
+def phrase_portail(bon: dict | None, magasin: bool = False) -> str:
+    """Ce que le portail de rendez-vous dit du bon du client (06/12/2026 : jusque-là le client ne l'apprenait que par
+    SMS). PURE. `bon` : ce que rend `bon_a_venir`. Un bon EN ATTENTE (le client doit de l'argent) n'est pas annoncé
+    au client — il ne serait pas déduit — mais le magasin, qui réserve à sa place, le voit avec la raison."""
+    if not bon or (bon.get("attente") and not magasin):
+        return ""
+    son = "son" if magasin else "votre"
+    if bon.get("type") == MO_OFFERTE:
+        quoi = "la main d’œuvre de " + son + " prochain entretien est offerte"
+    else:
+        quoi = str(bon.get("reduction") or "") + " sur la main d’œuvre de " + son + " prochain entretien"
+    condition = " %s" % bon["condition"] if bon.get("condition") else ""
+    if magasin:
+        condition = condition.replace("si vous changez", "s’il change")
+    phrase = "%s : %s%s, jusqu’au %s." % ("Ce client a un bon" if magasin else "Vous avez un bon", quoi, condition, bon.get("jusquau", ""))
+    if magasin:
+        return phrase + (" ⚠️ %s" % bon["attente"] if bon.get("attente") else " Il se déduit tout seul de la commande.")
+    return phrase + " Il sera déduit tout seul le jour de l’entretien : rien à présenter."
+
+
+def bon_du_portail(client: str | None, magasin: bool = False) -> dict | None:
+    """{code, phrase} pour le portail de rendez-vous, ou None. Ne lève jamais : le portail s'ouvre toujours."""
+    try:
+        bon = bon_a_venir(client)
+        phrase = phrase_portail(bon, magasin)
+        return {"code": bon["code"], "phrase": phrase} if phrase else None
+    except Exception:
+        frappe.log_error(title="Bon de réduction — portail de rendez-vous", message=frappe.get_traceback())
+        return None
 
 
 def bons_pour_journee(clients: list, commandes: list) -> dict:

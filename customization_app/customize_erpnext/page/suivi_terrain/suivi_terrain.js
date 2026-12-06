@@ -432,12 +432,15 @@ class SuiviTerrain {
     }
     if (!d.aujourdhui || !lignes.length) { $el.empty(); return; }
     const ns = lignes.filter((l) => l.t.etape === "sautée").length, nr = lignes.length - ns;
-    let html = `<div class="st-retard-bloc"><div class="t">⚠️ ${nr ? nr + " retard" + (nr > 1 ? "s" : "") + " prévisible" + (nr > 1 ? "s" : "") : ""}${nr && ns ? " · " : ""}${ns ? ns + " intervention" + (ns > 1 ? "s" : "") + " non faite" + (ns > 1 ? "s" : "") + " à reprogrammer" : ""} — à prévenir</div><table class="st-t"><thead><tr><th>Client</th><th>Tél.</th><th>Technicien</th><th class="num">Annoncé</th><th class="num">Estimé</th><th>Retard</th><th>Client prévenu ?</th><th></th></tr></thead><tbody>`;
+    // 🎁 S’excuser du retard (06/12/2026) : le bon d’excuse du client, offert d’ici — ou, s’il en a déjà un, sa pastille
+    // (bon_reduction.js ; le serveur refuse lui-même un pro, un client du partenaire ou une personne non autorisée).
+    const excuse = (t) => (t.client_id && window.bon_reduction_html ? window.bon_reduction_html(t.client_id, { motif: "Excuse pour un retard", tache: t.name }) : "");
+    let html = `<div class="st-retard-bloc"><div class="t">⚠️ ${nr ? nr + " retard" + (nr > 1 ? "s" : "") + " prévisible" + (nr > 1 ? "s" : "") : ""}${nr && ns ? " · " : ""}${ns ? ns + " intervention" + (ns > 1 ? "s" : "") + " non faite" + (ns > 1 ? "s" : "") + " à reprogrammer" : ""} — à prévenir</div><table class="st-t"><thead><tr><th>Client</th><th>Tél.</th><th>Technicien</th><th class="num">Annoncé</th><th class="num">Estimé</th><th>Retard</th><th>Client prévenu ?</th><th>S’excuser</th><th></th></tr></thead><tbody>`;
     for (const { e, t } of lignes) {
       const sms = (t.messages || []).filter((m) => !["Alerte interne", "Non faite"].includes(m.type));
       const prevenu = sms.length ? sms.map((m) => `${m.type} ${this._h(m.heure)} (${m.statut})`).join(", ") : "<span class='st-ecart retard'>non</span>";
-      const estime = t.etape === "sautée" ? `<span class="st-ecart retard">⛔ non faite, une suivante déjà faite</span>` : `${t.eta_approx ? "≈ " : ""}${this._h(t.eta)}</td><td>${this._ecart(t.ecart_prevu, d.tolerance)}`;
-      html += `<tr><td class="st-client st-ouvrir" data-tache="${esc(t.name)}" title="Ouvrir la tâche">${esc(t.client || t.name)}</td><td>${esc(t.tel || "")}</td><td>${esc(e.nom)}</td><td class="num">${this._h(t.debut)}</td><td class="num">${estime}</td><td>${prevenu}</td><td><a href="#" data-copie="${esc(this._phrase(e, t, d))}" title="Copier la phrase">📋</a></td></tr>`;
+      const estime = t.etape === "sautée" ? `<span class="st-ecart retard">⛔ non faite, une suivante déjà faite</span></td><td>` : `${t.eta_approx ? "≈ " : ""}${this._h(t.eta)}</td><td>${this._ecart(t.ecart_prevu, d.tolerance)}`;
+      html += `<tr><td class="st-client st-ouvrir" data-tache="${esc(t.name)}" title="Ouvrir la tâche">${esc(t.client || t.name)}</td><td>${esc(t.tel || "")}</td><td>${esc(e.nom)}</td><td class="num">${this._h(t.debut)}</td><td class="num">${estime}</td><td>${prevenu}</td><td>${excuse(t)}</td><td><a href="#" data-copie="${esc(this._phrase(e, t, d))}" title="Copier la phrase">📋</a></td></tr>`;
     }
     $el.html(html + `</tbody></table></div>`);
   }

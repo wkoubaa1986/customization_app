@@ -181,5 +181,45 @@ class TestMainOeuvre(unittest.TestCase):
             self.assertFalse(B.est_main_oeuvre_entretien(code))
 
 
+class TestPortailDeRendezVous(unittest.TestCase):
+    """Le bon du client est rappelé sous le « Bonjour » du portail /rdv (06/12/2026)."""
+    BON = {"code": "AW7K2PX", "reduction": "10 DT de réduction", "type": B.MONTANT_FIXE, "jusquau": "05/01/2027"}
+
+    def test_le_client_lit_son_bon(self):
+        phrase = B.phrase_portail(self.BON)
+        self.assertTrue(phrase.startswith("Vous avez un bon : 10 DT de réduction sur la main d’œuvre de votre prochain entretien"))
+        self.assertIn("jusqu’au 05/01/2027", phrase)
+        self.assertIn("rien à présenter", phrase)
+
+    def test_main_d_oeuvre_offerte(self):
+        phrase = B.phrase_portail(dict(self.BON, type=B.MO_OFFERTE, reduction="la main d’œuvre offerte"))
+        self.assertIn("la main d’œuvre de votre prochain entretien est offerte, jusqu’au", phrase)
+
+    def test_la_condition_de_l_entretien_complet(self):
+        phrase = B.phrase_portail(dict(self.BON, condition="si vous changez le T33 et le minéral"))
+        self.assertIn("prochain entretien si vous changez le T33 et le minéral, jusqu’au", phrase)
+        magasin = B.phrase_portail(dict(self.BON, condition="si vous changez le T33 et le minéral"), magasin=True)
+        self.assertIn("s’il change le T33 et le minéral", magasin)
+
+    def test_un_bon_en_attente_n_est_pas_annonce_au_client(self):
+        attente = dict(self.BON, attente="Bon en attente : le client doit 45 DT.")
+        self.assertEqual(B.phrase_portail(attente), "")                       # il ne serait pas déduit
+        magasin = B.phrase_portail(attente, magasin=True)                     # le magasin, lui, le sait
+        self.assertTrue(magasin.startswith("Ce client a un bon : 10 DT de réduction sur la main d’œuvre de son prochain entretien"))
+        self.assertIn("le client doit 45 DT", magasin)
+
+    def test_pas_de_bon(self):
+        self.assertEqual(B.phrase_portail(None), "")
+        with patch.object(B, "bon_a_venir", return_value=None):
+            self.assertIsNone(B.bon_du_portail("CLIENT"))
+        with patch.object(B, "bon_a_venir", return_value=dict(self.BON)):
+            self.assertEqual(B.bon_du_portail("CLIENT")["code"], "AW7K2PX")
+
+    def test_une_panne_n_empeche_pas_le_portail_de_s_ouvrir(self):
+        with patch.object(B, "bon_a_venir", side_effect=RuntimeError("panne")), patch.object(frappe, "log_error"), \
+                patch.object(frappe, "get_traceback", return_value=""):
+            self.assertIsNone(B.bon_du_portail("CLIENT"))
+
+
 if __name__ == "__main__":
     unittest.main()

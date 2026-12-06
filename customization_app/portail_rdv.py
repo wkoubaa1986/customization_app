@@ -636,6 +636,12 @@ def choisir_client(jeton_choix, client):
     return _ouvrir_session(donnees["telephone"], entree)
 
 
+def _bon_du_client(client, magasin=False):
+    from customization_app import bons_reduction
+
+    return bons_reduction.bon_du_portail(client, magasin=magasin)
+
+
 def _ouvrir_session(numero, entree, agent=None, origine=None, commande_seule=None, adresses_seules=None):
     """Ouvre la session du portail pour UNE fiche client et rend tout ce que
     l'écran doit savoir (types, commandes, adresses, historique, tarifs).
@@ -675,6 +681,8 @@ def _ouvrir_session(numero, entree, agent=None, origine=None, commande_seule=Non
         "adresses": _adresses_du_client(entree["client"]),
         "rendez_vous": _rendez_vous_du_client(entree["client"]),
         "tarifs": _tarifs(),
+        # 🎁 Son bon de réduction en cours (06/12/2026) : rappelé sous le « Bonjour », au client comme au magasin.
+        "bon": _bon_du_client(entree["client"], bool(agent)),
         # Bulle d'aide : proposée seulement si le magasin l'a activée.
         "assistant": bool(cint((frappe.db.get_singles_dict(DOCTYPE_CONFIG)
                                 or {}).get("assistant_actif"))),
