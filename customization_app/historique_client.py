@@ -648,6 +648,7 @@ def get_historique(client: str, limite=LIMITE) -> dict:
     toutes_commandes = frappe.get_all("Sales Order", filters={"customer": client, "docstatus": ["<", 2]}, pluck="name")
     pieces = PC.pour_clients([client]).get(client) or {}
     appels = appels_et_commentaires(client, toutes_commandes or commandes, [t.name for t in taches], limite=None)
+    avis = _avis(client)                             # lu ici : la lecture des articles reste la dernière de l'appel
     atelier, a_venir, passees = integrer_atelier(lire_atelier(client), a_venir, passees)
     resume = resume_historique(appels, a_venir, passees)
     suivi = {"interventions": [t for t in passees if t.get("status") in ("Non réalisée", "Open")],
@@ -672,6 +673,7 @@ def get_historique(client: str, limite=LIMITE) -> dict:
         "entretien_propose": entretien_propose,
         "atelier": atelier,
         "bons": _bons(client),
+        "avis": avis,
         "resume": resume,
         "suivi": suivi,
         "pagination": pagination,
@@ -684,6 +686,17 @@ def _bons(client: str) -> list:
         from customization_app import bons_reduction
 
         return bons_reduction.historique(client)
+    except Exception:
+        return []
+
+
+def _avis(client: str) -> list:
+    """⭐ Les avis du client après ses entretiens (avis_entretien), « Pas content » et suite donnée compris. Ne casse
+    jamais l'historique."""
+    try:
+        from customization_app import avis_entretien
+
+        return avis_entretien.historique(client)
     except Exception:
         return []
 

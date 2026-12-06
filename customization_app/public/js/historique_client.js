@@ -278,6 +278,19 @@
     custom_client: bandeau_tache,
   });
 
+  // ── Commande client et fiche client : le même bouton (demande du 06/12/2026) ─────────────────
+  // Sur la commande il apparaît dès que le client est choisi, commande pas encore enregistrée comprise ; il suit le
+  // client si on le change. Sur la fiche client, dès que la fiche existe.
+  const LIBELLE_BOUTON = "📜 Historique client";
+  function bouton_fiche(frm, client) {
+    frm.remove_custom_button(LIBELLE_BOUTON);
+    if (!client || partenaire_seul()) return;
+    frm.add_custom_button(LIBELLE_BOUTON, () => window.ouvrir_historique_client(client));
+  }
+  const bouton_commande = (frm) => bouton_fiche(frm, frm.doc.customer);
+  frappe.ui.form.on("Sales Order", { refresh: bouton_commande, customer: bouton_commande });
+  frappe.ui.form.on("Customer", { refresh: (frm) => bouton_fiche(frm, frm.is_new() ? null : frm.doc.name) });
+
   $(document).on("click", "[data-hc-client]", (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -338,6 +351,7 @@
         </section>
         <section role="tabpanel" id="${id}-commandes" aria-labelledby="${id}-tab-commandes" data-hc-panel="commandes" hidden>
           ${achats(h)}<div class="hc-bons">${bons(h) || '<h5>Bons de réduction</h5><div class="hc-vide">Aucun bon enregistré.</div>'}</div>
+          ${avis(h) ? `<div class="hc-bons">${avis(h)}</div>` : ""}
         </section>
       </div>`);
       $c.find("[data-hc-note]").val(etat.note);
@@ -750,6 +764,19 @@
       texte: `${(c.articles || []).map((a) => `${a.qte || 0} × ${a.nom || a.code}`).join(" · ")} — ${monnaie(c.total, c.devise)}`,
       photos: `<div class="hc-evenement-photos">${(c.articles || []).slice(0, 3).map((a) => photo_article(article_reference(h, a.code, a.nom))).join("")}${(c.articles || []).length > 3 ? `<span>+ ${c.articles.length - 3} article(s) dans les détails</span>` : ""}</div>`,
       details: carte_commande(c, h) }));
+    // L'avis après entretien (06/12/2026) : dans le fil, à la date de la réponse, sinon à celle du SMS d'avis.
+    (h.avis || []).forEach((a, i) => {
+      const [couleur, badge, icone] = a.reponse === "Content" ? ["hc-ok", "Content", "☺"]
+        : a.reponse === "Pas content" ? ["hc-r", "Pas content", "☹"] : ["hc-a", "Sans réponse", "✉"];
+      const suite = a.reponse !== "Pas content" ? "" : a.traite
+        ? `Traité le ${jour(a.traite_le)}${a.traite_par ? " par " + a.traite_par : ""} : ${a.suite || ""}` : "À rappeler.";
+      resultat.push({ cle: `avis-${a.avis || i}`, date: String(a.repondu_le || a.envoye_le || ""), categorie: "notes", icone,
+        titre: `Avis après l’entretien du ${jour(a.entretien_le)}`, auteur: a.technicien || "", badge, couleur,
+        date_libelle: a.repondu_le ? "Réponse du client" : "SMS d’avis envoyé",
+        texte: [a.commentaire ? `« ${a.commentaire} »` : (a.reponse ? "" : "Le client n’a pas encore répondu."), suite].filter(Boolean).join(" — ")
+          || (a.google ? "A ouvert la fiche Google." : "Sans commentaire."),
+        details: `<p>SMS d’avis envoyé le ${esc(jour(a.envoye_le))}${a.bl ? " · " + lien("Delivery Note", a.bl) : ""}</p>` });
+    });
     return resultat.sort((a, b) => b.date.localeCompare(a.date) || a.cle.localeCompare(b.cle));
   }
 
@@ -937,5 +964,23 @@
       <div class="hc-commande-tete"><b>${lien("Bon de reduction", b.code)}</b><b>${esc(b.reduction)}</b></div>
       <div class="m">Offert le ${esc(jour(b.offert_le))} · ${esc(b.offert_par)}</div><p>${esc(b.motif)}${b.note ? " · " + esc(b.note) : ""}</p>
       <div>${etat(b)}</div></article>`).join("")}`;
+  }
+
+  // ⭐ Avis après entretien (06/12/2026) : la réponse du client, son mot, et la suite donnée à un « Pas content ».
+  function avis(h) {
+    const l = h.avis || [];
+    if (!l.length) return "";
+    const etat = (a) => a.reponse === "Content"
+      ? `<span class="hc-pill hc-ok">😊 content</span> le ${jour(a.repondu_le)}${a.google ? " · a ouvert la fiche Google" : ""}`
+      : a.reponse === "Pas content"
+        ? `<span class="hc-pill hc-r">😟 pas content</span> le ${jour(a.repondu_le)}`
+        : `<span class="hc-pill hc-a">sans réponse</span>`;
+    const suite = (a) => a.reponse !== "Pas content" ? ""
+      : a.traite ? `<div>✅ Traité le ${jour(a.traite_le)}${a.traite_par ? " par " + esc(a.traite_par) : ""} : ${esc(a.suite)}</div>`
+        : `<div><span class="hc-pill hc-b">à rappeler</span></div>`;
+    return `<h5>Avis après entretien <span class="m">— ${l.length}</span></h5>${l.map((a) => `<article class="hc-bon">
+      <div class="hc-commande-tete"><b>Entretien du ${esc(jour(a.entretien_le))}</b><span>${esc(a.technicien)}</span></div>
+      <div class="m">SMS d’avis envoyé le ${esc(jour(a.envoye_le))}${a.bl ? " · " + lien("Delivery Note", a.bl) : ""}</div>
+      <div>${etat(a)}</div>${a.commentaire ? `<p>« ${esc(a.commentaire)} »</p>` : ""}${suite(a)}</article>`).join("")}`;
   }
 })();

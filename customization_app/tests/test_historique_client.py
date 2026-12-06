@@ -299,7 +299,7 @@ class TestPaginationEtResume(unittest.TestCase):
         appels += [{"genre": "liste", "date": "2026-05-01", "source": "ANCIENNE_LISTE_A_APPELER"}]
         with ExitStack() as stack:
             for nom, resultat in (("_guard", None), ("_taches", taches), ("achats", []),
-                                  ("entete", {}), ("appels_et_commentaires", appels), ("echeancier", {}), ("_bons", []),
+                                  ("entete", {}), ("appels_et_commentaires", appels), ("echeancier", {}), ("_bons", []), ("_avis", []),
                                   ("lire_atelier", {"autorise": False, "dossiers": [], "evenements": [], "taches": {}})):
                 stack.enter_context(patch.object(H, nom, return_value=resultat))
             stack.enter_context(patch.object(H.PC, "pour_clients", return_value={}))
@@ -343,7 +343,7 @@ class TestIntegrationAtelier(unittest.TestCase):
     def _endpoint(self, taches, atelier, limite=60):
         with ExitStack() as stack:
             for nom, resultat in (("_guard", None), ("_taches", taches), ("achats", []), ("entete", {}),
-                                  ("appels_et_commentaires", []), ("echeancier", {}), ("_bons", []),
+                                  ("appels_et_commentaires", []), ("echeancier", {}), ("_bons", []), ("_avis", []),
                                   ("lire_atelier", atelier)):
                 stack.enter_context(patch.object(H, nom, return_value=resultat))
             stack.enter_context(patch.object(H.PC, "pour_clients", return_value={}))
@@ -483,7 +483,7 @@ class TestPhotosArticles(unittest.TestCase):
                  H.frappe._dict(name="MACHINE", item_name="Machine suivie", image="")]
         with ExitStack() as stack:
             for nom, valeur in (("_guard", None), ("_taches", []), ("achats", commandes),
-                                ("entete", {}), ("appels_et_commentaires", []), ("_bons", []),
+                                ("entete", {}), ("appels_et_commentaires", []), ("_bons", []), ("_avis", []),
                                 ("lire_atelier", {"autorise": False, "dossiers": [], "evenements": [], "taches": {}})):
                 stack.enter_context(patch.object(H, nom, return_value=valeur))
             echeancier = stack.enter_context(patch.object(H, "echeancier", return_value=planning))
@@ -580,7 +580,7 @@ class TestEntretienPropose(unittest.TestCase):
         reference = {"MACHINE": {"code": "MACHINE", "nom": "Machine", "image": "/files/machine.jpg"}}
         with ExitStack() as stack:
             for nom, resultat in (("_guard", None), ("_taches", []), ("achats", []), ("entete", {}),
-                                  ("appels_et_commentaires", []), ("echeancier", {}), ("_bons", []),
+                                  ("appels_et_commentaires", []), ("echeancier", {}), ("_bons", []), ("_avis", []),
                                   ("lire_atelier", {"autorise": False, "dossiers": [], "evenements": [], "taches": {}}),
                                   ("articles_references", reference), ("propositions_entretien", (propositions, avec_photo))):
                 stack.enter_context(patch.object(H, nom, return_value=resultat))
@@ -729,6 +729,51 @@ class TestInterventionsPassees(unittest.TestCase):
         for attendu in ('b.statut === "Émis"', 'b.statut === "Utilisé"', 'lien("Sales Order", b.commande)', "b.retire", "b.offert_par"):
             self.assertIn(attendu, bloc)
         self.assertIn('if (!l.length) return "";', bloc)          # pas de section vide chez un client sans bon
+
+    def test_les_avis_apres_entretien_sont_dans_l_historique(self):
+        # 06/12/2026 : « est-ce que l'avis du client reste aussi sur l'historique ? » — réponse, mot du client, suite donnée.
+        bloc = self._fonction_js("avis")
+        for attendu in ('a.reponse === "Content"', 'a.reponse === "Pas content"', "a.commentaire", "a.suite", "a.traite_par",
+                        "a.technicien", "a.entretien_le", "sans réponse", "à rappeler"):
+            self.assertIn(attendu, bloc)
+        self.assertIn('if (!l.length) return "";', bloc)          # pas de section vide chez un client sans avis
+        self.assertIn("${avis(h) ?", self._js())                  # la section est posée dans le panneau
+        import inspect
+        from customization_app import historique_client as H
+        source = inspect.getsource(H.get_historique)
+        self.assertIn("avis = _avis(client)", source)
+        self.assertIn('"avis": avis,', source)
+
+    def test_les_avis_ne_cassent_jamais_l_historique(self):
+        from customization_app import avis_entretien as AV
+        from customization_app import historique_client as H
+        with patch.object(AV, "historique", side_effect=RuntimeError("panne")):
+            self.assertEqual(H._avis("CLIENT"), [])
+        ligne = H.frappe._dict(name="AVIS-1", entretien_le="2027-01-04", envoye_le="2027-01-05 08:00:00", nom_technicien="Badis",
+                               reponse="Pas content", repondu_le="2027-01-05 09:30:00", commentaire="Fuite", google_clique_le=None,
+                               traite=1, traite_par="x@y", traite_le="2027-01-05 11:00:00", suite="Rappelé", bon_de_livraison="BL-1")
+        with patch.object(AV.frappe, "get_all", side_effect=[[ligne], [H.frappe._dict(name="x@y", full_name="Salma")]]):
+            r = AV.historique("CLIENT")
+        self.assertEqual(r, [{"avis": "AVIS-1", "entretien_le": "2027-01-04", "envoye_le": "2027-01-05", "technicien": "Badis",
+                              "reponse": "Pas content", "repondu_le": "2027-01-05", "commentaire": "Fuite", "google": False,
+                              "traite": True, "traite_par": "Salma", "traite_le": "2027-01-05", "suite": "Rappelé", "bl": "BL-1"}])
+
+    def test_le_bouton_sur_la_commande_et_la_fiche_client(self):
+        # 06/12/2026 : le bouton dès que le client de la commande est choisi (commande neuve comprise), et sur la fiche client.
+        js = self._js()
+        self.assertIn('frappe.ui.form.on("Sales Order", { refresh: bouton_commande, customer: bouton_commande });', js)
+        self.assertIn('frappe.ui.form.on("Customer", { refresh: (frm) => bouton_fiche(frm, frm.is_new() ? null : frm.doc.name) });', js)
+        bloc = self._fonction_js("bouton_fiche").split("\n  }", 1)[0]
+        self.assertIn("frm.remove_custom_button(LIBELLE_BOUTON);", bloc)      # changer de client ne laisse pas deux boutons
+        self.assertIn("partenaire_seul()", bloc)                              # le partenaire ne lit pas l'historique de nos clients
+        self.assertNotIn("is_new", bloc)                                      # la commande neuve l'a aussi
+
+    def test_l_avis_est_aussi_dans_le_fil_des_echanges(self):
+        # sans chercher : à la date de la réponse (sinon du SMS d'avis), sous « Tout » et « Notes & relances »
+        bloc = self._fonction_js("evenements")
+        for attendu in ("(h.avis || []).forEach", "cle: `avis-${a.avis || i}`", 'categorie: "notes"',
+                        "a.repondu_le || a.envoye_le", "Le client n’a pas encore répondu."):
+            self.assertIn(attendu, bloc)
 
     def test_les_pieces_a_proposer_en_cartes(self):
         bloc = self._fonction_js("pieces")

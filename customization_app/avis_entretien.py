@@ -351,8 +351,25 @@ def etat_page(c) -> dict:
         return {"valide": False}
 
 
+def historique(client: str) -> list[dict]:
+    """Les avis du client, le plus récent d'abord — pour l'historique client (📜) : la question posée, sa réponse,
+    son mot, et la suite donnée à un « Pas content ». Un SMS resté sans réponse y figure aussi."""
+    avis = frappe.get_all(DOCTYPE, filters={"client": client},
+                          fields=["name", "entretien_le", "envoye_le", "nom_technicien", "reponse", "repondu_le", "commentaire",
+                                  "google_clique_le", "traite", "traite_par", "traite_le", "suite", "bon_de_livraison"],
+                          order_by="envoye_le desc, creation desc", limit_page_length=30)
+    noms = {u.name: u.full_name for u in frappe.get_all("User", filters={"name": ["in", list({a.traite_par for a in avis if a.traite_par})]},
+                                                         fields=["name", "full_name"])} if avis else {}
+    return [{"avis": a.name, "entretien_le": str(a.entretien_le or ""), "envoye_le": str(a.envoye_le or "")[:10],
+             "technicien": a.nom_technicien or "", "reponse": a.reponse or "", "repondu_le": str(a.repondu_le or "")[:10],
+             "commentaire": a.commentaire or "", "google": bool(a.google_clique_le), "traite": bool(cint(a.traite)),
+             "traite_par": noms.get(a.traite_par) or a.traite_par or "", "traite_le": str(a.traite_le or "")[:10],
+             "suite": a.suite or "", "bl": a.bon_de_livraison or ""} for a in avis]
+
+
 def _tracer(a: dict, texte: str):
-    """Une ligne dans le fil de la fiche client (elle remonte dans l'historique client). Ne bloque jamais la réponse."""
+    """Une ligne dans le fil de la fiche client. Ne bloque jamais la réponse. L'historique client (📜), lui, lit les
+    avis dans leur DocType (`historique`) : il ne montre pas les lignes « Info » du fil."""
     try:
         frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer", "reference_name": a["client"],
                         "comment_by": "Page d’avis du client", "content": texte}).insert(ignore_permissions=True)
