@@ -6,6 +6,8 @@
 frappe.pages["clients-b2b"].on_page_load = function (wrapper) {
   frappe.ui.make_app_page({ parent: wrapper, title: "Clients B2B", single_column: true });
   $(wrapper).find(".layout-main-section").html(frappe.render_template("clients_b2b", {}));
+  // Vers la page Ristournes (barèmes, gains, cagnottes) — elle a déjà son bouton « Clients B2B » pour revenir.
+  if (b2b_voit_ristournes()) wrapper.page.add_inner_button("💰 Ristournes", () => frappe.set_route("ristournes"));
   wrapper.b2b = new ClientsB2B(wrapper);
 };
 frappe.pages["clients-b2b"].on_page_show = function (wrapper) {
@@ -13,6 +15,8 @@ frappe.pages["clients-b2b"].on_page_show = function (wrapper) {
 };
 
 const B2B_API = "customization_app.clients_b2b";
+/** Les rôles de la page Ristournes (booking_ristourne) : sans eux, pas de bouton qui mène à un refus. */
+const b2b_voit_ristournes = () => ["System Manager", "Sales Manager"].some((r) => frappe.user.has_role(r));
 const b2b_esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
 const b2b_m = (v) => (v == null ? "—" : format_currency(v, "TND", 0));
 const b2b_j = (n) => (n == null ? "—" : n === 0 ? "aujourd’hui" : n === 1 ? "hier" : `il y a ${n} j`);
@@ -554,7 +558,8 @@ class ClientsB2B {
         <div class="case"><div class="t">Impayé</div><div class="v">${b2b_m(l.impaye)}</div></div>
         <div class="case"><div class="t">Fiche client</div><div class="v">${l.derniere_connexion ? b2b_j(l.jours_depuis_connexion) : "jamais"}</div><div class="b2b-muted">${l.connexions_90} connexions / 90 j</div></div>
         <div class="case"><div class="t">Ristourne ${new Date().getFullYear()}</div><div class="v">${p ? p.taux + " %" : "—"}</div>
-          <div class="b2b-muted">CA année ${b2b_m(l.ca_ht_annee)}${p && p.prochain ? ` · +${b2b_m(p.prochain.manque)} pour ${p.prochain.taux} %` : ""}${r.acquise != null ? ` · acquise ${b2b_m(r.acquise)}, utilisée ${b2b_m(r.utilisee)}` : ""}</div></div>
+          <div class="b2b-muted">CA année ${b2b_m(l.ca_ht_annee)}${p && p.prochain ? ` · +${b2b_m(p.prochain.manque)} pour ${p.prochain.taux} %` : ""}${r.acquise != null ? ` · acquise ${b2b_m(r.acquise)}, utilisée ${b2b_m(r.utilisee)}` : ""}</div>
+          ${b2b_voit_ristournes() ? '<div style="margin-top:4px;"><a class="btn btn-xs btn-default" href="/app/ristournes" target="_blank" title="Barèmes, gains et cagnottes">💰 Ristournes</a></div>' : ""}</div>
         <div class="case"><div class="t">Commercial</div><div class="v" style="font-size:13px">${b2b_esc(l.commercial || "—")}</div><div class="b2b-muted">visite ${l.derniere_visite ? b2b_date(l.derniere_visite) : "jamais"}</div></div>
         <div class="case"><div class="t">Zone</div><div class="v" style="font-size:13px">${b2b_esc(b2b_secteur(l))}</div>
           <div class="b2b-muted">${b2b_esc((l.geo || {}).ville || "")}${(l.geo || {}).gouvernorat ? ` (${b2b_esc(l.geo.gouvernorat)})` : ""}${(l.geo || {}).ligne ? `<br>${b2b_esc(l.geo.ligne)}` : ""}${(l.geo || {}).lien ? ` <a href="${b2b_esc(l.geo.lien)}" target="_blank">🗺 carte</a>` : ""}</div>
