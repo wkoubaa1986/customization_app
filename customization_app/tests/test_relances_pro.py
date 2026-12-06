@@ -29,6 +29,15 @@ class TestSituation(unittest.TestCase):
         self.assertEqual((p["manque"], p["taux"], p["cle"], p["fin"]), (997.6, 3.0, "2026:5000", "2026-12-31"))
         self.assertEqual(p["detail"], "Il manque 998 DT pour le palier à 3 %")
 
+    def test_avec_un_seuil_on_sait_combien_il_gagne(self):
+        """« Avec seuil, ça dit combien il gagne dans le SMS ? » (07/12/2026) — barème « sur tout le montant »."""
+        r = palier(4594.0, seuil=50000, taux=5.0)
+        r["palier"]["prochain"]["gain"] = 2500.0
+        t, p = P.situation(ligne(ca_ht_annee=45406.0, ristourne=r), CFG)
+        self.assertEqual((t, p["gain"]), (P.PALIER, 2500.0))
+        self.assertEqual(p["detail"], "Il manque 4594 DT pour le palier à 5 % (il aura alors 2500 DT de ristourne)")
+        self.assertEqual(P.situation(ligne(ca_ht_annee=4002.4, ristourne=palier(997.6)), CFG)[1]["gain"], 0.0)   # par tranches
+
     def test_trop_loin_du_palier_ou_rien_achete_cette_annee(self):
         self.assertEqual(P.situation(ligne(ca_ht_annee=1000, ristourne=palier(4000)), CFG)[0], None)   # 80 % à faire
         self.assertEqual(P.situation(ligne(ca_ht_annee=0, ristourne=palier(100)), CFG)[0], None)
@@ -110,12 +119,19 @@ class TestTextes(unittest.TestCase):
         pal = P.texte_sms(self.T, P.PALIER, "Ben Sassi", {"manque": 997.6, "taux": 3.0, "fin": "2026-12-31"}, lien)
         for attendu in ("998 DT HT", "31/12/2026", "3% de ristourne", lien):
             self.assertIn(attendu, pal)
+        self.assertNotIn("Vous aurez alors", pal)                                      # par tranches : pas de montant à annoncer
+        seuil = P.texte_sms(self.T, P.PALIER, "STE TAURUS", {"manque": 4594.0, "taux": 5.0, "fin": "2026-12-31", "gain": 2500.0}, lien)
+        self.assertEqual(seuil, "Bonjour STE TAURUS,\nIl vous manque 4594 DT HT d'achats avant le 31/12/2026 pour passer a 5% de "
+                                "ristourne Aqua World.\nVous aurez alors 2500 DT de ristourne sur tous vos achats de l'annee.\n" + lien)
+        self.assertIn("2500 DT de ristourne</b> sur tous vos achats", P._contenu_email(
+            P.PALIER, "STE TAURUS", {"manque": 4594.0, "taux": 5.0, "fin": "2026-12-31", "gain": 2500.0}, lien, "")[1])
+        self.assertNotIn("Vous aurez alors", P._contenu_email(P.PALIER, "Ben Sassi", {"manque": 997.6, "taux": 3.0}, lien, "")[1])
         bienvenue = P.texte_sms(self.T, P.BIENVENUE, "Aqua Sud", {}, lien, "", offre)
         self.assertIn("compte pro", bienvenue)
         self.assertIn("AWABC12", bienvenue)
         self.assertNotIn("AWABC12", P.texte_sms(self.T, P.BIENVENUE, "Aqua Sud", {}, lien, "", ""))
         perdu = P.texte_sms(self.T, P.PERDU, "Achraf Gasmi", {}, lien, "", offre)
-        for s in (retard, pal, bienvenue, perdu):
+        for s in (retard, pal, seuil, bienvenue, perdu):
             self.assertNotIn("{", s)
             a = self.M.analyser(s)
             self.assertFalse(a["unicode"])
@@ -327,6 +343,34 @@ class TestClientsProLignes(unittest.TestCase):
             self.assertEqual((l["relance_auto"]["type"], l["relance_auto"]["le"]), (P.RETARD, "2026-12-01"))
         finally:
             frappe.db.rollback(save_point="lignes_pro")
+
+    def test_au_seuil_d_un_bareme_sur_tout_le_montant_le_gain_se_dit_en_dinars(self):
+        from customization_app import clients_b2b as C
+        sur_tout = [{"minimum": 0, "taux": 0, "mode": C.MODE_SUR_TOUT}, {"minimum": 50000, "taux": 5, "mode": C.MODE_SUR_TOUT, "fin": "2026-12-31"}]
+        self.assertEqual(C.palier(45406, sur_tout)["prochain"], {"taux": 5.0, "seuil": 50000.0, "manque": 4594.0, "gain": 2500.0, "fin": "2026-12-31"})
+        par_tranches = [{"minimum": 0, "taux": 0, "mode": "Par tranches"}, {"minimum": 50000, "taux": 5, "mode": ""}]
+        self.assertNotIn("gain", C.palier(45406, par_tranches)["prochain"])
+        # Le mode n'est lu que si le champ existe déjà (booking_ristourne migré ou non).
+        with patch("frappe.db.has_column", return_value=False):
+            self.assertEqual(C._colonne_mode(), "''")
+
+    def test_un_bareme_propre_hors_des_groupes_ne_recoit_que_le_palier(self):
+        """STE TAURUS, groupe « Autres », 5 % sur tout dès 50 000 DT : le message « palier », jamais « perdu » / « en retard »."""
+        from customization_app import clients_b2b as C
+        cfg = dict(CFG, max_par_jour=1000)
+        r = palier(4594.0, seuil=50000, taux=5.0)
+        proche = ligne(client="ESSAI-HORS-GROUPE", groupe="Autres", ca_ht_annee=45406.0, ristourne=r)
+        perdu = ligne(client="ESSAI-HORS-GROUPE", groupe="Autres", alertes=["perdu"])
+        with patch.object(C, "_charger", return_value={"lignes": []}), patch.object(P, "baremes_propres_hors_groupes", return_value=[proche]) as hors:
+            choisis, ecartes = P.candidats("2026-12-07", cfg)
+        hors.assert_called_once()
+        self.assertEqual((choisis, ecartes["sans_mobile"]), ([], 1))             # retenu pour le palier (ici sans numéro en base)
+        with patch.object(C, "_charger", return_value={"lignes": []}), patch.object(P, "baremes_propres_hors_groupes", return_value=[perdu]):
+            choisis, ecartes = P.candidats("2026-12-07", cfg)
+        self.assertEqual((choisis, sum(ecartes.values())), ([], 0))               # « perdu » : pas pour lui
+        with patch.object(C, "_charger", return_value={"lignes": []}), \
+                patch.object(P, "baremes_propres_hors_groupes", side_effect=AssertionError("pas cherché")):
+            P.candidats("2026-12-07", dict(cfg, palier_actif=0))                      # palier éteint : on ne les cherche même pas
 
     def test_le_palier_donne_la_fin_de_la_periode(self):
         from customization_app import clients_b2b as C

@@ -87,6 +87,8 @@ DEFAUTS = {
                   "{contact}",
     "pro_palier": "Bonjour {nom_client},\n"
                   "Il vous manque {manque} DT HT d'achats avant le {date} pour passer a {taux}% de ristourne Aqua World.\n"
+                  # Barème « sur tout le montant » seulement : la ligne tombe quand il n'y a pas de montant à annoncer.
+                  "Vous aurez alors {gain} DT de ristourne sur tous vos achats de l'annee.\n"
                   "{lien_fiche}",
     "pro_bienvenue": "Bonjour {nom_client},\n"
                      "Votre compte pro Aqua World est ouvert, vos prix pro : {lien_fiche}\n"
@@ -127,7 +129,7 @@ BALISES = {
     "offre_site": "{nom_client} {pourcent} {code} {date} {lien_boutique} {signature}",
     "campagne_site": "{nom_client} {pourcent} {code} {date} {lien_boutique} {signature}",
     "pro_retard": "{nom_client} {jours} {lien_fiche} {contact} {signature}",
-    "pro_palier": "{nom_client} {manque} {taux} {date} {lien_fiche} {contact} {signature}",
+    "pro_palier": "{nom_client} {manque} {taux} {date} {gain} {lien_fiche} {contact} {signature}",
     "pro_bienvenue": "{nom_client} {lien_fiche} {offre} {contact} {signature}",
     "pro_perdu": "{nom_client} {lien_fiche} {offre} {contact} {signature}",
     "pro_offre": "{pourcent} {code} {date}",

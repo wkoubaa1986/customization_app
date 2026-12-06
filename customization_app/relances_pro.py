@@ -20,6 +20,10 @@ suivant attend une nouvelle livraison) ; « Palier » une fois par palier et par
 deux fois en moins de 6 mois ; rien pour un client au badge « Chèque impayé » ou « Mauvais payeur », ni pour qui refuse
 les SMS ; N messages par jour au plus, les plus gros clients d'abord ; un passage s'arrête après 3 échecs de suite.
 Rien ne part avant « Les envois commencent le » (02/01/2027 par défaut, comme les autres envois automatiques).
+BARÈME PROPRE (07/12/2026, sa question « palier presque atteint, ça s'envoie aussi avec seuil ? ») : un client qui a un
+barème de ristourne À LUI (page Ristournes) reçoit le message « Palier de ristourne » même s'il n'est pas dans les
+groupes relancés (ex. STE TAURUS, groupe « Autres », 5 % sur tout dès 50 000 DT) — celui-là seulement, jamais les
+trois autres. Le chiffre d'affaires de déclenchement d'un barème est un palier comme un autre.
 ⛔ DEV : ni SMS, ni e-mail, ni appel au site — tout est simulé.
 
 Chaque message laisse une ligne « Relance Pro » (journal + bilan : a-t-il été livré de nouveau ensuite ?) montrée sur la
@@ -116,9 +120,12 @@ def situation(l: dict, cfg: dict) -> tuple[str | None, dict]:
     if (cint(cfg.get("palier_actif")) and seuil > 0 and flt(l.get("ca_ht_annee")) > 0
             and 0 < manque <= seuil * flt(cfg.get("palier_part")) / 100.0):
         fin = prochain.get("fin")
-        return PALIER, {"manque": manque, "taux": flt(prochain.get("taux")), "seuil": seuil, "fin": fin,
+        gain = flt(prochain.get("gain"))                # barème « sur tout le montant » : ce qu'il aura gagné au seuil
+        return PALIER, {"manque": manque, "taux": flt(prochain.get("taux")), "seuil": seuil, "fin": fin, "gain": gain,
                         "cle": "%s:%s" % (str(fin or "")[:4], _nombre(seuil)),
-                        "detail": "Il manque %s DT pour le palier à %s %%" % (_nombre(round(manque)), _nombre(prochain.get("taux")))}
+                        "detail": "Il manque %s DT pour le palier à %s %%%s" % (
+                            _nombre(round(manque)), _nombre(prochain.get("taux")),
+                            (" (il aura alors %s DT de ristourne)" % _nombre(round(gain))) if gain > 0 else "")}
     if not l.get("a_deja_achete"):
         return (BIENVENUE, {"detail": "N’a jamais acheté"}) if cint(cfg.get("bienvenue_actif")) else (None, {})
     if "perdu" in alertes:
@@ -181,6 +188,7 @@ def texte_sms(T: dict, type_: str, nom_client: str, precisions: dict, lien: str,
         "nom_client": " ".join(str(nom_client or "").split()), "lien_fiche": lien or "", "contact": contact or "",
         "offre": offre or "", "jours": str(cint(precisions.get("jours"))), "manque": _nombre(round(flt(precisions.get("manque")))),
         "taux": _nombre(precisions.get("taux")), "date": formatdate(precisions["fin"], "dd/MM/yyyy") if precisions.get("fin") else "",
+        "gain": _nombre(round(flt(precisions.get("gain")))) if flt(precisions.get("gain")) > 0 else "",
         "signature": T.get("signature", "")})
     return "\n".join(ligne.rstrip() for ligne in texte.split("\n") if ligne.strip())
 
@@ -226,6 +234,21 @@ def dernieres_par_client(clients: list | None = None) -> dict:
     return out
 
 
+def baremes_propres_hors_groupes(groupes: list, today) -> list:
+    """Les lignes « Clients Pro » des clients qui ont un barème de ristourne à eux SANS être dans les groupes relancés.
+    Ils ne sont concernés que par le message « Palier de ristourne » (candidats)."""
+    from customization_app import clients_b2b as C
+
+    propres = list(C._paliers_par_client(today))
+    if not propres:
+        return []
+    lignes = []
+    for f in frappe.get_all("Customer", filters={"name": ["in", propres], "disabled": 0, "customer_group": ["not in", list(groupes)]},
+                            fields=["name", "customer_group"], limit_page_length=0):
+        lignes += C._charger([f.customer_group], periode="12m", client=f.name, aujourd_hui=today)["lignes"]
+    return lignes
+
+
 def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
     """(les clients à relancer aujourd'hui, le compte des écartés). Chaque client : la ligne de « Clients Pro », plus
     `type`, `precisions`, `numero`. Les plus gros clients d'abord ; au plus `max_par_jour`."""
@@ -241,6 +264,9 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
     if not cfg["groupes_liste"]:
         return [], ecartes
     lignes = C._charger(cfg["groupes_liste"], periode="12m", aujourd_hui=today)["lignes"]
+    hors_groupes = baremes_propres_hors_groupes(cfg["groupes_liste"], today) if cint(cfg.get("palier_actif")) else []
+    palier_seulement = {l["client"] for l in hors_groupes}       # hors des groupes relancés : le palier, rien d'autre
+    lignes = lignes + hors_groupes
     noms = [l["client"] for l in lignes]
     fiches = {f.name: f for f in frappe.get_all("Customer", filters={"name": ["in", noms]},
                                                 fields=["name", "custom_liste_telephone", "mobile_no"], limit_page_length=0)}
@@ -251,7 +277,7 @@ def candidats(today=None, cfg: dict | None = None) -> tuple[list, dict]:
     retenus = []
     for l in lignes:
         type_, precisions = situation(l, cfg)
-        if not type_:
+        if not type_ or (l["client"] in palier_seulement and type_ != PALIER):
             continue
         f = fiches.get(l["client"]) or {}
         numeros = traiter_numero_tel(f.get("custom_liste_telephone") or "") or traiter_numero_tel(f.get("mobile_no") or "") or []
@@ -283,10 +309,12 @@ def _contenu_email(type_: str, nom: str, precisions: dict, lien: str, contact_: 
               PERDU: "Vos prix pros vous attendent",
               RETARD: "Besoin de réapprovisionner ?"}
     corps = {
-        PALIER: "Il vous manque <b>%s DT HT</b> d’achats%s pour passer à <b>%s %% de ristourne</b>." % (
+        PALIER: "Il vous manque <b>%s DT HT</b> d’achats%s pour passer à <b>%s %% de ristourne</b>.%s" % (
             _nombre(round(flt(precisions.get("manque")))),
             (" avant le %s" % formatdate(precisions["fin"], "dd/MM/yyyy")) if precisions.get("fin") else "",
-            _nombre(precisions.get("taux"))),
+            _nombre(precisions.get("taux")),
+            (" Vous aurez alors <b>%s DT de ristourne</b> sur tous vos achats de l’année." % _nombre(round(flt(precisions.get("gain")))))
+            if flt(precisions.get("gain")) > 0 else ""),
         BIENVENUE: "Votre compte pro est ouvert : vos prix, votre liste de prix et votre ristourne sont dans votre espace pro.",
         PERDU: "Cela fait longtemps que nous ne vous avons pas livré. Vos prix pros et votre liste de prix sont toujours dans votre espace pro.",
         RETARD: "Cela fait <b>%d jours</b> sans commande. Vos prix pros et votre liste de prix sont dans votre espace pro." % cint(precisions.get("jours")),

@@ -125,6 +125,11 @@ def palier(ca_ht_annee: float, paliers: list) -> dict | None:
     if prochain:
         out["prochain"] = {"taux": float(prochain["taux"]), "seuil": float(prochain["minimum"]),
                            "manque": round(float(prochain["minimum"]) - ca_ht_annee, 3)}
+        # Barème « Sur tout le montant » : au seuil, le taux porte sur TOUS les achats — ce que le client aura alors
+        # gagné se dit en dinars (« avec seuil, ça dit combien il gagne dans le SMS ? », 07/12/2026). Par tranches,
+        # passer un palier ne fait gagner que sur la suite : pas de montant à annoncer.
+        if prochain.get("mode") == MODE_SUR_TOUT:
+            out["prochain"]["gain"] = round(float(prochain["minimum"]) * float(prochain["taux"]) / 100.0, 3)
         if prochain.get("fin"):                          # fin de la période de ristourne (relances_pro : « avant le … »)
             out["prochain"]["fin"] = str(prochain["fin"])
     return out
@@ -179,13 +184,21 @@ def _debut_periode(periode: str, aujourd_hui: date) -> date:
     return _d(add_months(aujourd_hui, -12))
 
 
+MODE_SUR_TOUT = "Sur tout le montant"                # booking_ristourne : champ « mode_de_calcul » du barème
+
+
+def _colonne_mode() -> str:
+    """Le mode de calcul du barème, s'il existe déjà (champ ajouté par booking_ristourne le 06/12/2026)."""
+    return "r.mode_de_calcul" if frappe.db.has_column("Ristourne", "mode_de_calcul") else "''"
+
+
 def _paliers_par_groupe(aujourd_hui: date) -> dict:
     rows = frappe.db.sql(
         """select r.group_client, p.montant_ht_minimum minimum, p.montant_ht_maximum maximum,
-                  p.`pourcentage_de_réduction` taux, r.`valable_jusquà` fin
+                  p.`pourcentage_de_réduction` taux, r.`valable_jusquà` fin, {mode} mode
            from `tabRistourne` r join `tabPalier ristourne` p on p.parent = r.name
            where r.docstatus = 1 and ifnull(r.client, '') = ''
-             and %(j)s between r.valable_de and r.`valable_jusquà`""", {"j": aujourd_hui}, as_dict=True)
+             and %(j)s between r.valable_de and r.`valable_jusquà`""".format(mode=_colonne_mode()), {"j": aujourd_hui}, as_dict=True)
     out = defaultdict(list)
     for r in rows:
         out[r.group_client].append(r)
@@ -198,10 +211,10 @@ def _paliers_par_client(aujourd_hui: date) -> dict:
     barème du groupe."""
     rows = frappe.db.sql(
         """select r.client, p.montant_ht_minimum minimum, p.montant_ht_maximum maximum,
-                  p.`pourcentage_de_réduction` taux, r.`valable_jusquà` fin
+                  p.`pourcentage_de_réduction` taux, r.`valable_jusquà` fin, {mode} mode
            from `tabRistourne` r join `tabPalier ristourne` p on p.parent = r.name
            where r.docstatus = 1 and ifnull(r.client, '') != ''
-             and %(j)s between r.valable_de and r.`valable_jusquà`""", {"j": aujourd_hui}, as_dict=True)
+             and %(j)s between r.valable_de and r.`valable_jusquà`""".format(mode=_colonne_mode()), {"j": aujourd_hui}, as_dict=True)
     out = defaultdict(list)
     for r in rows:
         out[r.client].append(r)
