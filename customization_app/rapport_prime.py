@@ -98,6 +98,10 @@ DATE_REGLES_DEFAUT = "2027-01-01"
 PART_TRAITE_DEFAUT = 75.0      # % de la commande — celui qui l'a traitée
 PART_AFFECTE_DEFAUT = 25.0     # % de la commande — le vendeur du client
 SANS_GROUPE = "Sans groupe"
+# Toile d'araignée des comportements (customization_app.comportements) : il veut la voir sur 2026 et
+# s'en servir à partir de 2027 (sa décision du 07/12/2026).
+ANNEE_COMPORTEMENTS_DEFAUT = 2027
+CIBLE_INTERVENTIONS_DEFAUT = 4.0   # interventions terminées par jour de terrain qui valent 100
 MODE_TRANCHE = "À la part des ventes située dans la tranche"
 MODE_TOTAL = "À tout le total de l’année"
 
@@ -358,7 +362,8 @@ def _config() -> dict:
     if not cfg:
         return {"taux_vente": COMMISSION, "taux_mo": COMMISSION, "modes": {},
                 "depuis": None, "taux_nouveau": COMMISSION, "groupes_nouveau": (), "paliers": {},
-                "baremes": {}, "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0}
+                "baremes": {}, "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0,
+                "annee_comportements": ANNEE_COMPORTEMENTS_DEFAUT, "cible_interventions": CIBLE_INTERVENTIONS_DEFAUT}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
     paliers, baremes = defaultdict(dict), defaultdict(dict)
@@ -373,7 +378,9 @@ def _config() -> dict:
             "paliers": {e: dict(par_annee) for e, par_annee in paliers.items()},
             "baremes": {e: dict(par_annee) for e, par_annee in baremes.items()},
             "mode_paliers": cfg.get("mode_paliers") if cfg.get("mode_paliers") in (MODE_TRANCHE, MODE_TOTAL) else MODE_TRANCHE,
-            "part_traite": flt(cfg.get("part_traite")) / 100.0, "part_affecte": flt(cfg.get("part_affecte")) / 100.0}
+            "part_traite": flt(cfg.get("part_traite")) / 100.0, "part_affecte": flt(cfg.get("part_affecte")) / 100.0,
+            "annee_comportements": cint(cfg.get("annee_comportements")) or ANNEE_COMPORTEMENTS_DEFAUT,
+            "cible_interventions": flt(cfg.get("cible_interventions")) or CIBLE_INTERVENTIONS_DEFAUT}
 
 
 def tranches_du_bareme(nom: str) -> list[tuple]:
@@ -397,7 +404,8 @@ def poser_defauts():
     deja = set(frappe.db.sql_list("select field from `tabSingles` where doctype = 'Config Prime'"))
     for champ, valeur in (("date_nouvelles_regles", DATE_REGLES_DEFAUT), ("taux_nouveau_client", TAUX_NOUVEAU_DEFAUT),
                           ("part_traite", PART_TRAITE_DEFAUT), ("part_affecte", PART_AFFECTE_DEFAUT),
-                          ("mode_paliers", MODE_TRANCHE)):
+                          ("mode_paliers", MODE_TRANCHE), ("annee_comportements", ANNEE_COMPORTEMENTS_DEFAUT),
+                          ("cible_interventions", CIBLE_INTERVENTIONS_DEFAUT)):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
     if meta.has_field("defauts_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_poses")):

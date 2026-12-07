@@ -1,0 +1,111 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 20:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "autoname": "format:NOTE-{annee}-{trimestre}-{employee}-{axe}",
+ "field_order": [
+  "employee",
+  "employee_name",
+  "annee",
+  "trimestre",
+  "column_break_1",
+  "axe",
+  "note",
+  "remarque"
+ ],
+ "fields": [
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Employé",
+   "options": "Employee",
+   "reqd": 1
+  },
+  {
+   "fetch_from": "employee.employee_name",
+   "fieldname": "employee_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Nom",
+   "read_only": 1
+  },
+  {
+   "fieldname": "annee",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Année",
+   "reqd": 1
+  },
+  {
+   "fieldname": "trimestre",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Trimestre",
+   "options": "Q1\nQ2\nQ3\nQ4",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "axe",
+   "fieldtype": "Select",
+   "in_list_view": 1,
+   "label": "Comportement",
+   "options": "discipline\nrapidite\na_temps\nqualite",
+   "reqd": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Note (1 à 5)",
+   "reqd": 1
+  },
+  {
+   "fieldname": "remarque",
+   "fieldtype": "Small Text",
+   "label": "Remarque"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-07 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Note Comportement",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "Banque",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "employee_name",
+ "track_changes": 1
+}

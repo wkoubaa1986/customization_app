@@ -259,6 +259,7 @@ class RapportPrime {
     this.$root.find("#rp-candidates").html(c);
 
     this._render_simulateur(det);
+    this._render_toile(det, d);
 
     // Main-d'œuvre réalisée (tâches)
     this._render_taches(det, d);
@@ -347,6 +348,16 @@ class RapportPrime {
         ${suite}
         <div class="k-line rp-muted"><span>comptée au 4e trimestre</span></div>
       </div>`;
+  }
+
+  // ── Toile d'araignée des comportements : dessinée par suivi_toile.js, chargé à la demande ────
+  async _render_toile(det, d) {
+    const $c = this.$root.find("#rp-card-toile");
+    if (!$c.length) return;                               // ancien gabarit encore en cache : pas de carte
+    await frappe.require("/assets/customization_app/js/suivi_toile.js");
+    if (!window.ToileComportements) return;
+    if (!this._toile) this._toile = new window.ToileComportements($c, { apres_coefficient: () => this._fetch() });
+    this._toile.ouvrir(det.employee, d.annee);
   }
 
   // ── Simulateur des deux primes de vente (prime sur les ventes + prime annuelle) ──────────────

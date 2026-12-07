@@ -22,6 +22,11 @@
   "note_paliers",
   "mode_paliers",
   "paliers",
+  "section_comportements",
+  "note_comportements",
+  "annee_comportements",
+  "column_break_4",
+  "cible_interventions",
   "section_employes",
   "note_html",
   "employes",
@@ -147,11 +152,40 @@
    "options": "À la part des ventes située dans la tranche\nÀ tout le total de l’année",
    "default": "À la part des ventes située dans la tranche",
    "description": "Exemple à 120 000 de ventes avec « de 90 000 à 120 000 : 2 % » : 600 dans le premier cas (2 % de 30 000), 2 400 dans le second (2 % de 120 000)."
+  },
+  {
+   "fieldname": "section_comportements",
+   "fieldtype": "Section Break",
+   "label": "Comportements (toile d’araignée)"
+  },
+  {
+   "fieldname": "note_comportements",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">Quatre comportements notés sur 100 pour chaque employé, par trimestre : discipline, rapidité d’exécution, tâches à temps, qualité. Les notes viennent des données (caisse, interventions, livraisons, étapes du Suivi d’activité, vérifications de stock, avis des clients) et de la note que vous donnez à la main (1 à 5). La toile se voit dans l’onglet Primes, sur la fiche de chaque employé.</p>"
+  },
+  {
+   "fieldname": "annee_comportements",
+   "fieldtype": "Int",
+   "label": "La toile compte à partir de l’année",
+   "default": "2027",
+   "description": "Avant cette année : vous seul voyez la toile, pour information. À partir de cette année : l’employé voit la sienne dans « Ma prime », et la note du trimestre vous est proposée comme coefficient de sa prime — c’est vous qui validez."
+  },
+  {
+   "fieldname": "column_break_4",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "cible_interventions",
+   "fieldtype": "Float",
+   "label": "Interventions par jour visées",
+   "default": "4",
+   "precision": "1",
+   "description": "Pour la rapidité d’un technicien : nombre d’interventions terminées par jour de terrain qui vaut 100."
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 18:00:00.000000",
+ "modified": "2026-12-07 20:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",
