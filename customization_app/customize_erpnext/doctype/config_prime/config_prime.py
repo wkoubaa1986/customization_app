@@ -61,6 +61,8 @@ class ConfigPrime(Document):
             if min(delais) < 0 or [x for x in delais if x] != sorted(x for x in delais if x):
                 frappe.throw(_("Machines construites, {0} : les délais doivent aller en augmentant (par exemple 4, 7, 14 jours).")
                              .format(l.item_code or l.item_group))
+            # Colonne « 0% après » : le dernier délai rempli, écrit en clair (aucun délai = pas de dégression).
+            l.au_dela = _("{0} j").format(max(delais)) if max(delais) > 0 else _("jamais")
         total = 0.0
         for l in self.get("construction_employes") or []:
             if flt(l.taux) < 0 or flt(l.taux) > 100:
