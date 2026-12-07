@@ -29,6 +29,24 @@ class TestReglesPures(unittest.TestCase):
         # Rien de réglé : personne, la page le montre en rouge.
         self.assertIsNone(RR.responsable_de([], {}, {}, None)["employee"])
 
+    def test_un_client_affecte_a_la_main_passe_avant_la_regle(self):
+        # Sa demande du 07/12/2026 : affecter chaque client à quelqu'un, pour la dette comme pour la retenue.
+        f = lambda vendeurs, affecte=None: RR.responsable_de(vendeurs, self.RENVOIS, self.EMPLOYES, "E-SALMA", affecte)
+        self.assertEqual(f(["Jamel Aloui"], "E-HEDI"), {"employee": "E-HEDI", "vendeur": "Jamel Aloui", "raison": "client"})
+        self.assertEqual(f([], "E-HEDI"), {"employee": "E-HEDI", "vendeur": None, "raison": "client"})
+        # Retenue à la source : le client affecté garde sa personne ; sinon la personne réglée pour les
+        # retenues ; sans personne réglée, la règle de la dette.
+        self.assertEqual(RR.responsable_ras(f(["Jamel Aloui"], "E-HEDI"), "E-SALMA")["employee"], "E-HEDI")
+        self.assertEqual(RR.responsable_ras(f(["Jamel Aloui"]), "E-SALMA"), {"employee": "E-SALMA", "vendeur": "Jamel Aloui", "raison": "ras"})
+        self.assertEqual(RR.responsable_ras(f(["Jamel Aloui"]), None)["employee"], "E-JAMEL")
+
+    def test_les_personnes_du_filtre(self):
+        par_client = {"C1": {"employee": "E-SALMA", "nom": "Salma"}, "C2": {"employee": "E-SALMA", "nom": "Salma"},
+                      "C3": {"employee": "E-JAMEL", "nom": "Jamel"}, "C4": {"employee": "", "nom": ""}}
+        self.assertEqual(RR.resume_personnes(par_client),
+                         [{"employee": "E-SALMA", "nom": "Salma", "clients": 2}, {"employee": "E-JAMEL", "nom": "Jamel", "clients": 1},
+                          {"employee": "", "nom": RR.SANS_RESPONSABLE, "clients": 1}])
+
     def test_a_relancer_selon_le_rythme(self):
         self.assertIsNone(RR.jours_sans_relance(None, "2026-12-07"))
         self.assertEqual(RR.jours_sans_relance("2026-11-30 10:00:00", "2026-12-07"), 7)
@@ -65,7 +83,7 @@ class TestSurLeSite(unittest.TestCase):
             self.skipTest("aucune dette à relancer sur ce site")
         for c in d["clients"]:
             self.assertIn("responsable", c)
-            self.assertIn(c["responsable_raison"], ("vendeur", "confie", "sans_vendeur", "vendeur_parti"))
+            self.assertIn(c["responsable_raison"], ("client", "vendeur", "confie", "sans_vendeur", "vendeur_parti"))
             self.assertEqual(c["a_relancer"], RR.a_relancer(c["jours_sans_relance"], d["suivi"]["jours"]))
         resume = d["suivi"]["responsables"]
         self.assertEqual(sum(r["clients"] for r in resume), len(d["clients"]))
@@ -85,6 +103,41 @@ class TestSurLeSite(unittest.TestCase):
             finally:
                 frappe.db.rollback(save_point="renvoi")
                 frappe.clear_cache(doctype="Config Prime")
+
+    def test_affecter_un_client_change_son_responsable_dette_et_retenue(self):
+        import frappe
+        from customization_app import api, retenue_source
+        frappe.set_user("Administrator")
+        if not frappe.db.has_column("Customer", RR.CHAMP_CLIENT):
+            self.skipTest("champ d'affectation absent (patch client_relance_par non joué)")
+        clients = api.get_relance_clients()["clients"]
+        if not clients:
+            self.skipTest("aucune dette à relancer sur ce site")
+        c = clients[0]
+        autre = frappe.db.get_value("Employee", {"status": "Active", "name": ["!=", c["responsable"] or ""]}, "name")
+        frappe.db.savepoint("affectation")
+        try:
+            r = RR.affecter(c["customer"], autre)
+            self.assertEqual((r["dette"]["employee"], r["dette"]["raison"]), (autre, "client"))
+            self.assertEqual((r["ras"]["employee"], r["ras"]["raison"]), (autre, "client"))
+            apres = next(x for x in api.get_relance_clients()["clients"] if x["customer"] == c["customer"])
+            self.assertEqual((apres["responsable"], apres["responsable_raison"]), (autre, "client"))
+            self.assertEqual(RR.pour_clients([c["customer"]], "ras")["clients"][c["customer"]]["employee"], autre)
+            # Retirer l'affectation : le client revient à la règle.
+            r = RR.affecter(c["customer"], "")
+            self.assertEqual((r["dette"]["employee"], r["dette"]["raison"]), (c["responsable"], c["responsable_raison"]))
+            # Un employé parti ne peut pas recevoir de client.
+            parti = frappe.db.get_value("Employee", {"status": "Left"}, "name")
+            if parti:
+                self.assertRaises(frappe.ValidationError, RR.affecter, c["customer"], parti)
+        finally:
+            frappe.db.rollback(save_point="affectation")
+        # La page des retenues porte le responsable de chaque facture et les personnes du filtre.
+        d = retenue_source.get_data()
+        self.assertIn("personnes", d["suivi"])
+        for i in d["invoices"]:
+            self.assertIn("responsable", i)
+        self.assertEqual(sum(p["clients"] for p in d["suivi"]["personnes"]), len({i["customer"] for i in d["invoices"]}))
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ class RelancePaiements {
 		this.surveiller_ouvert = false;
 		// 👤 Qui relance la dette de qui (Config Prime, onglet « Suivi des paiements ») : le résumé par
 		// personne, et le filtre posé en cliquant sur une de ses cartes (null = tout le monde).
-		this.suivi = { responsables: [], jours: null, ras: null };
+		this.suivi = { responsables: [], jours: null, ras: null, peut_affecter: false };
 		this.filtre_resp = null;
 
 		this.inject_styles();
@@ -100,6 +100,10 @@ class RelancePaiements {
 		.rp-resp .sous b.rouge { color:#b91c1c; } .rp-resp .sous b.vert { color:#15803d; }
 		.rp-resp.ras { cursor:default; background:#f8fafc; }
 		.rp-qui { font-size:12px; font-weight:600; white-space:nowrap; }
+		.rp-qui-ligne { display:flex; align-items:center; gap:4px; }
+		.rp-qui-main { font-size:11px; }
+		.rp-qui-edit { border:0; background:none; color:#64748b; cursor:pointer; padding:0 3px; font-size:13px; line-height:1; }
+		.rp-qui-edit:hover { color:#0f172a; }
 		.rp-qui-sous { font-size:11px; color:#64748b; white-space:nowrap; }
 		.rp-qui-sous.rouge { color:#b91c1c; font-weight:600; } .rp-qui-sous.vert { color:#15803d; }
 		.rp-surveiller { background:#fff; border:1px solid #fde047; border-radius:10px; margin-bottom:18px; overflow:auto; }
@@ -257,6 +261,21 @@ class RelancePaiements {
 			],
 			change: () => { this.apply_filters(); this.render_kpis(); },
 		}, 170);
+		// 👤 « Relancé par » : la même chose qu'un clic sur une carte « Qui relance ». Les personnes
+		// viennent des données (render_responsables remplit la liste).
+		this.resp_field = controle({
+			fieldname: 'relance_par', fieldtype: 'Select',
+			label: __('Relancé par'),
+			options: [{ value: '', label: __('Tout le monde') }],
+			change: () => {
+				const v = this.resp_field.get_value() || '';
+				const voulu = v === '' ? null : v === '__personne__' ? '' : v;
+				if (voulu === this.filtre_resp) return;
+				this.filtre_resp = voulu;
+				this.render_responsables();
+				this.apply_filters();
+			},
+		}, 170);
 		$(`<button class="btn btn-sm btn-light rp-filtre-reset" style="align-self:flex-end">✕ ${__('Effacer')}</button>`)
 			.appendTo($bar);
 		$bar.find('.rp-filtre-reset').on('click', () => {
@@ -264,6 +283,7 @@ class RelancePaiements {
 			this.group_field.set_value('');
 			this.type_field.set_value('');
 			this.paie_field.set_value('');
+			this.resp_field.$input.val('');
 			this.filtre_resp = null;
 			this.render_responsables();
 			this.apply_filters();
@@ -410,6 +430,12 @@ class RelancePaiements {
 		this.$selbar = this.$body.find('.rp-selbar');
 		this.$thead = this.$body.find('.rp-table thead');
 		this.$tbody = this.$body.find('.rp-table tbody');
+		this.$tbody.on('click', '.rp-qui-edit', (e) => {
+			e.stopPropagation();
+			const cust = String($(e.currentTarget).closest('tr').data('cust'));
+			const c = this.clients.find((x) => x.customer === cust);
+			if (c) this.affecter_client(c);
+		});
 
 		this.$body.on('click', '.rp-clear-sel', () => this.clear_selection());
 		this.$body.on('click', '.rp-relance-sel', () =>
@@ -528,6 +554,13 @@ class RelancePaiements {
 	// Un clic sur une carte ne montre que ses clients ; un second clic les remontre tous.
 	render_responsables() {
 		const liste = (this.suivi && this.suivi.responsables) || [];
+		if (this.resp_field) {
+			const voulu = this.filtre_resp === null ? '' : this.filtre_resp === '' ? '__personne__' : this.filtre_resp;
+			this.resp_field.df.options = [{ value: '', label: __('Tout le monde') }].concat(liste.map((r) => (
+				{ value: r.employee || '__personne__', label: `${r.employee_name} (${r.clients})` })));
+			this.resp_field.refresh();
+			if ((this.resp_field.get_value() || '') !== voulu) this.resp_field.$input.val(voulu);
+		}
 		if (!liste.length) { this.$resp.empty(); return; }
 		const jours = this.suivi.jours || 15;
 		const cartes = liste.map((r) => {
@@ -546,7 +579,7 @@ class RelancePaiements {
 				<div class="sous"><a href="/app/retenue-source-vente">${__('Voir les certificats manquants')}</a></div></div>`
 			: '';
 		this.$resp.html(`<div class="rp-resp-titre">👤 ${__('Qui relance')}
-				<span>${__('le vendeur du client, sinon la personne réglée — une dette se relance tous les')} ${jours} ${__('jours')}</span></div>
+				<span>${__('le client affecté à quelqu’un, sinon son vendeur, sinon la personne réglée — une dette se relance tous les')} ${jours} ${__('jours')}</span></div>
 			<div class="rp-resps">${cartes}${ras}</div>`);
 	}
 
@@ -558,9 +591,40 @@ class RelancePaiements {
 			: `<div class="rp-qui" style="color:#b91c1c">${__('Personne')}</div>`;
 		const j = c.jours_sans_relance;
 		const quand = j === null || j === undefined ? __('jamais relancé') : j === 0 ? __('relancé aujourd’hui') : `${__('relancé il y a')} ${j} j`;
-		const pourquoi = { confie: `${__('client de')} ${c.vendeur}`, vendeur: __('son vendeur'), sans_vendeur: __('client sans vendeur'),
-			vendeur_parti: `${__('vendeur')} ${c.vendeur} ${__('sans fiche active')}` }[c.responsable_raison] || '';
-		return `${qui}<div class="rp-qui-sous ${c.a_relancer ? 'rouge' : 'vert'}" title="${this.esc(pourquoi)}">${quand}</div>`;
+		const pourquoi = this.raison_txt(c);
+		const crayon = this.suivi.peut_affecter
+			? ` <button type="button" class="rp-qui-edit" title="${__('Affecter ce client à quelqu’un')}">✎</button>` : '';
+		const affecte = c.responsable_raison === 'client' ? `<span class="rp-qui-main" title="${__('Affecté à la main')}">📌</span> ` : '';
+		return `<div class="rp-qui-ligne">${affecte}${qui}${crayon}</div><div class="rp-qui-sous ${c.a_relancer ? 'rouge' : 'vert'}" title="${this.esc(pourquoi)}">${quand}</div>`;
+	}
+
+	raison_txt(c) {
+		return { client: __('affecté à la main'), confie: `${__('client de')} ${c.vendeur}`, vendeur: __('son vendeur'),
+			sans_vendeur: __('client sans vendeur'), vendeur_parti: `${__('vendeur')} ${c.vendeur} ${__('sans fiche active')}` }[c.responsable_raison] || '';
+	}
+
+	// ✎ Affecter un client à une personne (dette et retenue à la source). « Revenir à la règle » retire
+	// l'affectation : le client retourne à son vendeur ou à la personne réglée dans Config Prime.
+	affecter_client(c) {
+		const d = new frappe.ui.Dialog({
+			title: `${__('Qui relance')} ${c.customer_name}`,
+			fields: [
+				{ fieldtype: 'HTML', options: `<p class="text-muted" style="margin-bottom:10px">${__('Aujourd’hui')} : <b>${this.esc(c.responsable_nom || __('personne'))}</b>${this.raison_txt(c) ? ` (${this.esc(this.raison_txt(c))})` : ''}. ${__('La personne choisie relance sa dette et réclame ses certificats de retenue.')}</p>` },
+				{ fieldname: 'employee', fieldtype: 'Link', options: 'Employee', label: __('Relancé par'), reqd: 1,
+					default: c.responsable_raison === 'client' ? c.responsable : '', get_query: () => ({ filters: { status: 'Active' } }) },
+			],
+			primary_action_label: __('Affecter'),
+			primary_action: (v) => envoyer(v.employee),
+		});
+		const envoyer = (employee) => frappe.call({
+			method: 'customization_app.relance_responsable.affecter', args: { customer: c.customer, employee: employee || '' }, freeze: true,
+		}).then(() => {
+			d.hide();
+			frappe.show_alert({ message: employee ? __('Client affecté') : __('Le client revient à la règle'), indicator: 'green' });
+			this.load();
+		});
+		if (c.responsable_raison === 'client') d.set_secondary_action_label(__('Revenir à la règle')), d.set_secondary_action(() => envoyer(''));
+		d.show();
 	}
 
 	// 🏷 « Mauvais payeurs » : doivent depuis plus de 60 jours (90 pour une société) ou ont un chèque / une traite sans

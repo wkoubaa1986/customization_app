@@ -227,3 +227,5 @@ customization_app.patches.reglages_fidelisation_relances_pros
 customization_app.patches.grille_uniforme_entretien_complet
 # SMS d'avis après entretien (06/12/2026) : réglages décidés et personnes prévenues d'un client pas content.
 customization_app.patches.avis_entretien_reglages
+# Client affecté à une personne pour ses relances (07/12/2026) : champ « Relances faites par » de la fiche client.
+customization_app.patches.client_relance_par

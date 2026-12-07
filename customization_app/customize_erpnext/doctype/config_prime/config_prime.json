@@ -262,7 +262,7 @@
   {
    "fieldname": "note_paiements",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Qui relance les dettes des clients. Règle de base : la dette d’un client est relancée par <b>son vendeur</b> (l’équipe de vente de la fiche client). Le tableau ci-dessous confie les clients d’un vendeur à quelqu’un d’autre ; un client sans vendeur va à la personne indiquée. Le responsable de chaque dette se voit sur la page « Relance paiements », avec un résumé par personne.</p>"
+   "options": "<p class=\"text-muted\">Qui relance les dettes des clients. Règle de base : la dette d’un client est relancée par <b>son vendeur</b> (l’équipe de vente de la fiche client). Le tableau ci-dessous confie les clients d’un vendeur à quelqu’un d’autre ; un client sans vendeur va à la personne indiquée. Un client précis peut aussi être <b>affecté à quelqu’un</b> (crayon ✎ à côté de son responsable, sur les pages « Relance paiements » et « Retenue à la source ») : cette affectation passe avant tout le reste. Les deux pages se filtrent par personne (« Relancé par »).</p>"
   },
   {
    "fieldname": "paiements_defaut",
@@ -322,7 +322,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 00:30:00.000000",
+ "modified": "2026-12-08 01:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

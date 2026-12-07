@@ -24,6 +24,12 @@
     }
     .rsv-toolbar label { margin: 0; font-size: 12px; color: var(--text-muted, #7a8291); font-weight: 600; }
     .rsv-toolbar input.form-control { width: 150px; }
+    .rsv-toolbar select.form-control { width: 190px; }
+    .rsv-qui { color: var(--text-color, #1f2733); font-weight: 600; }
+    .rsv-qui.vide { color: var(--rsv-loss); }
+    .rsv-qui-edit { border: 0; background: none; color: #64748b; cursor: pointer; padding: 0 3px; font-size: 13px; }
+    .rsv-qui-edit:hover { color: #0f172a; }
+    .rsv-qui-note { font-size: 12.5px; color: var(--text-muted, #566270); margin: -10px 0 12px; }
     .rsv-spacer { flex: 1; }
 
     .rsv-tabs { display: flex; gap: 4px; margin-bottom: 14px; border-bottom: 1px solid var(--border-color, #e4e8ee); }
@@ -158,6 +164,8 @@
     <label for="rsv-to">au</label>
     <input type="date" id="rsv-to" class="form-control">
     <button class="btn btn-default btn-sm" data-action="refresh">Actualiser</button>
+    <label for="rsv-qui" data-role="qui">Relancé par</label>
+    <select id="rsv-qui" class="form-control" data-role="qui"><option value="">Tout le monde</option></select>
     <span class="rsv-spacer"></span>
     <button class="btn btn-primary btn-sm" data-action="relance">✉️ Relancer les certificats manquants</button>
     <button class="btn btn-default btn-sm" data-action="toggle-all">Tout déplier</button>

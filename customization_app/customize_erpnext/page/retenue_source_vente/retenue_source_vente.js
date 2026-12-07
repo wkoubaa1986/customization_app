@@ -63,6 +63,11 @@ class RetenueSourceVente {
   constructor(wrapper) {
     this.$root = $(wrapper).find(".rsv-page");
     this._data = null;
+    // 👤 « Relancé par » : qui réclame le certificat de chaque client (Config Prime, onglet « Suivi des
+    // paiements », ou client affecté à la main). `_qui` : null = tout le monde, "" = personne.
+    this._qui = null;
+    this._personnes = {};
+    this._peut_affecter = false;
     this._init_defaults();
     this._bind();
     this._fetch();
@@ -97,6 +102,7 @@ class RetenueSourceVente {
     // laisserait croire qu'elle relance les declarants.
     this.$root.find("[data-action='relance'], [data-action='toggle-all'], [data-action='excel']")
       .toggle(tab === "factures");
+    this.$root.find("[data-role='qui']").toggle(tab !== "certificats");
     if (tab === "reclamer") return this._load_reclamer();
     if (tab !== "certificats") return;
     if (this._certs) return this._certs.refresh();
@@ -126,6 +132,18 @@ class RetenueSourceVente {
     this.$root.find("[data-action='refresh']").on("click", () => this._fetch());
     this.$root.find("#rsv-from, #rsv-to").on("change", () => this._fetch());
     this.$root.find("[data-action='print']").on("click", () => window.print());
+    this.$root.find("#rsv-qui").on("change", (e) => {
+      const v = $(e.currentTarget).val() || "";
+      this._qui = v === "" ? null : v === "__personne__" ? "" : v;
+      if (this._data) this._render();
+      if (this._reclamer) this._render_reclamer(this.$root.find("[data-pane='reclamer']"), this._reclamer);
+    });
+    this.$root.on("click", ".rsv-qui-edit, .rsv-affecter", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const $b = $(e.currentTarget);
+      this._affecter($b.attr("data-customer"), $b.attr("data-customer-name"), $b.attr("data-qui"), $b.attr("data-main") === "1");
+    });
     this.$root.find("[data-action='excel']").on("click", () => {
       const d = this._dates();
       window.open(
@@ -301,7 +319,24 @@ class RetenueSourceVente {
     const $pane = this.$root.find("[data-pane='reclamer']");
     $pane.html(`<div class="rsv-empty-state">${__("Chargement…")}</div>`);
     frappe.call({ method: "bank_retenue_sync.api.certificats.a_reclamer" })
-      .then((r) => this._render_reclamer($pane, r.message || {}))
+      .then((r) => {
+        const m = r.message || {};
+        const clients = [...new Set((m.lignes || []).map((l) => l.customer).filter(Boolean))];
+        // Le responsable est un plus : si sa lecture échoue, la liste s'affiche quand même.
+        return frappe.call({ method: "customization_app.relance_responsable.pour_clients", args: { customers: clients, pour: "ras" } })
+          .then((q) => q.message || {}, () => ({}))
+          .then((q) => {
+            const defaut = q.defaut || { employee: "", nom: "" };
+            (m.lignes || []).forEach((l) => {
+              const qui = (l.customer && (q.clients || {})[l.customer]) || { employee: defaut.employee, nom: defaut.nom, raison: "" };
+              l.responsable = qui.employee || ""; l.responsable_nom = qui.nom || ""; l.responsable_raison = qui.raison || "";
+            });
+            this._peut_affecter = !!q.peut_affecter || this._peut_affecter;
+            this._noter_personnes((m.lignes || []).map((l) => ({ employee: l.responsable, nom: l.responsable_nom })));
+            this._reclamer = m;
+            this._render_reclamer($pane, m);
+          });
+      })
       .catch((e) => {
         // Dire POURQUOI (serveur en redémarrage, droits, erreur) et proposer de réessayer : un message
         // muet a déjà coûté une question.
@@ -315,7 +350,7 @@ class RetenueSourceVente {
 
   _render_reclamer($pane, m) {
     const esc = frappe.utils.escape_html;
-    const lignes = m.lignes || [];
+    const lignes = (m.lignes || []).filter((l) => this._qui === null || (l.responsable || "") === this._qui);
     const a_appeler = lignes.filter((l) => l.a_appeler);
     const kpi = (lbl, val, cls = "") => `<div class="rsv-kpi ${cls}"><div class="lbl">${lbl}</div><div class="val">${val}</div></div>`;
     const carte = (l) => {
@@ -342,6 +377,7 @@ class RetenueSourceVente {
           <div class="rsv-rec-nom">${l.customer ? this._doclink("Customer", l.customer, l.customer_name) : `${esc(l.customer_name)} <span class="rsv-cust">(${__("fiche client à identifier")})</span>`}</div>
           <div style="margin:3px 0">${badges}</div>
           <div class="rsv-cust">${l.tax_id ? `MF ${esc(l.tax_id)}` : __("sans matricule")} · ${__("depuis le")} ${frappe.datetime.str_to_user(l.depuis)}</div>
+          <div class="rsv-cust">${this._qui_html(l.customer, l.customer_name, l)}</div>
           <div class="rsv-rec-tel">${tels}</div>
           <div class="rsv-rec-last">${last}${l.a_appeler ? "" : ` · <span style="color:var(--rsv-gain)">${__("relancé il y a moins de {0} jours", [m.jours])}</span>`}</div>
         </div>
@@ -358,8 +394,9 @@ class RetenueSourceVente {
       <div class="rsv-kpis">
         ${kpi(__("À appeler"), a_appeler.length, a_appeler.length ? "warn" : "")}
         ${kpi(__("Relancés récemment"), lignes.length - a_appeler.length)}
-        ${kpi(__("Retenue sans certificat"), this._fmt(m.total || 0), m.total > 0.001 ? "warn" : "")}
+        ${kpi(__("Retenue sans certificat"), this._fmt(this._qui === null ? (m.total || 0) : lignes.reduce((t, l) => t + (l.total || 0), 0)), m.total > 0.001 ? "warn" : "")}
       </div>
+      ${this._qui === null ? "" : `<p class="rsv-qui-note">👤 ${__("Seulement les clients relancés par")} <b>${esc(this._nom_qui())}</b> — ${lignes.length} ${__("sur")} ${(m.lignes || []).length}.</p>`}
       <p class="rsv-cust" style="margin:-8px 0 12px">${__("Trois raisons d'appeler : <b>certificat à rectifier</b> (le client a déclaré un montant faux, il doit corriger sur le portail), <b>facture à préciser</b> (il a déclaré sur une assiette qui ne correspond à aucune de nos factures), <b>certificat manquant</b> depuis plus de {0} jours (retenue chez nous sans certificat, ou 1 % laissé en dette non déclaré). Appelez, tracez ici : la fiche client garde la trace, le tableau des appels compte l'appel (file du mardi), et le client ne revient pas avant {0} jours.", [m.jours])}</p>
       ${lignes.length ? lignes.map(carte).join("") : `<div class="rsv-empty-state">${__("Aucun certificat manquant depuis plus de {0} jours.", [m.jours])}</div>`}`);
     $pane.off("click.recpdf").on("click.recpdf", "[data-rec-pdf]", (e) => {
@@ -461,7 +498,61 @@ class RetenueSourceVente {
       freeze_message: __("Chargement…"),
     });
     this._data = r.message;
+    const suivi = this._data.suivi || {};
+    this._peut_affecter = !!suivi.peut_affecter;
+    this._noter_personnes(suivi.personnes || []);
     this._render();
+  }
+
+  // ------------------------------------------------------------------ 👤 qui relance
+  // Les personnes du filtre : celles vues dans les factures et dans l'onglet « À réclamer ».
+  _noter_personnes(liste) {
+    (liste || []).forEach((p) => { this._personnes[p.employee || ""] = p.nom || __("Personne (à régler)"); });
+    const $s = this.$root.find("#rsv-qui");
+    const voulu = this._qui === null ? "" : this._qui === "" ? "__personne__" : this._qui;
+    const cles = Object.keys(this._personnes).sort((a, b) => this._personnes[a].localeCompare(this._personnes[b]));
+    $s.html(`<option value="">${__("Tout le monde")}</option>` + cles.map((k) =>
+      `<option value="${frappe.utils.escape_html(k || "__personne__")}">${frappe.utils.escape_html(this._personnes[k])}</option>`).join(""));
+    $s.val(voulu);
+  }
+
+  _nom_qui() {
+    return this._personnes[this._qui || ""] || __("Personne (à régler)");
+  }
+
+  // « 👤 Relancé par X » d'un client, avec le crayon d'affectation pour ceux qui règlent les primes.
+  _qui_html(customer, customer_name, o) {
+    const esc = frappe.utils.escape_html;
+    const main = o.responsable_raison === "client";
+    const crayon = this._peut_affecter && customer
+      ? ` <button type="button" class="rsv-qui-edit" title="${__("Affecter ce client à quelqu’un")}" data-customer="${esc(customer)}" data-customer-name="${esc(customer_name || customer)}" data-qui="${esc(o.responsable || "")}" data-main="${main ? 1 : 0}">✎</button>`
+      : "";
+    return `👤 <span class="rsv-qui ${o.responsable ? "" : "vide"}">${esc(o.responsable_nom || __("personne"))}</span>${main ? " 📌" : ""}${crayon}`;
+  }
+
+  // ✎ Affecter un client à une personne (retenue à la source ET dette). « Revenir à la règle » retire
+  // l'affectation : le client retourne à la personne réglée dans Config Prime.
+  _affecter(customer, customer_name, actuel, a_la_main) {
+    const d = new frappe.ui.Dialog({
+      title: __("Qui relance {0}", [customer_name]),
+      fields: [
+        { fieldtype: "HTML", options: `<p class="text-muted" style="margin-bottom:10px">${__("La personne choisie réclame ses certificats de retenue et relance sa dette.")}</p>` },
+        { fieldname: "employee", fieldtype: "Link", options: "Employee", label: __("Relancé par"), reqd: 1,
+          default: a_la_main ? actuel : "", get_query: () => ({ filters: { status: "Active" } }) },
+      ],
+      primary_action_label: __("Affecter"),
+      primary_action: (v) => envoyer(v.employee),
+    });
+    const envoyer = (employee) => frappe.call({
+      method: "customization_app.relance_responsable.affecter", args: { customer, employee: employee || "" }, freeze: true,
+    }).then(() => {
+      d.hide();
+      frappe.show_alert({ message: employee ? __("Client affecté") : __("Le client revient à la règle"), indicator: "green" });
+      this._fetch();
+      if (this._reclamer) this._load_reclamer();
+    });
+    if (a_la_main) { d.set_secondary_action_label(__("Revenir à la règle")); d.set_secondary_action(() => envoyer("")); }
+    d.show();
   }
 
   _fmt(v) {
@@ -575,11 +666,14 @@ class RetenueSourceVente {
       kpi("Retenue sans justificatif", this._fmt(k.missing_proof_amount), k.missing_proof_amount > 0.001 ? "warn" : ""),
     ].join(""));
 
-    this.$root.find("[data-role='invoices']").html(
-      d.invoices.length
-        ? d.invoices.map((inv) => this._invoice(inv)).join("")
+    const factures = d.invoices.filter((i) => this._qui === null || (i.responsable || "") === this._qui);
+    const sans = factures.filter((i) => !i.attachments.length);
+    const note = this._qui === null ? "" : `<p class="rsv-qui-note" style="margin-top:0">👤 ${__("Seulement les clients relancés par")} <b>${frappe.utils.escape_html(this._nom_qui())}</b> — ${factures.length} ${__("facture(s) sur")} ${d.invoices.length}, ${__("dont")} <b>${sans.length}</b> ${__("sans justificatif")}.</p>`;
+    this.$root.find("[data-role='invoices']").html(note + (
+      factures.length
+        ? factures.map((inv) => this._invoice(inv)).join("")
         : `<div class="rsv-empty-state">Aucune facture avec retenue à la source sur la période.</div>`
-    );
+    ));
     this.$root.find("[data-action='toggle-all']").text("Tout déplier");
   }
 
@@ -595,6 +689,7 @@ class RetenueSourceVente {
           ${this._doclink("Customer", inv.customer, inv.customer_name)}
           ${inv.tax_id ? ` · MF ${esc(inv.tax_id)}` : ""}
           <span class="rsv-date-cell"> · ${frappe.datetime.str_to_user(inv.posting_date)}</span>
+          ${inv.responsable === undefined ? "" : ` · ${this._qui_html(null, null, inv)}`}
         </span>
         <span><span class="rsv-badge ${RSV_SI_STATUS_CLASS[inv.status] || "st-neutral"}">${esc(inv.status || "—")}</span></span>
         <span class="rsv-num">${this._fmt(inv.grand_total)}</span>
@@ -641,6 +736,7 @@ class RetenueSourceVente {
           ${nb ? "" : `<button class="btn btn-default btn-xs rsv-relance-one" data-customer="${esc(inv.customer)}">✉️ Relancer ce client</button>`}
           <button class="btn btn-default btn-xs rsv-tel" data-customer="${esc(inv.customer)}" data-customer-name="${esc(inv.customer_name)}">📞 Relance téléphone</button>
           <button class="btn btn-default btn-xs rsv-histo" data-customer="${esc(inv.customer)}" data-customer-name="${esc(inv.customer_name)}">🗂 Historique relances</button>
+          ${this._peut_affecter ? `<button class="btn btn-default btn-xs rsv-affecter" data-customer="${esc(inv.customer)}" data-customer-name="${esc(inv.customer_name)}" data-qui="${esc(inv.responsable || "")}" data-main="${inv.responsable_raison === "client" ? 1 : 0}">👤 Affecter ce client</button>` : ""}
         </div>
       </div>
     </div>`;

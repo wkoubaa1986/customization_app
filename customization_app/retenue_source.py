@@ -165,7 +165,22 @@ def get_data(from_date=None, to_date=None):
     total_ras = flt(sum(i["ras_total"] for i in result), PRECISION)
     missing = [i for i in result if not i["attachments"]]
 
+    # Qui réclame le certificat de chaque client (Config Prime, onglet « Suivi des paiements », ou
+    # affectation du client). La page doit rester utilisable même si ce calcul échoue.
+    suivi = {"personnes": [], "peut_affecter": False}
+    try:
+        from customization_app import relance_responsable
+
+        par_client = relance_responsable.responsables([i["customer"] for i in result], "ras")
+        for i in result:
+            qui = par_client.get(i["customer"]) or {}
+            i["responsable"], i["responsable_nom"], i["responsable_raison"] = qui.get("employee") or "", qui.get("nom") or "", qui.get("raison") or ""
+        suivi = {"personnes": relance_responsable.resume_personnes(par_client), "peut_affecter": relance_responsable.peut_affecter()}
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Retenue à la source : responsable des relances")
+
     return {
+        "suivi": suivi,
         "period": {"from": str(start), "to": str(end)},
         "currency": frappe.defaults.get_global_default("currency") or "TND",
         "kpis": {
