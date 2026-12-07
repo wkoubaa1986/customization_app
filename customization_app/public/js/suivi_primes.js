@@ -424,7 +424,7 @@ class RapportPrime {
     const depuis = !pp ? "" : !pp.mensuel ? "la livraison"
       : `${pp.facturee ? "la facture du mois" : "la fin du mois (facture du mois à venir)"} du ${frappe.datetime.str_to_user(pp.depart)}`;
     if (pp && pp.etat === "hors") {
-      const regle = `Règle du groupe ${frappe.utils.escape_html(pp.groupe || "")} : dette acceptée ${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après ${depuis}, soit jusqu’au ${frappe.datetime.str_to_user(pp.limite)}`;
+      const regle = `${pp.accord ? "Accord de paiement avec ce client" : `Règle du groupe ${frappe.utils.escape_html(pp.groupe || "")}`} : dette acceptée ${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après ${depuis}, soit jusqu’au ${frappe.datetime.str_to_user(pp.limite)}`;
       b.push(pp.motif === "impaye"
         ? `<span class="rp-badge hors" title="${regle}. Chèque ou traite revenu impayé.">Hors règle · impayé</span>`
         : `<span class="rp-badge hors" title="${regle}">Hors règle · ${pp.retard} j de retard</span>`);
@@ -433,6 +433,7 @@ class RapportPrime {
         ? `<span class="rp-badge tard" title="Chèque ou traite entré en banque après le ${frappe.datetime.str_to_user(pp.limite_banque)} (${pp.jours_echeance} jours après ${depuis})">Chèque / traite tardif · ${pp.retard} j</span>`
         : `<span class="rp-badge tard" title="Réglée après le ${frappe.datetime.str_to_user(pp.limite)} (${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après ${depuis})">Payée en retard · ${pp.retard} j</span>`);
     }
+    if (pp && pp.accord && pp.etat !== "ok") b.push(`<span class="rp-badge accord" title="Ce client a un accord de paiement : dette acceptée ${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après ${depuis}">Accord</span>`);
     if (l.dette && !l.retour && !l.perte) {
       b.push(`<span class="rp-badge dette" title="${frappe.utils.escape_html((l.dette.natures || []).join(", "))} depuis le ${frappe.datetime.str_to_user(l.dette.depuis)}${pp && pp.etat === "delai" ? ` — dans le délai jusqu’au ${frappe.datetime.str_to_user(pp.limite)}` : ""} : la prime de cette vente reste comptée">En dette · ${this._fmt(l.dette.montant)}</span>`);
     }

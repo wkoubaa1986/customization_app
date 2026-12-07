@@ -67,6 +67,8 @@
   "section_politique",
   "note_politique",
   "politique_paiement",
+  "section_accords",
+  "accords_paiement",
   "defauts_politique_poses"
  ],
  "fields": [
@@ -434,11 +436,23 @@
    "fieldtype": "Check",
    "hidden": 1,
    "label": "Valeurs de départ de la politique de paiement posées"
+  },
+  {
+   "fieldname": "section_accords",
+   "fieldtype": "Section Break",
+   "label": "Accords de paiement avec un client"
+  },
+  {
+   "fieldname": "accords_paiement",
+   "fieldtype": "Table",
+   "label": "Accords de paiement",
+   "options": "Config Prime Accord Paiement",
+   "description": "Un compromis passé avec un client : ses délais à lui passent avant la règle de son groupe. Se pose aussi depuis « Relance paiements » (bouton 🤝 sur le client)."
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 06:30:00.000000",
+ "modified": "2026-12-08 07:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

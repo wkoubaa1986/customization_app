@@ -38,6 +38,23 @@ class TestReglesPures(unittest.TestCase):
         s = PP.juger(QUINCAILLERIE, d("2026-09-11", True, "2026-09-30"), dette=dette, aujourdhui="2026-10-05")
         self.assertEqual((s["etat"], s["limite"]), (PP.DELAI, "2026-10-15"))
 
+    def test_accord_de_paiement_d_un_client(self):
+        """Le compromis passé avec un client passe avant la règle de son groupe, jusqu'à sa date de fin."""
+        accord = {"jours_dette": 45, "jours_echeance": 0, "valable_jusqu_au": "2026-12-31", "remarque": "vu avec lui"}
+        regles = {"groupes": {"Quincaillerie": QUINCAILLERIE}, "defaut": None, "accords": {"SCPS.Tn": accord, "Yuri": dict(accord, valable_jusqu_au=None)}}
+        r = PP.regle_du_client(regles, "SCPS.Tn", "Quincaillerie", "2026-09-30")
+        self.assertEqual((r["jours_dette"], r["accord"]), (45, True))
+        self.assertEqual(PP.regle_du_client(regles, "SCPS.Tn", "Quincaillerie", "2026-12-31")["jours_dette"], 45)   # le dernier jour compte
+        self.assertEqual(PP.regle_du_client(regles, "SCPS.Tn", "Quincaillerie", "2027-01-05"), QUINCAILLERIE)      # après la fin : son groupe
+        self.assertEqual(PP.regle_du_client(regles, "SOMECO", "Quincaillerie", "2026-09-30"), QUINCAILLERIE)       # pas d'accord
+        # Un client d'un groupe sans règle est jugé sur son accord ; sans date de fin, l'accord vaut toujours.
+        self.assertTrue(PP.regle_du_client(regles, "Yuri", "Individuel", "2030-01-01")["accord"])
+        self.assertIsNone(PP.regle_du_client(regles, "Autre", "Individuel", "2026-09-30"))
+        # Livrée le 11/09, facturée le 30/09, en dette le 05/11 : hors règle à 15 jours, dans le délai avec l'accord à 45.
+        dette = {"montant": 88.0, "natures": ["Dettes"]}
+        self.assertEqual(PP.juger(QUINCAILLERIE, "2026-09-30", dette=dette, aujourdhui="2026-11-05")["etat"], PP.HORS)
+        self.assertEqual(PP.juger(r, "2026-09-30", dette=dette, aujourdhui="2026-11-05")["etat"], PP.DELAI)
+
     def test_est_papier(self):
         for mode in ("Chèque", "Traite bancaire LC", "cheque", "Traite"):
             self.assertTrue(PP.est_papier(mode), mode)
@@ -126,6 +143,32 @@ class TestSurLeSite(unittest.TestCase):
         PP.completer_relance(clients)
         hors = {c["customer"]: c["hors_regle"] for c in clients if c["hors_regle"]}
         self.assertEqual(hors, PP.clients_hors_regle(ventes))
+
+    def test_accorder_puis_retirer(self):
+        """Sur le site, SANS TRACE : l'accord posé change le verdict du client, le retirer le remet à la règle du groupe."""
+        import frappe
+        ventes = [v for v in PP.ventes_en_dette() if (v["situation"] or {}).get("etat") == PP.HORS and not v["situation"]["accord"]]
+        if not ventes:
+            self.skipTest("aucune vente hors règle sur ce site")
+        v = max(ventes, key=lambda x: x["situation"]["retard"])
+        frappe.db.savepoint("essai_accord")
+        try:
+            a = PP.accorder(v["client"], 9999, 0, None, "essai du test")
+            self.assertEqual((a["jours_dette"], a["remarque"]), (9999, "essai du test"))
+            self.assertTrue(a["accorde_par"])
+            apres = next(x for x in PP.ventes_en_dette() if x["commande"] == v["commande"])["situation"]
+            self.assertEqual((apres["etat"], apres["accord"]), (PP.DELAI, True))
+            clients = [{"customer": v["client"]}]
+            PP.completer_relance(clients)
+            self.assertTrue(clients[0]["accord"]["actif"])
+            self.assertIsNone(clients[0]["hors_regle"])
+            self.assertRaises(frappe.ValidationError, PP.accorder, v["client"], 30, 0, None, "  ")      # sans explication : refusé
+            PP.retirer_accord(v["client"])
+            retour = next(x for x in PP.ventes_en_dette() if x["commande"] == v["commande"])["situation"]
+            self.assertEqual((retour["etat"], retour["accord"]), (PP.HORS, False))
+        finally:
+            frappe.db.rollback(save_point="essai_accord")
+            frappe.clear_cache(doctype="Config Prime")
 
     def test_sans_regle_rien_n_est_juge(self):
         vide = {"groupes": {}, "defaut": None}

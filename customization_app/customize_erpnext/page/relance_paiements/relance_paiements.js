@@ -100,6 +100,10 @@ class RelancePaiements {
 		.rp-resp .sous b.rouge { color:#b91c1c; } .rp-resp .sous b.vert { color:#15803d; }
 		.rp-resp.ras { cursor:default; background:#f8fafc; }
 		.rp-qui { font-size:12px; font-weight:600; white-space:nowrap; }
+		.rp-accord { display:inline-block; margin-top:3px; font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:8px; background:#dbeafe; color:#1e40af; white-space:nowrap; }
+		.rp-accord.fini { background:#e5e7eb; color:#4b5563; } .rp-accord.clic { cursor:pointer; }
+		.rp-accord-btn { border:0; background:none; cursor:pointer; padding:0 3px; font-size:12px; line-height:1; opacity:.45; }
+		.rp-accord-btn:hover { opacity:1; }
 		.rp-hors { display:inline-block; margin-top:3px; font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:8px; background:#f97316; color:#fff; white-space:nowrap; }
 		.rp-qui-ligne { display:flex; align-items:center; gap:4px; }
 		.rp-qui-main { font-size:11px; }
@@ -431,6 +435,12 @@ class RelancePaiements {
 		this.$selbar = this.$body.find('.rp-selbar');
 		this.$thead = this.$body.find('.rp-table thead');
 		this.$tbody = this.$body.find('.rp-table tbody');
+		this.$tbody.on('click', '.rp-accord-btn, .rp-accord', (e) => {
+			e.stopPropagation();
+			if (!this.suivi.peut_affecter) return;
+			const c = this.clients.find((x) => x.customer === $(e.currentTarget).closest('tr').attr('data-cust'));
+			if (c) this.accord_client(c);
+		});
 		this.$tbody.on('click', '.rp-qui-edit', (e) => {
 			e.stopPropagation();
 			const cust = String($(e.currentTarget).closest('tr').data('cust'));
@@ -601,11 +611,57 @@ class RelancePaiements {
 
 	// Politique de paiement (Config Prime) : ce client a une vente qui a dépassé le délai de son groupe.
 	hors_regle_html(c) {
+		return this.hors_regle_seul_html(c) + this.accord_html(c);
+	}
+
+	// 🤝 Accord de paiement du client (ses délais à lui, avant la règle de son groupe). Le bouton n'apparaît que pour
+	// ceux qui règlent Config Prime ; la pastille, pour tout le monde.
+	accord_html(c) {
+		const a = c.accord, peut = this.suivi.peut_affecter;
+		if (a === undefined) return '';
+		if (!a) return peut ? ` <button type="button" class="rp-accord-btn" title="${__('Poser un accord de paiement avec ce client')}">🤝</button>` : '';
+		const fin = a.valable_jusqu_au ? ` · ${__('jusqu’au')} ${frappe.datetime.str_to_user(a.valable_jusqu_au)}` : '';
+		const detail = `${a.remarque || ''} — ${__('dette acceptée')} ${a.jours_dette} j`
+			+ (a.jours_echeance ? `, ${__('chèque / traite en banque')} ${a.jours_echeance} j` : '')
+			+ (a.accorde_par ? ` (${a.accorde_par}${a.accorde_le ? ', ' + frappe.datetime.str_to_user(a.accorde_le) : ''})` : '');
+		return `<div><span class="rp-accord${a.actif ? '' : ' fini'}${peut ? ' clic' : ''}" title="${this.esc(detail)}">🤝 ${a.actif ? __('Accord') : __('Accord terminé')} · ${a.jours_dette} j${a.actif ? fin : ''}</span></div>`;
+	}
+
+	accord_client(c) {
+		const a = c.accord, g = c.regle_groupe;
+		const regle = g ? `${__('Règle de son groupe')} (${this.esc(c.customer_group || '')}) : ${g.jours_dette} ${__('jours de dette')}${g.jours_echeance ? `, ${__('chèque / traite en banque à')} ${g.jours_echeance} ${__('jours')}` : ''}.`
+			: __('Son groupe de clients n’a pas de règle de paiement.');
+		const d = new frappe.ui.Dialog({
+			title: `🤝 ${__('Accord de paiement')} — ${c.customer_name}`,
+			fields: [
+				{ fieldtype: 'HTML', options: `<p class="text-muted" style="margin-bottom:10px">${regle} ${__('L’accord passe avant cette règle. Les délais se comptent depuis la livraison (depuis la facture pour un client facturé au mois).')}</p>` },
+				{ fieldname: 'jours_dette', fieldtype: 'Int', label: __('Dette acceptée (jours)'), reqd: 1, default: a ? a.jours_dette : (g ? g.jours_dette : 30) },
+				{ fieldname: 'jours_echeance', fieldtype: 'Int', label: __('Chèque / traite en banque au plus tard (jours)'), default: a ? a.jours_echeance : (g ? g.jours_echeance : 0),
+					description: __('0 = pas de règle sur les chèques et les traites.') },
+				{ fieldname: 'valable_jusqu_au', fieldtype: 'Date', label: __('Valable jusqu’au'), default: a ? a.valable_jusqu_au : '',
+					description: __('Vide = sans fin. Après cette date, le client revient à la règle de son groupe.') },
+				{ fieldname: 'remarque', fieldtype: 'Small Text', label: __('Ce qui a été convenu'), reqd: 1, default: a ? a.remarque : '' },
+			],
+			primary_action_label: a ? __('Enregistrer') : __('Poser l’accord'),
+			primary_action: (v) => frappe.call({
+				method: 'customization_app.politique_paiement.accorder', freeze: true,
+				args: { customer: c.customer, jours_dette: v.jours_dette || 0, jours_echeance: v.jours_echeance || 0, valable_jusqu_au: v.valable_jusqu_au || '', remarque: v.remarque },
+			}).then(() => { d.hide(); frappe.show_alert({ message: __('Accord enregistré'), indicator: 'green' }); this.load(); }),
+		});
+		if (a) {
+			d.set_secondary_action_label(__('Retirer l’accord'));
+			d.set_secondary_action(() => frappe.call({ method: 'customization_app.politique_paiement.retirer_accord', args: { customer: c.customer }, freeze: true })
+				.then(() => { d.hide(); frappe.show_alert({ message: __('Le client revient à la règle de son groupe'), indicator: 'green' }); this.load(); }));
+		}
+		d.show();
+	}
+
+	hors_regle_seul_html(c) {
 		const h = c.hors_regle;
 		if (!h) return '';
 		const quoi = `${h.ventes} ${h.ventes > 1 ? __('ventes hors règle') : __('vente hors règle')} : ${this.tnd(h.montant)}`;
 		const texte = h.retard > 0 ? `${__('Hors règle')} · ${h.retard} j` : __('Hors règle · impayé');
-		return `<div><span class="rp-hors" title="${this.esc(quoi)} — ${__('délai de paiement de son groupe de clients dépassé')}${h.impaye ? ' ; ' + __('chèque ou traite impayé') : ''}">${texte}</span></div>`;
+		return `<div><span class="rp-hors" title="${this.esc(quoi)} — ${c.accord && c.accord.actif ? __('délai de son accord de paiement dépassé') : __('délai de paiement de son groupe de clients dépassé')}${h.impaye ? ' ; ' + __('chèque ou traite impayé') : ''}">${texte}</span></div>`;
 	}
 
 	raison_txt(c) {

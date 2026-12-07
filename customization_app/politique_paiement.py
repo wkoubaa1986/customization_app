@@ -33,6 +33,11 @@ LE VERDICT (`juger`, PURE) :
 - « retard » : soldée aujourd'hui, mais payée après le délai (ou chèque / traite entré en banque trop tard).
 Un reste de moins de `SEUIL` dinars (timbre, arrondi) ne met pas une vente hors règle.
 
+ACCORD DE PAIEMENT D'UN CLIENT (« s'il a fait un autre compromis ») : tableau « Accords de paiement » du même onglet,
+posé aussi depuis « Relance paiements » (`accorder` / `retirer_accord`, réservés à qui règle Config Prime). Les délais
+de l'accord passent AVANT la règle du groupe, pour les ventes dont le délai commence au plus tard à sa date de fin ;
+un client d'un groupe sans règle est jugé sur son accord. `regle_du_client` (PURE).
+
 Rien ici ne touche à la prime : on MONTRE et on MESURE (décision du 07/12/2026 : « afficher seulement »).
 """
 from __future__ import annotations
@@ -74,6 +79,16 @@ def depart_du_delai(livree_le, mensuel: bool = False, facture_le=None):
     if not mensuel:
         return livree_le
     return max(getdate(facture_le), livree_le) if facture_le else get_last_day(livree_le)
+
+
+def regle_du_client(regles: dict | None, client: str | None, groupe: str | None, depart=None) -> dict | None:
+    """La règle qui juge une vente de ce client : son ACCORD de paiement s'il en a un (« s'il a fait un autre
+    compromis », 07/12/2026), sinon la règle de son groupe. PURE. L'accord vaut pour les ventes dont le délai commence
+    au plus tard à sa date de fin (sans date : sans fin) ; après, le client revient à la règle de son groupe."""
+    accord = ((regles or {}).get("accords") or {}).get(client)
+    if accord and (not accord.get("valable_jusqu_au") or not depart or getdate(depart) <= getdate(accord["valable_jusqu_au"])):
+        return dict(accord, accord=True)
+    return regle_du_groupe(regles, groupe)
 
 
 def est_papier(mode: str | None) -> bool:
@@ -152,22 +167,28 @@ def clients_hors_regle(ventes) -> dict[str, dict]:
 
 
 def regles() -> dict:
-    """{"groupes": {groupe: règle}, "defaut": règle ou None} lu dans « Config Prime ». Vide = aucune règle."""
-    out = {"groupes": {}, "defaut": None}
+    """{"groupes": {groupe: règle}, "defaut": règle ou None, "accords": {client: accord}} lu dans « Config Prime »."""
+    out = {"groupes": {}, "defaut": None, "accords": {}}
     if not frappe.db.exists("DocType", "Config Prime") or not frappe.get_meta("Config Prime").has_field("politique_paiement"):
         return out
-    for l in frappe.get_cached_doc("Config Prime").get("politique_paiement") or []:
+    cfg = frappe.get_cached_doc("Config Prime")
+    for l in cfg.get("politique_paiement") or []:
         regle = {"groupe": l.customer_group or None, "jours_dette": cint(l.jours_dette), "jours_echeance": cint(l.jours_echeance)}
         if l.customer_group:
             out["groupes"][l.customer_group] = regle
         else:
             out["defaut"] = regle
+    for l in cfg.get("accords_paiement") or []:
+        out["accords"][l.customer] = {
+            "jours_dette": cint(l.jours_dette), "jours_echeance": cint(l.jours_echeance),
+            "valable_jusqu_au": str(l.valable_jusqu_au) if l.valable_jusqu_au else None, "remarque": l.remarque or "",
+            "accorde_par": l.accorde_par or "", "accorde_le": str(l.accorde_le) if l.accorde_le else None}
     return out
 
 
 def a_des_regles(r: dict | None = None) -> bool:
     r = regles() if r is None else r
-    return bool(r.get("groupes") or r.get("defaut"))
+    return bool(r.get("groupes") or r.get("defaut") or r.get("accords"))
 
 
 def _echeancier(commandes: tuple) -> tuple[dict, dict]:
@@ -256,27 +277,33 @@ def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> di
     from customization_app.rapport_prime import _dettes_ouvertes
 
     fiches = _clients(tuple({v["client"] for v in ventes if v.get("client")}))
-    jugees = [(v, regle_du_groupe(r, (fiches.get(v.get("client")) or {}).get("groupe"))) for v in ventes if v.get("livree_le")]
-    jugees = [(v, regle) for v, regle in jugees if regle]
+    ventes = [v for v in ventes if v.get("livree_le") and v.get("client") in fiches]
+    # Le point de départ d'abord (il dit si l'accord du client vaut encore pour cette vente), la règle ensuite.
+    factures = _factures(tuple({v["commande"] for v in ventes if fiches[v["client"]]["mensuel"]}))
+    jugees = []
+    for v in ventes:
+        fiche = fiches[v["client"]]
+        depart = depart_du_delai(v["livree_le"], fiche["mensuel"], factures.get(v["commande"]))
+        regle = regle_du_client(r, v["client"], fiche["groupe"], depart)
+        if regle:
+            jugees.append((v, regle, depart))
     if not jugees:
         return {}
-    noms = tuple({v["commande"] for v, _regle in jugees})
-    au_mois = tuple({v["commande"] for v, _regle in jugees if fiches[v["client"]]["mensuel"]})
-    factures = _factures(au_mois)
+    noms = tuple({v["commande"] for v, _regle, _depart in jugees})
     payes, papiers = _echeancier(noms)
-    payes_pieces, papiers_pieces = _pieces(noms, tuple({v["client"] for v, _regle in jugees}),
-                                           add_days(min(getdate(v["livree_le"]) for v, _regle in jugees), -AVANCE_JOURS))
+    payes_pieces, papiers_pieces = _pieces(noms, tuple({v["client"] for v, _regle, _depart in jugees}),
+                                           add_days(min(getdate(v["livree_le"]) for v, _regle, _depart in jugees), -AVANCE_JOURS))
     dettes = _dettes_ouvertes()
     out = {}
-    for v, regle in jugees:
+    for v, regle, depart in jugees:
         c = v["commande"]
         fiche = fiches[v["client"]]
-        depart = depart_du_delai(v["livree_le"], fiche["mensuel"], factures.get(c))
         s = juger(regle, depart, payes.get(c, []) + payes_pieces.get(c, []),
                   papiers.get(c, []) + papiers_pieces.get(c, []), dettes.get(c), aujourdhui)
         if s:
             out[c] = dict(s, groupe=fiche["groupe"], jours_dette=regle["jours_dette"], jours_echeance=regle["jours_echeance"],
-                          depart=str(depart), mensuel=fiche["mensuel"], facturee=bool(factures.get(c)))
+                          depart=str(depart), mensuel=fiche["mensuel"], facturee=bool(factures.get(c)),
+                          accord=bool(regle.get("accord")))
     return out
 
 
@@ -301,12 +328,60 @@ def ventes_en_dette(aujourdhui=None) -> list[dict]:
 
 
 def completer_relance(clients: list[dict]) -> None:
-    """Ajoute `hors_regle` ({ventes, retard, montant, impaye}) aux clients de « Relance paiements ». Ne lève jamais :
-    une panne de ce contrôle ne doit pas vider la page des relances."""
+    """Ajoute aux clients de « Relance paiements » : `hors_regle` ({ventes, retard, montant, impaye}), `accord` (son
+    accord de paiement, avec `actif`) et `regle_groupe` (les délais de son groupe, pour préremplir un accord). Ne lève
+    jamais : une panne de ce contrôle ne doit pas vider la page des relances."""
     try:
+        r = regles()
         par_client = clients_hors_regle(ventes_en_dette())
+        fiches = _clients(tuple({c["customer"] for c in clients or [] if c.get("customer")}))
+        jour = getdate(nowdate())
     except Exception:
         frappe.log_error(title="Politique de paiement : relance", message=frappe.get_traceback())
         return
     for c in clients or []:
         c["hors_regle"] = par_client.get(c.get("customer"))
+        accord = r["accords"].get(c.get("customer"))
+        c["accord"] = dict(accord, actif=not accord.get("valable_jusqu_au") or getdate(accord["valable_jusqu_au"]) >= jour) if accord else None
+        c["regle_groupe"] = regle_du_groupe(r, (fiches.get(c.get("customer")) or {}).get("groupe"))
+
+
+# ------------------------------------------------------------------ accord de paiement d'un client
+
+
+def _verifier_droit_accord():
+    from customization_app import relance_responsable
+
+    if not relance_responsable.peut_affecter():
+        frappe.throw("Un accord de paiement se pose par la direction (ou le rôle Banque).", frappe.PermissionError)
+
+
+@frappe.whitelist()
+def accorder(customer, jours_dette, jours_echeance=0, valable_jusqu_au=None, remarque=None):
+    """Pose ou remplace l'accord de paiement d'un client (ses délais passent avant la règle de son groupe)."""
+    _verifier_droit_accord()
+    if not customer or not frappe.db.exists("Customer", customer):
+        frappe.throw("Client introuvable.")
+    if not (remarque or "").strip():
+        frappe.throw("Écrivez en une phrase ce qui a été convenu avec le client.")
+    cfg = frappe.get_doc("Config Prime")
+    ligne = next((l for l in cfg.get("accords_paiement") or [] if l.customer == customer), None) or cfg.append("accords_paiement", {"customer": customer})
+    ligne.jours_dette, ligne.jours_echeance = cint(jours_dette), cint(jours_echeance)
+    ligne.valable_jusqu_au = getdate(valable_jusqu_au) if valable_jusqu_au else None
+    ligne.remarque = (remarque or "").strip()
+    ligne.accorde_par, ligne.accorde_le = frappe.utils.get_fullname(frappe.session.user), nowdate()
+    cfg.save()
+    frappe.flags.pop("_prime_dettes", None)
+    return regles()["accords"].get(customer)
+
+
+@frappe.whitelist()
+def retirer_accord(customer):
+    """Retire l'accord : le client revient à la règle de son groupe."""
+    _verifier_droit_accord()
+    cfg = frappe.get_doc("Config Prime")
+    reste = [l for l in cfg.get("accords_paiement") or [] if l.customer != customer]
+    if len(reste) != len(cfg.get("accords_paiement") or []):
+        cfg.set("accords_paiement", reste)
+        cfg.save()
+    return True

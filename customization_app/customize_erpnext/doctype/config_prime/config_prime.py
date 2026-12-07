@@ -95,3 +95,17 @@ class ConfigPrime(Document):
                 frappe.throw(_("Politique de paiement : un délai ne peut pas être négatif."))
             if cint(l.jours_echeance) and cint(l.jours_echeance) < cint(l.jours_dette):
                 frappe.throw(_("Politique de paiement ({0}) : le délai d'entrée en banque du chèque / de la traite ne peut pas être plus court que la dette acceptée.").format(l.customer_group or _("tous les autres")))
+        # Accords de paiement : un seul par client.
+        clients = set()
+        for l in self.get("accords_paiement") or []:
+            if l.customer in clients:
+                frappe.throw(_("Accords de paiement : {0} figure deux fois.").format(l.customer))
+            clients.add(l.customer)
+            if cint(l.jours_dette) < 0 or cint(l.jours_echeance) < 0:
+                frappe.throw(_("Accords de paiement : un délai ne peut pas être négatif."))
+            if cint(l.jours_echeance) and cint(l.jours_echeance) < cint(l.jours_dette):
+                frappe.throw(_("Accord de paiement ({0}) : le délai d'entrée en banque du chèque / de la traite ne peut pas être plus court que la dette acceptée.").format(l.customer))
+            if not l.accorde_par:
+                l.accorde_par = frappe.utils.get_fullname(frappe.session.user)
+            if not l.accorde_le:
+                l.accorde_le = frappe.utils.nowdate()

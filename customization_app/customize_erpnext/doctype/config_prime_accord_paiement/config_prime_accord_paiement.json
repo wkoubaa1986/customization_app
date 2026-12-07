@@ -1,0 +1,90 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 07:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "customer",
+  "customer_name",
+  "jours_dette",
+  "jours_echeance",
+  "valable_jusqu_au",
+  "remarque",
+  "accorde_par",
+  "accorde_le"
+ ],
+ "fields": [
+  {
+   "fieldname": "customer",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Client",
+   "options": "Customer",
+   "reqd": 1,
+   "columns": 2
+  },
+  {
+   "fetch_from": "customer.customer_name",
+   "fieldname": "customer_name",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "read_only": 1
+  },
+  {
+   "fieldname": "jours_dette",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Dette acceptée (jours)",
+   "non_negative": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "jours_echeance",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Chèque / traite en banque (jours)",
+   "non_negative": 1,
+   "columns": 2,
+   "description": "0 = pas de règle sur les chèques et les traites."
+  },
+  {
+   "fieldname": "valable_jusqu_au",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Valable jusqu’au",
+   "columns": 2,
+   "description": "Vide = sans fin. Les ventes dont le délai commence après cette date reviennent à la règle du groupe."
+  },
+  {
+   "fieldname": "remarque",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "label": "Ce qui a été convenu",
+   "columns": 3
+  },
+  {
+   "fieldname": "accorde_par",
+   "fieldtype": "Data",
+   "label": "Accordé par",
+   "read_only": 1
+  },
+  {
+   "fieldname": "accorde_le",
+   "fieldtype": "Date",
+   "label": "Accordé le",
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-08 07:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Config Prime Accord Paiement",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}
