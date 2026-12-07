@@ -132,7 +132,13 @@ TOLERANCE_ARRIVEE_DEFAUT = 15      # minutes : à l'heure jusqu'à 08:45
 # transformées — pour celui qui construit, plus une part pour l'aide aux achats locaux. La prime
 # baisse avec le délai entre la commande et la livraison : entière jusqu'à 4 jours, 50 % jusqu'à 7,
 # 20 % jusqu'à 14, rien au-delà (délais réglables par machine). Tout se règle dans Config Prime.
-DATE_CONSTRUCTION_DEFAUT = "2027-01-01"
+DATE_CONSTRUCTION_DEFAUT = "2026-01-01"         # sa décision (07/12/2026) : Sadok payé sur les machines de 2026
+# « Pour 2026, enlève par réglage l'impact du délai » (07/12/2026) : livrées avant ce jour, prime entière.
+DATE_DEGRESSION_DEFAUT = "2027-01-01"
+# Le COÛT d'une machine (07/12/2026) : sa dernière valeur d'entrée en stock HT non nulle — achat ou fabrication
+# saisis avant la livraison. Sans elle, « 50 % de la valeur grand public, ramenée au HT ».
+PRIX_PUBLIC_SANS_COUT_DEFAUT = 50.0        # % du prix « Vente standard » HT
+TVA_DEFAUT = 19.0                          # % — si l'article n'a pas de modèle de TVA
 DELAIS_DEFAUT = (4, 7, 14)                 # jours : prime entière, à 50 %, à 20 %
 PARTS_DELAI = (1.0, 0.5, 0.2)              # la part de prime de chacun de ces délais ; après le dernier : 0
 MACHINES_DEFAUT = (("Bi-osmose", 0), ("Osmoseurs Industriels", 0), ("Appareils commerciaux", 1))  # (groupe, seulement transformée)
@@ -470,6 +476,33 @@ def regle_machine(item_group: str | None, item_code: str | None, machines: dict)
     return groupes.get(item_group)
 
 
+def prix_ht(prix_ttc, taux_tva) -> float:
+    """PURE. 3 580 TTC à 19 % → 3 008,403 HT."""
+    return flt(flt(prix_ttc) / (1 + flt(taux_tva) / 100.0), PRECISION)
+
+
+def cout_de_machine(cout_reel=None, prix_public=None, taux_tva=TVA_DEFAUT, part_prix_public=PRIX_PUBLIC_SANS_COUT_DEFAUT / 100.0):
+    """PURE. (coût unitaire HT, d'où il vient) d'une machine livrée : « reel » — sa dernière valeur d'entrée en stock
+    non nulle (achat ou fabrication saisis avant la livraison) ; sinon « prix_public » — `part_prix_public` de son prix
+    « Vente standard » (TTC), TVA retirée ; sinon (0, None) : coût non enregistré, pas de prime."""
+    if flt(cout_reel) > 0:
+        return flt(cout_reel, PRECISION), "reel"
+    if flt(prix_public) > 0 and flt(part_prix_public) > 0:
+        return flt(prix_ht(prix_public, taux_tva) * flt(part_prix_public), PRECISION), "prix_public"
+    return 0.0, None
+
+
+def valeur_au(historique, jour):
+    """PURE. La dernière valeur de [(jour, valeur)] (dans l'ordre des jours) datée au plus tard `jour` ; un jour None
+    vaut depuis toujours. None s'il n'y en a pas."""
+    jour = getdate(jour)
+    valeur = None
+    for j, v in historique or []:
+        if j is None or getdate(j) <= jour:
+            valeur = v
+    return valeur
+
+
 def part_selon_delai(jours, delais) -> float:
     """PURE. La part de la prime de construction selon le délai (en jours) entre la commande et la
     livraison. `delais` : (jusqu'à … jours la prime entière, jusqu'à … 50 %, jusqu'à … 20 %) ;
@@ -604,7 +637,8 @@ def _config() -> dict:
                 "heure_arrivee": HEURE_ARRIVEE_DEFAUT, "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT,
                 "pertes": {"depuis": None, "tolerance": PERTE_TOLEREE_DEFAUT}, "au_paiement": None,
                 "paiement_annuelle": dict(PAIEMENT_ANNUELLE_DEFAUT),
-                "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}}}}
+                "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}},
+                                 "degression_depuis": None, "prix_public": PRIX_PUBLIC_SANS_COUT_DEFAUT / 100.0, "retirees": {}}}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
     paliers, baremes = defaultdict(dict), defaultdict(dict)
@@ -652,8 +686,12 @@ def _config_construction(cfg) -> dict:
             machines["articles"][l.item_code] = regle
         elif l.get("item_group"):
             machines["groupes"][l.item_group] = regle
+    retirees = {(l.bl, l.item_code): {"remarque": l.remarque, "par": l.retire_par, "le": str(l.retire_le) if l.retire_le else None}
+                for l in cfg.get("machines_retirees") or [] if l.get("bl") and l.get("item_code")}
     return {"depuis": str(cfg.get("date_construction")) if cfg.get("date_construction") else None,
-            "parts": parts, "machines": machines}
+            "parts": parts, "machines": machines,
+            "degression_depuis": str(cfg.get("date_degression_construction")) if cfg.get("date_degression_construction") else None,
+            "prix_public": flt(cfg.get("construction_prix_public")) / 100.0, "retirees": retirees}
 
 
 def tranches_du_bareme(nom: str) -> list[tuple]:
@@ -686,7 +724,9 @@ def poser_defauts():
                           ("annuelle_seuil_haut", PAIEMENT_ANNUELLE_DEFAUT["seuil_haut"]),
                           ("annuelle_mois_moyen", PAIEMENT_ANNUELLE_DEFAUT["mois_moyen"]),
                           ("annuelle_mois_haut", PAIEMENT_ANNUELLE_DEFAUT["mois_haut"]),
-                          ("date_construction", DATE_CONSTRUCTION_DEFAUT)):
+                          ("date_construction", DATE_CONSTRUCTION_DEFAUT),
+                          ("date_degression_construction", DATE_DEGRESSION_DEFAUT),
+                          ("construction_prix_public", PRIX_PUBLIC_SANS_COUT_DEFAUT)):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
     if meta.has_field("defauts_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_poses")):
@@ -1454,12 +1494,63 @@ def _proportions_transformees(articles: list[str]) -> dict[tuple, float]:
     return out
 
 
+def _couts_reels(articles: tuple) -> dict[str, list]:
+    """{article: [(jour, coût unitaire HT)]} : ses entrées en stock qui disent un vrai coût — achat (réception, facture
+    d'achat qui met à jour le stock) ou fabrication / reconditionnement / entrée de marchandise — valeur non nulle,
+    dans l'ordre des jours. Ni inventaire, ni retour, ni transfert entre dépôts."""
+    if not articles:
+        return {}
+    out = defaultdict(list)
+    for r in frappe.db.sql("""
+        SELECT sle.item_code, sle.posting_date, sle.incoming_rate
+        FROM `tabStock Ledger Entry` sle
+        LEFT JOIN `tabStock Entry` se ON sle.voucher_type = 'Stock Entry' AND se.name = sle.voucher_no
+        WHERE sle.is_cancelled = 0 AND sle.actual_qty > 0 AND sle.incoming_rate > 0 AND sle.item_code IN %s
+          AND (sle.voucher_type IN ('Purchase Receipt', 'Purchase Invoice')
+               OR (sle.voucher_type = 'Stock Entry' AND se.purpose IN ('Material Receipt', 'Repack', 'Manufacture')))
+        ORDER BY sle.posting_date, sle.posting_time, sle.creation""", (articles,), as_dict=True):
+        out[r.item_code].append((r.posting_date, flt(r.incoming_rate)))
+    return out
+
+
+def _prix_publics(articles: tuple) -> dict[str, list]:
+    """{article: [(valable depuis, prix TTC)]} dans la liste de prix de vente par défaut (« Vente standard »)."""
+    if not articles:
+        return {}
+    liste = frappe.db.get_single_value("Selling Settings", "selling_price_list") or "Vente standard"
+    out = defaultdict(list)
+    for r in frappe.db.sql("""
+        SELECT item_code, valid_from, price_list_rate FROM `tabItem Price`
+        WHERE price_list = %s AND item_code IN %s AND price_list_rate > 0
+        ORDER BY IFNULL(valid_from, '1900-01-01'), modified""", (liste, articles), as_dict=True):
+        out[r.item_code].append((r.valid_from, flt(r.price_list_rate)))
+    return out
+
+
+def _tva_des_articles(articles: tuple) -> dict[str, float]:
+    """{article: taux de TVA en %} : son modèle de TVA (le plus récent), sinon celui de son groupe ; absent → TVA_DEFAUT."""
+    if not articles:
+        return {}
+    groupes = dict(frappe.db.sql("SELECT name, item_group FROM `tabItem` WHERE name IN %s", (articles,)))
+    parents = tuple(set(articles) | {g for g in groupes.values() if g})
+    taux = {}
+    for r in frappe.db.sql("""
+        SELECT t.parent, MAX(d.tax_rate) AS taux FROM `tabItem Tax` t
+        JOIN `tabItem Tax Template Detail` d ON d.parent = t.item_tax_template
+        WHERE t.parent IN %s
+          AND IFNULL(t.valid_from, '1900-01-01') = (SELECT MAX(IFNULL(t2.valid_from, '1900-01-01')) FROM `tabItem Tax` t2 WHERE t2.parent = t.parent)
+        GROUP BY t.parent""", (parents,), as_dict=True):
+        taux[r.parent] = flt(r.taux)
+    return {a: taux.get(a, taux.get(groupes.get(a), TVA_DEFAUT)) for a in articles}
+
+
 def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[dict]:
     """Les machines construites chez nous et livrées sur la période (bons de livraison validés,
     quel que soit le vendeur ; un retour vient en moins) : une ligne par ligne de bon de livraison.
-    `cout` : le coût de sortie du stock de la machine (celui du bon de livraison) ; `jours` : le
-    délai entre la commande du client et la livraison ; `part` = coût × part selon le délai, la base
-    de la prime de construction. Rien avant la date de départ. Le groupe est celui de la fiche
+    `cout` : quantité × coût unitaire HT (`cout_de_machine` : dernière entrée en stock réelle avant la livraison,
+    sinon un pourcentage du prix public HT) ; `jours` : le délai entre la commande du client et la livraison ;
+    `part` = coût × part selon le délai (entière pour une livraison d'avant `degression_depuis`), la base de la
+    prime de construction ; une machine retirée à la main (`retiree`) reste affichée, à zéro. Rien avant la date de départ. Le groupe est celui de la fiche
     article d'aujourd'hui (celui recopié sur un ancien bon de livraison peut dater d'avant un
     reclassement). Un retour reprend le délai de la livraison d'origine."""
     construction = config.get("construction") or {}
@@ -1481,6 +1572,10 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
         ORDER BY dn.posting_date, dn.name, i.idx
     """, {"d": debut, "f": fin, "depuis": depuis, "groupes": groupes or ("",), "articles": articles or ("",)}, as_dict=True)
     regles = {id(r): regle_machine(r.item_group, r.item_code, machines) for r in rows}
+    articles = tuple({r.item_code for r in rows if regles[id(r)]})
+    couts, prix, tva = _couts_reels(articles), _prix_publics(articles), _tva_des_articles(articles)
+    degression_depuis, retirees = construction.get("degression_depuis"), construction.get("retirees") or {}
+    part_prix_public = flt(construction.get("prix_public", PRIX_PUBLIC_SANS_COUT_DEFAUT / 100.0))
     proportions = _proportions_transformees(sorted({r.item_code for r in rows if (regles[id(r)] or {}).get("transformee")}))
     lignes = []
     for r in rows:
@@ -1496,16 +1591,24 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
         jour = getdate(r.posting_date)
         livree = getdate(r.date_origine) if retour and r.date_origine else jour
         jours = max((livree - getdate(r.date_commande)).days, 0) if r.date_commande else None
-        part_delai = part_selon_delai(jours, regle["delais"])
-        cout = flt(flt(r.qty) * flt(r.incoming_rate) * fraction, PRECISION)
+        sans_degression = bool(degression_depuis) and str(livree) < str(degression_depuis)
+        part_delai = 1.0 if sans_degression else part_selon_delai(jours, regle["delais"])
+        prix_public = valeur_au(prix.get(r.item_code), livree)
+        cout_u, source = cout_de_machine(valeur_au(couts.get(r.item_code), livree), prix_public,
+                                         tva.get(r.item_code, TVA_DEFAUT), part_prix_public)
+        cout = flt(flt(r.qty) * cout_u * fraction, PRECISION)
+        retiree = retirees.get((r.bl, r.item_code)) or (retirees.get((r.return_against, r.item_code)) if retour else None)
         lignes.append({
             "bl": r.bl, "date": str(jour), "trimestre": trimestre_de(jour) if jour.year == annee else None,
             "commande": r.commande, "date_commande": str(r.date_commande) if r.date_commande else None,
             "client": r.customer, "client_nom": r.customer_name,
             "item_code": r.item_code, "item_name": r.item_name, "item_group": r.item_group,
-            "qty": flt(r.qty), "ht": flt(r.ht, PRECISION), "cout": cout, "cout_manquant": not flt(r.incoming_rate),
-            "jours": jours, "part_delai": part_delai, "delais": list(regle["delais"]),
-            "part": flt(cout * part_delai, PRECISION),
+            "qty": flt(r.qty), "ht": flt(r.ht, PRECISION), "cout": cout, "cout_manquant": not cout_u,
+            "cout_unitaire": cout_u, "cout_source": source, "cout_bl": flt(r.incoming_rate, PRECISION),
+            "prix_public": prix_public if source == "prix_public" else None,
+            "tva": tva.get(r.item_code, TVA_DEFAUT) if source == "prix_public" else None,
+            "jours": jours, "part_delai": part_delai, "delais": list(regle["delais"]), "sans_degression": sans_degression,
+            "part": 0.0 if retiree else flt(cout * part_delai, PRECISION), "retiree": retiree,
             "transformee": regle["transformee"], "retour": retour,
         })
     return lignes
@@ -1545,7 +1648,8 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
         if c["trimestre"]:
             calc[c["trimestre"]] += c["prime"]
             calc_cons[c["trimestre"]] += c["prime"]
-            nb_machines[c["trimestre"]] += flt(c.get("qty"))
+            if not c.get("retiree"):
+                nb_machines[c["trimestre"]] += flt(c.get("qty"))
     for l in lignes:
         if l["trimestre"]:
             calc[l["trimestre"]] += l["prime"]
@@ -1710,7 +1814,9 @@ def _ma_construction(config: dict, employee: str) -> dict | None:
     part = _parts_construction(config).get(employee)
     if not part:
         return None
-    return {"taux": part["taux"], "role": part["role"], "depuis": (config.get("construction") or {}).get("depuis")}
+    construction = config.get("construction") or {}
+    return {"taux": part["taux"], "role": part["role"], "depuis": construction.get("depuis"),
+            "degression_depuis": construction.get("degression_depuis"), "prix_public": construction.get("prix_public")}
 
 
 def _regle_construction(config: dict) -> dict | None:
@@ -1721,7 +1827,8 @@ def _regle_construction(config: dict) -> dict | None:
         return None
     noms = dict(frappe.get_all("Employee", filters={"name": ["in", list(parts)]}, fields=["name", "employee_name"], as_list=True))
     machines = construction.get("machines") or {}
-    return {"depuis": construction.get("depuis"),
+    return {"depuis": construction.get("depuis"), "degression_depuis": construction.get("degression_depuis"),
+            "prix_public": construction.get("prix_public"),
             "parts": [{"employee": e, "employee_name": noms.get(e, e), "taux": p["taux"], "role": p["role"]} for e, p in parts.items()],
             "machines": [{"nom": n, "transformee": r["transformee"], "delais": list(r["delais"])}
                          for n, r in list((machines.get("groupes") or {}).items()) + list((machines.get("articles") or {}).items())]}
@@ -1977,6 +2084,35 @@ def enregistrer_versement(employee, annee, trimestre, montant, date_versement=No
 
 
 @frappe.whitelist()
+def retirer_machine(bl, item_code, remarque=None):
+    """Retire une machine livrée de la prime de construction (« Machines retirées » de Config Prime). La direction."""
+    _verifier_acces()
+    if not (remarque or "").strip():
+        frappe.throw(_("Écrivez pourquoi cette machine ne donne pas de prime."))
+    if not frappe.db.exists("Delivery Note Item", {"parent": bl, "item_code": item_code}):
+        frappe.throw(_("{0} n'est pas sur le bon de livraison {1}.").format(item_code, bl))
+    cfg = frappe.get_doc("Config Prime")
+    ligne = next((l for l in cfg.get("machines_retirees") or [] if l.bl == bl and l.item_code == item_code), None) \
+        or cfg.append("machines_retirees", {"bl": bl, "item_code": item_code})
+    ligne.remarque = remarque.strip()
+    ligne.retire_par, ligne.retire_le = None, None              # reposés par la validation : qui, aujourd'hui
+    cfg.save()
+    return True
+
+
+@frappe.whitelist()
+def remettre_machine(bl, item_code):
+    """La machine compte de nouveau dans la prime de construction."""
+    _verifier_acces()
+    cfg = frappe.get_doc("Config Prime")
+    reste = [l for l in cfg.get("machines_retirees") or [] if not (l.bl == bl and l.item_code == item_code)]
+    if len(reste) != len(cfg.get("machines_retirees") or []):
+        cfg.set("machines_retirees", reste)
+        cfg.save()
+    return True
+
+
+@frappe.whitelist()
 def enregistrer_coefficient(employee, annee, trimestre, coefficient, remarque=None):
     """Pose (ou remplace) le coefficient d'un employé pour un trimestre. 100 % = fiche supprimée."""
     _verifier_acces()
@@ -2126,9 +2262,13 @@ def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
     if not construction:
         return ""
     depuis = f", livraisons à partir du {format_date(construction['depuis'])}" if construction.get("depuis") else ""
+    degression = (f" (à partir des livraisons du {format_date(construction['degression_depuis'])} ; avant : prime entière)"
+                  if construction.get("degression_depuis") else "")
+    prix = (f" ; sans achat ni fabrication saisis, coût = {flt(flt(construction.get('prix_public')) * 100, 0):g} % du prix "
+            f"public HT" if flt(construction.get("prix_public")) else "")
     return (f" · construction de machines ({construction.get('role') or 'Construction'}) : "
             f"{flt(flt(construction.get('taux')) * 100, 2):g} % du coût des machines construites chez nous et livrées, "
-            f"dégressif selon le délai entre la commande et la livraison{depuis}")
+            f"dégressif selon le délai entre la commande et la livraison{degression}{depuis}{prix}")
 
 
 def _classe_pdf(l: dict) -> str:
@@ -2317,6 +2457,7 @@ def _html_pdf(d: dict, devise: str) -> str:
             h.append("</tbody></table>")
 
     machines = d.get("machines") or []
+    construction_pdf = d.get("construction") or {}
     if machines or d.get("construction"):
         h.append(f"<h2>Construction de machines — machines livrées prises en compte ({len([c for c in machines if not c.get('retour')])})</h2>")
         if not machines:
@@ -2339,6 +2480,12 @@ def _html_pdf(d: dict, devise: str) -> str:
                     note = " ↩ retour" if c.get("retour") else " (transformée)" if c.get("transformee") else ""
                     if c.get("cout_manquant"):
                         note += " — coût non enregistré"
+                    elif c.get("cout_source") == "prix_public":
+                        note += f" — coût estimé : {flt(flt(construction_pdf.get('prix_public')) * 100, 0):g} % du prix public HT"
+                    if c.get("retiree"):
+                        note += f" — RETIRÉE : {esc((c['retiree'] or {}).get('remarque') or '')}"
+                    if c.get("sans_degression"):
+                        note += " — délai non appliqué"
                     delai = "sans commande" if c.get("jours") is None else f"{c['jours']} j → {flt(c['part_delai'] * 100, 0):g} %"
                     h.append(f"<tr><td>{esc(c['bl'])}</td><td>{format_date(c['date_commande']) if c.get('date_commande') else '—'}</td>"
                              f"<td>{format_date(c['date'])}</td><td>{esc(c['client_nom'] or c['client'])}</td>"

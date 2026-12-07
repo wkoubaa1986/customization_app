@@ -1,0 +1,77 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 09:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "bl",
+  "item_code",
+  "item_name",
+  "remarque",
+  "retire_par",
+  "retire_le"
+ ],
+ "fields": [
+  {
+   "fieldname": "bl",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "columns": 2,
+   "label": "Bon de livraison",
+   "options": "Delivery Note",
+   "reqd": 1
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "columns": 2,
+   "label": "Machine",
+   "options": "Item",
+   "reqd": 1
+  },
+  {
+   "fieldname": "item_name",
+   "fieldtype": "Data",
+   "label": "Désignation",
+   "fetch_from": "item_code.item_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "remarque",
+   "fieldtype": "Small Text",
+   "in_list_view": 1,
+   "columns": 4,
+   "label": "Pourquoi",
+   "reqd": 1
+  },
+  {
+   "fieldname": "retire_par",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "columns": 1,
+   "label": "Retirée par",
+   "read_only": 1
+  },
+  {
+   "fieldname": "retire_le",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "columns": 1,
+   "label": "Le",
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-08 09:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Config Prime Machine Retiree",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

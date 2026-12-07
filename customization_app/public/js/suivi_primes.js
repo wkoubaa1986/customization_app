@@ -43,6 +43,19 @@ class RapportPrime {
       this._fetch();
     });
     this.$root.on("click", ".rp-del", (e) => this._supprimer($(e.currentTarget).data("name")));
+    // Prime de construction : retirer à la main une machine livrée (la direction), ou la remettre.
+    this.$root.on("click", ".rp-machine-retirer", (e) => {
+      const $b = $(e.currentTarget);
+      frappe.prompt({ fieldname: "remarque", fieldtype: "Small Text", reqd: 1, label: __("Pourquoi cette machine ne donne pas de prime ?") },
+        (v) => frappe.call({ method: "customization_app.rapport_prime.retirer_machine", args: { bl: $b.data("bl"), item_code: $b.data("item"), remarque: v.remarque },
+          freeze: true, callback: () => this._fetch() }),
+        __("Retirer {0} de la prime de construction", [$b.data("item")]), __("Retirer"));
+    });
+    this.$root.on("click", ".rp-machine-remettre", (e) => {
+      const $b = $(e.currentTarget);
+      frappe.call({ method: "customization_app.rapport_prime.remettre_machine", args: { bl: $b.data("bl"), item_code: $b.data("item") },
+        freeze: true, callback: () => this._fetch() });
+    });
     this.$root.on("click", ".rp-appr", (e) => {
       e.preventDefault();
       this._dialog_appreciation($(e.currentTarget).data("trimestre"));
@@ -158,16 +171,18 @@ class RapportPrime {
   _phrase_construction(d) {
     const esc = frappe.utils.escape_html;
     const depuis = (c) => (c.depuis ? `, livraisons à partir du <b>${frappe.datetime.str_to_user(c.depuis)}</b>` : " — <b>pas de date de départ : non calculée</b>");
-    const degressif = "la prime baisse avec le délai entre la commande et la livraison";
+    const degressif_de = (c) => "la prime baisse avec le délai entre la commande et la livraison"
+      + (c.degression_depuis ? ` (livraisons à partir du <b>${frappe.datetime.str_to_user(c.degression_depuis)}</b> ; avant : prime entière, quel que soit le délai)` : "")
+      + (flt(c.prix_public) ? ` ; machine livrée sans achat ni fabrication saisis : coût = <b>${flt(c.prix_public * 100, 0)} %</b> de son prix public HT` : "");
     if (d.construction && (d.construction.parts || []).length) {
       const c = d.construction;
       const qui = c.parts.map((p) => `${esc(p.employee_name)} <b>${flt(p.taux * 100, 2)} %</b> (${esc(p.role || "")})`).join(", ");
       const quoi = (c.machines || []).map((m) => esc(m.nom) + (m.transformee ? " si transformée chez nous" : "") + this._delais_txt(m.delais)).join(", ");
-      return `<br>Construction de machines : ${qui} du <b>coût</b> des machines construites chez nous et livrées — ${quoi || "aucune machine réglée"} ; ${degressif}${depuis(c)}.`;
+      return `<br>Construction de machines : ${qui} du <b>coût</b> des machines construites chez nous et livrées — ${quoi || "aucune machine réglée"} ; ${degressif_de(c)}${depuis(c)}.`;
     }
     const mien = d.detail && d.detail.construction;
     if (!d.global && mien) {
-      return `<br>Construction de machines : <b>${flt(mien.taux * 100, 2)} %</b> du coût des machines construites chez nous et livrées ; ${degressif}${depuis(mien)}.`;
+      return `<br>Construction de machines : <b>${flt(mien.taux * 100, 2)} %</b> du coût des machines construites chez nous et livrées ; ${degressif_de(mien)}${depuis(mien)}.`;
     }
     return "";
   }
@@ -787,10 +802,13 @@ class RapportPrime {
         : "Aucune machine construite livrée sur la période."}</div>`);
       return;
     }
-    const sans_cout = machines.filter((m) => m.cout_manquant).length;
-    let h = sans_cout ? `<div class="rp-empty" style="color:#b02a37;text-align:left;padding:6px 0">⚠️ ${sans_cout} machine${sans_cout > 1 ? "s" : ""} sans coût enregistré sur le bon de livraison : pas de prime calculée dessus.</div>` : "";
+    const sans_cout = machines.filter((m) => m.cout_manquant && !m.retiree).length;
+    const estimes = machines.filter((m) => m.cout_source === "prix_public" && !m.retiree).length;
+    const direction = !!d.global;
+    let h = sans_cout ? `<div class="rp-empty" style="color:#b02a37;text-align:left;padding:6px 0">⚠️ ${sans_cout} machine${sans_cout > 1 ? "s" : ""} sans coût : ni achat ni fabrication saisis, et pas de prix public — pas de prime calculée dessus.</div>` : "";
+    if (estimes) h += `<div class="rp-empty" style="color:#92400e;text-align:left;padding:6px 0">${estimes} machine${estimes > 1 ? "s" : ""} sans achat ni fabrication saisis avant la livraison : coût <b>estimé</b> sur le prix public HT (badge « coût estimé »). Une fabrication saisie (Reconditionnement) donne le vrai coût.</div>`;
     h += `<table class="rp-tbl"><thead><tr><th>Bon de livraison</th><th>Commande</th><th>Livraison</th><th>Client</th><th>Machine</th>
-      <th class="num">Qté</th><th class="num">Coût</th><th class="num">Délai</th><th class="num">Coût compté</th><th class="num">Prime</th></tr></thead><tbody>`;
+      <th class="num">Qté</th><th class="num">Coût</th><th class="num">Délai</th><th class="num">Coût compté</th><th class="num">Prime</th>${direction ? "<th></th>" : ""}</tr></thead><tbody>`;
     const groupes = {};
     machines.forEach((m) => { (groupes[m.trimestre || "hors"] = groupes[m.trimestre || "hors"] || []).push(m); });
     ["Q1", "Q2", "Q3", "Q4", "hors"].forEach((q) => {
@@ -800,21 +818,27 @@ class RapportPrime {
       const lib = trim ? trim.libelle : `Hors ${d.annee} (non comptées)`;
       const tot = ls.reduce((a, m) => ({ cout: a.cout + m.cout, part: a.part + m.part, p: a.p + m.prime }), { cout: 0, part: 0, p: 0 });
       h += `<tr class="rp-trim"><td colspan="6"><span class="rp-toggle" data-trimestre="m${q}">▾ ${lib}</span> <span class="rp-muted">· ${ls.length} ligne${ls.length > 1 ? "s" : ""}</span></td>
-        <td class="num">${this._fmt(tot.cout)}</td><td></td><td class="num">${this._fmt(tot.part)}</td><td class="num">${this._fmt(tot.p)}</td></tr>`;
+        <td class="num">${this._fmt(tot.cout)}</td><td></td><td class="num">${this._fmt(tot.part)}</td><td class="num">${this._fmt(tot.p)}</td>${direction ? "<td></td>" : ""}</tr>`;
       ls.forEach((m) => {
         const marque = (m.retour ? ' <span class="rp-badge" style="background:#fde2e2;color:#b02a37">↩ retour</span>' : m.transformee ? ' <span class="rp-badge">transformée</span>' : "")
-          + (m.cout_manquant ? ' <span class="rp-badge" style="background:#fde2e2;color:#b02a37">coût non enregistré</span>' : "");
+          + (m.cout_manquant ? ' <span class="rp-badge" style="background:#fde2e2;color:#b02a37">coût non enregistré</span>' : "")
+          + (m.cout_source === "prix_public" ? ` <span class="rp-badge attente" title="Ni achat ni fabrication saisis avant la livraison : ${flt((det.construction || d.construction || {}).prix_public * 100, 0)} % de ${this._fmt(m.prix_public)} TTC (prix public), TVA ${flt(m.tva, 2)} % retirée = ${this._fmt(m.cout_unitaire)} HT par machine">coût estimé</span>` : "")
+          + (m.retiree ? ` <span class="rp-badge" style="background:#e5e7eb;color:#374151" title="Retirée par ${esc(m.retiree.par || "")} le ${frappe.datetime.str_to_user(m.retiree.le)}">Retirée · ${esc(m.retiree.remarque || "")}</span>` : "");
         const pct = Math.round(flt(m.part_delai) * 100);
         const couleur = pct >= 100 ? "#1e7e34" : pct > 0 ? "#b45309" : "#b02a37";
         const delai = m.jours === null || m.jours === undefined ? '<span class="rp-muted">sans commande</span>'
+          : m.sans_degression ? `${m.jours} j <span class="rp-muted" title="La baisse selon le délai ne compte qu’à partir des livraisons du ${frappe.datetime.str_to_user((det.construction || d.construction || {}).degression_depuis)}">→ 100 % (délai non appliqué)</span>`
           : `${m.jours} j <b style="color:${couleur}">→ ${pct} %</b>`;
-        h += `<tr data-trim="m${q}"><td><a href="/app/delivery-note/${encodeURIComponent(m.bl)}" target="_blank">${esc(m.bl)}</a></td>
+        const bouton = !direction ? "" : m.retiree
+          ? `<td><button type="button" class="btn btn-xs btn-default rp-machine-remettre" data-bl="${esc(m.bl)}" data-item="${esc(m.item_code)}" title="Elle compte de nouveau dans la prime">↺ Remettre</button></td>`
+          : `<td><button type="button" class="btn btn-xs btn-default rp-machine-retirer" data-bl="${esc(m.bl)}" data-item="${esc(m.item_code)}" title="Ne pas compter cette machine dans la prime de construction">✕ Retirer</button></td>`;
+        h += `<tr data-trim="m${q}"${m.retiree ? ' style="opacity:.55;text-decoration:line-through"' : ""}><td><a href="/app/delivery-note/${encodeURIComponent(m.bl)}" target="_blank">${esc(m.bl)}</a></td>
           <td>${m.commande ? `<a href="/app/sales-order/${encodeURIComponent(m.commande)}" target="_blank">${frappe.datetime.str_to_user(m.date_commande)}</a>` : "—"}</td>
           <td>${frappe.datetime.str_to_user(m.date)}</td>
           <td><a href="/app/customer/${encodeURIComponent(m.client)}" target="_blank">${esc(m.client_nom || m.client)}</a></td>
           <td>${esc(m.item_code)} <span class="rp-muted">${esc((m.item_name || "").slice(0, 50))}</span>${marque}</td>
-          <td class="num">${flt(m.qty, 2)}</td><td class="num">${this._fmt(m.cout)}</td><td class="num">${delai}</td>
-          <td class="num">${this._fmt(m.part)}</td><td class="num"><b>${this._fmt(m.prime)}</b></td></tr>`;
+          <td class="num">${flt(m.qty, 2)}</td><td class="num" title="${m.cout_source === "reel" ? "Dernière entrée en stock (achat ou fabrication) avant la livraison" : ""}">${this._fmt(m.cout)}</td><td class="num">${delai}</td>
+          <td class="num">${this._fmt(m.part)}</td><td class="num"><b>${this._fmt(m.prime)}</b></td>${bouton}</tr>`;
       });
     });
     h += "</tbody></table>";

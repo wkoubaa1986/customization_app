@@ -74,6 +74,20 @@ class ConfigPrime(Document):
                             indicator="orange", alert=True)
         if (self.get("construction_employes") or []) and not self.get("date_construction"):
             frappe.msgprint(_("Prime de construction : sans date de départ, elle ne sera pas calculée."), indicator="orange", alert=True)
+        if flt(self.get("construction_prix_public")) < 0 or flt(self.get("construction_prix_public")) > 100:
+            frappe.throw(_("Machine sans coût enregistré : le pourcentage du prix public doit être entre 0 et 100 %."))
+        # Machines retirées à la main : une ligne par machine d'un bon de livraison, la raison écrite, qui et quand.
+        vues = set()
+        for l in self.get("machines_retirees") or []:
+            if (l.bl, l.item_code) in vues:
+                frappe.throw(_("Machines retirées : {0} du bon {1} apparaît deux fois.").format(l.item_code, l.bl))
+            vues.add((l.bl, l.item_code))
+            if not (l.remarque or "").strip():
+                frappe.throw(_("Machines retirées, ligne {0} : écrivez pourquoi.").format(l.idx))
+            if not l.retire_par:
+                l.retire_par = frappe.utils.get_fullname(frappe.session.user)
+            if not l.retire_le:
+                l.retire_le = frappe.utils.nowdate()
 
     def _valider_suivi_des_paiements(self):
         """Qui relance les dettes : un vendeur ne peut être confié qu'à une personne."""

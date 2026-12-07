@@ -49,8 +49,12 @@
   "onglet_construction",
   "note_construction",
   "date_construction",
+  "date_degression_construction",
+  "construction_prix_public",
   "section_machines",
   "machines_construites",
+  "section_machines_retirees",
+  "machines_retirees",
   "section_construction_employes",
   "construction_employes",
   "defauts_construction_poses",
@@ -319,6 +323,18 @@
    "description": "Livraisons à partir de ce jour. Vide : pas de prime de construction."
   },
   {
+   "fieldname": "date_degression_construction",
+   "fieldtype": "Date",
+   "label": "La baisse selon le délai compte à partir du",
+   "description": "Livraisons avant ce jour : prime entière, quel que soit le délai entre la commande et la livraison. Vide : la baisse compte dès le départ de la prime."
+  },
+  {
+   "fieldname": "construction_prix_public",
+   "fieldtype": "Percent",
+   "label": "Machine sans coût enregistré : % du prix public HT",
+   "description": "Machine livrée sans achat ni fabrication saisis avant la livraison : son coût est pris à ce pourcentage de son prix « Vente standard », TVA retirée. 0 : pas de prime sur ces machines."
+  },
+  {
    "fieldname": "section_machines",
    "fieldtype": "Section Break",
    "label": "Les machines construites chez nous"
@@ -329,6 +345,18 @@
    "label": "Machines qui donnent la prime",
    "options": "Config Prime Machine",
    "description": "Une ligne par famille : un groupe d’articles, ou un article précis (l’article l’emporte sur son groupe). « Si transformée » : pour les machines achetées prêtes que l’on modifie parfois (machines commerciales) — elle ne compte que si un « Reconditionnement » validé l’a produite avant sa livraison. Colonnes « 100% (j) », « 50% (j) », « 20% (j) » : jusqu’à combien de jours entre la commande et la livraison la prime est payée à 100 %, à 50 %, à 20 %. Colonne « 0% après » (remplie toute seule) : passé ce nombre de jours, plus de prime."
+  },
+  {
+   "fieldname": "section_machines_retirees",
+   "fieldtype": "Section Break",
+   "label": "Machines retirées à la main"
+  },
+  {
+   "fieldname": "machines_retirees",
+   "fieldtype": "Table",
+   "label": "Machines retirées de la prime",
+   "options": "Config Prime Machine Retiree",
+   "description": "Une machine livrée qui ne doit pas donner de prime (bon de livraison + machine). Elle reste affichée, barrée, à zéro. Se retire aussi depuis la carte « Construction de machines » de l’onglet Primes."
   },
   {
    "fieldname": "section_construction_employes",
@@ -459,7 +487,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 08:00:00.000000",
+ "modified": "2026-12-08 09:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",
