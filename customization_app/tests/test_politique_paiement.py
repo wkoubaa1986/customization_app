@@ -21,6 +21,23 @@ class TestReglesPures(unittest.TestCase):
         self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Compte Pro"), PRO)
         self.assertIsNone(PP.regle_du_groupe(None, "Compte Pro"))
 
+    def test_client_facture_au_mois(self):
+        """Le délai d'un client facturé au mois part de sa facture, pas de chaque livraison."""
+        from frappe.utils import getdate
+        d = PP.depart_du_delai
+        self.assertEqual(d("2026-09-11"), getdate("2026-09-11"))                              # client ordinaire : la livraison
+        self.assertEqual(d("2026-09-11", False, "2026-09-30"), getdate("2026-09-11"))
+        self.assertEqual(d("2026-09-11", True, "2026-09-30"), getdate("2026-09-30"))          # facture du mois
+        self.assertEqual(d("2026-09-11", True, "2026-10-20"), getdate("2026-10-20"))          # facturée en retard : sa vraie date
+        self.assertEqual(d("2026-09-11", True, None), getdate("2026-09-30"))                  # pas encore facturée : fin du mois
+        self.assertEqual(d("2026-09-11", True, "2026-09-05"), getdate("2026-09-11"))          # jamais avant la livraison
+        self.assertIsNone(d(None, True, "2026-09-30"))
+        # Livrée le 11/09, quincaillerie à 15 jours : hors règle le 05/10 pour un client ordinaire, dans le délai s'il est au mois.
+        dette = {"montant": 88.0, "natures": ["Dettes"]}
+        self.assertEqual(PP.juger(QUINCAILLERIE, d("2026-09-11"), dette=dette, aujourdhui="2026-10-05")["etat"], PP.HORS)
+        s = PP.juger(QUINCAILLERIE, d("2026-09-11", True, "2026-09-30"), dette=dette, aujourdhui="2026-10-05")
+        self.assertEqual((s["etat"], s["limite"]), (PP.DELAI, "2026-10-15"))
+
     def test_est_papier(self):
         for mode in ("Chèque", "Traite bancaire LC", "cheque", "Traite"):
             self.assertTrue(PP.est_papier(mode), mode)

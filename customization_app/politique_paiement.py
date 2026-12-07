@@ -11,6 +11,8 @@ groupe de clients (une ligne SANS groupe vaut pour tous les autres), avec deux d
   une traite reçu ;
 - `jours_echeance` : le chèque / la traite doit être entré en banque dans ce délai (0 = pas de règle).
 Un groupe sans ligne (et sans ligne « tous les autres ») n'a pas de règle : ses ventes ne sont pas jugées.
+CLIENT FACTURÉ AU MOIS (fiche client, « Generation facture mensuelle = Oui ») : les deux délais partent de la DATE DE SA
+FACTURE (le dernier jour du mois de la livraison tant qu'elle n'est pas faite), pas de chaque livraison.
 
 LES FAITS, commande par commande :
 - ce qu'elle doit encore aujourd'hui : `rapport_prime._dettes_ouvertes` (la règle de « Relance paiements ») ;
@@ -38,7 +40,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 import frappe
-from frappe.utils import add_days, cint, date_diff, flt, getdate, nowdate
+from frappe.utils import add_days, cint, date_diff, flt, get_last_day, getdate, nowdate
 
 OK, DELAI, HORS, RETARD = "ok", "delai", "hors", "retard"
 SEUIL = 5.0                                   # en dessous, c'est un arrondi, pas une dette (comme fiabilite_paiement)
@@ -60,6 +62,19 @@ def regle_du_groupe(regles: dict | None, groupe: str | None) -> dict | None:
     return (regles.get("groupes") or {}).get(groupe) or regles.get("defaut")
 
 
+def depart_du_delai(livree_le, mensuel: bool = False, facture_le=None):
+    """Le jour d'où partent les délais. PURE. Client ordinaire : la livraison. Client FACTURÉ AU MOIS (« en fait j'ai
+    des clients qui sont facturés mensuellement, leur règle de dette doit prendre en compte ça », 07/12/2026) : la
+    date de la facture qui couvre la commande ; pas encore facturée, le dernier jour du mois de la livraison — le
+    jour où la facture du mois sera faite. Jamais avant la livraison."""
+    if not livree_le:
+        return None
+    livree_le = getdate(livree_le)
+    if not mensuel:
+        return livree_le
+    return max(getdate(facture_le), livree_le) if facture_le else get_last_day(livree_le)
+
+
 def est_papier(mode: str | None) -> bool:
     """Un chèque ou une traite. PURE."""
     m = (mode or "").strip().lower()
@@ -70,7 +85,7 @@ def juger(regle: dict | None, livree_le, reglements=(), entrees_banque=(), dette
           aujourdhui=None, seuil: float = SEUIL) -> dict | None:
     """Le verdict d'une vente livrée. PURE.
 
-    regle : {"jours_dette", "jours_echeance"} ; livree_le : jour de la livraison ; reglements : [(jour, montant)] des
+    regle : {"jours_dette", "jours_echeance"} ; livree_le : jour d'où partent les délais (`depart_du_delai`) ; reglements : [(jour, montant)] des
     règlements en espèces / virement / carte ; entrees_banque : [(jour, montant)] des chèques / traites (jour d'entrée
     en banque, ou le jour noté sur la commande) ; dette : ce qui reste dû aujourd'hui ({"montant", "natures"}).
     → {"etat", "retard" (jours), "motif", "limite", "limite_banque", "reste" (jours avant la limite, si « delai »)}.
@@ -211,6 +226,26 @@ def _pieces(commandes: tuple, clients: tuple, depuis) -> tuple[dict, dict]:
     return payes, papiers
 
 
+def _clients(clients: tuple) -> dict[str, dict]:
+    """{client: {"groupe", "mensuel"}} — « mensuel » : la fiche client porte « Generation facture mensuelle = Oui »."""
+    if not clients:
+        return {}
+    mensuel = ("custom_generation_facture_mensuelle" if frappe.db.has_column("Customer", "custom_generation_facture_mensuelle")
+               else "NULL")
+    return {r.name: {"groupe": r.customer_group, "mensuel": (r.mensuel or "") == "Oui"} for r in frappe.db.sql(
+        f"SELECT name, customer_group, {mensuel} AS mensuel FROM `tabCustomer` WHERE name IN %s", (clients,), as_dict=True)}
+
+
+def _factures(commandes: tuple) -> dict[str, object]:
+    """{commande: date de sa première facture validée (hors avoir)}."""
+    if not commandes:
+        return {}
+    return dict(frappe.db.sql("""
+        SELECT i.sales_order, MIN(si.posting_date) FROM `tabSales Invoice Item` i
+        JOIN `tabSales Invoice` si ON si.name = i.parent AND si.docstatus = 1 AND si.is_return = 0
+        WHERE i.sales_order IN %s GROUP BY i.sales_order""", (commandes,)))
+
+
 def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> dict[str, dict]:
     """{commande: verdict} pour des ventes livrées ([{"commande", "client", "livree_le"}]). Une vente dont le groupe
     de clients n'a pas de règle n'y figure pas."""
@@ -219,13 +254,14 @@ def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> di
         return {}
     from customization_app.rapport_prime import _dettes_ouvertes
 
-    clients = tuple({v["client"] for v in ventes if v.get("client")})
-    groupes = dict(frappe.db.sql("SELECT name, customer_group FROM `tabCustomer` WHERE name IN %s", (clients,))) if clients else {}
-    jugees = [(v, regle_du_groupe(r, groupes.get(v.get("client")))) for v in ventes if v.get("livree_le")]
+    fiches = _clients(tuple({v["client"] for v in ventes if v.get("client")}))
+    jugees = [(v, regle_du_groupe(r, (fiches.get(v.get("client")) or {}).get("groupe"))) for v in ventes if v.get("livree_le")]
     jugees = [(v, regle) for v, regle in jugees if regle]
     if not jugees:
         return {}
     noms = tuple({v["commande"] for v, _regle in jugees})
+    au_mois = tuple({v["commande"] for v, _regle in jugees if fiches[v["client"]]["mensuel"]})
+    factures = _factures(au_mois)
     payes, papiers = _echeancier(noms)
     payes_pieces, papiers_pieces = _pieces(noms, tuple({v["client"] for v, _regle in jugees}),
                                            add_days(min(getdate(v["livree_le"]) for v, _regle in jugees), -AVANCE_JOURS))
@@ -233,11 +269,13 @@ def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> di
     out = {}
     for v, regle in jugees:
         c = v["commande"]
-        s = juger(regle, v["livree_le"], payes.get(c, []) + payes_pieces.get(c, []),
+        fiche = fiches[v["client"]]
+        depart = depart_du_delai(v["livree_le"], fiche["mensuel"], factures.get(c))
+        s = juger(regle, depart, payes.get(c, []) + payes_pieces.get(c, []),
                   papiers.get(c, []) + papiers_pieces.get(c, []), dettes.get(c), aujourdhui)
         if s:
-            out[v["commande"]] = dict(s, groupe=groupes.get(v.get("client")), jours_dette=regle["jours_dette"],
-                                      jours_echeance=regle["jours_echeance"])
+            out[c] = dict(s, groupe=fiche["groupe"], jours_dette=regle["jours_dette"], jours_echeance=regle["jours_echeance"],
+                          depart=str(depart), mensuel=fiche["mensuel"], facturee=bool(factures.get(c)))
     return out
 
 

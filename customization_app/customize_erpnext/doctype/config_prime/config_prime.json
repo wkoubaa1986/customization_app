@@ -419,7 +419,7 @@
   {
    "fieldname": "note_politique",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Le délai laissé à chaque groupe de clients pour payer, compté depuis la <b>livraison</b>. Une vente encore en dette après ce délai, ou dont le chèque / la traite est revenu impayé, est marquée <b>« Hors règle »</b> sur la page des primes et sur « Relance paiements ». La prime n’est pas modifiée : on montre et on mesure. Un groupe absent du tableau n’a pas de règle ; une ligne <b>sans groupe</b> vaut pour tous les autres groupes.</p>"
+   "options": "<p class=\"text-muted\">Le délai laissé à chaque groupe de clients pour payer, compté depuis la <b>livraison</b>. Une vente encore en dette après ce délai, ou dont le chèque / la traite est revenu impayé, est marquée <b>« Hors règle »</b> sur la page des primes et sur « Relance paiements ». La prime n’est pas modifiée : on montre et on mesure. Pour un client <b>facturé au mois</b> (fiche client, « Generation facture mensuelle »), le délai part de la <b>date de sa facture</b>, pas de chaque livraison. Un groupe absent du tableau n’a pas de règle ; une ligne <b>sans groupe</b> vaut pour tous les autres groupes.</p>"
   },
   {
    "fieldname": "politique_paiement",
@@ -438,7 +438,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 06:00:00.000000",
+ "modified": "2026-12-08 06:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

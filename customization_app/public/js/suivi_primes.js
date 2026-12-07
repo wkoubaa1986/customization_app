@@ -381,7 +381,7 @@ class RapportPrime {
       return `<div class="rp-politique"><b>Politique de paiement</b> : ${dans} vente${dans > 1 ? "s" : ""} sur ${j.length} dans la règle (<b>${flt(100 * dans / j.length, 1)} %</b>)`
         + (hors ? ` · <span class="rp-badge hors">${hors} hors règle</span>` : "")
         + (tard ? ` · <span class="rp-badge tard">${tard} payée${tard > 1 ? "s" : ""} en retard</span>` : "")
-        + ` <span class="rp-muted">— clients dont le groupe a un délai de paiement ; la prime n’est pas modifiée</span></div>`;
+        + ` <span class="rp-muted">— clients dont le groupe a un délai de paiement (compté depuis la facture pour un client facturé au mois) ; la prime n’est pas modifiée</span></div>`;
     };
     let h = `<div class="rp-onglets">${onglets}</div>`;
     if (actif === "tout") {
@@ -420,15 +420,18 @@ class RapportPrime {
     else if (l.perte) b.push(`<span class="rp-badge perdue" title="Perte de non paiement de ${this._fmt(l.perte.montant)} : sa prime est retirée le ${frappe.datetime.str_to_user(l.perte.jour)}">Non payée · retirée le ${frappe.datetime.str_to_user(l.perte.jour)}</span>`);
     else if (l.type) b.push(`<span class="rp-badge">${l.type}</span>`);
     const pp = !l.retour && !l.perte ? l.paiement : null;
+    // Client facturé au mois : le délai part de sa facture (fin du mois tant qu’elle n’est pas faite).
+    const depuis = !pp ? "" : !pp.mensuel ? "la livraison"
+      : `${pp.facturee ? "la facture du mois" : "la fin du mois (facture du mois à venir)"} du ${frappe.datetime.str_to_user(pp.depart)}`;
     if (pp && pp.etat === "hors") {
-      const regle = `Règle du groupe ${frappe.utils.escape_html(pp.groupe || "")} : dette acceptée ${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après la livraison, soit jusqu’au ${frappe.datetime.str_to_user(pp.limite)}`;
+      const regle = `Règle du groupe ${frappe.utils.escape_html(pp.groupe || "")} : dette acceptée ${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après ${depuis}, soit jusqu’au ${frappe.datetime.str_to_user(pp.limite)}`;
       b.push(pp.motif === "impaye"
         ? `<span class="rp-badge hors" title="${regle}. Chèque ou traite revenu impayé.">Hors règle · impayé</span>`
         : `<span class="rp-badge hors" title="${regle}">Hors règle · ${pp.retard} j de retard</span>`);
     } else if (pp && pp.etat === "retard") {
       b.push(pp.motif === "banque_tard"
-        ? `<span class="rp-badge tard" title="Chèque ou traite entré en banque après le ${frappe.datetime.str_to_user(pp.limite_banque)} (${pp.jours_echeance} jours après la livraison)">Chèque / traite tardif · ${pp.retard} j</span>`
-        : `<span class="rp-badge tard" title="Réglée après le ${frappe.datetime.str_to_user(pp.limite)} (${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après la livraison)">Payée en retard · ${pp.retard} j</span>`);
+        ? `<span class="rp-badge tard" title="Chèque ou traite entré en banque après le ${frappe.datetime.str_to_user(pp.limite_banque)} (${pp.jours_echeance} jours après ${depuis})">Chèque / traite tardif · ${pp.retard} j</span>`
+        : `<span class="rp-badge tard" title="Réglée après le ${frappe.datetime.str_to_user(pp.limite)} (${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après ${depuis})">Payée en retard · ${pp.retard} j</span>`);
     }
     if (l.dette && !l.retour && !l.perte) {
       b.push(`<span class="rp-badge dette" title="${frappe.utils.escape_html((l.dette.natures || []).join(", "))} depuis le ${frappe.datetime.str_to_user(l.dette.depuis)}${pp && pp.etat === "delai" ? ` — dans le délai jusqu’au ${frappe.datetime.str_to_user(pp.limite)}` : ""} : la prime de cette vente reste comptée">En dette · ${this._fmt(l.dette.montant)}</span>`);

@@ -23,7 +23,7 @@
    "fieldtype": "Int",
    "in_list_view": 1,
    "label": "Dette acceptée sans papier (jours)",
-   "description": "Jours après la livraison. Passé ce délai, la vente doit être payée ou couverte par un chèque / une traite. 0 = paiement comptant.",
+   "description": "Jours après la livraison (après la facture, pour un client facturé au mois). Passé ce délai, la vente doit être payée ou couverte par un chèque / une traite. 0 = paiement comptant.",
    "non_negative": 1,
    "columns": 3
   },
@@ -32,14 +32,14 @@
    "fieldtype": "Int",
    "in_list_view": 1,
    "label": "Chèque / traite : en banque au plus tard (jours)",
-   "description": "Jours après la livraison. 0 = pas de règle sur les chèques et les traites.",
+   "description": "Jours après la livraison (après la facture, pour un client facturé au mois). 0 = pas de règle sur les chèques et les traites.",
    "non_negative": 1,
    "columns": 3
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-12-08 06:00:00.000000",
+ "modified": "2026-12-08 06:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime Politique Paiement",
