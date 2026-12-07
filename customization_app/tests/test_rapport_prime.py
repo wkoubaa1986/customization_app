@@ -410,44 +410,112 @@ class TestNouvellesReglesPures(unittest.TestCase):
         self.assertFalse(RP.regles_actives("2026-12-31", "2027-01-01"))
         self.assertTrue(RP.regles_actives("2027-01-01", "2027-01-01"))
 
-    def test_paliers_sur_tout_le_total(self):
-        paliers = [(500000, 0.75), (400000, 0.25), (450000, 0.5)]          # ordre quelconque
-        self.assertIsNone(RP.palier_atteint(399999.999, paliers))
-        self.assertEqual(RP.prime_annuelle(399999.999, paliers), 0.0)
-        self.assertEqual(RP.palier_atteint(400000, paliers), (400000, 0.25))
-        self.assertEqual(RP.prime_annuelle(400000, paliers), 1000.0)       # 0,25 % de TOUT le total
-        self.assertEqual(RP.prime_annuelle(480000, paliers), 2400.0)       # 0,5 % de 480 000, pas des 30 000 au-dessus
-        self.assertEqual(RP.prime_annuelle(600000, paliers), 4500.0)
-        self.assertEqual(RP.prochain_palier(100, paliers), (400000, 0.25))
-        self.assertEqual(RP.prochain_palier(460000, paliers), (500000, 0.75))
-        self.assertIsNone(RP.prochain_palier(500000, paliers))
-        self.assertEqual(RP.prime_annuelle(1000, []), 0.0)
+    def test_tranches_de_a(self):
+        """Son exemple du 07/12/2026 : « de 0 à 90 000, de 90 000 à 120 000 : 2 %, et ainsi de suite »."""
+        # Saisie en vrac ; un « à » vide = le début de la tranche suivante ; la dernière est sans limite.
+        tranches = RP.tranches_normalisees([(120000, None, 3), (0, 90000, 0), (90000, 0, 2)])
+        self.assertEqual(tranches, [(0.0, 90000.0, 0.0), (90000.0, 120000.0, 2.0), (120000.0, None, 3.0)])
+        self.assertEqual(RP.tranches_normalisees([]), [])
+        p = RP.prime_annuelle
+        # Par tranche (réglage de départ) : le pourcentage porte sur la part des ventes DANS la tranche.
+        self.assertEqual(p(80000, tranches), 0.0)
+        self.assertEqual(p(90000, tranches), 0.0)
+        self.assertEqual(p(100000, tranches), 200.0)                 # 2 % de 10 000
+        self.assertEqual(p(120000, tranches), 600.0)                 # 2 % de 30 000
+        self.assertEqual(p(150000, tranches), 1500.0)                # 600 + 3 % de 30 000
+        d = RP.detail_tranches(150000, tranches)
+        self.assertEqual([(t["atteinte"], t["base"], t["montant"]) for t in d],
+                         [(True, 90000.0, 0.0), (True, 30000.0, 600.0), (True, 30000.0, 900.0)])
+        self.assertEqual([t["atteinte"] for t in RP.detail_tranches(100000, tranches)], [True, True, False])
+        # Sur tout le total : seul compte le pourcentage de la tranche où se trouve le total.
+        self.assertEqual(p(80000, tranches, RP.MODE_TOTAL), 0.0)
+        self.assertEqual(p(100000, tranches, RP.MODE_TOTAL), 2000.0)   # 2 % de 100 000
+        self.assertEqual(p(150000, tranches, RP.MODE_TOTAL), 4500.0)   # 3 % de 150 000
+        self.assertEqual([t["montant"] for t in RP.detail_tranches(150000, tranches, RP.MODE_TOTAL)], [0.0, 0.0, 4500.0])
+        # Un trou entre deux tranches, une dernière tranche bornée : rien au-delà de son « à ».
+        troue = RP.tranches_normalisees([(100, 200, 10), (300, 400, 20)])
+        self.assertEqual((p(250, troue), p(1000, troue)), (10.0, 30.0))
+        self.assertEqual(p(1000, troue, RP.MODE_TOTAL), 80.0)          # 20 % de 400, le plafond de la dernière tranche
+        # Rien de vendu, pas de barème, total négatif (plus de retours que de ventes) : zéro.
+        self.assertEqual((p(0, tranches), p(1000, []), p(-500, tranches)), (0.0, 0.0, 0.0))
+        self.assertEqual(RP.prochaine_tranche(100, tranches), (90000.0, 120000.0, 2.0))
+        self.assertEqual(RP.prochaine_tranche(95000, tranches), (120000.0, None, 3.0))
+        self.assertIsNone(RP.prochaine_tranche(120000, tranches))
 
     def test_prime_annuelle_d_un_employe(self):
         lignes = [{"trimestre": "Q1", "ht_e": 300000.0}, {"trimestre": "Q3", "ht_e": 150000.0},
                   {"trimestre": "Q3", "ht_e": -20000.0, "retour": "DN-R"},        # retour déduit de la base
                   {"trimestre": None, "ht_e": 90000.0}]                           # hors année : ne compte pas
-        config = {"depuis": "2027-01-01", "paliers": {"E1": {2026: [(400000, 0.25), (450000, 0.5)],
-                                                               2028: [(600000, 1.0)]}}}
+        bareme = RP.tranches_normalisees([(400000, None, 0.25), (450000, None, 0.5)])
+        config = {"depuis": "2027-01-01", "paliers": {"E1": {2026: bareme, 2028: [(600000.0, None, 1.0)]}}}
         a = RP._annuelle("E1", 2027, lignes, config)
-        self.assertEqual((a["total_ht"], a["seuil"], a["taux"], a["montant"]), (430000.0, 400000, 0.25, 1075.0))
-        self.assertEqual(a["prochain"], {"seuil": 450000, "taux": 0.5, "manque": 20000.0, "montant": 2250.0})
-        self.assertEqual([p["atteint"] for p in a["paliers"]], [True, False])
-        self.assertIsNone(RP._annuelle("E2", 2027, lignes, config))               # pas de palier pour lui
+        self.assertEqual((a["total_ht"], a["montant"], a["sur_tout_le_total"]), (430000.0, 75.0, False))   # 0,25 % de 30 000
+        self.assertEqual(a["prochain"], {"seuil": 450000.0, "taux": 0.5, "manque": 20000.0})
+        self.assertEqual([(t["atteinte"], t["base"]) for t in a["tranches"]], [(True, 30000.0), (False, 0.0)])
+        self.assertIsNone(RP._annuelle("E2", 2027, lignes, config))               # pas de tranche pour lui
+        sur_total = RP._annuelle("E1", 2027, lignes, {**config, "mode_paliers": RP.MODE_TOTAL})
+        self.assertEqual((sur_total["montant"], sur_total["sur_tout_le_total"]), (1075.0, True))        # 0,25 % de 430 000
         # Elle ne dépend pas de la date des nouvelles règles : elle vaut dès l'année de son barème (2026).
-        self.assertEqual(RP._annuelle("E1", 2026, lignes, config)["montant"], 1075.0)
-        self.assertEqual(RP._annuelle("E1", 2026, lignes, {**config, "depuis": None})["montant"], 1075.0)
+        self.assertEqual(RP._annuelle("E1", 2026, lignes, config)["montant"], 75.0)
+        self.assertEqual(RP._annuelle("E1", 2026, lignes, {**config, "depuis": None})["montant"], 75.0)
         self.assertIsNone(RP._annuelle("E1", 2025, lignes, config))               # année d'avant le premier barème
-        self.assertIsNone(RP._annuelle("E1", 2028, lignes, config)["seuil"])      # 2028 : nouveau barème, pas atteint
-        self.assertEqual(RP._annuelle("E1", 2029, lignes, config)["prochain"]["seuil"], 600000)
+        self.assertEqual(RP._annuelle("E1", 2028, lignes, config)["montant"], 0.0)   # 2028 : nouveau barème, pas atteint
+        self.assertEqual(RP._annuelle("E1", 2029, lignes, config)["prochain"]["seuil"], 600000.0)
+        # Une vente partagée avec un autre vendeur compte pour sa part dans le total de l'année.
+        self.assertEqual(RP.base_annuelle([{"trimestre": "Q1", "ht_e": 1000.0, "part": 0.75},
+                                           {"trimestre": "Q1", "ht_e": 1000.0}, {"trimestre": None, "ht_e": 500.0}]), 1750.0)
 
     def test_bareme_en_vigueur_selon_l_annee(self):
-        par_annee = {2026: [(450000, 0.5), (400000, 0.25)], 2028: [(600000, 1.0)]}
+        b26 = [(400000.0, 450000.0, 0.25), (450000.0, None, 0.5)]
+        par_annee = {2026: b26, 2028: [(600000.0, None, 1.0)]}
         self.assertEqual(RP.paliers_de_l_annee(par_annee, 2025), [])
-        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2026), [(400000, 0.25), (450000, 0.5)])
-        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2027), [(400000, 0.25), (450000, 0.5)])   # reconduit
-        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2028), [(600000, 1.0)])
+        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2026), b26)
+        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2027), b26)             # reconduit
+        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2028), [(600000.0, None, 1.0)])
         self.assertEqual(RP.paliers_de_l_annee({}, 2026), [])
+
+    def test_partage_avec_le_vendeur_du_client(self):
+        """Son exemple : le client est affecté à un autre, un vendeur traite la commande →
+        1,5 % pour celui qui l'a traitée, 0,5 % pour le vendeur du client (au lieu de 2 % pour un seul)."""
+        def p(nom, traitant, affectes, vendeur):
+            return RP.part_de_prime(nom, traitant, affectes, vendeur, 0.02, 0.015, 0.005)
+        # Jamel traite une commande d'un client de Néjib.
+        self.assertEqual(p("Jamel", True, ["Nejib"], "Jamel"), (0.75, "traite", "Nejib"))
+        self.assertEqual(p("Nejib", False, ["Nejib"], "Jamel"), (0.25, "affecte", "Jamel"))
+        # Chacun son client : tout pour lui, rien à signaler.
+        self.assertEqual(p("Jamel", True, ["Jamel"], "Jamel"), (1.0, None, None))
+        # Client de personne : tout pour celui qui a fait la commande.
+        self.assertEqual(p("Jamel", True, [], "Jamel"), (1.0, None, None))
+        # Commande saisie par quelqu'un qui n'a pas de prime de vente (caisse, direction) : tout au vendeur du client.
+        self.assertEqual(p("Nejib", False, ["Nejib"], None), (1.0, None, None))
+        self.assertEqual(p("Salma", True, ["Nejib"], None), (None, None, None))      # … et rien pour celle qui l'a saisie
+        self.assertEqual(p("Salma", True, [], None), (1.0, None, None))              # client de personne : comme avant
+        # Ni son client, ni sa commande : elle ne compte pas pour lui.
+        self.assertEqual(p("Sadok", False, ["Nejib"], "Jamel"), (None, None, None))
+        # Client affecté à deux vendeurs, traité par un troisième : la part du vendeur du client se partage.
+        self.assertEqual(p("Sadok", True, ["Jamel", "Nejib"], "Sadok"), (0.75, "traite", "Jamel, Nejib"))
+        self.assertEqual(p("Nejib", False, ["Jamel", "Nejib"], "Sadok"), (0.125, "affecte", "Sadok"))
+        # Les deux parts font le taux normal avec 1,5 % + 0,5 % : la vente ne coûte pas plus cher.
+        self.assertAlmostEqual((0.75 + 0.25) * 0.02, 0.02)
+
+    def test_simulateur(self):
+        bareme = RP.tranches_normalisees([(0, 90000, 0), (90000, 120000, 2), (120000, None, 3)])
+        config = {"taux_vente": 0.02, "taux_nouveau": 0.03, "depuis": "2027-01-01", "groupes_nouveau": ("Technicien",),
+                  "paliers": {"E1": {2026: bareme}}, "mode_paliers": RP.MODE_TRANCHE}
+        s = RP.simulation(150000, 30000, 2027, "E1", config)
+        self.assertEqual((s["prime_ventes"], s["prime_nouveaux"], s["annuelle"], s["total"]), (2400.0, 900.0, 1500.0, 4800.0))
+        self.assertEqual((s["taux_effectif"], s["nouveau_actif"]), (3.2, True))
+        # 2026 : le taux « nouveau client » ne vaut pas encore, la prime annuelle si.
+        s = RP.simulation(150000, 30000, 2026, "E1", config)
+        self.assertEqual((s["prime_ventes"], s["prime_nouveaux"], s["annuelle"], s["nouveau_actif"]), (2400.0, 600.0, 1500.0, False))
+        # Sur tout le total ; employé sans barème ; montants absurdes ramenés à quelque chose de sensé.
+        self.assertEqual(RP.simulation(150000, 0, 2027, "E1", {**config, "mode_paliers": RP.MODE_TOTAL})["annuelle"], 4500.0)
+        s = RP.simulation(150000, 0, 2027, "E2", config)
+        self.assertEqual((s["annuelle"], s["tranches"], s["total"]), (0.0, [], 3000.0))
+        s = RP.simulation(1000, 5000, 2027, "E1", config)                # « dont nouveaux » plus grand que le total
+        self.assertEqual((s["nouveaux_ht"], s["prime_ventes"], s["prime_nouveaux"]), (1000.0, 0.0, 30.0))
+        s = RP.simulation(-5, 0, 2027, "E1", config)
+        self.assertEqual((s["ventes_ht"], s["total"], s["taux_effectif"]), (0.0, 0.0, 0.0))
 
     def test_synthese_prime_annuelle_au_4e_trimestre_hors_coefficient(self):
         lignes = [{"trimestre": "Q1", "prime": 100.0}, {"trimestre": "Q4", "prime": 40.0},
@@ -472,6 +540,13 @@ class TestNouvellesReglesPures(unittest.TestCase):
         self.assertEqual(RP._phrase_regles_pdf({"depuis": None}, escape_html, format_date), "")
         self.assertIn("Retour", RP._type_pdf({"retour": "DN-R", "type": "Retour"}, escape_html))
         self.assertIn("Nouveau pro 3 %", RP._type_pdf({"type": "", "nouveau_depuis": "2027-02-01", "taux": 0.03}, escape_html))
+        self.assertNotIn("traité", phrase)                              # pas de partage réglé : pas un mot dessus
+        phrase = RP._phrase_regles_pdf({**regles, "taux_traite": 0.015, "taux_affecte": 0.005}, escape_html, format_date)
+        self.assertIn("1.5 % pour celui qui a traité la commande, 0.5 % pour le vendeur du client", phrase)
+        self.assertIn("Client de Nejib · 1.5 %", RP._type_pdf(
+            {"type": "", "taux": 0.015, "partage": {"role": "traite", "avec": "Nejib"}}, escape_html))
+        self.assertIn("Traité par Jamel · 0.5 %", RP._type_pdf(
+            {"type": "", "taux": 0.005, "partage": {"role": "affecte", "avec": "Jamel"}}, escape_html))
         self.assertEqual(RP._type_pdf({"type": ""}, escape_html), "")
 
 
@@ -498,14 +573,18 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         frappe.db.rollback(save_point="nouvelles_regles")
         frappe.clear_cache(doctype="Config Prime")
 
-    def _regler(self, depuis, paliers=()):
+    def _regler(self, depuis, paliers=(), partage=(0, 0), mode=None, employes=None):
+        """`paliers` : [(de, à ou None, %)] pour le vendeur du test ; `partage` : (% traité, % affecté)."""
         import frappe
         cfg = frappe.get_doc("Config Prime")
         cfg.taux_vente, cfg.taux_nouveau_client, cfg.date_nouvelles_regles = 2, 3, depuis
-        cfg.set("employes", [{"employee": self.emp.name, "mode": "Ventes"}])
+        cfg.taux_traite, cfg.taux_affecte = partage
+        cfg.mode_paliers = mode or RP.MODE_TRANCHE
+        cfg.set("employes", [{"employee": e, "mode": "Ventes"} for e in (employes or [self.emp.name])])
         cfg.set("groupes_nouveau_client", [{"customer_group": g} for g in RP.GROUPES_PROS_DEFAUT
                                            if frappe.db.exists("Customer Group", g)])
-        cfg.set("paliers", [{"employee": self.emp.name, "annee": self.annee, "seuil": s, "taux": t} for s, t in paliers])
+        cfg.set("paliers", [{"employee": self.emp.name, "annee": self.annee, "seuil": de, "plafond": a, "taux": t}
+                            for de, a, t in paliers])
         cfg.save()
         frappe.clear_cache(doctype="Config Prime")
         return RP._config()
@@ -520,24 +599,31 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         self.assertIsNone(RP._annuelle(self.emp.name, self.annee, apres, config))      # aucun palier saisi
 
     def test_prime_annuelle_sans_les_autres_regles(self):
-        """Sa décision : les paliers comptent dès cette année, alors que le taux nouveau client et
-        les retours ne commencent que l'an prochain."""
+        """Sa décision : les tranches comptent dès cette année, alors que le taux nouveau client, les
+        retours et le partage ne commencent que l'an prochain."""
         avant = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02)
         total = sum(l["ht_e"] for l in avant if l["trimestre"])
-        config = self._regler(f"{self.annee + 1}-01-01", paliers=[(max(total / 2, 1), 0.25)])
+        moitie = round(max(total / 2, 1), 3)
+        config = self._regler(f"{self.annee + 1}-01-01", paliers=[(0, moitie, 0), (moitie, None, 0.25)], partage=(1.5, 0.5))
         lignes, _taches, _mode = RP._calcul_employe(self.emp, self.annee, self.debut, self.fin, config)
         self.assertEqual([(l["commande"], l["prime"]) for l in lignes], [(l["commande"], l["prime"]) for l in avant])
+        self.assertFalse([l for l in lignes if l["partage"]])                       # pas de partage avant la date
         d = RP.get_data(self.annee, self.emp.name)["detail"]
-        self.assertAlmostEqual(d["annuelle"]["montant"], total * 0.25 / 100, places=2)
+        self.assertAlmostEqual(d["annuelle"]["montant"], (total - moitie) * 0.25 / 100, places=2)   # la part au-dessus
         self.assertEqual(d["trimestres"][3]["annuelle"], d["annuelle"]["montant"])
         self.assertIsNone(RP.get_data(self.annee - 1, self.emp.name)["detail"]["annuelle"])   # pas l'année d'avant
+        # Réglage « à tout le total » : le pourcentage de la tranche atteinte, sur tout.
+        self._regler(f"{self.annee + 1}-01-01", paliers=[(0, moitie, 0), (moitie, None, 0.25)], mode=RP.MODE_TOTAL)
+        d = RP.get_data(self.annee, self.emp.name)["detail"]
+        self.assertAlmostEqual(d["annuelle"]["montant"], total * 0.25 / 100, places=2)
 
     def test_nouveau_client_pro_retours_et_paliers(self):
         import frappe
         from frappe.utils import flt
         avant = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02)
         total_avant = sum(l["ht_e"] for l in avant if l["trimestre"])
-        config = self._regler(f"{self.annee}-01-01", paliers=[(max(total_avant / 2, 1), 0.25), (total_avant * 10 + 1, 1)])
+        config = self._regler(f"{self.annee}-01-01", paliers=[(max(total_avant / 2, 1), None, 0.25), (total_avant * 10 + 1, None, 1)],
+                              mode=RP.MODE_TOTAL)
         lignes, _taches, _mode = RP._calcul_employe(self.emp, self.annee, self.debut, self.fin, config)
         ventes = [l for l in lignes if not l.get("retour")]
         retours = [l for l in lignes if l.get("retour")]
@@ -559,7 +645,8 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         for r in retours:
             self.assertLess(r["ht_e"], 0)
             self.assertEqual(r["type"], "Retour")
-        # Prime annuelle : premier palier atteint, sur tout le total (retours déduits).
+        self.assertFalse([l for l in lignes if l["partage"]])        # partage réglé à 0 : personne ne partage
+        # Prime annuelle : première tranche atteinte, ici réglée « sur tout le total » (retours déduits).
         a = RP._annuelle(self.emp.name, self.annee, lignes, config)
         total = sum(l["ht_e"] for l in lignes if l["trimestre"])
         self.assertAlmostEqual(a["total_ht"], total, places=2)
@@ -574,19 +661,107 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         if d["detail"]["trimestres"][3]["ouvert"]:
             self.assertIn("dont prime annuelle", RP._html_pdf(RP._detail_employe(self.annee, self.emp.name), "TND"))
 
+    def test_partage_sur_les_vraies_commandes(self):
+        """Partage 1,5 % / 0,5 % depuis le 1er janvier, entre tous les vendeurs du site."""
+        import frappe
+        vendeurs = RP._employes_vendeurs(self.annee)
+        avant = {e.name: RP._lignes_employe(e, self.annee, self.debut, self.fin, 0.02) for e in vendeurs}
+        config = self._regler(f"{self.annee}-01-01", partage=(1.5, 0.5), employes=[e.name for e in vendeurs])
+        config = {**config, "groupes_nouveau": ()}                   # un seul sujet : le partage, pas le taux nouveau client
+        apres = {e.name: [l for l in RP._lignes_employe(e, self.annee, self.debut, self.fin, 0.02, config) if not l.get("retour")]
+                 for e in vendeurs}
+        par_nom = {e.employee_name: e.name for e in vendeurs}
+        partagees = 0
+        for e in vendeurs:
+            lignes = {l["commande"]: l for l in apres[e.name]}
+            for l in lignes.values():
+                with self.subTest(vendeur=e.employee_name, commande=l["commande"]):
+                    self.assertAlmostEqual(l["prime"], l["taux"] * l["ht_e"], places=3)
+                    if not l["partage"]:
+                        self.assertEqual((l["part"], l["taux"]), (1.0, 0.02))
+                        continue
+                    partagees += 1
+                    if l["partage"]["role"] == "traite":
+                        self.assertEqual((l["part"], round(l["taux"], 6)), (0.75, 0.015))
+                        # Le vendeur du client, s'il est seul et suivi ici, a la même commande à 0,5 %.
+                        autre = par_nom.get(l["partage"]["avec"])
+                        if autre and l["client"] in RP._clients_de(l["partage"]["avec"]):
+                            en_face = {x["commande"]: x for x in apres[autre]}.get(l["commande"])
+                            self.assertIsNotNone(en_face)
+                            self.assertEqual((en_face["partage"]["role"], en_face["partage"]["avec"], round(en_face["taux"], 6)),
+                                             ("affecte", e.employee_name, 0.005))
+                    else:
+                        self.assertEqual(l["partage"]["role"], "affecte")
+                        self.assertLessEqual(l["part"], 0.25)
+                        self.assertNotEqual(l["partage"]["avec"], e.employee_name)
+        # Le partage ne crée pas de prime : à taux égal, le total versé ne dépasse pas celui d'avant.
+        total_avant = sum(l["prime"] for ls in avant.values() for l in ls)
+        total_apres = sum(l["prime"] for ls in apres.values() for l in ls)
+        self.assertLessEqual(total_apres, total_avant + 0.01)
+        if not partagees:
+            self.skipTest("aucune commande traitée par un vendeur pour le client d'un autre sur ce site")
+
+    def test_simulateur_pre_rempli_et_reserve(self):
+        import frappe
+        moitie = 50000
+        self._regler(f"{self.annee + 1}-01-01", paliers=[(0, moitie, 0), (moitie, None, 1)], partage=(1.5, 0.5))
+        s = RP.simuler(self.emp.name)                                 # sans montant : ses ventes de l'année
+        self.assertTrue(s["pre_rempli"])
+        self.assertEqual((s["employee"], s["annee"], s["annees"]), (self.emp.name, self.annee, [self.annee, self.annee + 1]))
+        self.assertGreater(s["ventes_ht"], 0)
+        self.assertLessEqual(s["nouveaux_ht"], s["ventes_ht"])
+        self.assertAlmostEqual(s["total"], s["prime_ventes"] + s["prime_nouveaux"] + s["annuelle"], places=2)
+        s = RP.simuler(self.emp.name, self.annee + 1, 150000, 30000)  # montants saisis, règles de l'an prochain
+        self.assertFalse(s["pre_rempli"])
+        self.assertEqual((s["prime_ventes"], s["prime_nouveaux"], s["annuelle"], s["total"]), (2400.0, 900.0, 1000.0, 4300.0))
+        self.assertRaises(frappe.ValidationError, RP.simuler)        # la direction doit choisir un employé
+        # Un employé ne simule que pour lui ; quelqu'un sans prime, pas du tout.
+        if self.emp.user_id and not RP.voit_tout(self.emp.user_id):
+            autre = frappe.db.get_value("Employee", {"status": "Active", "name": ["!=", self.emp.name]}, "name")
+            frappe.set_user(self.emp.user_id)
+            try:
+                self.assertEqual(RP.simuler(autre, self.annee + 1, 1000, 0)["employee"], self.emp.name)
+            finally:
+                frappe.set_user("Administrator")
+        sans_prime = frappe.db.get_value("User", {"enabled": 1, "user_type": "System User",
+                                                  "name": ["not in", ["Administrator", "Guest", self.emp.user_id or ""]]}, "name")
+        if sans_prime and not RP.voit_tout(sans_prime) and not RP.employe_avec_prime(sans_prime):
+            frappe.set_user(sans_prime)
+            try:
+                self.assertRaises(frappe.PermissionError, RP.simuler, self.emp.name)
+            finally:
+                frappe.set_user("Administrator")
+
+    def test_reglages_refuses(self):
+        import frappe
+        for paliers in ([(100, 50, 1)],                               # « à » avant « de »
+                        [(0, 100, 1), (50, 200, 2)],                  # deux tranches qui se chevauchent
+                        [(0, 100, 150)]):                             # pourcentage impossible
+            with self.subTest(paliers=paliers):
+                self.assertRaises(frappe.ValidationError, self._regler, None, paliers)
+        self.assertRaises(frappe.ValidationError, self._regler, None, (), (150, 0))
+        self._regler(None, [(0, 100, 1), (100, None, 2)])            # bout à bout : accepté
+
     def test_valeurs_de_depart_posees_une_seule_fois(self):
         import frappe
         cfg = frappe.get_doc("Config Prime")
         cfg.defauts_poses, cfg.date_nouvelles_regles, cfg.taux_nouveau_client = 0, None, 0
         cfg.set("groupes_nouveau_client", [])
         cfg.save()
+        # Champs qui viennent d'être ajoutés : pas encore de ligne en base.
+        frappe.db.delete("Singles", {"doctype": "Config Prime", "field": ["in", ["taux_traite", "taux_affecte", "mode_paliers"]]})
         RP.poser_defauts()
         cfg = frappe.get_doc("Config Prime")
-        self.assertEqual((str(cfg.date_nouvelles_regles), cfg.taux_nouveau_client, cfg.defauts_poses),
-                         (RP.DATE_REGLES_DEFAUT, RP.TAUX_NOUVEAU_DEFAUT, 1))
+        self.assertEqual((cfg.date_nouvelles_regles, cfg.taux_nouveau_client, cfg.defauts_poses), (None, 0, 1))  # déjà enregistrés : gardés
+        self.assertEqual((cfg.taux_traite, cfg.taux_affecte, cfg.mode_paliers),
+                         (RP.TAUX_TRAITE_DEFAUT, RP.TAUX_AFFECTE_DEFAUT, RP.MODE_TRANCHE))
         self.assertTrue(cfg.groupes_nouveau_client)
-        cfg.taux_nouveau_client, cfg.date_nouvelles_regles = 4, None      # la direction change d'avis…
+        frappe.db.delete("Singles", {"doctype": "Config Prime", "field": ["in", ["date_nouvelles_regles", "taux_nouveau_client"]]})
+        RP.poser_defauts()
+        cfg = frappe.get_doc("Config Prime")
+        self.assertEqual((str(cfg.date_nouvelles_regles), cfg.taux_nouveau_client), (RP.DATE_REGLES_DEFAUT, RP.TAUX_NOUVEAU_DEFAUT))
+        cfg.taux_nouveau_client, cfg.date_nouvelles_regles, cfg.taux_traite = 4, None, 0      # la direction change d'avis…
         cfg.save()
         RP.poser_defauts()                                                # … un nouveau migrate n'y touche pas
         cfg = frappe.get_doc("Config Prime")
-        self.assertEqual((cfg.date_nouvelles_regles, cfg.taux_nouveau_client), (None, 4))
+        self.assertEqual((cfg.date_nouvelles_regles, cfg.taux_nouveau_client, cfg.taux_traite), (None, 4, 0))

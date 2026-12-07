@@ -44,12 +44,18 @@ valent que pour les livraisons à partir de `date_nouvelles_regles` ; avant, rie
 - RETOURS : un BL de retour retire sa part de prime dans le trimestre du RETOUR (ligne négative,
   au taux de la commande d'origine) ; la commande reste rangée dans son trimestre de livraison,
   on ne recalcule pas un trimestre déjà payé.
+- CLIENT D'UN AUTRE VENDEUR : quand un vendeur crée la commande d'un client affecté à un autre
+  vendeur (équipe de vente de la fiche client), la prime se partage — 1,5 % pour celui qui a
+  traité, 0,5 % pour le vendeur du client (réglables). Avant cette règle, l'équipe de vente
+  recopiée sur la commande donnait TOUT au vendeur du client et rien à celui qui avait traité.
+  Une commande créée par quelqu'un sans prime de vente laisse tout au vendeur du client.
 Et, sans lien avec cette date :
-- PRIME ANNUELLE PAR PALIERS, pour les employés payés sur les ventes : quand le total HT éligible
-  de l'année atteint un palier, son pourcentage s'applique à TOUT le total de l'année ; seul le
-  palier le plus haut atteint compte. Elle s'ajoute au 4e trimestre, hors coefficient. Chaque
-  palier porte l'année à partir de laquelle il vaut (2026 : sa décision du 07/12/2026) ; le
-  barème d'une année sert aux suivantes tant qu'un plus récent n'est pas saisi.
+- PRIME ANNUELLE PAR TRANCHES, pour les employés payés sur les ventes : un barème « de … à … :
+  x % » par employé ; le pourcentage s'applique à la part des ventes HT de l'année située dans
+  la tranche (ou, au choix du réglage, à tout le total). Elle s'ajoute au 4e trimestre, hors
+  coefficient. Chaque tranche porte l'année à partir de laquelle elle vaut (2026 : sa décision
+  du 07/12/2026) ; le barème d'une année sert aux suivantes tant qu'un plus récent n'est pas saisi.
+- SIMULATEUR (`simuler`) : pour un employé et un montant de ventes, les deux primes de vente.
 
 Nouveauté : chaque commande est rangée dans le trimestre de sa PREMIÈRE
 livraison (date du BL). C'est le trimestre où le rapport l'a fait apparaître,
@@ -87,6 +93,10 @@ JOURS_NOUVEAU = 365            # « première année » d'un client, et silence 
 TAUX_NOUVEAU_DEFAUT = 3.0      # % — son chiffre du 07/12/2026
 GROUPES_PROS_DEFAUT = ("Technicien", "Quincaillerie", "Compte Pro", "Pro Grand Rayon")
 DATE_REGLES_DEFAUT = "2027-01-01"
+TAUX_TRAITE_DEFAUT = 1.5       # % — celui qui a traité la commande du client d'un autre (son exemple du 07/12/2026)
+TAUX_AFFECTE_DEFAUT = 0.5      # % — le vendeur du client
+MODE_TRANCHE = "À la part des ventes située dans la tranche"
+MODE_TOTAL = "À tout le total de l’année"
 
 
 # --------------------------------------------------------------------------- règles pures
@@ -182,31 +192,93 @@ def depart_premiere_annee(livraisons, jour, jours: int = JOURS_NOUVEAU):
     return depart if (jour - depart).days < jours else None
 
 
-def palier_atteint(total: float, paliers) -> tuple | None:
-    """PURE. `paliers` : [(seuil, taux en %)]. Le plus haut palier dont le seuil est atteint."""
-    atteints = [p for p in sorted(paliers) if flt(total) >= flt(p[0])]
-    return atteints[-1] if atteints else None
+def tranches_normalisees(lignes) -> list[tuple]:
+    """PURE. `lignes` : [(de, à ou None, taux en %)] en vrac. Triées ; un « à » vide vaut le début
+    de la tranche suivante, et rien (sans limite) pour la dernière."""
+    tri = sorted(((flt(de), flt(a) or None, flt(taux)) for de, a, taux in lignes), key=lambda t: t[0])
+    return [(de, a or (tri[i + 1][0] if i + 1 < len(tri) else None), taux) for i, (de, a, taux) in enumerate(tri)]
 
 
-def prochain_palier(total: float, paliers) -> tuple | None:
-    """PURE. Le premier palier pas encore atteint."""
-    for p in sorted(paliers):
-        if flt(total) < flt(p[0]):
-            return p
+def detail_tranches(total: float, tranches, mode: str = MODE_TRANCHE) -> list[dict]:
+    """PURE. Ce que chaque tranche rapporte pour ce total de l'année.
+    MODE_TRANCHE : le pourcentage s'applique à la part des ventes située dans la tranche (les
+    montants s'additionnent). MODE_TOTAL : seul compte le pourcentage de la tranche où se trouve
+    le total, appliqué à tout le total (plafonné au « à » de cette tranche s'il est dépassé)."""
+    total = flt(total)
+    atteintes = [i for i, (de, _a, _t) in enumerate(tranches) if total >= de and total > 0]
+    out = []
+    for i, (de, a, taux) in enumerate(tranches):
+        atteinte = i in atteintes
+        if mode == MODE_TOTAL:
+            base = min(total, a) if a else total
+            base = base if atteinte and i == atteintes[-1] else 0.0
+        else:
+            base = max(0.0, (min(total, a) if a else total) - de) if atteinte else 0.0
+        out.append({"de": de, "a": a, "taux": taux, "atteinte": atteinte, "base": flt(base, PRECISION),
+                    "montant": flt(base * taux / 100.0, PRECISION)})
+    return out
+
+
+def prochaine_tranche(total: float, tranches) -> tuple | None:
+    """PURE. La première tranche pas encore atteinte."""
+    for t in tranches:
+        if flt(total) < t[0]:
+            return t
     return None
 
 
 def paliers_de_l_annee(par_annee: dict, annee: int) -> list:
-    """PURE. `par_annee` : {année de départ: [(seuil, taux)]}. Le barème le plus récent déjà en
-    vigueur cette année-là ; rien pour une année d'avant le premier barème."""
+    """PURE. `par_annee` : {année de départ: tranches}. Le barème le plus récent déjà en vigueur
+    cette année-là ; rien pour une année d'avant le premier barème."""
     en_vigueur = [a for a in par_annee if cint(a) <= cint(annee)]
-    return sorted(par_annee[max(en_vigueur, key=cint)]) if en_vigueur else []
+    return list(par_annee[max(en_vigueur, key=cint)]) if en_vigueur else []
 
 
-def prime_annuelle(total: float, paliers) -> float:
-    """PURE. Le pourcentage du palier atteint, sur TOUT le total de l'année."""
-    p = palier_atteint(total, paliers)
-    return flt(flt(total) * flt(p[1]) / 100.0, PRECISION) if p else 0.0
+def prime_annuelle(total: float, tranches, mode: str = MODE_TRANCHE) -> float:
+    """PURE. La prime annuelle pour ce total de ventes HT."""
+    return flt(sum(t["montant"] for t in detail_tranches(total, tranches, mode)), PRECISION)
+
+
+def part_de_prime(nom: str, est_traitant: bool, affectes: list[str], traitant_vendeur: str | None,
+                  taux_vente: float, taux_traite: float, taux_affecte: float) -> tuple:
+    """PURE. Partage quand un vendeur traite le client d'un autre → (part, rôle, avec qui) ; la
+    part est une fraction du taux normal (1 = tout), ou None si la commande ne compte pas pour lui.
+    `affectes` : les vendeurs à qui le client est affecté pour cette commande ; `traitant_vendeur` :
+    le nom de celui qui a créé la commande s'il a une prime de vente, sinon None."""
+    autres = [a for a in affectes if a != nom]
+    if est_traitant:
+        if nom in affectes or not autres:
+            return 1.0, None, None                       # son client, ou le client de personne
+        if traitant_vendeur != nom:
+            return None, None, None                      # il n'a pas de prime de vente : tout reste au vendeur du client
+        return flt(taux_traite) / flt(taux_vente), "traite", ", ".join(autres)
+    if nom not in affectes:
+        return None, None, None
+    if traitant_vendeur and traitant_vendeur != nom:
+        return flt(taux_affecte) / flt(taux_vente) / len(affectes), "affecte", traitant_vendeur
+    return 1.0, None, None                               # créée par quelqu'un sans prime de vente : tout pour lui
+
+
+def simulation(ventes_ht: float, nouveaux_ht: float, annee: int, employee: str, config: dict) -> dict:
+    """PURE (lit seulement `config`). Les deux primes de vente d'un employé pour un total de
+    ventes HT sur l'année, dont `nouveaux_ht` chez des nouveaux clients pros."""
+    ventes = max(flt(ventes_ht), 0.0)
+    nouveaux = min(max(flt(nouveaux_ht), 0.0), ventes)
+    depuis = config.get("depuis")
+    nouveau_actif = bool(depuis) and cint(annee) >= getdate(depuis).year and bool(config.get("groupes_nouveau"))
+    taux_nouveau = config["taux_nouveau"] if nouveau_actif else config["taux_vente"]
+    prime_ventes = flt((ventes - nouveaux) * config["taux_vente"], PRECISION)
+    prime_nouveaux = flt(nouveaux * taux_nouveau, PRECISION)
+    tranches = paliers_de_l_annee((config.get("paliers") or {}).get(employee) or {}, annee)
+    mode = config.get("mode_paliers") or MODE_TRANCHE
+    detail = detail_tranches(ventes, tranches, mode)
+    annuelle = flt(sum(t["montant"] for t in detail), PRECISION)
+    total = flt(prime_ventes + prime_nouveaux + annuelle, PRECISION)
+    return {"annee": cint(annee), "ventes_ht": ventes, "nouveaux_ht": nouveaux,
+            "taux_vente": config["taux_vente"], "taux_nouveau": taux_nouveau, "nouveau_actif": nouveau_actif,
+            "regles_depuis": depuis, "prime_ventes": prime_ventes, "prime_nouveaux": prime_nouveaux,
+            "tranches": detail, "mode_paliers": mode, "annuelle": annuelle, "total": total,
+            "taux_effectif": flt(total / ventes * 100.0, 3) if ventes else 0.0}
 
 
 # --------------------------------------------------------------------------- accès données
@@ -216,36 +288,46 @@ def _config() -> dict:
     cfg = frappe.get_cached_doc("Config Prime") if frappe.db.exists("DocType", "Config Prime") else None
     if not cfg:
         return {"taux_vente": COMMISSION, "taux_mo": COMMISSION, "modes": {},
-                "depuis": None, "taux_nouveau": COMMISSION, "groupes_nouveau": (), "paliers": {}}
+                "depuis": None, "taux_nouveau": COMMISSION, "groupes_nouveau": (), "paliers": {},
+                "mode_paliers": MODE_TRANCHE, "taux_traite": 0.0, "taux_affecte": 0.0}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
-    paliers = defaultdict(lambda: defaultdict(list))      # {employé: {année de départ: [(seuil, taux)]}}
+    paliers = defaultdict(lambda: defaultdict(list))      # {employé: {année de départ: [(de, à, taux)]}}
     for p in cfg.get("paliers") or []:
-        paliers[p.employee][cint(p.annee)].append((flt(p.seuil), flt(p.taux)))
+        paliers[p.employee][cint(p.annee)].append((flt(p.seuil), flt(p.get("plafond")) or None, flt(p.taux)))
     return {"taux_vente": flt(cfg.taux_vente) / 100.0, "taux_mo": flt(cfg.taux_main_oeuvre) / 100.0, "modes": modes,
             "depuis": str(cfg.get("date_nouvelles_regles")) if cfg.get("date_nouvelles_regles") else None,
             "taux_nouveau": flt(cfg.get("taux_nouveau_client")) / 100.0,
             "groupes_nouveau": tuple(g.customer_group for g in cfg.get("groupes_nouveau_client") or []),
-            "paliers": {e: {a: sorted(ps) for a, ps in par_annee.items()} for e, par_annee in paliers.items()}}
+            "paliers": {e: {a: tranches_normalisees(ps) for a, ps in par_annee.items()}
+                        for e, par_annee in paliers.items()},
+            "mode_paliers": cfg.get("mode_paliers") if cfg.get("mode_paliers") in (MODE_TRANCHE, MODE_TOTAL) else MODE_TRANCHE,
+            "taux_traite": flt(cfg.get("taux_traite")) / 100.0, "taux_affecte": flt(cfg.get("taux_affecte")) / 100.0}
 
 
 def poser_defauts():
-    """Valeurs de départ des nouveaux champs de « Config Prime », UNE fois (case cachée
-    `defauts_poses`) : un champ ajouté à un réglage unique naît vide, et on ne veut ni un taux à
-    0 %, ni réécrire ce que la direction a changé depuis. Appelé après chaque migrate."""
+    """Valeurs de départ des nouveaux champs de « Config Prime », UNE fois chacune : un champ
+    ajouté à un réglage unique naît vide, et on ne veut ni un taux à 0 %, ni réécrire ce que la
+    direction a changé depuis. Un champ jamais enregistré n'a pas de ligne dans tabSingles : c'est
+    le signe qu'il faut le poser. Les groupes (table) suivent la case cachée `defauts_poses`.
+    Appelé après chaque migrate."""
     if not frappe.db.exists("DocType", "Config Prime"):
         return
-    cfg = frappe.get_doc("Config Prime")
-    if not cfg.meta.has_field("defauts_poses") or cint(cfg.defauts_poses):
-        return
-    cfg.date_nouvelles_regles = cfg.date_nouvelles_regles or DATE_REGLES_DEFAUT
-    cfg.taux_nouveau_client = flt(cfg.taux_nouveau_client) or TAUX_NOUVEAU_DEFAUT
-    if not cfg.get("groupes_nouveau_client"):
-        for groupe in GROUPES_PROS_DEFAUT:
-            if frappe.db.exists("Customer Group", groupe):
-                cfg.append("groupes_nouveau_client", {"customer_group": groupe})
-    cfg.defauts_poses = 1
-    cfg.flags.ignore_permissions = True
-    cfg.save()
+    meta = frappe.get_meta("Config Prime")
+    deja = set(frappe.db.sql_list("select field from `tabSingles` where doctype = 'Config Prime'"))
+    for champ, valeur in (("date_nouvelles_regles", DATE_REGLES_DEFAUT), ("taux_nouveau_client", TAUX_NOUVEAU_DEFAUT),
+                          ("taux_traite", TAUX_TRAITE_DEFAUT), ("taux_affecte", TAUX_AFFECTE_DEFAUT),
+                          ("mode_paliers", MODE_TRANCHE)):
+        if meta.has_field(champ) and champ not in deja:
+            frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
+    if meta.has_field("defauts_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_poses")):
+        cfg = frappe.get_doc("Config Prime")
+        if not cfg.get("groupes_nouveau_client"):
+            for groupe in GROUPES_PROS_DEFAUT:
+                if frappe.db.exists("Customer Group", groupe):
+                    cfg.append("groupes_nouveau_client", {"customer_group": groupe})
+        cfg.defauts_poses = 1
+        cfg.flags.ignore_permissions = True
+        cfg.save()
     frappe.clear_cache(doctype="Config Prime")
 
 
@@ -337,7 +419,7 @@ def _commandes_livrees(user_id: str, clients: tuple, debut: str, fin: str, depui
     fermée — c'est la ligne de retour (`_retours`) qui retire la prime, au trimestre du retour.
     Avant ce jour, et sans `depuis`, la requête est celle d'origine, au BL près."""
     return frappe.db.sql("""
-        SELECT so.name, so.customer, so.customer_name, so.transaction_date,
+        SELECT so.name, so.owner, so.customer, so.customer_name, so.transaction_date,
                so.delivery_date, MIN(dn.posting_date) AS date_livraison
         FROM `tabSales Order` so
         LEFT JOIN `tabDelivery Note Item` dni ON dni.against_sales_order = so.name
@@ -362,7 +444,7 @@ def _retours(user_id: str, clients: tuple, debut: str, fin: str, depuis: str) ->
     """BL de retour validés de la période (et des nouvelles règles), par retour et par commande de
     l'employé, avec leur HT éligible (négatif) et la première livraison de la commande."""
     return frappe.db.sql("""
-        SELECT x.retour, x.date_retour, so.name AS commande, so.customer, so.customer_name, so.transaction_date,
+        SELECT x.retour, x.date_retour, so.name AS commande, so.owner, so.customer, so.customer_name, so.transaction_date,
                SUM(x.ttc) AS ttc, SUM(x.ht) AS ht, SUM(x.ttc_e) AS ttc_e, SUM(x.ht_e) AS ht_e,
                (SELECT MIN(d.posting_date) FROM `tabDelivery Note Item` di
                   JOIN `tabDelivery Note` d ON d.name = di.parent
@@ -401,6 +483,30 @@ def _livraisons_des_pros(clients, groupes) -> dict[str, list]:
             GROUP BY customer, posting_date""", (tuple(pros),)):
             dates[client].append(getdate(jour))
     return dates
+
+
+def _equipes_des_clients(clients) -> dict[str, list[str]]:
+    """{client: vendeurs de l'équipe de vente de sa fiche} — à qui le client est affecté."""
+    clients = [c for c in set(clients) if c]
+    equipes = defaultdict(list)
+    if clients:
+        for r in frappe.db.sql("""
+            SELECT parent, sales_person FROM `tabSales Team`
+            WHERE parenttype = 'Customer' AND parent IN %s
+        """, (tuple(clients),), as_dict=True):
+            equipes[r.parent].append(r.sales_person)
+    return equipes
+
+
+def _vendeurs_par_compte(config: dict) -> dict[str, str]:
+    """{compte: nom de l'employé} pour ceux qui ont une prime de VENTE (listés dans Config Prime,
+    mode Ventes ou Ventes + Main d'œuvre) : eux seuls déclenchent le partage quand ils traitent."""
+    vendeurs = [e for e, mode in (config.get("modes") or {}).items() if compte_ventes(mode)]
+    if not vendeurs:
+        return {}
+    rows = frappe.get_all("Employee", filters={"name": ["in", vendeurs], "user_id": ["is", "set"]},
+                          fields=["user_id", "employee_name"])
+    return {r.user_id: r.employee_name for r in rows}
 
 
 def _equipes_de_vente(noms: list[str]) -> dict[str, list[str]]:
@@ -465,8 +571,8 @@ def _versements(annee: int, employee: str | None = None) -> list[dict]:
 def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = COMMISSION,
                     config: dict | None = None) -> list[dict]:
     """Les commandes livrées de l'employé et leur prime. Avec `config` et une date de nouvelles
-    règles : taux « nouveau client pro » et lignes de retour (négatives) à partir de cette date.
-    Sans `config` : le calcul d'origine, un seul taux."""
+    règles : taux « nouveau client pro », lignes de retour (négatives) et partage avec le vendeur
+    du client à partir de cette date. Sans `config` : le calcul d'origine, un seul taux."""
     depuis = (config or {}).get("depuis")
     clients = _clients_de(emp.employee_name)
     commandes = _commandes_livrees(emp.user_id, clients, debut, fin, depuis)
@@ -475,8 +581,22 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
     equipes = _equipes_de_vente(noms)
     montants = _montants([c.name for c in commandes])
     er = _commandes_er(noms)
-    pros = _livraisons_des_pros([c.customer for c in commandes] + [r.customer for r in retours],
-                                config["groupes_nouveau"]) if depuis else {}
+    tous_clients = [c.customer for c in commandes] + [r.customer for r in retours]
+    pros = _livraisons_des_pros(tous_clients, config["groupes_nouveau"]) if depuis else {}
+    partage = bool(depuis) and flt(taux) > 0 and bool(flt(config.get("taux_traite")) or flt(config.get("taux_affecte")))
+    equipes_clients = _equipes_des_clients(tous_clients) if partage else {}
+    vendeurs = _vendeurs_par_compte(config) if partage else {}
+
+    def part_de(commande, createur, client, jour_livraison):
+        """(part du taux, rôle, avec qui) — part None : la commande ne compte pas pour lui."""
+        equipe_cde = equipes.get(commande, [])
+        if not partage or not jour_livraison or not regles_actives(jour_livraison, depuis):
+            return (1.0, None, None) if appartient(equipe_cde, emp.employee_name) else (None, None, None)
+        # À qui le client est affecté POUR CETTE COMMANDE : l'équipe de vente recopiée sur la commande ;
+        # à défaut (commande sans équipe), celle de la fiche client.
+        affectes = equipe_cde or equipes_clients.get(client, [])
+        return part_de_prime(emp.employee_name, createur == emp.user_id, affectes, vendeurs.get(createur),
+                             taux, config["taux_traite"], config["taux_affecte"])
 
     def taux_de(client, jour_livraison):
         """(taux, jour où le client est devenu nouveau ou None) pour une commande livrée ce jour-là."""
@@ -487,12 +607,14 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
 
     lignes = []
     for c in commandes:
-        if not appartient(equipes.get(c.name, []), emp.employee_name):
+        part, role, avec = part_de(c.name, c.owner, c.customer, c.date_livraison)
+        if part is None:
             continue
         m = montants.get(c.name) or {}
         ht_e = flt(m.get("ht_e"))
         date_liv = c.date_livraison or c.delivery_date or c.transaction_date
         taux_ligne, nouveau = taux_de(c.customer, c.date_livraison)
+        taux_ligne = taux_ligne * part
         lignes.append({
             "commande": c.name,
             "date_commande": str(c.transaction_date),
@@ -506,14 +628,18 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             "ht_e": flt(ht_e, PRECISION),
             "prime": prime_de(ht_e, taux_ligne),
             "taux": taux_ligne,
+            "part": part,
+            "partage": {"role": role, "avec": avec} if role else None,
             "nouveau_depuis": str(nouveau) if nouveau else None,
             "type": "E/R" if c.name in er else "",
         })
     for r in retours:
-        if not appartient(equipes.get(r.commande, []), emp.employee_name) or not flt(r.ht_e):
+        part, role, avec = part_de(r.commande, r.owner, r.customer, r.date_livraison)
+        if part is None or not flt(r.ht_e):
             continue
-        # Le retour reprend la prime au taux que la commande avait gagné (nouveau client ou non).
+        # Le retour reprend la prime au taux que la commande avait gagné (nouveau client, partage).
         taux_ligne, nouveau = taux_de(r.customer, r.date_livraison)
+        taux_ligne = taux_ligne * part
         lignes.append({
             "commande": r.commande,
             "retour": r.retour,
@@ -528,6 +654,8 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             "ht_e": flt(r.ht_e, PRECISION),
             "prime": prime_de(r.ht_e, taux_ligne),
             "taux": taux_ligne,
+            "part": part,
+            "partage": {"role": role, "avec": avec} if role else None,
             "nouveau_depuis": str(nouveau) if nouveau else None,
             "type": "Retour",
         })
@@ -535,23 +663,30 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
     return lignes
 
 
+def base_annuelle(lignes: list[dict]) -> float:
+    """PURE. Ventes HT de l'année comptées pour l'employé : une vente partagée avec un autre
+    vendeur compte pour sa part (75 % / 25 % avec 1,5 % et 0,5 %), pas deux fois en entier."""
+    return flt(sum(flt(l["ht_e"]) * flt(l.get("part", 1.0)) for l in lignes if l["trimestre"]), PRECISION)
+
+
 def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> dict | None:
-    """Prime annuelle par paliers de l'employé pour l'année, ou None s'il n'en a pas (aucun palier,
-    ou année d'avant son premier barème). Base : HT éligible de l'année — les ventes comptées
-    pour sa prime, donc rien pour un employé qui n'est pas payé sur les ventes."""
-    paliers = paliers_de_l_annee((config.get("paliers") or {}).get(employee) or {}, annee)
-    if not paliers:
+    """Prime annuelle par tranches de l'employé pour l'année, ou None s'il n'en a pas (aucune
+    tranche, ou année d'avant son premier barème). Base : HT éligible de l'année — les ventes
+    comptées pour sa prime, donc rien pour un employé qui n'est pas payé sur les ventes."""
+    tranches = paliers_de_l_annee((config.get("paliers") or {}).get(employee) or {}, annee)
+    if not tranches:
         return None
-    total = flt(sum(l["ht_e"] for l in lignes if l["trimestre"]), PRECISION)
-    atteint, suivant = palier_atteint(total, paliers), prochain_palier(total, paliers)
+    total = base_annuelle(lignes)
+    mode = config.get("mode_paliers") or MODE_TRANCHE
+    suivante = prochaine_tranche(total, tranches)
     return {
         "total_ht": total,
-        "paliers": [{"seuil": s, "taux": t, "atteint": total >= s} for s, t in paliers],
-        "seuil": atteint[0] if atteint else None,
-        "taux": atteint[1] if atteint else 0.0,
-        "montant": prime_annuelle(total, paliers),
-        "prochain": {"seuil": suivant[0], "taux": suivant[1], "manque": flt(suivant[0] - total, PRECISION),
-                     "montant": flt(suivant[0] * suivant[1] / 100.0, PRECISION)} if suivant else None,
+        "mode": mode,
+        "sur_tout_le_total": mode == MODE_TOTAL,
+        "tranches": detail_tranches(total, tranches, mode),
+        "montant": prime_annuelle(total, tranches, mode),
+        "prochain": {"seuil": suivante[0], "taux": suivante[2], "manque": flt(suivante[0] - total, PRECISION)}
+                    if suivante else None,
     }
 
 
@@ -749,7 +884,8 @@ def get_data(annee=None, employee=None):
 def _regles(config: dict) -> dict:
     """Les nouvelles règles, pour la phrase d'explication de l'écran et du PDF."""
     return {"depuis": config.get("depuis"), "taux_nouveau": config.get("taux_nouveau"),
-            "groupes": list(config.get("groupes_nouveau") or [])}
+            "groupes": list(config.get("groupes_nouveau") or []),
+            "taux_traite": config.get("taux_traite"), "taux_affecte": config.get("taux_affecte")}
 
 
 def _ma_prime(annee: int, employee: str) -> dict:
@@ -773,6 +909,41 @@ def _ma_prime(annee: int, employee: str) -> dict:
         "peut_modifier": False,
         "global": False,
     }
+
+
+def _ventes_de_reference(employee: str, annee: int, config: dict) -> tuple[float, float]:
+    """Pour pré-remplir le simulateur : les ventes HT de l'employé sur l'année, et la part faite
+    chez des clients qui seraient « nouveaux pros » — comme si les nouvelles règles valaient depuis
+    le 1er janvier de cette année (rien n'est enregistré)."""
+    emp = frappe.db.get_value("Employee", employee, ["name", "employee_name", "user_id"], as_dict=True)
+    if not emp or not compte_ventes(_mode_de(config, employee)):
+        return 0.0, 0.0
+    comme_si = {**config, "depuis": f"{annee}-01-01"}
+    lignes = [l for l in _lignes_employe(emp, annee, f"{annee}-01-01", f"{annee}-12-31", config["taux_vente"], comme_si)
+              if l["trimestre"]]
+    return base_annuelle(lignes), base_annuelle([l for l in lignes if l["nouveau_depuis"]])
+
+
+@frappe.whitelist()
+def simuler(employee=None, annee=None, ventes_ht=None, nouveaux_ht=None):
+    """Simulateur des deux primes de vente d'un employé (prime sur les ventes + prime annuelle par
+    tranches) pour un total de ventes HT. Sans montant : pré-rempli avec ses ventes de l'année en
+    cours. `annee` : l'année dont on applique les règles (celle-ci ou la suivante).
+    La direction simule pour tout le monde ; un employé, pour lui seul. Rien n'est enregistré."""
+    employee = _employe_autorise(employee)
+    if not employee:
+        frappe.throw(_("Choisissez un employé."))
+    courante = getdate(nowdate()).year
+    annee = cint(annee) or courante
+    config = _config()
+    reference = None
+    if ventes_ht in (None, ""):
+        reference = _ventes_de_reference(employee, courante, config)
+        ventes_ht, nouveaux_ht = reference
+    out = simulation(flt(ventes_ht), flt(nouveaux_ht), annee, employee, config)
+    out.update({"employee": employee, "annees": [courante, courante + 1], "annee_reference": courante,
+                "pre_rempli": reference is not None})
+    return out
 
 
 def ecritures_prime_non_rattachees(annee: int) -> list[dict]:
@@ -956,8 +1127,12 @@ def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
     groupes = ", ".join(esc(g) for g in regles.get("groupes") or [])
     nouveau = (f"{flt(flt(regles.get('taux_nouveau')) * 100, 2):g} % pour un nouveau client pro ({groupes}) pendant "
                f"ses 12 premiers mois ; ") if groupes else ""
+    partage = ""
+    if flt(regles.get("taux_traite")) or flt(regles.get("taux_affecte")):
+        partage = (f" ; client d'un autre vendeur : {flt(flt(regles.get('taux_traite')) * 100, 2):g} % pour celui qui a "
+                   f"traité la commande, {flt(flt(regles.get('taux_affecte')) * 100, 2):g} % pour le vendeur du client")
     return (f"<br>Livraisons à partir du {format_date(regles['depuis'])} : {nouveau}un retour retire sa prime dans le "
-            f"trimestre du retour.")
+            f"trimestre du retour{partage}.")
 
 
 def _type_pdf(l: dict, esc) -> str:
@@ -966,8 +1141,14 @@ def _type_pdf(l: dict, esc) -> str:
         badges.append("<span class=badge>Retour</span>")
     elif l.get("type"):
         badges.append(f"<span class=badge>{esc(l['type'])}</span>")
+    partage = l.get("partage") or {}
     if l.get("nouveau_depuis"):
-        badges.append(f"<span class=badge>Nouveau pro {flt(flt(l.get('taux')) * 100, 2):g} %</span>")
+        badges.append("<span class=badge>Nouveau pro</span>" if partage.get("role")
+                      else f"<span class=badge>Nouveau pro {flt(flt(l.get('taux')) * 100, 2):g} %</span>")
+    if partage.get("role") == "traite":
+        badges.append(f"<span class=badge>Client de {esc(partage.get('avec') or '')} · {flt(flt(l.get('taux')) * 100, 2):g} %</span>")
+    elif partage.get("role") == "affecte":
+        badges.append(f"<span class=badge>Traité par {esc(partage.get('avec') or '')} · {flt(flt(l.get('taux')) * 100, 2):g} %</span>")
     return " ".join(badges)
 
 
@@ -1014,9 +1195,12 @@ def _html_pdf(d: dict, devise: str) -> str:
                      f"<td class='num {cls(t['cumul_reste'])}'>{m(t['cumul_reste'])}</td></tr>")
             if flt(t.get("annuelle")):
                 a = d.get("annuelle") or {}
+                tranches = " ; ".join(
+                    f"de {m(x['de'])} à {m(x['a']) if x.get('a') else 'plus'} : {flt(x['taux'], 3):g} % de {m(x['base'])} = {m(x['montant'])}"
+                    for x in a.get("tranches") or [] if flt(x.get("montant")))
                 h.append(f"<tr><td colspan='13' class='muted' style='padding:2px 6px 6px 18px'>dont prime annuelle "
-                         f"{m(t['annuelle'])} : {flt(a.get('taux'), 3):g} % des {m(a.get('total_ht'))} de ventes HT de l'année "
-                         f"(palier de {m(a.get('seuil'))} atteint), hors coefficient</td></tr>")
+                         f"{m(t['annuelle'])} sur {m(a.get('total_ht'))} de ventes HT de l'année ({tranches}), "
+                         f"hors coefficient</td></tr>")
             if appr:
                 # Sous le trimestre, en rouge : l'appréciation du responsable.
                 h.append(f"<tr class='appr'><td colspan='13' style='color:#b02a37;font-style:italic;padding:2px 6px 8px 18px'>"

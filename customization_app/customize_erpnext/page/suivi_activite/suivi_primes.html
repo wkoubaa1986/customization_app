@@ -46,6 +46,20 @@
     .rp-kpi.annuelle { background: #fffaf0; border-color: #f3d9a4; }
     .rp-badge.nouveau { background: #dcfce7; color: #166534; }
     .rp-badge.retour { background: #fee2e2; color: #991b1b; }
+    .rp-badge.partage { background: #fef3c7; color: #92400e; }
+    .rp-simu-saisie { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: flex-end; }
+    .rp-simu-saisie .form-control { width: 170px; }
+    .rp-simu-tbl { max-width: 720px; }
+    .rp-simu-tbl td:first-child { white-space: normal; }
+    .rp-simu-tbl .rp-taux { color: #6b7280; font-size: 11.5px; white-space: nowrap; }
+    .rp-kpi.annuelle { grid-column: span 2; }
+    .rp-kpi .k-line.tranche span:first-child { white-space: nowrap; }
+    @media (max-width: 600px) {
+      .rp-kpi.annuelle { grid-column: auto; }
+      .rp-simu-saisie .rp-field, .rp-simu-saisie .form-control, .rp-simu-saisie select.form-control { width: 100% !important; }
+      table.rp-simu-tbl { font-size: 11.5px; }
+      table.rp-simu-tbl th, table.rp-simu-tbl td { padding-left: 5px; padding-right: 5px; letter-spacing: 0; }
+    }
     table.rp-tbl tr.rp-retour > td { color: #b02a37; }
     .rp-kpi .k-lbl { font-size: 11px; text-transform: uppercase; color: #6b7280; font-weight: 600; letter-spacing: .3px; }
     .rp-kpi .k-val { font-size: 18px; font-weight: 800; margin: 4px 0 2px; }
@@ -64,7 +78,7 @@
     #rp-denied { display: none; margin: 40px auto; max-width: 520px; background: #f8d7da; border: 1px solid #f0b6bd;
                  border-radius: 10px; padding: 22px 26px; color: #721c24; font-size: 14px; font-weight: 600; text-align: center; }
     @media print {
-      .rp-filters, .rp-actions, .rp-vers-head .btn, .rp-cand, .rp-del, .sa-onglets { display: none !important; }
+      .rp-filters, .rp-actions, .rp-vers-head .btn, .rp-cand, .rp-del, .sa-onglets, #rp-card-simu { display: none !important; }
       .rp-card { box-shadow: none; break-inside: avoid; }
     }
   </style>
@@ -100,6 +114,14 @@
       <div class="rp-card">
         <div class="rp-title"><span id="rp-det-nom"></span></div>
         <div class="rp-cards" id="rp-kpis"></div>
+      </div>
+
+      <div class="rp-card" id="rp-card-simu" style="display:none">
+        <div class="rp-vers-head">
+          <div class="rp-title" style="margin:0">🧮 Simulateur des primes de vente <span class="rp-sub">prime sur les ventes + prime annuelle, pour un montant de ventes</span></div>
+          <button class="btn btn-default btn-sm" data-action="simuler">Simuler</button>
+        </div>
+        <div id="rp-simu" style="display:none"></div>
       </div>
 
       <div class="rp-card">

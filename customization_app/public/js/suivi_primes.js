@@ -60,6 +60,10 @@ class RapportPrime {
         date_versement: $b.data("date"), remarque: $b.data("remarque"),
       });
     });
+    this.$root.on("click", "[data-action='simuler']", async (e) => {
+      const $b = $(e.currentTarget).prop("disabled", true);
+      try { await this._simuler(); $b.hide(); } finally { $b.prop("disabled", false); }
+    });
     this.$root.on("click", ".rp-toggle", (e) => {
       const t = $(e.currentTarget).data("trimestre");
       this.$root.find(`tr[data-trim='${t}']`).toggle();
@@ -137,7 +141,10 @@ class RapportPrime {
     const groupes = (r.groupes || []).map((g) => frappe.utils.escape_html(g)).join(", ");
     return `<br>Livraisons à partir du <b>${frappe.datetime.str_to_user(r.depuis)}</b> : ` +
       (groupes ? `<b>${flt(r.taux_nouveau * 100, 2)} %</b> pour un nouveau client pro (${groupes}) pendant ses 12 premiers mois — premier achat, ou retour après plus d’un an sans achat ; ` : "") +
-      `un retour retire sa prime dans le trimestre du retour.`;
+      `un retour retire sa prime dans le trimestre du retour` +
+      (flt(r.taux_traite) || flt(r.taux_affecte)
+        ? ` ; client affecté à un autre vendeur : <b>${flt(r.taux_traite * 100, 2)} %</b> pour celui qui a traité la commande, <b>${flt(r.taux_affecte * 100, 2)} %</b> pour le vendeur du client.`
+        : ".");
   }
 
   _render_synthese() {
@@ -251,6 +258,8 @@ class RapportPrime {
     }
     this.$root.find("#rp-candidates").html(c);
 
+    this._render_simulateur(det);
+
     // Main-d'œuvre réalisée (tâches)
     this._render_taches(det, d);
 
@@ -294,32 +303,115 @@ class RapportPrime {
     const b = [];
     if (l.retour) b.push('<span class="rp-badge retour">Retour</span>');
     else if (l.type) b.push(`<span class="rp-badge">${l.type}</span>`);
-    if (l.nouveau_depuis) {
+    if (l.nouveau_depuis && !l.partage) {
       b.push(`<span class="rp-badge nouveau" title="Nouveau client pro depuis le ${frappe.datetime.str_to_user(l.nouveau_depuis)}">Nouveau pro · ${flt(l.taux * 100, 2)} %</span>`);
+    } else if (l.nouveau_depuis) {
+      b.push(`<span class="rp-badge nouveau" title="Nouveau client pro depuis le ${frappe.datetime.str_to_user(l.nouveau_depuis)}">Nouveau pro</span>`);
+    }
+    if (l.partage) {
+      const avec = frappe.utils.escape_html(l.partage.avec || "");
+      b.push(l.partage.role === "traite"
+        ? `<span class="rp-badge partage" title="Client affecté à ${avec} : vous avez traité la commande">Client de ${avec} · ${flt(l.taux * 100, 2)} %</span>`
+        : `<span class="rp-badge partage" title="Votre client, commande traitée par ${avec}">Traité par ${avec} · ${flt(l.taux * 100, 2)} %</span>`);
     }
     return b.join(" ");
   }
 
-  // Prime annuelle par paliers : où il en est, ce que rapporte le palier atteint, ce qui manque pour le suivant.
+  // Une tranche du barème annuel : « de 90,000 à 120,000 · 2 % ».
+  _tranche(t) {
+    return `${this._fmt0(t.de)} → ${t.a ? this._fmt0(t.a) : "et plus"}`;
+  }
+
+  _fmt0(v) {
+    return format_number(v || 0, null, 0);
+  }
+
+  // Prime annuelle par tranches : où il en est, ce que rapporte chaque tranche, ce qui manque pour la suivante.
   _carte_annuelle(det, d) {
     const a = det.annuelle;
     if (!a) return "";
     const pct = (v) => `${flt(v, 3)} %`;
-    const paliers = (a.paliers || []).map((p) =>
-      `<div class="k-line${p.atteint ? "" : " rp-muted"}"><span>${p.atteint ? "✅" : "▫️"} ${this._fmt(p.seuil)}</span><span>${pct(p.taux)}</span></div>`).join("");
+    const tranches = (a.tranches || []).map((t) =>
+      `<div class="k-line tranche${t.atteinte ? "" : " rp-muted"}"><span>${t.atteinte ? "✅" : "▫️"} ${this._tranche(t)} · ${pct(t.taux)}</span><span>${flt(t.montant) ? this._fmt(t.montant) : ""}</span></div>`).join("");
     const suite = a.prochain
       ? `<div class="k-line" style="margin-top:4px"><span>Il manque</span><b>${this._fmt(a.prochain.manque)}</b></div>
-         <div class="k-line rp-muted"><span>pour ${pct(a.prochain.taux)} de tout le total, soit au moins ${this._fmt(a.prochain.montant)}</span></div>`
-      : `<div class="k-line rp-muted" style="margin-top:4px"><span>Dernier palier atteint</span></div>`;
+         <div class="k-line rp-muted"><span>pour la tranche à ${pct(a.prochain.taux)}</span></div>`
+      : `<div class="k-line rp-muted" style="margin-top:4px"><span>Dernière tranche atteinte</span></div>`;
     return `<div class="rp-kpi annuelle">
         <div class="k-lbl">Prime annuelle ${d.annee}</div>
         <div class="k-val">${this._fmt(a.montant)}</div>
         <div class="k-line"><span>Ventes HT de l’année</span><b>${this._fmt(a.total_ht)}</b></div>
-        <div class="k-line rp-muted"><span>hors main-d’œuvre et livraison</span></div>
-        ${paliers}
+        <div class="k-line rp-muted"><span>hors main-d’œuvre et livraison · ${a.sur_tout_le_total ? "% sur tout le total" : "% sur la part dans la tranche"}</span></div>
+        ${tranches}
         ${suite}
         <div class="k-line rp-muted"><span>comptée au 4e trimestre</span></div>
       </div>`;
+  }
+
+  // ── Simulateur des deux primes de vente (prime sur les ventes + prime annuelle) ──────────────
+  // Le calcul est fait par le serveur (rapport_prime.simuler) avec les règles de l'année choisie.
+  _render_simulateur(det) {
+    const $c = this.$root.find("#rp-card-simu");
+    if (!this._compte_ventes(det.mode)) { $c.hide(); return; }
+    $c.show();
+    if (this._simu_employe !== det.employee) {            // autre employé : on repart de ses ventes
+      this._simu_employe = det.employee;
+      this._simu = null;
+      $c.find("#rp-simu").hide().empty();
+      $c.find("[data-action='simuler']").show();
+    }
+  }
+
+  async _simuler(saisie) {
+    const det = this._data.detail, $z = this.$root.find("#rp-simu");
+    const args = { employee: det.employee };
+    if (saisie) Object.assign(args, saisie);
+    const r = (await frappe.call({ method: "customization_app.rapport_prime.simuler", args })).message;
+    if (!this._data.detail || this._data.detail.employee !== r.employee) return;      // on a changé d'employé entre-temps
+    const premiere = !this._simu;
+    this._simu = r;
+    if (premiere || !saisie) {
+      $z.html(`<div class="rp-simu-saisie">
+          <div class="rp-field"><label>Règles de l’année</label>
+            <select class="form-control" id="rp-simu-annee" style="width:110px">${r.annees.map((y) => `<option value="${y}">${y}</option>`).join("")}</select></div>
+          <div class="rp-field"><label>Ventes HT sur l’année</label>
+            <input type="number" class="form-control" id="rp-simu-ventes" min="0" step="1000"></div>
+          <div class="rp-field"><label>dont nouveaux clients pros</label>
+            <input type="number" class="form-control" id="rp-simu-nouveaux" min="0" step="1000"></div>
+          <button class="btn btn-default btn-sm" data-action="simu-reprendre" title="Remettre ses ventes de l’année">↺ Ses ventes ${r.annee_reference}</button>
+        </div>
+        <div class="rp-muted" style="font-size:11.5px;margin:6px 0 10px">Pré-rempli avec les ventes de ${frappe.utils.escape_html(det.employee_name)} en ${r.annee_reference} (hors main-d’œuvre et livraison). Changez les montants : rien n’est enregistré.</div>
+        <div id="rp-simu-resultat"></div>`).show();
+      $z.find("#rp-simu-annee").val(String(r.annee));
+      $z.find("#rp-simu-ventes").val(Math.round(r.ventes_ht));
+      $z.find("#rp-simu-nouveaux").val(Math.round(r.nouveaux_ht));
+      let attente = null;
+      const relancer = () => {
+        clearTimeout(attente);
+        attente = setTimeout(() => this._simuler({
+          annee: $z.find("#rp-simu-annee").val(), ventes_ht: $z.find("#rp-simu-ventes").val() || 0,
+          nouveaux_ht: $z.find("#rp-simu-nouveaux").val() || 0 }), 350);
+      };
+      $z.find("#rp-simu-ventes, #rp-simu-nouveaux").on("input", relancer);
+      $z.find("#rp-simu-annee").on("change", relancer);
+      $z.find("[data-action='simu-reprendre']").on("click", () => { this._simu = null; this._simuler(); });
+    }
+    const pct = (v) => `<span class="rp-taux">${flt(v, 3)} %</span>`;
+    let h = `<div class="rp-table-wrap"><table class="rp-tbl rp-simu-tbl"><thead><tr><th>Prime</th><th class="num">Ventes HT</th><th class="num">Montant</th></tr></thead><tbody>
+      <tr><td>Prime sur les ventes ${pct(r.taux_vente * 100)}</td><td class="num">${this._fmt0(r.ventes_ht - r.nouveaux_ht)}</td><td class="num"><b>${this._fmt(r.prime_ventes)}</b></td></tr>
+      <tr><td>Nouveaux clients pros ${pct(r.taux_nouveau * 100)}${r.nouveau_actif ? "" : `<div class="rp-muted" style="font-size:11.5px">taux majoré ${r.regles_depuis ? "seulement à partir du " + frappe.datetime.str_to_user(r.regles_depuis) : "non réglé"}</div>`}</td>
+        <td class="num">${this._fmt0(r.nouveaux_ht)}</td><td class="num"><b>${this._fmt(r.prime_nouveaux)}</b></td></tr>`;
+    if (!(r.tranches || []).length) {
+      h += `<tr><td colspan="3" class="rp-muted">Prime annuelle : aucune tranche saisie pour cet employé en ${r.annee} (⚙️ Réglages).</td></tr>`;
+    }
+    (r.tranches || []).forEach((t) => {
+      h += `<tr class="${t.atteinte ? "" : "rp-muted"}"><td>Prime annuelle · ${this._tranche(t)} ${pct(t.taux)}</td>
+        <td class="num">${this._fmt0(t.base)}</td><td class="num">${t.atteinte ? `<b>${this._fmt(t.montant)}</b>` : "—"}</td></tr>`;
+    });
+    h += `<tr class="rp-total"><td>Total des primes de vente <span class="rp-taux" style="white-space:normal">soit ${flt(r.taux_effectif, 2)} % des ventes</span></td><td class="num">${this._fmt0(r.ventes_ht)}</td>
+        <td class="num">${this._fmt(r.total)}</td></tr></tbody></table></div>
+      <div class="rp-muted" style="font-size:11.5px;margin-top:6px">dont prime annuelle <b>${this._fmt(r.annuelle)}</b> (${r.mode_paliers === "À tout le total de l’année" ? "pourcentage appliqué à tout le total" : "pourcentage appliqué à la part des ventes dans chaque tranche"}). Avant coefficient du trimestre, sans les retours ni les ventes partagées avec un autre vendeur.</div>`;
+    $z.find("#rp-simu-resultat").html(h);
   }
 
   // Coefficient du trimestre : « 100 % » cliquable (✏️) ; si ≠ 100 %, on montre le brut.

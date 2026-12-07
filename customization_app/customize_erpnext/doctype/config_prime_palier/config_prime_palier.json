@@ -9,6 +9,7 @@
   "employee_name",
   "annee",
   "seuil",
+  "plafond",
   "taux"
  ],
  "fields": [
@@ -41,22 +42,33 @@
    "fieldname": "seuil",
    "fieldtype": "Float",
    "in_list_view": 1,
-   "label": "Seuil de ventes HT",
+   "label": "De (ventes HT)",
    "precision": "3",
-   "reqd": 1
+   "reqd": 0,
+   "columns": 2
+  },
+  {
+   "fieldname": "plafond",
+   "fieldtype": "Float",
+   "in_list_view": 1,
+   "label": "À",
+   "precision": "3",
+   "columns": 2,
+   "description": "Vide : jusqu’à la tranche suivante, ou sans limite pour la dernière."
   },
   {
    "fieldname": "taux",
    "fieldtype": "Percent",
    "in_list_view": 1,
-   "label": "% de tout le total",
+   "label": "Prime (%)",
    "precision": "3",
-   "reqd": 1
+   "reqd": 0,
+   "columns": 1
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-12-07 13:30:00.000000",
+ "modified": "2026-12-07 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime Palier",
