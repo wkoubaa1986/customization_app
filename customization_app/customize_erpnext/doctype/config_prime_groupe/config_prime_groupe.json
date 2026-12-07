@@ -1,0 +1,22 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 12:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": ["customer_group"],
+ "fields": [
+  {"fieldname": "customer_group", "fieldtype": "Link", "in_list_view": 1, "label": "Groupe de clients", "options": "Customer Group", "reqd": 1}
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-07 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Config Prime Groupe",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

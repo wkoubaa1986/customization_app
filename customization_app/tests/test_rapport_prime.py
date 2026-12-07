@@ -379,3 +379,188 @@ class TestQuiVoitQuoi(unittest.TestCase):
             frappe.set_user("Administrator")
             frappe.db.rollback(save_point="qui_voit_quoi")
             frappe.clear_cache(doctype="Config Prime")
+
+
+class TestNouvellesReglesPures(unittest.TestCase):
+    """Règles du 07/12/2026 : nouveau client pro, prime annuelle par paliers, retours — sans base."""
+
+    def test_premiere_annee_d_un_client(self):
+        from frappe.utils import getdate
+        d = RP.depart_premiere_annee
+        # Premier achat : nouveau ce jour-là et pendant 12 mois, plus après.
+        self.assertEqual(d(["2027-02-10"], "2027-02-10"), getdate("2027-02-10"))
+        self.assertEqual(d(["2027-02-10", "2027-06-01"], "2027-06-01"), getdate("2027-02-10"))
+        self.assertEqual(d(["2027-02-10", "2028-02-09"], "2028-02-09"), getdate("2027-02-10"))   # 364 jours
+        self.assertIsNone(d(["2027-02-10", "2028-02-10"], "2028-02-10"))                          # 365 : l'année est finie
+        # Ancien client qui achète régulièrement : jamais nouveau.
+        self.assertIsNone(d(["2024-01-05", "2024-09-01", "2025-06-01", "2026-03-01", "2027-01-15"], "2027-01-15"))
+        # Ancien client revenu après PLUS d'un an sans achat : nouveau à son retour, pour 12 mois.
+        dates = ["2024-01-05", "2026-03-01", "2026-08-01", "2027-04-01"]
+        self.assertEqual(d(dates, "2026-03-01"), getdate("2026-03-01"))
+        self.assertEqual(d(dates, "2026-08-01"), getdate("2026-03-01"))
+        self.assertIsNone(d(dates, "2027-04-01"))                 # 13 mois après son retour, sans silence d'un an
+        # Un an pile sans achat n'en fait pas un nouveau client (il faut PLUS d'un an).
+        self.assertIsNone(d(["2025-01-10", "2026-01-10", "2026-01-11"], "2026-01-11"))
+        # Les achats d'après le jour étudié ne comptent pas ; aucune livraison connue = premier achat.
+        self.assertEqual(d(["2027-05-01", "2027-09-01"], "2027-05-01"), getdate("2027-05-01"))
+        self.assertEqual(d([], "2027-05-01"), getdate("2027-05-01"))
+
+    def test_regles_actives(self):
+        self.assertFalse(RP.regles_actives("2027-03-01", None))
+        self.assertFalse(RP.regles_actives("2026-12-31", "2027-01-01"))
+        self.assertTrue(RP.regles_actives("2027-01-01", "2027-01-01"))
+
+    def test_paliers_sur_tout_le_total(self):
+        paliers = [(500000, 0.75), (400000, 0.25), (450000, 0.5)]          # ordre quelconque
+        self.assertIsNone(RP.palier_atteint(399999.999, paliers))
+        self.assertEqual(RP.prime_annuelle(399999.999, paliers), 0.0)
+        self.assertEqual(RP.palier_atteint(400000, paliers), (400000, 0.25))
+        self.assertEqual(RP.prime_annuelle(400000, paliers), 1000.0)       # 0,25 % de TOUT le total
+        self.assertEqual(RP.prime_annuelle(480000, paliers), 2400.0)       # 0,5 % de 480 000, pas des 30 000 au-dessus
+        self.assertEqual(RP.prime_annuelle(600000, paliers), 4500.0)
+        self.assertEqual(RP.prochain_palier(100, paliers), (400000, 0.25))
+        self.assertEqual(RP.prochain_palier(460000, paliers), (500000, 0.75))
+        self.assertIsNone(RP.prochain_palier(500000, paliers))
+        self.assertEqual(RP.prime_annuelle(1000, []), 0.0)
+
+    def test_prime_annuelle_d_un_employe(self):
+        lignes = [{"trimestre": "Q1", "ht_e": 300000.0}, {"trimestre": "Q3", "ht_e": 150000.0},
+                  {"trimestre": "Q3", "ht_e": -20000.0, "retour": "DN-R"},        # retour déduit de la base
+                  {"trimestre": None, "ht_e": 90000.0}]                           # hors année : ne compte pas
+        config = {"depuis": "2027-01-01", "paliers": {"E1": [(400000, 0.25), (450000, 0.5)]}}
+        a = RP._annuelle("E1", 2027, lignes, config)
+        self.assertEqual((a["total_ht"], a["seuil"], a["taux"], a["montant"]), (430000.0, 400000, 0.25, 1075.0))
+        self.assertEqual(a["prochain"], {"seuil": 450000, "taux": 0.5, "manque": 20000.0, "montant": 2250.0})
+        self.assertEqual([p["atteint"] for p in a["paliers"]], [True, False])
+        self.assertIsNone(RP._annuelle("E2", 2027, lignes, config))               # pas de palier pour lui
+        self.assertIsNone(RP._annuelle("E1", 2026, lignes, config))               # année d'avant les règles
+        self.assertIsNone(RP._annuelle("E1", 2027, lignes, {**config, "depuis": None}))
+
+    def test_synthese_prime_annuelle_au_4e_trimestre_hors_coefficient(self):
+        lignes = [{"trimestre": "Q1", "prime": 100.0}, {"trimestre": "Q4", "prime": 40.0},
+                  {"trimestre": "Q4", "prime": -10.0, "retour": "DN-R"}]
+        annuelle = {"montant": 500.0}
+        s = RP._synthese(lignes, [], "Q4", coefs={"Q4": {"coefficient": 50}}, annuelle=annuelle)
+        q4 = s["trimestres"][3]
+        self.assertEqual((q4["brut"], q4["calcule"], q4["annuelle"], q4["commandes"]), (30.0, 515.0, 500.0, 1))
+        self.assertEqual((s["total_calcule"], s["total_annuelle"]), (615.0, 500.0))
+        # Tant que le 4e trimestre n'est pas ouvert, la prime annuelle se montre mais ne se doit pas.
+        s = RP._synthese(lignes, [], "Q3", annuelle=annuelle)
+        self.assertEqual((s["total_calcule"], s["total_annuelle"], s["annuelle"]), (100.0, 0.0, annuelle))
+        # Sans prime annuelle : rien ne change.
+        s = RP._synthese(lignes, [], "Q4")
+        self.assertEqual((s["total_calcule"], s["total_annuelle"], s["annuelle"]), (130.0, 0.0, None))
+
+    def test_pdf_dit_les_nouvelles_regles(self):
+        from frappe.utils import escape_html, format_date
+        regles = {"depuis": "2027-01-01", "taux_nouveau": 0.03, "groupes": ["Technicien", "Quincaillerie"]}
+        phrase = RP._phrase_regles_pdf(regles, escape_html, format_date)
+        self.assertIn("3 % pour un nouveau client pro (Technicien, Quincaillerie)", phrase)
+        self.assertEqual(RP._phrase_regles_pdf({"depuis": None}, escape_html, format_date), "")
+        self.assertIn("Retour", RP._type_pdf({"retour": "DN-R", "type": "Retour"}, escape_html))
+        self.assertIn("Nouveau pro 3 %", RP._type_pdf({"type": "", "nouveau_depuis": "2027-02-01", "taux": 0.03}, escape_html))
+        self.assertEqual(RP._type_pdf({"type": ""}, escape_html), "")
+
+
+class TestNouvellesReglesSurLeSite(unittest.TestCase):
+    """Sur les vraies commandes d'un vendeur, réglage changé puis annulé (rien n'est conservé)."""
+
+    def setUp(self):
+        import frappe
+        from frappe.utils import getdate, nowdate
+        frappe.set_user("Administrator")
+        self.annee = getdate(nowdate()).year
+        self.debut, self.fin = RP.periode(self.annee)
+        self.emp = None
+        for e in RP._employes_vendeurs(self.annee):
+            if len(RP._lignes_employe(e, self.annee, self.debut, self.fin)) >= 20:
+                self.emp = e
+                break
+        if not self.emp:
+            self.skipTest("pas de vendeur avec des commandes livrées cette année sur ce site")
+        frappe.db.savepoint("nouvelles_regles")
+
+    def tearDown(self):
+        import frappe
+        frappe.db.rollback(save_point="nouvelles_regles")
+        frappe.clear_cache(doctype="Config Prime")
+
+    def _regler(self, depuis, paliers=()):
+        import frappe
+        cfg = frappe.get_doc("Config Prime")
+        cfg.taux_vente, cfg.taux_nouveau_client, cfg.date_nouvelles_regles = 2, 3, depuis
+        cfg.set("employes", [{"employee": self.emp.name, "mode": "Ventes"}])
+        cfg.set("groupes_nouveau_client", [{"customer_group": g} for g in RP.GROUPES_PROS_DEFAUT
+                                           if frappe.db.exists("Customer Group", g)])
+        cfg.set("paliers", [{"employee": self.emp.name, "seuil": s, "taux": t} for s, t in paliers])
+        cfg.save()
+        frappe.clear_cache(doctype="Config Prime")
+        return RP._config()
+
+    def test_sans_date_rien_ne_change(self):
+        avant = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02)
+        config = self._regler(None)
+        self.assertIsNone(config["depuis"])
+        apres, _taches, _mode = RP._calcul_employe(self.emp, self.annee, self.debut, self.fin, config)
+        self.assertEqual([(l["commande"], l["prime"]) for l in apres], [(l["commande"], l["prime"]) for l in avant])
+        self.assertFalse([l for l in apres if l.get("retour") or l.get("nouveau_depuis")])
+        self.assertIsNone(RP._annuelle(self.emp.name, self.annee, apres, config))
+
+    def test_nouveau_client_pro_retours_et_paliers(self):
+        import frappe
+        from frappe.utils import flt
+        avant = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02)
+        total_avant = sum(l["ht_e"] for l in avant if l["trimestre"])
+        config = self._regler(f"{self.annee}-01-01", paliers=[(max(total_avant / 2, 1), 0.25), (total_avant * 10 + 1, 1)])
+        lignes, _taches, _mode = RP._calcul_employe(self.emp, self.annee, self.debut, self.fin, config)
+        ventes = [l for l in lignes if not l.get("retour")]
+        retours = [l for l in lignes if l.get("retour")]
+        # Les commandes d'avant sont toujours là (une commande fermée par son retour revient, avec sa ligne de retour).
+        self.assertTrue({l["commande"] for l in avant} <= {l["commande"] for l in ventes})
+        self.assertTrue({l["commande"] for l in ventes} - {l["commande"] for l in avant} <= {l["commande"] for l in retours})
+        # Nouveau client pro : seulement des clients des groupes choisis, à 3 % ; les autres à 2 %.
+        groupes = dict(frappe.get_all("Customer", filters={"name": ["in", list({l["client"] for l in lignes})]},
+                                      fields=["name", "customer_group"], as_list=True))
+        for l in lignes:
+            with self.subTest(commande=l["commande"], retour=l.get("retour")):
+                if l["nouveau_depuis"]:
+                    self.assertIn(groupes.get(l["client"]), config["groupes_nouveau"])
+                    self.assertEqual(l["taux"], 0.03)
+                else:
+                    self.assertEqual(l["taux"], 0.02)
+                self.assertAlmostEqual(l["prime"], l["taux"] * l["ht_e"], places=6)
+        # Un retour : montant négatif, dans le trimestre du retour.
+        for r in retours:
+            self.assertLess(r["ht_e"], 0)
+            self.assertEqual(r["type"], "Retour")
+        # Prime annuelle : premier palier atteint, sur tout le total (retours déduits).
+        a = RP._annuelle(self.emp.name, self.annee, lignes, config)
+        total = sum(l["ht_e"] for l in lignes if l["trimestre"])
+        self.assertAlmostEqual(a["total_ht"], total, places=2)
+        self.assertAlmostEqual(a["montant"], flt(total * 0.25 / 100, 3), places=3)
+        self.assertEqual(a["prochain"]["taux"], 1)
+        # L'écran : la prime annuelle est dans le détail, et dans le 4e trimestre seulement.
+        d = RP.get_data(self.annee, self.emp.name)
+        self.assertEqual(d["regles"]["depuis"], f"{self.annee}-01-01")
+        self.assertEqual(d["detail"]["annuelle"]["montant"], a["montant"])
+        self.assertEqual([t["annuelle"] for t in d["detail"]["trimestres"]][:3], [0.0, 0.0, 0.0])
+        self.assertEqual(d["detail"]["trimestres"][3]["annuelle"], a["montant"])
+        if d["detail"]["trimestres"][3]["ouvert"]:
+            self.assertIn("dont prime annuelle", RP._html_pdf(RP._detail_employe(self.annee, self.emp.name), "TND"))
+
+    def test_valeurs_de_depart_posees_une_seule_fois(self):
+        import frappe
+        cfg = frappe.get_doc("Config Prime")
+        cfg.defauts_poses, cfg.date_nouvelles_regles, cfg.taux_nouveau_client = 0, None, 0
+        cfg.set("groupes_nouveau_client", [])
+        cfg.save()
+        RP.poser_defauts()
+        cfg = frappe.get_doc("Config Prime")
+        self.assertEqual((str(cfg.date_nouvelles_regles), cfg.taux_nouveau_client, cfg.defauts_poses),
+                         (RP.DATE_REGLES_DEFAUT, RP.TAUX_NOUVEAU_DEFAUT, 1))
+        self.assertTrue(cfg.groupes_nouveau_client)
+        cfg.taux_nouveau_client, cfg.date_nouvelles_regles = 4, None      # la direction change d'avis…
+        cfg.save()
+        RP.poser_defauts()                                                # … un nouveau migrate n'y touche pas
+        cfg = frappe.get_doc("Config Prime")
+        self.assertEqual((cfg.date_nouvelles_regles, cfg.taux_nouveau_client), (None, 4))

@@ -3,28 +3,141 @@
  "creation": "2026-09-30 16:00:00.000000",
  "doctype": "DocType",
  "engine": "InnoDB",
- "field_order": ["section_taux", "taux_vente", "column_break_1", "taux_main_oeuvre", "section_employes", "note_html", "employes"],
+ "field_order": [
+  "section_taux",
+  "taux_vente",
+  "column_break_1",
+  "taux_main_oeuvre",
+  "section_nouveau",
+  "date_nouvelles_regles",
+  "column_break_2",
+  "taux_nouveau_client",
+  "groupes_nouveau_client",
+  "section_paliers",
+  "note_paliers",
+  "paliers",
+  "section_employes",
+  "note_html",
+  "employes",
+  "defauts_poses"
+ ],
  "fields": [
-  {"fieldname": "section_taux", "fieldtype": "Section Break", "label": "Taux"},
-  {"fieldname": "taux_vente", "fieldtype": "Percent", "label": "Taux sur les ventes (%)", "default": "2",
-   "description": "Appliqué au HT éligible des commandes livrées du vendeur (hors main-d'œuvre et livraison)."},
-  {"fieldname": "column_break_1", "fieldtype": "Column Break"},
-  {"fieldname": "taux_main_oeuvre", "fieldtype": "Percent", "label": "Taux sur la main-d'œuvre (%)", "default": "2",
-   "description": "Appliqué au HT de main-d'œuvre des commandes dont le technicien a réalisé la tâche de travail (Installation, Entretien, Réparation). Si plusieurs techniciens sur une commande, la main-d'œuvre est partagée à parts égales."},
-  {"fieldname": "section_employes", "fieldtype": "Section Break", "label": "Employés"},
-  {"fieldname": "note_html", "fieldtype": "HTML", "options": "<p class='text-muted'>Un employé absent de cette liste est traité en <b>Ventes</b> (comportement historique). « Exclu » le retire du rapport.</p>"},
-  {"fieldname": "employes", "fieldtype": "Table", "label": "Mode par employé", "options": "Config Prime Employe"}
+  {
+   "fieldname": "section_taux",
+   "fieldtype": "Section Break",
+   "label": "Taux"
+  },
+  {
+   "fieldname": "taux_vente",
+   "fieldtype": "Percent",
+   "label": "Taux sur les ventes (%)",
+   "default": "2",
+   "description": "Appliqué au HT éligible des commandes livrées du vendeur (hors main-d'œuvre et livraison)."
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "taux_main_oeuvre",
+   "fieldtype": "Percent",
+   "label": "Taux sur la main-d'œuvre (%)",
+   "default": "2",
+   "description": "Appliqué au HT de main-d'œuvre des commandes dont le technicien a réalisé la tâche de travail (Installation, Entretien, Réparation). Si plusieurs techniciens sur une commande, la main-d'œuvre est partagée à parts égales."
+  },
+  {
+   "fieldname": "section_employes",
+   "fieldtype": "Section Break",
+   "label": "Employés"
+  },
+  {
+   "fieldname": "note_html",
+   "fieldtype": "HTML",
+   "options": "<p class='text-muted'>Un employé absent de cette liste est traité en <b>Ventes</b> (comportement historique). « Exclu » le retire du rapport.</p>"
+  },
+  {
+   "fieldname": "employes",
+   "fieldtype": "Table",
+   "label": "Mode par employé",
+   "options": "Config Prime Employe"
+  },
+  {
+   "fieldname": "section_nouveau",
+   "fieldtype": "Section Break",
+   "label": "Nouvelles règles des ventes"
+  },
+  {
+   "fieldname": "date_nouvelles_regles",
+   "fieldtype": "Date",
+   "label": "Les nouvelles règles commencent le",
+   "description": "Livraisons à partir de ce jour : taux « nouveau client pro » et retours déduits de la prime (au trimestre du retour). La prime annuelle par paliers compte à partir de l’année de cette date. Vide : rien ne change, le calcul reste celui d’avant."
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "taux_nouveau_client",
+   "fieldtype": "Percent",
+   "label": "Taux pour un nouveau client pro (%)",
+   "description": "Remplace le taux sur les ventes pendant les 12 mois qui suivent le premier achat du client — ou son retour après plus d’un an sans achat."
+  },
+  {
+   "fieldname": "groupes_nouveau_client",
+   "fieldtype": "Table MultiSelect",
+   "label": "Groupes de clients pros concernés",
+   "options": "Config Prime Groupe"
+  },
+  {
+   "fieldname": "section_paliers",
+   "fieldtype": "Section Break",
+   "label": "Prime annuelle par paliers"
+  },
+  {
+   "fieldname": "note_paliers",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">Une ligne par palier et par employé. Quand le total des ventes HT de l’année (hors main-d’œuvre et livraison, retours déduits) atteint un palier, son pourcentage s’applique à <b>tout le total de l’année</b> ; seul le palier le plus haut atteint compte. Cette prime s’ajoute au 4e trimestre. Un employé sans ligne n’a pas de prime annuelle.</p>"
+  },
+  {
+   "fieldname": "paliers",
+   "fieldtype": "Table",
+   "label": "Paliers",
+   "options": "Config Prime Palier"
+  },
+  {
+   "fieldname": "defauts_poses",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Valeurs de départ posées"
+  }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-09-30 16:00:00.000000",
+ "modified": "2026-12-07 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",
  "owner": "Administrator",
  "permissions": [
-  {"create": 1, "delete": 1, "email": 1, "print": 1, "read": 1, "role": "System Manager", "share": 1, "write": 1},
-  {"create": 1, "email": 1, "print": 1, "read": 1, "role": "Banque", "share": 1, "write": 1}
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "create": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "Banque",
+   "share": 1,
+   "write": 1
+  }
  ],
  "sort_field": "modified",
  "sort_order": "DESC",

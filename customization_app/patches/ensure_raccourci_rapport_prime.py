@@ -5,6 +5,9 @@ voir customization_app.rapport_prime) ; l'ancienne page /app/rapport-prime n'est
 Ce module posait le raccourci à chaque migrate (after_migrate, hooks.py) : il le RETIRE désormais,
 table `shortcuts` et bloc du champ `content`, au cas où un ancien banque.json le ramènerait.
 Idempotent ; le nom du module est gardé pour ne pas toucher à hooks.py.
+
+Même passage (after_migrate) : les valeurs de départ des nouvelles règles de « Config Prime »
+(taux nouveau client pro, groupes, date de départ), posées une seule fois — rapport_prime.poser_defauts.
 """
 
 import json
@@ -23,6 +26,10 @@ def sans_le_raccourci(blocs: list[dict]) -> list[dict]:
 
 
 def execute():
+    from customization_app import rapport_prime
+
+    rapport_prime.poser_defauts()
+    frappe.db.commit()
     if not frappe.db.exists("Workspace", ESPACE):
         return
     espace = frappe.get_doc("Workspace", ESPACE)

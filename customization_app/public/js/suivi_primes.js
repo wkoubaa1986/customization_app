@@ -117,7 +117,8 @@ class RapportPrime {
       `Main-d'œuvre : <b>${flt(d.taux_mo * 100, 2)} %</b> du HT de main-d'œuvre des commandes dont l'employé a réalisé la tâche (partagé si plusieurs techniciens). ` +
       `Commandes livrées du <b>${frappe.datetime.str_to_user(d.periode.debut)}</b> au ` +
       `<b>${frappe.datetime.str_to_user(d.periode.fin)}</b> (fin du ${d.periode.libelle}), ` +
-      `rangées dans le trimestre de leur première livraison. Reste à verser = calculé − versé. Montants en ${d.currency}.`
+      `rangées dans le trimestre de leur première livraison. Reste à verser = calculé − versé. Montants en ${d.currency}.` +
+      this._phrase_regles(d)
     );
 
     if (d.global) this._render_synthese();
@@ -127,6 +128,16 @@ class RapportPrime {
     } else {
       this.$root.find("#rp-detail").hide();
     }
+  }
+
+  // Nouvelles règles des ventes (Config Prime) : dites en clair, avec leur date de départ.
+  _phrase_regles(d) {
+    const r = d.regles || {};
+    if (!r.depuis) return "";
+    const groupes = (r.groupes || []).map((g) => frappe.utils.escape_html(g)).join(", ");
+    return `<br>Livraisons à partir du <b>${frappe.datetime.str_to_user(r.depuis)}</b> : ` +
+      (groupes ? `<b>${flt(r.taux_nouveau * 100, 2)} %</b> pour un nouveau client pro (${groupes}) pendant ses 12 premiers mois — premier achat, ou retour après plus d’un an sans achat ; ` : "") +
+      `un retour retire sa prime dans le trimestre du retour ; la prime annuelle par paliers s’ajoute au 4e trimestre.`;
   }
 
   _render_synthese() {
@@ -181,6 +192,7 @@ class RapportPrime {
         <div class="k-val">${this._fmt(t.calcule)}</div>
         ${this._coef_line(det, t, d)}
         ${this._ventilation(det, t.calcule_vente, t.calcule_mo, t.commandes, t.taches)}
+        ${flt(t.annuelle) ? `<div class="k-line"><span>dont prime annuelle</span><b>${this._fmt(t.annuelle)}</b></div>` : ""}
         <div class="k-line"><span>Versé</span><b>${this._fmt(t.verse)}</b></div>
         <div class="k-line"><span>Reste</span>${t.ouvert ? this._reste(t.reste) : "—"}</div>
         <div class="k-line rp-muted"><span>Cumul reste</span><span>${t.ouvert ? this._fmt(t.cumul_reste) : "—"}</span></div>
@@ -196,6 +208,7 @@ class RapportPrime {
         <div class="k-line"><span>Versé</span><b>${this._fmt(det.total_verse)}</b></div>
         <div class="k-line rp-muted"><span>reste à verser</span></div>
       </div>`;
+    k += this._carte_annuelle(det, d);
     if (det.hors_annee) {
       k += `<div class="rp-kpi"><div class="k-lbl">Hors année</div><div class="k-val rp-muted">${this._fmt(det.hors_annee)}</div>
         <div class="k-line rp-muted"><span>commandes livrées avant ${d.annee}, non comptées</span></div></div>`;
@@ -241,7 +254,8 @@ class RapportPrime {
     this._render_taches(det, d);
 
     // Commandes par trimestre
-    this.$root.find("#rp-det-sub").text(`${det.lignes.length} commande${det.lignes.length > 1 ? "s" : ""}`);
+    const nb_retours = det.lignes.filter((l) => l.retour).length, nb_cdes = det.lignes.length - nb_retours;
+    this.$root.find("#rp-det-sub").text(`${nb_cdes} commande${nb_cdes > 1 ? "s" : ""}` + (nb_retours ? ` · ${nb_retours} retour${nb_retours > 1 ? "s" : ""} déduit${nb_retours > 1 ? "s" : ""}` : ""));
     this.$root.find("#rp-card-lignes").toggle(!!(det.lignes.length || this._compte_ventes(det.mode)));
     if (!det.lignes.length) {
       this.$root.find("#rp-lignes").html('<div class="rp-empty">Aucune commande livrée sur la période.</div>');
@@ -259,18 +273,52 @@ class RapportPrime {
       const lib = trim ? trim.libelle : `Hors ${d.annee} (non comptées)`;
       const tot = ls.reduce((a, l) => ({ ttc: a.ttc + l.ttc, ttc_e: a.ttc_e + l.ttc_e, ht: a.ht + l.ht, ht_e: a.ht_e + l.ht_e, p: a.p + l.prime }),
         { ttc: 0, ttc_e: 0, ht: 0, ht_e: 0, p: 0 });
-      h += `<tr class="rp-trim"><td colspan="4"><span class="rp-toggle" data-trimestre="${t}">▾ ${lib}</span> <span class="rp-muted">· ${ls.length} commande${ls.length > 1 ? "s" : ""}</span></td>
+      const nb_r = ls.filter((l) => l.retour).length, nb_c = ls.length - nb_r;
+      h += `<tr class="rp-trim"><td colspan="4"><span class="rp-toggle" data-trimestre="${t}">▾ ${lib}</span> <span class="rp-muted">· ${nb_c} commande${nb_c > 1 ? "s" : ""}${nb_r ? ` · ${nb_r} retour${nb_r > 1 ? "s" : ""}` : ""}</span></td>
         <td class="num">${this._fmt(tot.ttc)}</td><td class="num">${this._fmt(tot.ttc_e)}</td><td class="num">${this._fmt(tot.ht)}</td><td class="num">${this._fmt(tot.ht_e)}</td><td class="num">${this._fmt(tot.p)}</td><td></td></tr>`;
       ls.forEach((l) => {
-        h += `<tr data-trim="${t}"><td><a href="/app/sales-order/${l.commande}" target="_blank">${l.commande}</a></td>
+        h += `<tr data-trim="${t}"${l.retour ? ' class="rp-retour"' : ""}><td><a href="/app/sales-order/${l.commande}" target="_blank">${l.commande}</a>${l.retour ? `<div class="rp-muted" style="font-size:10.5px">↩ <a href="/app/delivery-note/${l.retour}" target="_blank">${l.retour}</a></div>` : ""}</td>
           <td>${frappe.datetime.str_to_user(l.date_commande)}</td><td>${frappe.datetime.str_to_user(l.date_livraison)}</td>
           <td><a href="/app/customer/${encodeURIComponent(l.client)}" target="_blank">${frappe.utils.escape_html(l.client_nom || l.client)}</a></td>
           <td class="num">${this._fmt(l.ttc)}</td><td class="num">${this._fmt(l.ttc_e)}</td><td class="num">${this._fmt(l.ht)}</td><td class="num">${this._fmt(l.ht_e)}</td>
-          <td class="num"><b>${this._fmt(l.prime)}</b></td><td>${l.type ? `<span class="rp-badge">${l.type}</span>` : ""}</td></tr>`;
+          <td class="num"><b>${this._fmt(l.prime)}</b></td><td>${this._badges_ligne(l)}</td></tr>`;
       });
     });
     h += "</tbody></table>";
     this.$root.find("#rp-lignes").html(h);
+  }
+
+  // Type d'une ligne de vente : retour déduit, nouveau client pro (avec son taux), entretien / réparation.
+  _badges_ligne(l) {
+    const b = [];
+    if (l.retour) b.push('<span class="rp-badge retour">Retour</span>');
+    else if (l.type) b.push(`<span class="rp-badge">${l.type}</span>`);
+    if (l.nouveau_depuis) {
+      b.push(`<span class="rp-badge nouveau" title="Nouveau client pro depuis le ${frappe.datetime.str_to_user(l.nouveau_depuis)}">Nouveau pro · ${flt(l.taux * 100, 2)} %</span>`);
+    }
+    return b.join(" ");
+  }
+
+  // Prime annuelle par paliers : où il en est, ce que rapporte le palier atteint, ce qui manque pour le suivant.
+  _carte_annuelle(det, d) {
+    const a = det.annuelle;
+    if (!a) return "";
+    const pct = (v) => `${flt(v, 3)} %`;
+    const paliers = (a.paliers || []).map((p) =>
+      `<div class="k-line${p.atteint ? "" : " rp-muted"}"><span>${p.atteint ? "✅" : "▫️"} ${this._fmt(p.seuil)}</span><span>${pct(p.taux)}</span></div>`).join("");
+    const suite = a.prochain
+      ? `<div class="k-line" style="margin-top:4px"><span>Il manque</span><b>${this._fmt(a.prochain.manque)}</b></div>
+         <div class="k-line rp-muted"><span>pour ${pct(a.prochain.taux)} de tout le total, soit au moins ${this._fmt(a.prochain.montant)}</span></div>`
+      : `<div class="k-line rp-muted" style="margin-top:4px"><span>Dernier palier atteint</span></div>`;
+    return `<div class="rp-kpi annuelle">
+        <div class="k-lbl">Prime annuelle ${d.annee}</div>
+        <div class="k-val">${this._fmt(a.montant)}</div>
+        <div class="k-line"><span>Ventes HT de l’année</span><b>${this._fmt(a.total_ht)}</b></div>
+        <div class="k-line rp-muted"><span>hors main-d’œuvre et livraison, retours déduits</span></div>
+        ${paliers}
+        ${suite}
+        <div class="k-line rp-muted"><span>comptée au 4e trimestre</span></div>
+      </div>`;
   }
 
   // Coefficient du trimestre : « 100 % » cliquable (✏️) ; si ≠ 100 %, on montre le brut.
