@@ -1,0 +1,59 @@
+{
+ "actions": [],
+ "creation": "2026-12-07 22:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "item_group",
+  "item_code",
+  "item_name",
+  "seulement_transformee"
+ ],
+ "fields": [
+  {
+   "fieldname": "item_group",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Groupe d’articles",
+   "options": "Item Group",
+   "columns": 3,
+   "description": "Le groupe exact (sans ses sous-groupes)."
+  },
+  {
+   "fieldname": "item_code",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "ou un article précis",
+   "options": "Item",
+   "columns": 3
+  },
+  {
+   "fetch_from": "item_code.item_name",
+   "fieldname": "item_name",
+   "fieldtype": "Data",
+   "label": "Désignation",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "seulement_transformee",
+   "fieldtype": "Check",
+   "in_list_view": 1,
+   "columns": 3,
+   "label": "Seulement si transformée chez nous",
+   "description": "Coché : une machine vendue ne compte que si un « Reconditionnement » validé l’a produite avant sa livraison."
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-07 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Config Prime Machine",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

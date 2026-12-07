@@ -122,7 +122,7 @@ class RapportPrime {
       `Commandes livrées du <b>${frappe.datetime.str_to_user(d.periode.debut)}</b> au ` +
       `<b>${frappe.datetime.str_to_user(d.periode.fin)}</b> (fin du ${d.periode.libelle}), ` +
       `rangées dans le trimestre de leur première livraison. Reste à verser = calculé − versé. Montants en ${d.currency}.` +
-      this._phrase_regles(d)
+      this._phrase_regles(d) + this._phrase_construction(d)
     );
 
     if (d.global) this._render_synthese();
@@ -145,6 +145,24 @@ class RapportPrime {
       (flt(r.part_traite) || flt(r.part_affecte)
         ? ` ; client affecté à un autre vendeur : <b>${flt(r.part_traite * 100, 2)} % de la commande</b> pour celui qui l’a traitée (${flt(r.taux_traite * 100, 2)} %), <b>${flt(r.part_affecte * 100, 2)} %</b> pour le vendeur du client (${flt(r.taux_affecte * 100, 2)} %).`
         : ".");
+  }
+
+  // Prime de construction de machines (Config Prime, onglet « Construction de machines »).
+  // La direction lit qui touche quoi ; un employé ne lit que son propre pourcentage.
+  _phrase_construction(d) {
+    const esc = frappe.utils.escape_html;
+    const depuis = (c) => (c.depuis ? `, livraisons à partir du <b>${frappe.datetime.str_to_user(c.depuis)}</b>` : " — <b>pas de date de départ : non calculée</b>");
+    if (d.construction && (d.construction.parts || []).length) {
+      const c = d.construction;
+      const qui = c.parts.map((p) => `${esc(p.employee_name)} <b>${flt(p.taux * 100, 2)} %</b> (${esc(p.role || "")})`).join(", ");
+      const quoi = (c.machines || []).map((m) => esc(m.nom) + (m.transformee ? " si transformée chez nous" : "")).join(", ");
+      return `<br>Construction de machines : ${qui} du HT des machines construites chez nous et livrées (${quoi || "aucune machine réglée"})${depuis(c)}.`;
+    }
+    const mien = d.detail && d.detail.construction;
+    if (!d.global && mien) {
+      return `<br>Construction de machines : <b>${flt(mien.taux * 100, 2)} %</b> du HT des machines construites chez nous et livrées${depuis(mien)}.`;
+    }
+    return "";
   }
 
   _render_synthese() {
@@ -198,7 +216,7 @@ class RapportPrime {
         <div class="k-lbl">${t.libelle}${t.ouvert ? "" : " · à venir"}</div>
         <div class="k-val">${this._fmt(t.calcule)}</div>
         ${this._coef_line(det, t, d)}
-        ${this._ventilation(det, t.calcule_vente, t.calcule_mo, t.commandes, t.taches)}
+        ${this._ventilation(det, t.calcule_vente, t.calcule_mo, t.commandes, t.taches, t.calcule_construction, t.machines)}
         ${flt(t.annuelle) ? `<div class="k-line"><span>dont prime annuelle</span><b>${this._fmt(t.annuelle)}</b></div>` : ""}
         <div class="k-line"><span>Versé</span><b>${this._fmt(t.verse)}</b></div>
         <div class="k-line"><span>Reste</span>${t.ouvert ? this._reste(t.reste) : "—"}</div>
@@ -212,7 +230,7 @@ class RapportPrime {
         <div class="k-line"><span>Calculé</span><b>${this._fmt(det.total_calcule)}</b></div>
         ${flt(det.total_brut, 3) !== flt(det.total_calcule - flt(det.total_annuelle), 3) ? `<div class="k-line rp-muted"><span>brut avant coefficient</span><span>${this._fmt(det.total_brut)}</span></div>` : ""}
         ${flt(det.total_annuelle) ? `<div class="k-line rp-muted"><span>dont prime annuelle</span><span>${this._fmt(det.total_annuelle)}</span></div>` : ""}
-        ${this._ventilation(det, det.total_vente, det.total_mo)}
+        ${this._ventilation(det, det.total_vente, det.total_mo, undefined, undefined, det.total_construction)}
         <div class="k-line"><span>Versé</span><b>${this._fmt(det.total_verse)}</b></div>
         <div class="k-line rp-muted"><span>reste à verser</span></div>
       </div>`;
@@ -263,6 +281,8 @@ class RapportPrime {
 
     // Main-d'œuvre réalisée (tâches)
     this._render_taches(det, d);
+    // Machines construites chez nous et livrées
+    this._render_machines(det, d);
 
     // Commandes par trimestre
     const nb_retours = det.lignes.filter((l) => l.retour).length, nb_cdes = det.lignes.length - nb_retours;
@@ -526,18 +546,66 @@ class RapportPrime {
   _compte_ventes(mode) { return !mode || mode === "Ventes" || mode === "Ventes + Main d'œuvre"; }
   _compte_mo(mode) { return mode === "Main d'œuvre" || mode === "Ventes + Main d'œuvre"; }
 
-  // Sous-lignes « ventes / main-d'œuvre » d'une carte, seulement si l'employé a les deux.
-  _ventilation(det, vente, mo, commandes, taches) {
-    const deux = this._compte_ventes(det.mode) && this._compte_mo(det.mode);
+  // Sous-lignes « ventes / main-d'œuvre / construction » d'une carte, seulement si l'employé a
+  // plusieurs sortes de prime.
+  _ventilation(det, vente, mo, commandes, taches, construction, machines) {
+    const a_ventes = this._compte_ventes(det.mode), a_mo = this._compte_mo(det.mode);
+    const a_cons = !!det.construction || !!flt(construction);
     const nb = [];
-    if (this._compte_ventes(det.mode) && commandes !== undefined) nb.push(`${commandes} commande${commandes > 1 ? "s" : ""}`);
-    if (this._compte_mo(det.mode) && taches !== undefined) nb.push(`${taches} tâche${taches > 1 ? "s" : ""}`);
+    if (a_ventes && commandes !== undefined) nb.push(`${commandes} commande${commandes > 1 ? "s" : ""}`);
+    if (a_mo && taches !== undefined) nb.push(`${taches} tâche${taches > 1 ? "s" : ""}`);
+    if (a_cons && machines !== undefined) nb.push(`${flt(machines, 2)} machine${machines > 1 ? "s" : ""}`);
     let h = nb.length ? `<div class="k-line"><span>${nb.join(" · ")}</span></div>` : "";
-    if (deux) {
-      h += `<div class="k-line rp-muted"><span>dont ventes</span><span>${this._fmt(vente)}</span></div>
-            <div class="k-line rp-muted"><span>dont main-d'œuvre</span><span>${this._fmt(mo)}</span></div>`;
+    if ([a_ventes, a_mo, a_cons].filter(Boolean).length > 1) {
+      if (a_ventes) h += `<div class="k-line rp-muted"><span>dont ventes</span><span>${this._fmt(vente)}</span></div>`;
+      if (a_mo) h += `<div class="k-line rp-muted"><span>dont main-d'œuvre</span><span>${this._fmt(mo)}</span></div>`;
+      if (a_cons) h += `<div class="k-line rp-muted"><span>dont construction</span><span>${this._fmt(flt(construction))}</span></div>`;
     }
     return h;
+  }
+
+  // Carte « Construction de machines » : les machines livrées qui donnent la prime de construction.
+  _render_machines(det, d) {
+    const $card = this.$root.find("#rp-card-machines");
+    if (!$card.length) return;                            // ancien gabarit encore en cache : pas de carte
+    const machines = det.machines || [], c = det.construction;
+    if (!c && !machines.length) { $card.hide(); return; }
+    $card.show();
+    const esc = frappe.utils.escape_html;
+    const nb = machines.filter((m) => !m.retour).length;
+    this.$root.find("#rp-machines-sub").text(`${nb} ligne${nb > 1 ? "s" : ""}` + (c ? ` · ${flt(c.taux * 100, 2)} % du HT de la machine (${c.role || "Construction"})` : ""));
+    if (!machines.length) {
+      const avant = c && c.depuis && d.periode.fin < c.depuis;
+      this.$root.find("#rp-machines").html(`<div class="rp-empty">${avant
+        ? `La prime de construction commence le ${frappe.datetime.str_to_user(c.depuis)} : rien à compter avant.`
+        : "Aucune machine construite livrée sur la période."}</div>`);
+      return;
+    }
+    let h = `<table class="rp-tbl"><thead><tr><th>Bon de livraison</th><th>Livraison</th><th>Client</th><th>Machine</th>
+      <th class="num">Qté</th><th class="num">HT machine</th><th class="num">HT compté</th><th class="num">Prime</th></tr></thead><tbody>`;
+    const groupes = {};
+    machines.forEach((m) => { (groupes[m.trimestre || "hors"] = groupes[m.trimestre || "hors"] || []).push(m); });
+    ["Q1", "Q2", "Q3", "Q4", "hors"].forEach((q) => {
+      const ls = groupes[q];
+      if (!ls) return;
+      const trim = det.trimestres.find((x) => x.code === q);
+      const lib = trim ? trim.libelle : `Hors ${d.annee} (non comptées)`;
+      const tot = ls.reduce((a, m) => ({ ht: a.ht + m.ht, part: a.part + m.part, p: a.p + m.prime }), { ht: 0, part: 0, p: 0 });
+      h += `<tr class="rp-trim"><td colspan="5"><span class="rp-toggle" data-trimestre="m${q}">▾ ${lib}</span> <span class="rp-muted">· ${ls.length} ligne${ls.length > 1 ? "s" : ""}</span></td>
+        <td class="num">${this._fmt(tot.ht)}</td><td class="num">${this._fmt(tot.part)}</td><td class="num">${this._fmt(tot.p)}</td></tr>`;
+      ls.forEach((m) => {
+        const marque = m.retour ? ' <span class="rp-badge" style="background:#fde2e2;color:#b02a37">↩ retour</span>'
+          : m.transformee ? ' <span class="rp-badge">transformée</span>' : "";
+        h += `<tr data-trim="m${q}"><td><a href="/app/delivery-note/${encodeURIComponent(m.bl)}" target="_blank">${esc(m.bl)}</a></td>
+          <td>${frappe.datetime.str_to_user(m.date)}</td>
+          <td><a href="/app/customer/${encodeURIComponent(m.client)}" target="_blank">${esc(m.client_nom || m.client)}</a></td>
+          <td>${esc(m.item_code)} <span class="rp-muted">${esc((m.item_name || "").slice(0, 60))}</span>${marque}</td>
+          <td class="num">${flt(m.qty, 2)}</td><td class="num">${this._fmt(m.ht)}</td><td class="num">${this._fmt(m.part)}</td>
+          <td class="num"><b>${this._fmt(m.prime)}</b></td></tr>`;
+      });
+    });
+    h += "</tbody></table>";
+    this.$root.find("#rp-machines").html(h);
   }
 
   _render_taches(det, d) {

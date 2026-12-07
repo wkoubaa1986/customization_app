@@ -83,8 +83,12 @@ class CoutPrimes {
     $a.val(String(d.annee));
     this.$root.find("#cp-comme-si-zone").toggle(!!d.comme_si_possible);
     this.$root.find("#cp-comme-si").prop("checked", !!d.comme_si);
-    if (d.regles_depuis) {
-      this.$root.find("#cp-comme-si-txt").text(`Comme si les nouvelles règles (nouveau client pro, retours, partage) valaient depuis le 1er janvier ${d.annee} — elles commencent le ${frappe.datetime.str_to_user(d.regles_depuis)}`);
+    if (d.comme_si_possible) {
+      const quoi = [], dates = [];
+      if (d.regles_depuis) { quoi.push("nouveau client pro, retours, partage"); dates.push(d.regles_depuis); }
+      if (d.construction_depuis) { quoi.push("prime de construction de machines"); dates.push(d.construction_depuis); }
+      const quand = [...new Set(dates)].map((x) => frappe.datetime.str_to_user(x)).join(" et le ");
+      this.$root.find("#cp-comme-si-txt").text(`Comme si les nouvelles règles (${quoi.join(", ")}) valaient depuis le 1er janvier ${d.annee} — elles commencent le ${quand}`);
     }
 
     let h = `<div class="cp-cartes">
@@ -94,7 +98,8 @@ class CoutPrimes {
         <div class="cp-carte"><div class="l">Primes ${d.annee}</div><div class="v">${this.m(t.total)}</div>
           <div class="d"><span>sur les ventes</span><b>${this.m(t.prime_ventes)}</b></div>
           <div class="d"><span>prime annuelle</span><b>${this.m(t.annuelle)}</b></div>
-          <div class="d"><span>main-d’œuvre</span><b>${this.m(t.prime_mo)}</b></div></div>
+          <div class="d"><span>main-d’œuvre</span><b>${this.m(t.prime_mo)}</b></div>
+          ${flt(t.prime_construction) ? `<div class="d"><span>construction de machines</span><b>${this.m(t.prime_construction)}</b></div>` : ""}</div>
         <div class="cp-carte"><div class="l">Ventes de la société ${d.annee}</div><div class="v">${this.m0(t.ventes_ht)}</div>
           <div class="d"><span>HT, bons de livraison validés</span></div>
           <div class="d cp-gris"><span>dont ${this.m0(t.ventes_ht_e)} hors main-d’œuvre et livraison</span></div></div>
@@ -105,19 +110,20 @@ class CoutPrimes {
     // ── Par employé ────────────────────────────────────────────────────────────
     h += `<div class="cp-bloc"><div class="cp-titre">Par employé <small>ce que sa prime pèse dans ses propres ventes — cliquez sur une ligne pour son détail</small></div>
       <div class="cp-defile"><table class="cp-tbl"><thead><tr><th>Employé</th><th class="n">Ses ventes HT</th><th class="n">Prime sur ventes</th>
-        <th class="n">Prime annuelle</th><th class="n">Main-d’œuvre</th><th class="n">Prime totale</th><th class="n">% de ses ventes</th><th class="n">Versé</th></tr></thead><tbody>`;
+        <th class="n">Prime annuelle</th><th class="n">Main-d’œuvre</th><th class="n">Construction</th><th class="n">Prime totale</th><th class="n">% de ses ventes</th><th class="n">Versé</th></tr></thead><tbody>`;
     d.employes.forEach((e) => {
       h += `<tr class="emp" data-employee="${esc(e.employee)}"><td><b>${esc(e.employee_name)}</b>
           <div class="cp-gris" style="font-size:11px">${esc(e.mode)}${e.bareme ? " · barème « " + esc(e.bareme) + " »" : ""}</div></td>
         <td class="n">${this.m0(e.ventes_ht)}</td><td class="n">${this.m(e.prime_ventes)}</td>
         <td class="n">${flt(e.annuelle) ? this.m(e.annuelle) : '<span class="cp-gris">—</span>'}</td>
         <td class="n">${flt(e.prime_mo) ? this.m(e.prime_mo) : '<span class="cp-gris">—</span>'}</td>
+        <td class="n">${flt(e.prime_construction) ? this.m(e.prime_construction) : '<span class="cp-gris">—</span>'}</td>
         <td class="n"><b>${this.m(e.total)}</b></td>
-        <td class="n pct">${flt(e.base) ? this.p(e.pct) : "—"}${e.base_libelle !== "ventes" && flt(e.base) ? '<div class="cp-gris" style="font-size:11px;font-weight:400">de sa main-d’œuvre</div>' : ""}</td>
+        <td class="n pct">${flt(e.base) ? this.p(e.pct) : "—"}${e.base_libelle !== "ventes" && flt(e.base) ? `<div class="cp-gris" style="font-size:11px;font-weight:400">${e.base_libelle === "machines construites" ? "des machines construites" : "de sa main-d’œuvre"}</div>` : ""}</td>
         <td class="n">${this.m(e.verse)}</td></tr>`;
     });
     h += `<tr class="tot"><td>Total</td><td class="n">${this.m0(t.ventes_primees)}</td><td class="n">${this.m(t.prime_ventes)}</td>
-        <td class="n">${this.m(t.annuelle)}</td><td class="n">${this.m(t.prime_mo)}</td><td class="n">${this.m(t.total)}</td>
+        <td class="n">${this.m(t.annuelle)}</td><td class="n">${this.m(t.prime_mo)}</td><td class="n">${this.m(t.prime_construction)}</td><td class="n">${this.m(t.total)}</td>
         <td class="n pct">${this.p(flt(t.ventes_primees) ? t.total / t.ventes_primees * 100 : 0)}</td><td class="n">${this.m(t.verse)}</td></tr></tbody></table></div>`;
     if (!d.employes.length) h += `<div class="cp-note">Aucun employé n’est listé dans les réglages des primes.</div>`;
     if ((d.non_listes || []).length) {

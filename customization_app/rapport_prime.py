@@ -84,6 +84,9 @@ MODE_MO = "Main d'œuvre"
 MODE_LES_DEUX = "Ventes + Main d'œuvre"
 MODE_EXCLU = "Exclu"
 MODES = (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_EXCLU)
+# Employé absent de « Mode par employé » mais payé sur la construction de machines : cette prime
+# seule, ni ventes ni main-d'œuvre (Hedi, pour son aide aux achats locaux).
+MODE_CONSTRUCTION = "Construction seule"
 ROLES = ("System Manager", "Banque")
 PREMIERE_ANNEE = 2023
 TRIMESTRES = ("Q1", "Q2", "Q3", "Q4")
@@ -102,6 +105,12 @@ SANS_GROUPE = "Sans groupe"
 # s'en servir à partir de 2027 (sa décision du 07/12/2026).
 ANNEE_COMPORTEMENTS_DEFAUT = 2027
 CIBLE_INTERVENTIONS_DEFAUT = 4.0   # interventions terminées par jour de terrain qui valent 100
+# Prime de construction de machines (sa demande du 07/12/2026) : 3 % du HT des machines construites
+# chez nous — bi-osmose, osmoseurs industriels, machines commerciales transformées — pour celui
+# qui construit, plus une part pour l'aide aux achats locaux. Tout se règle dans Config Prime.
+TAUX_CONSTRUCTION_DEFAUT = 3.0
+DATE_CONSTRUCTION_DEFAUT = "2027-01-01"
+MACHINES_DEFAUT = (("Bi-osmose", 0), ("Osmoseurs Industriels", 0), ("Appareils commerciaux", 1))  # (groupe, seulement transformée)
 MODE_TRANCHE = "À la part des ventes située dans la tranche"
 MODE_TOTAL = "À tout le total de l’année"
 
@@ -282,16 +291,50 @@ def part_de_prime(nom: str, est_traitant: bool, affectes: list[str], traitant_ve
     return 1.0, None, None                               # créée par quelqu'un sans prime de vente : tout pour lui
 
 
+def machine_comptee(item_group: str | None, item_code: str | None, machines: dict) -> str | None:
+    """PURE. Cette ligne vendue est-elle une machine construite chez nous ? "toujours" (bi-osmose,
+    industrielle), "transformee" (ne compte que si un reconditionnement l'a produite) ou None.
+    `machines` : {"groupes": {groupe: seulement_transformee}, "articles": {article: seulement_transformee}}.
+    L'article précis l'emporte sur son groupe."""
+    articles, groupes = machines.get("articles") or {}, machines.get("groupes") or {}
+    if item_code in articles:
+        return "transformee" if articles[item_code] else "toujours"
+    if item_group in groupes:
+        return "transformee" if groupes[item_group] else "toujours"
+    return None
+
+
+def unites_transformees(livraisons, transformations) -> dict:
+    """PURE. Quelles unités livrées sortent d'une transformation ? Pour UN article :
+    `livraisons` [(clé, date, quantité)], `transformations` [(date, quantité)]. Chaque unité
+    transformée sert une fois, à la première livraison qui la suit (le jour même compte).
+    Rend {clé: quantité transformée} (les clés à 0 sont absentes)."""
+    evenements = sorted([(str(d), 0, None, flt(q)) for d, q in transformations if flt(q) > 0]
+                        + [(str(d), 1, cle, flt(q)) for cle, d, q in livraisons if flt(q) > 0],
+                        key=lambda e: (e[0], e[1]))
+    stock, out = 0.0, defaultdict(float)
+    for _jour, sens, cle, qte in evenements:
+        if sens == 0:
+            stock += qte
+        elif stock > 0:
+            pris = min(stock, qte)
+            stock -= pris
+            out[cle] += pris
+    return dict(out)
+
+
 def pourcentage(part: float, total: float) -> float:
     """PURE. `part` en pourcentage de `total` (2 décimales) ; 0 quand il n'y a pas de total."""
     return flt(flt(part) / flt(total) * 100.0, 2) if flt(total) else 0.0
 
 
-def cout_par_groupe(lignes: list[dict], taches: list[dict], groupe_de: dict) -> dict[str, dict]:
+def cout_par_groupe(lignes: list[dict], taches: list[dict], groupe_de: dict, machines: list[dict] | None = None) -> dict[str, dict]:
     """PURE. Ce que les ventes à chaque groupe de clients ont rapporté en prime, AVANT coefficient :
-    {groupe: {ventes_primees, prime_ventes, ht_mo, prime_mo}}. `groupe_de` : {client: groupe}.
-    Seules comptent les lignes de l'année (trimestre connu) ; un retour vient en moins."""
-    out = defaultdict(lambda: {"ventes_primees": 0.0, "prime_ventes": 0.0, "ht_mo": 0.0, "prime_mo": 0.0})
+    {groupe: {ventes_primees, prime_ventes, ht_mo, prime_mo, ht_machines, prime_construction}}.
+    `groupe_de` : {client: groupe}. Seules comptent les lignes de l'année (trimestre connu) ; un
+    retour vient en moins. `machines` : les lignes de la prime de construction."""
+    out = defaultdict(lambda: {"ventes_primees": 0.0, "prime_ventes": 0.0, "ht_mo": 0.0, "prime_mo": 0.0,
+                               "ht_machines": 0.0, "prime_construction": 0.0})
     for l in lignes:
         if l["trimestre"]:
             g = out[groupe_de.get(l["client"]) or SANS_GROUPE]
@@ -302,6 +345,11 @@ def cout_par_groupe(lignes: list[dict], taches: list[dict], groupe_de: dict) -> 
             g = out[groupe_de.get(t["client"]) or SANS_GROUPE]
             g["ht_mo"] += flt(t["part"])
             g["prime_mo"] += flt(t["prime"])
+    for c in machines or []:
+        if c["trimestre"]:
+            g = out[groupe_de.get(c["client"]) or SANS_GROUPE]
+            g["ht_machines"] += flt(c["part"])
+            g["prime_construction"] += flt(c["prime"])
     return {nom: {k: flt(v, PRECISION) for k, v in g.items()} for nom, g in out.items()}
 
 
@@ -309,26 +357,33 @@ def repartir_par_groupe(par_groupe: dict[str, dict], retenu: float, annuelle: fl
     """PURE. La prime d'un employé ramenée à chaque groupe de clients : sa prime retenue (après
     coefficients, hors prime annuelle) au prorata de la prime brute gagnée sur le groupe, et sa
     prime annuelle au prorata de ses ventes au groupe. La somme rend `retenu + annuelle`."""
-    brut = sum(g["prime_ventes"] + g["prime_mo"] for g in par_groupe.values())
+    def gagne(g):
+        return g["prime_ventes"] + g["prime_mo"] + flt(g.get("prime_construction"))
+
+    brut = sum(gagne(g) for g in par_groupe.values())
     ventes = sum(g["ventes_primees"] for g in par_groupe.values())
-    return {nom: flt(((g["prime_ventes"] + g["prime_mo"]) / brut * flt(retenu) if brut else 0.0)
+    return {nom: flt((gagne(g) / brut * flt(retenu) if brut else 0.0)
                      + (g["ventes_primees"] / ventes * flt(annuelle) if ventes > 0 else 0.0), PRECISION)
             for nom, g in par_groupe.items()}
 
 
-def cout_employe(lignes: list[dict], taches: list[dict], synthese: dict, mode: str) -> dict:
+def cout_employe(lignes: list[dict], taches: list[dict], synthese: dict, mode: str, machines: list[dict] | None = None) -> dict:
     """PURE. Ce que coûte la prime d'un employé sur l'année et ce qu'elle pèse dans SES ventes.
     `synthese` : `_synthese` calculée sur toute l'année (4 trimestres ouverts). Le pourcentage se
-    lit sur ses ventes HT s'il est payé sur les ventes, sinon sur sa main-d'œuvre."""
+    lit sur ses ventes HT s'il est payé sur les ventes, sinon sur sa main-d'œuvre, sinon (prime de
+    construction seule) sur le HT des machines construites."""
     ventes = base_annuelle(lignes)
     ht_mo = flt(sum(flt(t["part"]) for t in taches if t["trimestre"]), PRECISION)
+    ht_machines = flt(sum(flt(c["part"]) for c in machines or [] if c["trimestre"]), PRECISION)
     sur_ventes = compte_ventes(mode)
-    base = ventes if sur_ventes else ht_mo
-    return {"ventes_ht": ventes, "ht_mo": ht_mo,
+    base, libelle = (ventes, "ventes") if sur_ventes else (ht_mo, "main-d’œuvre") if compte_main_oeuvre(mode) \
+        else (ht_machines, "machines construites")
+    return {"ventes_ht": ventes, "ht_mo": ht_mo, "ht_machines": ht_machines,
             "prime_ventes": synthese["total_vente"], "prime_mo": synthese["total_mo"],
+            "prime_construction": synthese.get("total_construction", 0.0),
             "annuelle": synthese["total_annuelle"], "brut": synthese["total_brut"],
             "total": synthese["total_calcule"], "verse": synthese["total_verse"],
-            "base": base, "base_libelle": "ventes" if sur_ventes else "main-d’œuvre",
+            "base": base, "base_libelle": libelle,
             "pct": pourcentage(synthese["total_calcule"], base)}
 
 
@@ -363,7 +418,8 @@ def _config() -> dict:
         return {"taux_vente": COMMISSION, "taux_mo": COMMISSION, "modes": {},
                 "depuis": None, "taux_nouveau": COMMISSION, "groupes_nouveau": (), "paliers": {},
                 "baremes": {}, "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0,
-                "annee_comportements": ANNEE_COMPORTEMENTS_DEFAUT, "cible_interventions": CIBLE_INTERVENTIONS_DEFAUT}
+                "annee_comportements": ANNEE_COMPORTEMENTS_DEFAUT, "cible_interventions": CIBLE_INTERVENTIONS_DEFAUT,
+                "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}}}}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
     paliers, baremes = defaultdict(dict), defaultdict(dict)
@@ -380,7 +436,27 @@ def _config() -> dict:
             "mode_paliers": cfg.get("mode_paliers") if cfg.get("mode_paliers") in (MODE_TRANCHE, MODE_TOTAL) else MODE_TRANCHE,
             "part_traite": flt(cfg.get("part_traite")) / 100.0, "part_affecte": flt(cfg.get("part_affecte")) / 100.0,
             "annee_comportements": cint(cfg.get("annee_comportements")) or ANNEE_COMPORTEMENTS_DEFAUT,
-            "cible_interventions": flt(cfg.get("cible_interventions")) or CIBLE_INTERVENTIONS_DEFAUT}
+            "cible_interventions": flt(cfg.get("cible_interventions")) or CIBLE_INTERVENTIONS_DEFAUT,
+            "construction": _config_construction(cfg)}
+
+
+def _config_construction(cfg) -> dict:
+    """La prime de construction telle que réglée : date de départ, qui est payé ({employé: {taux
+    en fraction, role}}, les lignes à 0 % écartées) et les machines qui comptent."""
+    parts = {}
+    for l in cfg.get("construction_employes") or []:
+        if l.employee and flt(l.taux) > 0:
+            ancien = parts.get(l.employee)
+            parts[l.employee] = {"taux": flt(l.taux) / 100.0 + (ancien["taux"] if ancien else 0.0),
+                                 "role": l.role if not ancien else f"{ancien['role']} + {l.role}"}
+    machines = {"groupes": {}, "articles": {}}
+    for l in cfg.get("machines_construites") or []:
+        if l.get("item_code"):
+            machines["articles"][l.item_code] = bool(cint(l.seulement_transformee))
+        elif l.get("item_group"):
+            machines["groupes"][l.item_group] = bool(cint(l.seulement_transformee))
+    return {"depuis": str(cfg.get("date_construction")) if cfg.get("date_construction") else None,
+            "parts": parts, "machines": machines}
 
 
 def tranches_du_bareme(nom: str) -> list[tuple]:
@@ -405,7 +481,8 @@ def poser_defauts():
     for champ, valeur in (("date_nouvelles_regles", DATE_REGLES_DEFAUT), ("taux_nouveau_client", TAUX_NOUVEAU_DEFAUT),
                           ("part_traite", PART_TRAITE_DEFAUT), ("part_affecte", PART_AFFECTE_DEFAUT),
                           ("mode_paliers", MODE_TRANCHE), ("annee_comportements", ANNEE_COMPORTEMENTS_DEFAUT),
-                          ("cible_interventions", CIBLE_INTERVENTIONS_DEFAUT)):
+                          ("cible_interventions", CIBLE_INTERVENTIONS_DEFAUT),
+                          ("date_construction", DATE_CONSTRUCTION_DEFAUT)):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
     if meta.has_field("defauts_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_poses")):
@@ -417,11 +494,29 @@ def poser_defauts():
         cfg.defauts_poses = 1
         cfg.flags.ignore_permissions = True
         cfg.save()
+    if meta.has_field("defauts_construction_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_construction_poses")):
+        # Les trois familles qu'il a citées ; les employés payés et leur pourcentage, c'est lui qui les saisit.
+        cfg = frappe.get_doc("Config Prime")
+        if not cfg.get("machines_construites"):
+            for groupe, transformee in MACHINES_DEFAUT:
+                if frappe.db.exists("Item Group", groupe):
+                    cfg.append("machines_construites", {"item_group": groupe, "seulement_transformee": transformee})
+        cfg.defauts_construction_poses = 1
+        cfg.flags.ignore_permissions = True
+        cfg.save()
     frappe.clear_cache(doctype="Config Prime")
 
 
 def _mode_de(config: dict, employee: str) -> str:
+    """Le mode réglé ; absent de la liste : « Ventes » (règle d'origine), sauf s'il est payé sur la
+    construction de machines — alors cette prime seule."""
+    if employee not in config["modes"] and employee in _parts_construction(config):
+        return MODE_CONSTRUCTION
     return config["modes"].get(employee, MODE_VENTES)
+
+
+def _parts_construction(config: dict) -> dict:
+    return (config.get("construction") or {}).get("parts") or {}
 
 
 def voit_tout(user: str | None = None) -> bool:
@@ -430,15 +525,21 @@ def voit_tout(user: str | None = None) -> bool:
     return user == "Administrator" or bool(set(frappe.get_roles(user)).intersection(ROLES))
 
 
-def a_une_prime(employee: str | None, modes: dict) -> bool:
-    """PURE. L'employé voit sa prime s'il est LISTÉ dans Config Prime avec un mode qui compte."""
-    return bool(employee) and modes.get(employee, MODE_EXCLU) in (MODE_VENTES, MODE_MO, MODE_LES_DEUX)
+def a_une_prime(employee: str | None, modes: dict, construction: dict | None = None) -> bool:
+    """PURE. L'employé voit sa prime s'il est LISTÉ dans Config Prime avec un mode qui compte, ou
+    s'il est payé sur la construction de machines (`construction` : {employé: …}) sans être exclu."""
+    if not employee:
+        return False
+    if modes.get(employee, MODE_EXCLU) in (MODE_VENTES, MODE_MO, MODE_LES_DEUX):
+        return True
+    return employee in (construction or {}) and modes.get(employee) != MODE_EXCLU
 
 
 def employe_avec_prime(user: str | None = None, config: dict | None = None) -> str | None:
     """Fiche Employé active du compte, si elle a une prime à voir ; sinon None."""
     employee = frappe.db.get_value("Employee", {"user_id": user or frappe.session.user, "status": "Active"}, "name")
-    return employee if a_une_prime(employee, (config or _config())["modes"]) else None
+    config = config or _config()
+    return employee if a_une_prime(employee, config["modes"], _parts_construction(config)) else None
 
 
 def _verifier_acces():
@@ -468,7 +569,8 @@ def acces():
 def _employes_vendeurs(annee: int, config: dict | None = None) -> list[dict]:
     """Employés actifs concernés : ceux qui ont une fiche Sales Person, ou qui ont
     créé au moins une commande dans l'année, ou qui ont déjà une prime versée, ou
-    qui figurent dans Config Prime — moins ceux qui y sont « Exclu »."""
+    qui figurent dans Config Prime (mode par employé, ou payés sur la construction de
+    machines) — moins ceux qui y sont « Exclu »."""
     config = config or _config()
     rows = frappe.db.sql("""
         SELECT e.name, e.employee_name, e.user_id
@@ -485,7 +587,7 @@ def _employes_vendeurs(annee: int, config: dict | None = None) -> list[dict]:
           )
         ORDER BY e.employee_name
     """, {"d": f"{annee}-01-01", "f": f"{annee}-12-31", "annee": annee,
-          "config": tuple(config["modes"]) or ("",)}, as_dict=True)
+          "config": tuple(set(config["modes"]) | set(_parts_construction(config))) or ("",)}, as_dict=True)
     return [r for r in rows if _mode_de(config, r.name) != MODE_EXCLU]
 
 
@@ -827,19 +929,118 @@ def _taches_employe(emp: dict, annee: int, debut: str, fin: str, taux: float) ->
     return lignes
 
 
+def _proportions_transformees(articles: list[str]) -> dict[tuple, float]:
+    """Pour les machines « seulement si transformée » : la part de chaque livraison qui sort d'un
+    reconditionnement validé — {(bon de livraison, article): fraction de 0 à 1}. On rapproche, par
+    article et dans l'ordre des dates, les unités produites par les reconditionnements et les
+    unités livrées (voir `unites_transformees`)."""
+    if not articles:
+        return {}
+    produites = defaultdict(list)
+    for r in frappe.db.sql("""
+        SELECT d.item_code, MIN(se.posting_date) AS posting_date, SUM(d.qty) AS qte
+        FROM `tabStock Entry Detail` d JOIN `tabStock Entry` se ON se.name = d.parent
+        WHERE se.docstatus = 1 AND se.purpose = 'Repack' AND d.item_code IN %s
+          AND IFNULL(d.t_warehouse, '') != '' AND IFNULL(d.s_warehouse, '') = ''
+        GROUP BY d.item_code, se.name
+    """, (tuple(articles),), as_dict=True):
+        produites[r.item_code].append((r.posting_date, flt(r.qte)))
+    if not produites:
+        return {}
+    livrees, totaux = defaultdict(list), {}
+    for r in frappe.db.sql("""
+        SELECT i.item_code, dn.name AS bl, MIN(dn.posting_date) AS posting_date, SUM(i.qty) AS qte
+        FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
+        WHERE dn.docstatus = 1 AND dn.is_return = 0 AND i.item_code IN %s
+        GROUP BY i.item_code, dn.name
+    """, (tuple(produites),), as_dict=True):
+        livrees[r.item_code].append(((r.bl, r.item_code), r.posting_date, flt(r.qte)))
+        totaux[(r.bl, r.item_code)] = flt(r.qte)
+    out = {}
+    for article, transformations in produites.items():
+        for cle, qte in unites_transformees(livrees.get(article) or [], transformations).items():
+            out[cle] = min(qte / totaux[cle], 1.0) if totaux.get(cle) else 0.0
+    return out
+
+
+def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[dict]:
+    """Les machines construites chez nous et livrées sur la période (bons de livraison validés,
+    quel que soit le vendeur ; un retour vient en moins) : une ligne par ligne de bon de livraison,
+    avec `part` = le HT qui compte pour la prime de construction. Rien avant la date de départ.
+    Le groupe est celui de la fiche article d'aujourd'hui (celui recopié sur un ancien bon de
+    livraison peut dater d'avant un reclassement)."""
+    construction = config.get("construction") or {}
+    depuis, machines = construction.get("depuis"), construction.get("machines") or {}
+    groupes, articles = tuple(machines.get("groupes") or ()), tuple(machines.get("articles") or ())
+    if not depuis or not (groupes or articles) or str(fin) < str(depuis):
+        return []
+    rows = frappe.db.sql("""
+        SELECT dn.name AS bl, dn.posting_date, dn.customer, dn.customer_name, dn.is_return, dn.return_against,
+               i.item_code, i.item_name, COALESCE(it.item_group, i.item_group) AS item_group, i.qty,
+               i.base_net_amount AS ht, i.against_sales_order AS commande
+        FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
+        LEFT JOIN `tabItem` it ON it.name = i.item_code
+        WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %(d)s AND %(f)s AND dn.posting_date >= %(depuis)s
+          AND (COALESCE(it.item_group, i.item_group) IN %(groupes)s OR i.item_code IN %(articles)s)
+        ORDER BY dn.posting_date, dn.name, i.idx
+    """, {"d": debut, "f": fin, "depuis": depuis, "groupes": groupes or ("",), "articles": articles or ("",)}, as_dict=True)
+    sortes = {id(r): machine_comptee(r.item_group, r.item_code, machines) for r in rows}
+    proportions = _proportions_transformees(sorted({r.item_code for r in rows if sortes[id(r)] == "transformee"}))
+    lignes = []
+    for r in rows:
+        sorte = sortes[id(r)]
+        if not sorte:
+            continue
+        # Une machine « transformée » ne compte que pour la part sortie d'un reconditionnement ;
+        # son retour reprend la part du bon de livraison d'origine.
+        fraction = 1.0 if sorte == "toujours" else flt(proportions.get((r.return_against if cint(r.is_return) else r.bl, r.item_code)))
+        if not fraction:
+            continue
+        jour = getdate(r.posting_date)
+        lignes.append({
+            "bl": r.bl, "date": str(jour), "trimestre": trimestre_de(jour) if jour.year == annee else None,
+            "commande": r.commande, "client": r.customer, "client_nom": r.customer_name,
+            "item_code": r.item_code, "item_name": r.item_name, "item_group": r.item_group,
+            "qty": flt(r.qty), "ht": flt(r.ht, PRECISION), "part": flt(flt(r.ht) * fraction, PRECISION),
+            "transformee": sorte == "transformee", "retour": bool(cint(r.is_return)),
+        })
+    return lignes
+
+
+def _constructions_employe(emp: dict, annee: int, debut: str, fin: str, config: dict, machines: list[dict] | None = None) -> list[dict]:
+    """Les machines construites qui donnent une prime à cet employé, avec SA prime (son pourcentage
+    du HT qui compte). Vide s'il n'est pas dans « Qui est payé ». `machines` : le résultat de
+    `_machines_livrees`, pour ne pas le relire à chaque employé."""
+    part = _parts_construction(config).get(emp.name)
+    if not part or _mode_de(config, emp.name) == MODE_EXCLU:
+        return []
+    if machines is None:
+        machines = _machines_livrees(annee, debut, fin, config)
+    return [{**m, "taux": part["taux"], "prime": prime_de(m["part"], part["taux"])} for m in machines]
+
+
 def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: list[dict] | None = None,
-              coefs: dict | None = None, annuelle: dict | None = None) -> dict:
-    """Par trimestre : brut (ventes + main-d'œuvre), coefficient, calculé (= brut × coef), versé, reste ;
-    cumul jusqu'au trimestre courant. `coefs` : {trimestre: {coefficient, remarque}}.
-    `annuelle` (voir `_annuelle`) : son montant s'ajoute au calculé du 4e trimestre, hors coefficient."""
+              coefs: dict | None = None, annuelle: dict | None = None, machines: list[dict] | None = None) -> dict:
+    """Par trimestre : brut (ventes + main-d'œuvre + construction de machines), coefficient, calculé
+    (= brut × coef), versé, reste ; cumul jusqu'au trimestre courant. `coefs` : {trimestre:
+    {coefficient, remarque}}. `annuelle` (voir `_annuelle`) : son montant s'ajoute au calculé du
+    4e trimestre, hors coefficient. `machines` : les lignes de `_constructions_employe`."""
     taches = taches or []
+    machines = machines or []
     coefs = coefs or {}
     prime_an = flt((annuelle or {}).get("montant"))
     calc = defaultdict(float)
     calc_vente = defaultdict(float)
     calc_mo = defaultdict(float)
+    calc_cons = defaultdict(float)
     nb = defaultdict(int)
     nb_taches = defaultdict(int)
+    nb_machines = defaultdict(float)
+    for c in machines:
+        if c["trimestre"]:
+            calc[c["trimestre"]] += c["prime"]
+            calc_cons[c["trimestre"]] += c["prime"]
+            nb_machines[c["trimestre"]] += flt(c.get("qty"))
     for l in lignes:
         if l["trimestre"]:
             calc[l["trimestre"]] += l["prime"]
@@ -870,6 +1071,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
             cumul_verse += v
         trimestres.append({
             "code": t, "libelle": LIBELLES[t], "ouvert": ouvert, "commandes": nb[t], "taches": nb_taches[t],
+            "machines": flt(nb_machines[t], 2), "calcule_construction": applique_coefficient(calc_cons[t], coef),
             "brut": brut, "coefficient": coef, "coefficient_fiche": coef_info.get("name"),
             "coefficient_remarque": coef_info.get("remarque"),
             "appreciation": coef_info.get("appreciation") or "",
@@ -888,12 +1090,14 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
         "total_calcule": flt(cumul_calc, PRECISION),
         "total_vente": flt(sum(t["calcule_vente"] for t in ouverts), PRECISION),
         "total_mo": flt(sum(t["calcule_mo"] for t in ouverts), PRECISION),
+        "total_construction": flt(sum(t["calcule_construction"] for t in ouverts), PRECISION),
         "total_annuelle": flt(sum(t["annuelle"] for t in ouverts), PRECISION),
         "annuelle": annuelle,
         "total_verse": total_verse,
         "reste": reste(cumul_calc, total_verse),
         "hors_annee": flt(sum(l["prime"] for l in lignes if not l["trimestre"])
-                          + sum(t["prime"] for t in taches if not t["trimestre"]), PRECISION),
+                          + sum(t["prime"] for t in taches if not t["trimestre"])
+                          + sum(c["prime"] for c in machines if not c["trimestre"]), PRECISION),
     }
 
 
@@ -930,15 +1134,18 @@ def get_data(annee=None, employee=None):
 
     synthese = []
     detail = None
+    livrees = _machines_livrees(annee, debut, fin, config) if _parts_construction(config) else []
     for emp in employes:
         lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
+        machines = _constructions_employe(emp, annee, debut, fin, config, livrees)
         s = _synthese(lignes, par_emp.get(emp.name, []), dernier, taches, coefs_de(emp.name),
-                      _annuelle(emp.name, annee, lignes, config))
+                      _annuelle(emp.name, annee, lignes, config), machines)
         synthese.append({"employee": emp.name, "employee_name": emp.employee_name, "mode": mode, **s})
         if employee and emp.name == employee:
             detail = {
                 "employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                "lignes": lignes, "taches": taches, "versements": par_emp.get(emp.name, []), **s,
+                "lignes": lignes, "taches": taches, "machines": machines, "construction": _ma_construction(config, emp.name),
+                "versements": par_emp.get(emp.name, []), **s,
             }
     if employee and detail is None:
         # Employé hors de la liste (inactif, sans vente, ou exclu) : on le calcule quand même.
@@ -946,10 +1153,12 @@ def get_data(annee=None, employee=None):
         if not emp:
             frappe.throw(_("Employé introuvable : {0}").format(employee))
         lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
+        machines = _constructions_employe(emp, annee, debut, fin, config, livrees)
         s = _synthese(lignes, par_emp.get(emp.name, []), dernier, taches, coefs_de(emp.name),
-                      _annuelle(emp.name, annee, lignes, config))
+                      _annuelle(emp.name, annee, lignes, config), machines)
         detail = {"employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                  "lignes": lignes, "taches": taches, "versements": par_emp.get(emp.name, []), **s}
+                  "lignes": lignes, "taches": taches, "machines": machines, "construction": _ma_construction(config, emp.name),
+                  "versements": par_emp.get(emp.name, []), **s}
 
     annee_courante = getdate(nowdate()).year
     return {
@@ -959,7 +1168,7 @@ def get_data(annee=None, employee=None):
                     "libelle": LIBELLES[dernier]},
         "commission": config["taux_vente"],
         "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"],
-        "regles": _regles(config),
+        "regles": _regles(config), "construction": _regle_construction(config),
         "currency": frappe.get_cached_value("Company", frappe.defaults.get_global_default("company"),
                                             "default_currency") or "TND",
         "employes": [{"employee": e.name, "employee_name": e.employee_name} for e in employes],
@@ -981,12 +1190,34 @@ def _regles(config: dict) -> dict:
             "taux_affecte": flt(config.get("part_affecte")) * flt(config.get("taux_vente"))}
 
 
+def _ma_construction(config: dict, employee: str) -> dict | None:
+    """Ce que l'employé touche sur la construction de machines : {taux, role, depuis} ; None s'il n'en a pas."""
+    part = _parts_construction(config).get(employee)
+    if not part:
+        return None
+    return {"taux": part["taux"], "role": part["role"], "depuis": (config.get("construction") or {}).get("depuis")}
+
+
+def _regle_construction(config: dict) -> dict | None:
+    """Pour la direction : la prime de construction telle que réglée (qui, combien, quelles machines)."""
+    construction = config.get("construction") or {}
+    parts = construction.get("parts") or {}
+    if not parts:
+        return None
+    noms = dict(frappe.get_all("Employee", filters={"name": ["in", list(parts)]}, fields=["name", "employee_name"], as_list=True))
+    machines = construction.get("machines") or {}
+    return {"depuis": construction.get("depuis"),
+            "parts": [{"employee": e, "employee_name": noms.get(e, e), "taux": p["taux"], "role": p["role"]} for e, p in parts.items()],
+            "machines": [{"nom": n, "transformee": t} for n, t in list((machines.get("groupes") or {}).items())
+                         + list((machines.get("articles") or {}).items())]}
+
+
 def _ma_prime(annee: int, employee: str) -> dict:
     """Ce que l'employé voit : SA prime, rien des autres, rien à modifier, pas d'écriture de caisse."""
     d = _detail_employe(annee, employee)
     annee_courante = getdate(nowdate()).year
-    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "versements", "annee", "periode",
-                                                      "taux_vente", "taux_mo", "regles")}
+    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "machines", "construction", "versements", "annee",
+                                                      "periode", "taux_vente", "taux_mo", "regles")}
     return {
         "annee": annee,
         "annees": list(range(annee_courante, PREMIERE_ANNEE - 1, -1)),
@@ -1077,46 +1308,57 @@ def cout_des_primes(annee=None, comme_si=0):
     l'année, comparé aux ventes — par employé (prime / ses ventes) et par groupe de clients
     (prime / ventes de la société à ce groupe ; la prime annuelle et les coefficients y sont répartis
     au prorata). Toute l'année est comptée.
-    `comme_si` : appliquer les nouvelles règles (nouveau client pro, retours, partage) depuis le
-    1er janvier de l'année, pour voir ce qu'elles auraient coûté. Rien n'est enregistré.
-    Seuls les employés LISTÉS dans Config Prime entrent dans les totaux : pour les autres, le
-    calcul par défaut donne un montant que personne n'a décidé — il est montré à part."""
+    `comme_si` : appliquer les nouvelles règles (nouveau client pro, retours, partage, prime de
+    construction de machines) depuis le 1er janvier de l'année, pour voir ce qu'elles auraient
+    coûté. Rien n'est enregistré.
+    Seuls les employés LISTÉS dans Config Prime (mode par employé, ou payés sur la construction)
+    entrent dans les totaux : pour les autres, le calcul par défaut donne un montant que personne
+    n'a décidé — il est montré à part."""
     _verifier_acces()
     courante = getdate(nowdate()).year
     annee = cint(annee) or courante
     debut, fin = f"{annee}-01-01", f"{annee}-12-31"
     config = _config()
     depuis_reel = config.get("depuis")
-    comme_si = bool(cint(comme_si)) and bool(depuis_reel) and not regles_actives(debut, depuis_reel)
+    construction = config.get("construction") or {}
+    depuis_construction = construction.get("depuis") if construction.get("parts") else None
+    # « Comme si » a un sens tant qu'une des deux familles de règles commence après le 1er janvier.
+    regles_a_venir = bool(depuis_reel) and not regles_actives(debut, depuis_reel)
+    construction_a_venir = bool(depuis_construction) and not regles_actives(debut, depuis_construction)
+    comme_si = bool(cint(comme_si)) and (regles_a_venir or construction_a_venir)
     if comme_si:
-        config = {**config, "depuis": debut}
+        config = {**config, **({"depuis": debut} if regles_a_venir else {}),
+                  **({"construction": {**construction, "depuis": debut}} if construction_a_venir else {})}
     par_emp = defaultdict(list)
     for v in _versements(annee):
         par_emp[v["employee"]].append(v)
     coefs_annee = _coefficients(annee)
 
     calculs = []
+    livrees = _machines_livrees(annee, debut, fin, config) if _parts_construction(config) else []
     for emp in _employes_vendeurs(annee, config):
         lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
+        machines = _constructions_employe(emp, annee, debut, fin, config, livrees)
         coefs = {t: c for (e, t), c in coefs_annee.items() if e == emp.name}
-        s = _synthese(lignes, par_emp.get(emp.name, []), "Q4", taches, coefs, _annuelle(emp.name, annee, lignes, config))
-        calculs.append((emp, lignes, taches, mode, s))
+        s = _synthese(lignes, par_emp.get(emp.name, []), "Q4", taches, coefs, _annuelle(emp.name, annee, lignes, config), machines)
+        calculs.append((emp, lignes, taches, mode, s, machines))
 
-    clients = {l["client"] for _e, lignes, taches, _m, _s in calculs for l in lignes + taches if l.get("client")}
+    clients = {l["client"] for _e, lignes, taches, _m, _s, machines in calculs for l in lignes + taches + machines if l.get("client")}
     groupe_de = dict(frappe.get_all("Customer", filters={"name": ["in", list(clients)]},
                                     fields=["name", "customer_group"], as_list=True)) if clients else {}
 
     employes, non_listes = [], []
     primes_groupes = defaultdict(lambda: defaultdict(float))
-    for emp, lignes, taches, mode, s in calculs:
+    payes_construction = _parts_construction(config)
+    for emp, lignes, taches, mode, s, machines in calculs:
         ligne = {"employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                 "bareme": bareme_de(config, emp.name, annee), **cout_employe(lignes, taches, s, mode)}
-        if emp.name not in config["modes"]:
+                 "bareme": bareme_de(config, emp.name, annee), **cout_employe(lignes, taches, s, mode, machines)}
+        if emp.name not in config["modes"] and emp.name not in payes_construction:
             if flt(ligne["total"]):
                 non_listes.append({"employee_name": emp.employee_name, "total": ligne["total"]})
             continue
         employes.append(ligne)
-        par_groupe = cout_par_groupe(lignes, taches, groupe_de)
+        par_groupe = cout_par_groupe(lignes, taches, groupe_de, machines)
         for nom, g in par_groupe.items():
             for k, v in g.items():
                 primes_groupes[nom][k] += v
@@ -1143,8 +1385,10 @@ def cout_des_primes(annee=None, comme_si=0):
         "annee": annee, "annees": list(range(courante, PREMIERE_ANNEE - 1, -1)),
         "currency": frappe.get_cached_value("Company", frappe.defaults.get_global_default("company"),
                                             "default_currency") or "TND",
-        "regles": _regles(config), "regles_depuis": depuis_reel, "comme_si": comme_si,
-        "comme_si_possible": bool(depuis_reel) and not regles_actives(debut, depuis_reel),
+        "regles": _regles(config), "regles_depuis": depuis_reel if regles_a_venir else None, "comme_si": comme_si,
+        "construction_depuis": depuis_construction if construction_a_venir else None,
+        "comme_si_possible": regles_a_venir or construction_a_venir,
+        "ht_machines": flt(sum(m["part"] for m in livrees if m["trimestre"]), PRECISION),
         "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"],
         "employes": employes, "non_listes": non_listes, "groupes": groupes,
         "total": {
@@ -1152,6 +1396,7 @@ def cout_des_primes(annee=None, comme_si=0):
             "ventes_primees": flt(sum(e["ventes_ht"] for e in employes), PRECISION),
             "prime_ventes": flt(sum(e["prime_ventes"] for e in employes), PRECISION),
             "prime_mo": flt(sum(e["prime_mo"] for e in employes), PRECISION),
+            "prime_construction": flt(sum(e["prime_construction"] for e in employes), PRECISION),
             "annuelle": annuelle, "brut": brut,
             # Ce que les coefficients des trimestres ont retiré (ou ajouté) au brut.
             "effet_coefficients": flt(total - annuelle - brut, PRECISION),
@@ -1326,13 +1571,15 @@ def _detail_employe(annee: int, employee: str) -> dict:
     dernier = trimestre_courant(annee)
     config = _config()
     lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
+    machines = _constructions_employe(emp, annee, debut, fin, config)
     versements = _versements(annee, emp.name)
     coefs = {t: c for (e, t), c in _coefficients(annee).items() if e == emp.name}
     return {"employee": emp.name, "employee_name": emp.employee_name, "annee": annee, "mode": mode,
             "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"], "regles": _regles(config),
             "periode": {"debut": debut, "fin": fin, "libelle": LIBELLES[dernier]},
-            "lignes": lignes, "taches": taches, "versements": versements,
-            **_synthese(lignes, versements, dernier, taches, coefs, _annuelle(emp.name, annee, lignes, config))}
+            "lignes": lignes, "taches": taches, "machines": machines, "construction": _ma_construction(config, emp.name),
+            "versements": versements,
+            **_synthese(lignes, versements, dernier, taches, coefs, _annuelle(emp.name, annee, lignes, config), machines)}
 
 
 def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
@@ -1349,6 +1596,15 @@ def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
                    f"({pc('taux_traite')}), {pc('part_affecte')} pour le vendeur du client ({pc('taux_affecte')})")
     return (f"<br>Livraisons à partir du {format_date(regles['depuis'])} : {nouveau}un retour retire sa prime dans le "
             f"trimestre du retour{partage}.")
+
+
+def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
+    """« · construction de machines : 3 % du HT … » pour l'en-tête du PDF ; rien sans cette prime."""
+    if not construction:
+        return ""
+    depuis = f", livraisons à partir du {format_date(construction['depuis'])}" if construction.get("depuis") else ""
+    return (f" · construction de machines ({construction.get('role') or 'Construction'}) : "
+            f"{flt(flt(construction.get('taux')) * 100, 2):g} % du HT des machines construites chez nous et livrées{depuis}")
 
 
 def _type_pdf(l: dict, esc) -> str:
@@ -1394,17 +1650,17 @@ def _html_pdf(d: dict, devise: str) -> str:
     <h1>Rapport Prime {d['annee']} — {esc(d['employee_name'])}</h1>
     <div class="sub">{esc(d['employee'])} · commandes livrées du {format_date(d['periode']['debut'])} au {format_date(d['periode']['fin'])}
       (fin du {d['periode']['libelle']}) · mode « {esc(d.get('mode', MODE_VENTES))} » · ventes : {flt(d.get('taux_vente', COMMISSION) * 100, 2):g} % du HT éligible (hors main-d'œuvre et livraison)
-      · main-d'œuvre : {flt(d.get('taux_mo', COMMISSION) * 100, 2):g} % du HT de main-d'œuvre des tâches réalisées · montants en {esc(devise)}
+      · main-d'œuvre : {flt(d.get('taux_mo', COMMISSION) * 100, 2):g} % du HT de main-d'œuvre des tâches réalisées{_phrase_construction_pdf(d.get('construction'), format_date)} · montants en {esc(devise)}
       · édité le {format_date(nowdate())}{_phrase_regles_pdf(d.get('regles') or {}, esc, format_date)}</div>
 
     <h2>Prime par trimestre</h2>
-    <table><thead><tr><th>Trimestre</th><th class="num">Commandes</th><th class="num">Tâches</th><th class="num">Prime ventes</th><th class="num">Prime main-d'œuvre</th><th class="num">Brut</th><th class="num">Coef.</th><th class="num">Prime retenue</th><th class="num">Versé</th>
+    <table><thead><tr><th>Trimestre</th><th class="num">Commandes</th><th class="num">Tâches</th><th class="num">Prime ventes</th><th class="num">Prime main-d'œuvre</th><th class="num">Prime construction</th><th class="num">Brut</th><th class="num">Coef.</th><th class="num">Prime retenue</th><th class="num">Versé</th>
       <th class="num">Reste</th><th class="num">Cumul calculé</th><th class="num">Cumul versé</th><th class="num">Cumul reste</th></tr></thead><tbody>"""]
     for t in d["trimestres"]:
         if t["ouvert"]:
             appr = (t.get("appreciation") or "").strip()
             h.append(f"<tr><td>{t['libelle']}</td><td class='num'>{t['commandes']}</td><td class='num'>{t['taches']}</td>"
-                     f"<td class='num'>{m(t['calcule_vente'])}</td><td class='num'>{m(t['calcule_mo'])}</td>"
+                     f"<td class='num'>{m(t['calcule_vente'])}</td><td class='num'>{m(t['calcule_mo'])}</td><td class='num'>{m(t.get('calcule_construction'))}</td>"
                      f"<td class='num'>{m(t['brut'])}</td><td class='num'>{flt(t['coefficient'], 2):g} %</td><td class='num'><b>{m(t['calcule'])}</b></td>"
                      f"<td class='num'>{m(t['verse'])}</td><td class='num {cls(t['reste'])}'>{m(t['reste'])}</td>"
                      f"<td class='num'>{m(t['cumul_calcule'])}</td><td class='num'>{m(t['cumul_verse'])}</td>"
@@ -1414,19 +1670,19 @@ def _html_pdf(d: dict, devise: str) -> str:
                 tranches = " ; ".join(
                     f"de {m(x['de'])} à {m(x['a']) if x.get('a') else 'plus'} : {flt(x['taux'], 3):g} % de {m(x['base'])} = {m(x['montant'])}"
                     for x in a.get("tranches") or [] if flt(x.get("montant")))
-                h.append(f"<tr><td colspan='13' class='muted' style='padding:2px 6px 6px 18px'>dont prime annuelle "
+                h.append(f"<tr><td colspan='14' class='muted' style='padding:2px 6px 6px 18px'>dont prime annuelle "
                          f"{m(t['annuelle'])} sur {m(a.get('total_ht'))} de ventes HT de l'année "
                          f"({('barème « ' + esc(a['bareme']) + ' » : ') if a.get('bareme') else ''}{tranches}), "
                          f"hors coefficient</td></tr>")
             if appr:
                 # Sous le trimestre, en rouge : l'appréciation du responsable.
-                h.append(f"<tr class='appr'><td colspan='13' style='color:#b02a37;font-style:italic;padding:2px 6px 8px 18px'>"
+                h.append(f"<tr class='appr'><td colspan='14' style='color:#b02a37;font-style:italic;padding:2px 6px 8px 18px'>"
                          f"Appréciation {t['libelle']} : {esc(appr)}</td></tr>")
         else:
-            h.append(f"<tr class='ferme'><td>{t['libelle']} (à venir)</td>" + "<td class='num'>—</td>" * 12 + "</tr>")
+            h.append(f"<tr class='ferme'><td>{t['libelle']} (à venir)</td>" + "<td class='num'>—</td>" * 13 + "</tr>")
     h.append(f"<tr class='tot'><td>Total à ce jour</td><td class='num'>{sum(t['commandes'] for t in d['trimestres'] if t['ouvert'])}</td>"
              f"<td class='num'>{sum(t['taches'] for t in d['trimestres'] if t['ouvert'])}</td>"
-             f"<td class='num'>{m(d['total_vente'])}</td><td class='num'>{m(d['total_mo'])}</td>"
+             f"<td class='num'>{m(d['total_vente'])}</td><td class='num'>{m(d['total_mo'])}</td><td class='num'>{m(d.get('total_construction'))}</td>"
              f"<td class='num'>{m(d['total_brut'])}</td><td></td>"
              f"<td class='num'>{m(d['total_calcule'])}</td><td class='num'>{m(d['total_verse'])}</td>"
              f"<td class='num {cls(d['reste'])}'>{m(d['reste'])}</td><td colspan='3' class='muted'>reste à verser = calculé − versé</td></tr>")
@@ -1467,6 +1723,33 @@ def _html_pdf(d: dict, devise: str) -> str:
                              f"<td>{esc(t['client_nom'] or t['client'])}</td><td>{esc(t['types'])}</td><td class='num'>{t['nb_taches']}</td>"
                              f"<td class='num'>{m(t['ht_mo'])}</td><td class='num'>{t['nb_techniciens']}</td><td class='num'>{m(t['part'])}</td>"
                              f"<td class='num'><b>{m(t['prime'])}</b></td></tr>")
+            h.append("</tbody></table>")
+
+    machines = d.get("machines") or []
+    if machines or d.get("construction"):
+        h.append(f"<h2>Construction de machines — machines livrées prises en compte ({len([c for c in machines if not c.get('retour')])})</h2>")
+        if not machines:
+            h.append("<div class='muted'>Aucune machine construite livrée sur la période.</div>")
+        else:
+            h.append("<table><thead><tr><th>Bon de livraison</th><th>Livraison</th><th>Client</th><th>Machine</th><th class='num'>Qté</th>"
+                     "<th class='num'>HT de la machine</th><th class='num'>HT compté</th><th class='num'>Taux</th><th class='num'>Prime</th></tr></thead><tbody>")
+            groupes = defaultdict(list)
+            for c in machines:
+                groupes[c["trimestre"] or "hors"].append(c)
+            for q in list(TRIMESTRES) + ["hors"]:
+                ls = groupes.get(q)
+                if not ls:
+                    continue
+                lib = LIBELLES.get(q, f"Hors {d['annee']} (non comptées)")
+                h.append(f"<tr class='trim'><td colspan='5'>{lib} · {len(ls)} ligne{'s' if len(ls) > 1 else ''}</td>"
+                         f"<td class='num'>{m(sum(c['ht'] for c in ls))}</td><td class='num'>{m(sum(c['part'] for c in ls))}</td><td></td>"
+                         f"<td class='num'>{m(sum(c['prime'] for c in ls))}</td></tr>")
+                for c in ls:
+                    note = " ↩ retour" if c.get("retour") else " (transformée)" if c.get("transformee") else ""
+                    h.append(f"<tr><td>{esc(c['bl'])}</td><td>{format_date(c['date'])}</td><td>{esc(c['client_nom'] or c['client'])}</td>"
+                             f"<td>{esc(c['item_code'])} — {esc((c['item_name'] or '')[:60])}{note}</td><td class='num'>{flt(c['qty'], 2):g}</td>"
+                             f"<td class='num'>{m(c['ht'])}</td><td class='num'>{m(c['part'])}</td><td class='num'>{flt(c['taux'] * 100, 2):g} %</td>"
+                             f"<td class='num'><b>{m(c['prime'])}</b></td></tr>")
             h.append("</tbody></table>")
 
     if d["lignes"] or compte_ventes(d.get("mode", MODE_VENTES)):

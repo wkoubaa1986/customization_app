@@ -39,8 +39,31 @@ class ConfigPrime(Document):
             affectes.add((p.employee, cint(p.annee)))
             if modes.get(p.employee, "Ventes") not in ("Ventes", "Ventes + Main d'œuvre"):
                 sans_ventes.add(nom)
+        self._valider_construction()
         if sans_ventes:
             # La prime annuelle se calcule sur les ventes : sans ventes comptées, ce barème ne donnera rien.
             frappe.msgprint(_("Prime annuelle : {0} n'a pas de prime calculée sur les ventes (voir « Mode par employé ») ; "
                               "son barème restera sans effet.").format(", ".join(sorted(sans_ventes))),
                             indicator="orange", alert=True)
+
+    def _valider_construction(self):
+        """Prime de construction : une machine = un groupe OU un article ; un pourcentage raisonnable."""
+        vues = set()
+        for l in self.get("machines_construites") or []:
+            if bool(l.item_group) == bool(l.item_code):
+                frappe.throw(_("Machines construites, ligne {0} : choisissez un groupe d'articles OU un article précis.").format(l.idx))
+            cle = ("article", l.item_code) if l.item_code else ("groupe", l.item_group)
+            if cle in vues:
+                frappe.throw(_("Machines construites : {0} apparaît deux fois.").format(l.item_code or l.item_group))
+            vues.add(cle)
+        total = 0.0
+        for l in self.get("construction_employes") or []:
+            if flt(l.taux) < 0 or flt(l.taux) > 100:
+                frappe.throw(_("Prime de construction de {0} : le pourcentage doit être entre 0 et 100 %.").format(l.employee_name or l.employee))
+            total += flt(l.taux)
+        if total > 10:
+            # Permis (c'est son choix), mais dit : ces pourcentages s'additionnent sur chaque machine.
+            frappe.msgprint(_("Prime de construction : les pourcentages de la liste font {0} % du prix de chaque machine.").format(flt(total, 2)),
+                            indicator="orange", alert=True)
+        if (self.get("construction_employes") or []) and not self.get("date_construction"):
+            frappe.msgprint(_("Prime de construction : sans date de départ, elle ne sera pas calculée."), indicator="orange", alert=True)
