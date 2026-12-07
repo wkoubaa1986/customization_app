@@ -70,7 +70,7 @@
    "fieldname": "date_nouvelles_regles",
    "fieldtype": "Date",
    "label": "Les nouvelles règles commencent le",
-   "description": "Livraisons à partir de ce jour : taux « nouveau client pro » et retours déduits de la prime (au trimestre du retour). La prime annuelle par paliers compte à partir de l’année de cette date. Vide : rien ne change, le calcul reste celui d’avant."
+   "description": "Livraisons à partir de ce jour : taux « nouveau client pro » et retours déduits de la prime (au trimestre du retour). Vide : ces deux règles ne s’appliquent pas. La prime annuelle par paliers ne dépend pas de cette date : chaque palier a son année."
   },
   {
    "fieldname": "column_break_2",
@@ -96,7 +96,7 @@
   {
    "fieldname": "note_paliers",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Une ligne par palier et par employé. Quand le total des ventes HT de l’année (hors main-d’œuvre et livraison, retours déduits) atteint un palier, son pourcentage s’applique à <b>tout le total de l’année</b> ; seul le palier le plus haut atteint compte. Cette prime s’ajoute au 4e trimestre. Un employé sans ligne n’a pas de prime annuelle.</p>"
+   "options": "<p class=\"text-muted\">Pour les employés dont la prime est calculée sur les ventes. Une ligne par palier et par employé, avec l’année à partir de laquelle il vaut : le barème d’une année reste valable les années suivantes tant qu’un barème plus récent n’est pas saisi pour cet employé. Quand le total des ventes HT de l’année (hors main-d’œuvre et livraison) atteint un palier, son pourcentage s’applique à <b>tout le total de l’année</b> ; seul le palier le plus haut atteint compte. Cette prime s’ajoute au 4e trimestre. Un employé sans ligne n’a pas de prime annuelle.</p>"
   },
   {
    "fieldname": "paliers",
@@ -113,7 +113,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 12:00:00.000000",
+ "modified": "2026-12-07 13:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

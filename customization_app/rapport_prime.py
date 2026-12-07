@@ -44,9 +44,12 @@ valent que pour les livraisons à partir de `date_nouvelles_regles` ; avant, rie
 - RETOURS : un BL de retour retire sa part de prime dans le trimestre du RETOUR (ligne négative,
   au taux de la commande d'origine) ; la commande reste rangée dans son trimestre de livraison,
   on ne recalcule pas un trimestre déjà payé.
-- PRIME ANNUELLE PAR PALIERS, par employé : quand le total HT éligible de l'année (retours
-  déduits) atteint un palier, son pourcentage s'applique à TOUT le total de l'année ; seul le
-  palier le plus haut atteint compte. Elle s'ajoute au 4e trimestre, hors coefficient.
+Et, sans lien avec cette date :
+- PRIME ANNUELLE PAR PALIERS, pour les employés payés sur les ventes : quand le total HT éligible
+  de l'année atteint un palier, son pourcentage s'applique à TOUT le total de l'année ; seul le
+  palier le plus haut atteint compte. Elle s'ajoute au 4e trimestre, hors coefficient. Chaque
+  palier porte l'année à partir de laquelle il vaut (2026 : sa décision du 07/12/2026) ; le
+  barème d'une année sert aux suivantes tant qu'un plus récent n'est pas saisi.
 
 Nouveauté : chaque commande est rangée dans le trimestre de sa PREMIÈRE
 livraison (date du BL). C'est le trimestre où le rapport l'a fait apparaître,
@@ -193,6 +196,13 @@ def prochain_palier(total: float, paliers) -> tuple | None:
     return None
 
 
+def paliers_de_l_annee(par_annee: dict, annee: int) -> list:
+    """PURE. `par_annee` : {année de départ: [(seuil, taux)]}. Le barème le plus récent déjà en
+    vigueur cette année-là ; rien pour une année d'avant le premier barème."""
+    en_vigueur = [a for a in par_annee if cint(a) <= cint(annee)]
+    return sorted(par_annee[max(en_vigueur, key=cint)]) if en_vigueur else []
+
+
 def prime_annuelle(total: float, paliers) -> float:
     """PURE. Le pourcentage du palier atteint, sur TOUT le total de l'année."""
     p = palier_atteint(total, paliers)
@@ -208,14 +218,14 @@ def _config() -> dict:
         return {"taux_vente": COMMISSION, "taux_mo": COMMISSION, "modes": {},
                 "depuis": None, "taux_nouveau": COMMISSION, "groupes_nouveau": (), "paliers": {}}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
-    paliers = defaultdict(list)
+    paliers = defaultdict(lambda: defaultdict(list))      # {employé: {année de départ: [(seuil, taux)]}}
     for p in cfg.get("paliers") or []:
-        paliers[p.employee].append((flt(p.seuil), flt(p.taux)))
+        paliers[p.employee][cint(p.annee)].append((flt(p.seuil), flt(p.taux)))
     return {"taux_vente": flt(cfg.taux_vente) / 100.0, "taux_mo": flt(cfg.taux_main_oeuvre) / 100.0, "modes": modes,
             "depuis": str(cfg.get("date_nouvelles_regles")) if cfg.get("date_nouvelles_regles") else None,
             "taux_nouveau": flt(cfg.get("taux_nouveau_client")) / 100.0,
             "groupes_nouveau": tuple(g.customer_group for g in cfg.get("groupes_nouveau_client") or []),
-            "paliers": {e: sorted(ps) for e, ps in paliers.items()}}
+            "paliers": {e: {a: sorted(ps) for a, ps in par_annee.items()} for e, par_annee in paliers.items()}}
 
 
 def poser_defauts():
@@ -527,10 +537,10 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
 
 def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> dict | None:
     """Prime annuelle par paliers de l'employé pour l'année, ou None s'il n'en a pas (aucun palier,
-    règles pas commencées, année d'avant). Base : HT éligible de l'année, retours déduits."""
-    paliers = (config.get("paliers") or {}).get(employee) or []
-    depuis = config.get("depuis")
-    if not paliers or not depuis or cint(annee) < getdate(depuis).year:
+    ou année d'avant son premier barème). Base : HT éligible de l'année — les ventes comptées
+    pour sa prime, donc rien pour un employé qui n'est pas payé sur les ventes."""
+    paliers = paliers_de_l_annee((config.get("paliers") or {}).get(employee) or {}, annee)
+    if not paliers:
         return None
     total = flt(sum(l["ht_e"] for l in lignes if l["trimestre"]), PRECISION)
     atteint, suivant = palier_atteint(total, paliers), prochain_palier(total, paliers)
@@ -947,7 +957,7 @@ def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
     nouveau = (f"{flt(flt(regles.get('taux_nouveau')) * 100, 2):g} % pour un nouveau client pro ({groupes}) pendant "
                f"ses 12 premiers mois ; ") if groupes else ""
     return (f"<br>Livraisons à partir du {format_date(regles['depuis'])} : {nouveau}un retour retire sa prime dans le "
-            f"trimestre du retour ; la prime annuelle par paliers s'ajoute au 4e trimestre.")
+            f"trimestre du retour.")
 
 
 def _type_pdf(l: dict, esc) -> str:

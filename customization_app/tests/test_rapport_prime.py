@@ -427,14 +427,27 @@ class TestNouvellesReglesPures(unittest.TestCase):
         lignes = [{"trimestre": "Q1", "ht_e": 300000.0}, {"trimestre": "Q3", "ht_e": 150000.0},
                   {"trimestre": "Q3", "ht_e": -20000.0, "retour": "DN-R"},        # retour déduit de la base
                   {"trimestre": None, "ht_e": 90000.0}]                           # hors année : ne compte pas
-        config = {"depuis": "2027-01-01", "paliers": {"E1": [(400000, 0.25), (450000, 0.5)]}}
+        config = {"depuis": "2027-01-01", "paliers": {"E1": {2026: [(400000, 0.25), (450000, 0.5)],
+                                                               2028: [(600000, 1.0)]}}}
         a = RP._annuelle("E1", 2027, lignes, config)
         self.assertEqual((a["total_ht"], a["seuil"], a["taux"], a["montant"]), (430000.0, 400000, 0.25, 1075.0))
         self.assertEqual(a["prochain"], {"seuil": 450000, "taux": 0.5, "manque": 20000.0, "montant": 2250.0})
         self.assertEqual([p["atteint"] for p in a["paliers"]], [True, False])
         self.assertIsNone(RP._annuelle("E2", 2027, lignes, config))               # pas de palier pour lui
-        self.assertIsNone(RP._annuelle("E1", 2026, lignes, config))               # année d'avant les règles
-        self.assertIsNone(RP._annuelle("E1", 2027, lignes, {**config, "depuis": None}))
+        # Elle ne dépend pas de la date des nouvelles règles : elle vaut dès l'année de son barème (2026).
+        self.assertEqual(RP._annuelle("E1", 2026, lignes, config)["montant"], 1075.0)
+        self.assertEqual(RP._annuelle("E1", 2026, lignes, {**config, "depuis": None})["montant"], 1075.0)
+        self.assertIsNone(RP._annuelle("E1", 2025, lignes, config))               # année d'avant le premier barème
+        self.assertIsNone(RP._annuelle("E1", 2028, lignes, config)["seuil"])      # 2028 : nouveau barème, pas atteint
+        self.assertEqual(RP._annuelle("E1", 2029, lignes, config)["prochain"]["seuil"], 600000)
+
+    def test_bareme_en_vigueur_selon_l_annee(self):
+        par_annee = {2026: [(450000, 0.5), (400000, 0.25)], 2028: [(600000, 1.0)]}
+        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2025), [])
+        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2026), [(400000, 0.25), (450000, 0.5)])
+        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2027), [(400000, 0.25), (450000, 0.5)])   # reconduit
+        self.assertEqual(RP.paliers_de_l_annee(par_annee, 2028), [(600000, 1.0)])
+        self.assertEqual(RP.paliers_de_l_annee({}, 2026), [])
 
     def test_synthese_prime_annuelle_au_4e_trimestre_hors_coefficient(self):
         lignes = [{"trimestre": "Q1", "prime": 100.0}, {"trimestre": "Q4", "prime": 40.0},
@@ -492,7 +505,7 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         cfg.set("employes", [{"employee": self.emp.name, "mode": "Ventes"}])
         cfg.set("groupes_nouveau_client", [{"customer_group": g} for g in RP.GROUPES_PROS_DEFAUT
                                            if frappe.db.exists("Customer Group", g)])
-        cfg.set("paliers", [{"employee": self.emp.name, "seuil": s, "taux": t} for s, t in paliers])
+        cfg.set("paliers", [{"employee": self.emp.name, "annee": self.annee, "seuil": s, "taux": t} for s, t in paliers])
         cfg.save()
         frappe.clear_cache(doctype="Config Prime")
         return RP._config()
@@ -504,7 +517,20 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         apres, _taches, _mode = RP._calcul_employe(self.emp, self.annee, self.debut, self.fin, config)
         self.assertEqual([(l["commande"], l["prime"]) for l in apres], [(l["commande"], l["prime"]) for l in avant])
         self.assertFalse([l for l in apres if l.get("retour") or l.get("nouveau_depuis")])
-        self.assertIsNone(RP._annuelle(self.emp.name, self.annee, apres, config))
+        self.assertIsNone(RP._annuelle(self.emp.name, self.annee, apres, config))      # aucun palier saisi
+
+    def test_prime_annuelle_sans_les_autres_regles(self):
+        """Sa décision : les paliers comptent dès cette année, alors que le taux nouveau client et
+        les retours ne commencent que l'an prochain."""
+        avant = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02)
+        total = sum(l["ht_e"] for l in avant if l["trimestre"])
+        config = self._regler(f"{self.annee + 1}-01-01", paliers=[(max(total / 2, 1), 0.25)])
+        lignes, _taches, _mode = RP._calcul_employe(self.emp, self.annee, self.debut, self.fin, config)
+        self.assertEqual([(l["commande"], l["prime"]) for l in lignes], [(l["commande"], l["prime"]) for l in avant])
+        d = RP.get_data(self.annee, self.emp.name)["detail"]
+        self.assertAlmostEqual(d["annuelle"]["montant"], total * 0.25 / 100, places=2)
+        self.assertEqual(d["trimestres"][3]["annuelle"], d["annuelle"]["montant"])
+        self.assertIsNone(RP.get_data(self.annee - 1, self.emp.name)["detail"]["annuelle"])   # pas l'année d'avant
 
     def test_nouveau_client_pro_retours_et_paliers(self):
         import frappe

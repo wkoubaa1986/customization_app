@@ -137,7 +137,7 @@ class RapportPrime {
     const groupes = (r.groupes || []).map((g) => frappe.utils.escape_html(g)).join(", ");
     return `<br>Livraisons à partir du <b>${frappe.datetime.str_to_user(r.depuis)}</b> : ` +
       (groupes ? `<b>${flt(r.taux_nouveau * 100, 2)} %</b> pour un nouveau client pro (${groupes}) pendant ses 12 premiers mois — premier achat, ou retour après plus d’un an sans achat ; ` : "") +
-      `un retour retire sa prime dans le trimestre du retour ; la prime annuelle par paliers s’ajoute au 4e trimestre.`;
+      `un retour retire sa prime dans le trimestre du retour.`;
   }
 
   _render_synthese() {
@@ -203,7 +203,8 @@ class RapportPrime {
         <div class="k-lbl">Total à ce jour</div>
         <div class="k-val">${this._reste(det.reste)}</div>
         <div class="k-line"><span>Calculé</span><b>${this._fmt(det.total_calcule)}</b></div>
-        ${flt(det.total_brut) !== flt(det.total_calcule) ? `<div class="k-line rp-muted"><span>brut avant coefficient</span><span>${this._fmt(det.total_brut)}</span></div>` : ""}
+        ${flt(det.total_brut, 3) !== flt(det.total_calcule - flt(det.total_annuelle), 3) ? `<div class="k-line rp-muted"><span>brut avant coefficient</span><span>${this._fmt(det.total_brut)}</span></div>` : ""}
+        ${flt(det.total_annuelle) ? `<div class="k-line rp-muted"><span>dont prime annuelle</span><span>${this._fmt(det.total_annuelle)}</span></div>` : ""}
         ${this._ventilation(det, det.total_vente, det.total_mo)}
         <div class="k-line"><span>Versé</span><b>${this._fmt(det.total_verse)}</b></div>
         <div class="k-line rp-muted"><span>reste à verser</span></div>
@@ -314,7 +315,7 @@ class RapportPrime {
         <div class="k-lbl">Prime annuelle ${d.annee}</div>
         <div class="k-val">${this._fmt(a.montant)}</div>
         <div class="k-line"><span>Ventes HT de l’année</span><b>${this._fmt(a.total_ht)}</b></div>
-        <div class="k-line rp-muted"><span>hors main-d’œuvre et livraison, retours déduits</span></div>
+        <div class="k-line rp-muted"><span>hors main-d’œuvre et livraison</span></div>
         ${paliers}
         ${suite}
         <div class="k-line rp-muted"><span>comptée au 4e trimestre</span></div>
