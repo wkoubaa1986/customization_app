@@ -49,6 +49,12 @@ valent que pour les livraisons à partir de `date_nouvelles_regles` ; avant, rie
   traité, 0,5 % pour le vendeur du client (réglables). Avant cette règle, l'équipe de vente
   recopiée sur la commande donnait TOUT au vendeur du client et rien à celui qui avait traité.
   Une commande créée par quelqu'un sans prime de vente laisse tout au vendeur du client.
+- PERTE DE NON PAIEMENT (sa demande du 07/12/2026 : « enlève des calculs de la prime les ventes où il
+  y a une perte de non paiement ») : une commande dont le client n'a pas payé — écriture passée au
+  compte « Perte de non paiement » et liée à la commande ou à sa facture — sort de la prime de
+  vente. Comme un retour : ligne négative au trimestre de la PERTE, la commande reste rangée dans
+  son trimestre de livraison. Deux réglages à part (`date_pertes`, `perte_toleree`) : les pertes
+  passées avant la date ne changent rien, et un petit écart (timbre, arrondi) ne retire pas la vente.
 Et, sans lien avec cette date :
 - PRIME ANNUELLE PAR TRANCHES, pour les employés payés sur les ventes : un barème « de … à … :
   x % » par employé ; le pourcentage s'applique à la part des ventes HT de l'année située dans
@@ -105,6 +111,9 @@ SANS_GROUPE = "Sans groupe"
 # s'en servir à partir de 2027 (sa décision du 07/12/2026).
 ANNEE_COMPORTEMENTS_DEFAUT = 2027
 CIBLE_INTERVENTIONS_DEFAUT = 4.0   # interventions terminées par jour de terrain qui valent 100
+COMPTE_PERTE = "Perte de non paiement"     # nom du compte (sans le suffixe de la société)
+DATE_PERTES_DEFAUT = "2026-01-01"          # pertes passées à partir de ce jour — mon choix, à confirmer
+PERTE_TOLEREE_DEFAUT = 10.0                # DT par commande : en dessous (timbre, arrondi), la vente reste
 HEURE_ARRIVEE_DEFAUT = "08:30:00"  # arrivée au magasin le matin (discipline) — son choix à confirmer
 TOLERANCE_ARRIVEE_DEFAUT = 15      # minutes : à l'heure jusqu'à 08:45
 # Prime de construction de machines (ses demandes du 07/12/2026) : un pourcentage du COÛT des
@@ -296,6 +305,20 @@ def part_de_prime(nom: str, est_traitant: bool, affectes: list[str], traitant_ve
     return 1.0, None, None                               # créée par quelqu'un sans prime de vente : tout pour lui
 
 
+def pertes_par_commande(pertes: list[dict], tolerance: float = PERTE_TOLEREE_DEFAUT) -> dict[str, dict]:
+    """PURE. Les commandes retirées de la prime pour perte de non paiement. `pertes` : une ligne par
+    écriture et par commande ({commande, jour, montant, piece, piece_type}). Une commande est retirée
+    quand le total de ses pertes DÉPASSE la tolérance ; elle l'est au jour de sa dernière perte.
+    → {commande: {"montant", "jour", "piece", "piece_type", "pieces"}}."""
+    par = {}
+    for p in sorted(pertes, key=lambda p: (str(p["jour"]), str(p.get("piece") or ""))):
+        e = par.setdefault(p["commande"], {"montant": 0.0, "jour": None, "piece": None, "piece_type": None, "pieces": 0})
+        e["montant"] += flt(p["montant"])
+        e["jour"], e["piece"], e["piece_type"] = str(p["jour"])[:10], p.get("piece"), p.get("piece_type")
+        e["pieces"] += 1
+    return {c: dict(e, montant=flt(e["montant"], PRECISION)) for c, e in par.items() if flt(e["montant"], PRECISION) > flt(tolerance)}
+
+
 def regle_machine(item_group: str | None, item_code: str | None, machines: dict) -> dict | None:
     """PURE. Cette ligne vendue est-elle une machine construite chez nous ? Rend sa règle
     {"transformee": ne compte que si un reconditionnement l'a produite, "delais": (j100, j50, j20)}
@@ -437,6 +460,7 @@ def _config() -> dict:
                 "baremes": {}, "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0,
                 "annee_comportements": ANNEE_COMPORTEMENTS_DEFAUT, "cible_interventions": CIBLE_INTERVENTIONS_DEFAUT,
                 "heure_arrivee": HEURE_ARRIVEE_DEFAUT, "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT,
+                "pertes": {"depuis": None, "tolerance": PERTE_TOLEREE_DEFAUT},
                 "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}}}}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
@@ -457,6 +481,8 @@ def _config() -> dict:
             "cible_interventions": flt(cfg.get("cible_interventions")) or CIBLE_INTERVENTIONS_DEFAUT,
             "heure_arrivee": str(cfg.get("heure_arrivee_magasin") or HEURE_ARRIVEE_DEFAUT),
             "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT if cfg.get("tolerance_arrivee") is None else cint(cfg.get("tolerance_arrivee")),
+            "pertes": {"depuis": str(cfg.get("date_pertes")) if cfg.get("date_pertes") else None,
+                       "tolerance": PERTE_TOLEREE_DEFAUT if cfg.get("perte_toleree") is None else flt(cfg.get("perte_toleree"))},
             "construction": _config_construction(cfg)}
 
 
@@ -505,6 +531,7 @@ def poser_defauts():
                           ("mode_paliers", MODE_TRANCHE), ("annee_comportements", ANNEE_COMPORTEMENTS_DEFAUT),
                           ("cible_interventions", CIBLE_INTERVENTIONS_DEFAUT),
                           ("heure_arrivee_magasin", HEURE_ARRIVEE_DEFAUT), ("tolerance_arrivee", TOLERANCE_ARRIVEE_DEFAUT),
+                          ("date_pertes", DATE_PERTES_DEFAUT), ("perte_toleree", PERTE_TOLEREE_DEFAUT),
                           ("date_construction", DATE_CONSTRUCTION_DEFAUT)):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
@@ -625,7 +652,8 @@ def _clients_de(employee_name: str) -> tuple:
     return tuple(clients) or ("",)
 
 
-def _commandes_livrees(user_id: str, clients: tuple, debut: str, fin: str, depuis: str | None = None) -> list[dict]:
+def _commandes_livrees(user_id: str, clients: tuple, debut: str, fin: str, depuis: str | None = None,
+                       noms: tuple | None = None) -> list[dict]:
     """Commandes de l'employé livrées dans la période, avec la date de PREMIÈRE
     livraison (BL validé) qui décide du trimestre. Même périmètre que le Script
     Report : owner OU client de l'équipe de vente, BL daté dans la période.
@@ -633,7 +661,8 @@ def _commandes_livrees(user_id: str, clients: tuple, debut: str, fin: str, depui
     `depuis` (date des nouvelles règles) : à partir de ce jour un BL de RETOUR n'est plus lu
     comme une livraison, et une commande qui a un retour reste comptée même si le retour l'a
     fermée — c'est la ligne de retour (`_retours`) qui retire la prime, au trimestre du retour.
-    Avant ce jour, et sans `depuis`, la requête est celle d'origine, au BL près."""
+    Avant ce jour, et sans `depuis`, la requête est celle d'origine, au BL près.
+    `noms` : seulement ces commandes (pour retrouver une commande d'une autre période)."""
     return frappe.db.sql("""
         SELECT so.name, so.owner, so.customer, so.customer_name, so.transaction_date,
                so.delivery_date, MIN(dn.posting_date) AS date_livraison
@@ -652,8 +681,11 @@ def _commandes_livrees(user_id: str, clients: tuple, debut: str, fin: str, depui
                     WHERE ri.against_sales_order = so.name AND r.docstatus = 1 AND r.is_return = 1
                       AND r.posting_date >= %(depuis)s)))
           AND dn.posting_date BETWEEN %(debut)s AND %(fin)s
+          {filtre}
         GROUP BY so.name
-    """, {"user": user_id or "", "clients": clients, "debut": debut, "fin": fin, "depuis": depuis or None}, as_dict=True)
+    """.format(filtre="AND so.name IN %(noms)s" if noms else ""),
+        {"user": user_id or "", "clients": clients, "debut": debut, "fin": fin, "depuis": depuis or None,
+         "noms": tuple(noms or ())}, as_dict=True)
 
 
 def _retours(user_id: str, clients: tuple, debut: str, fin: str, depuis: str) -> list[dict]:
@@ -682,6 +714,55 @@ def _retours(user_id: str, clients: tuple, debut: str, fin: str, depuis: str) ->
         GROUP BY x.retour, so.name
     """, {"user": user_id or "", "clients": clients, "debut": debut, "fin": fin, "depuis": depuis,
           "grp": GROUPES_NON_ELIGIBLES, "codes": CODES_NON_ELIGIBLES}, as_dict=True)
+
+
+def _pertes(debut: str, fin: str, depuis: str) -> list[dict]:
+    """Les pertes de non paiement passées dans la période (et à partir de `depuis`), ramenées aux
+    commandes : une ligne par écriture et par commande. Deux façons de passer une perte : un
+    paiement reçu dans le compte « Perte de non paiement » (mode « Perte de paiement »), ou une
+    écriture de journal qui débite ce compte et crédite le client. La pièce vise une commande, ou
+    une facture — la perte se répartit alors entre les commandes de la facture, au prorata."""
+    comptes = tuple(frappe.get_all("Account", filters={"account_name": COMPTE_PERTE}, pluck="name"))
+    if not comptes:
+        return []
+    args = {"comptes": comptes, "debut": max(str(debut), str(depuis)), "fin": fin}
+    rows = frappe.db.sql("""
+        SELECT pe.posting_date AS jour, pe.name AS piece, 'Payment Entry' AS piece_type,
+               r.reference_doctype AS dt, r.reference_name AS dn, r.allocated_amount AS montant
+        FROM `tabPayment Entry` pe
+        JOIN `tabPayment Entry Reference` r ON r.parent = pe.name
+        WHERE pe.docstatus = 1 AND pe.payment_type = 'Receive' AND pe.paid_to IN %(comptes)s
+          AND r.reference_doctype IN ('Sales Order', 'Sales Invoice')
+          AND pe.posting_date BETWEEN %(debut)s AND %(fin)s
+        UNION ALL
+        SELECT je.posting_date, je.name, 'Journal Entry', b.reference_type, b.reference_name, b.credit
+        FROM `tabJournal Entry` je
+        JOIN `tabJournal Entry Account` b ON b.parent = je.name
+        WHERE je.docstatus = 1 AND b.party_type = 'Customer' AND b.credit > 0
+          AND b.reference_type IN ('Sales Order', 'Sales Invoice')
+          AND je.posting_date BETWEEN %(debut)s AND %(fin)s
+          AND EXISTS (SELECT 1 FROM `tabJournal Entry Account` a
+                      WHERE a.parent = je.name AND a.account IN %(comptes)s AND a.debit > 0)
+    """, args, as_dict=True)
+    factures = tuple({r.dn for r in rows if r.dt == "Sales Invoice"})
+    par_facture = defaultdict(dict)
+    if factures:
+        for f in frappe.db.sql("""
+            SELECT parent, sales_order, SUM(ABS(amount)) AS montant FROM `tabSales Invoice Item`
+            WHERE parent IN %s AND IFNULL(sales_order, '') != '' GROUP BY parent, sales_order""", (factures,), as_dict=True):
+            par_facture[f.parent][f.sales_order] = flt(f.montant)
+    out = []
+    for r in rows:
+        if r.dt == "Sales Order":
+            parts = {r.dn: 1.0}
+        else:
+            cdes = par_facture.get(r.dn) or {}
+            total = sum(cdes.values())
+            parts = {c: (v / total if total else 1.0 / len(cdes)) for c, v in cdes.items()}
+        for commande, part in parts.items():
+            out.append({"commande": commande, "jour": str(r.jour), "montant": flt(r.montant) * part,
+                        "piece": r.piece, "piece_type": r.piece_type})
+    return out
 
 
 def _livraisons_des_pros(clients, groupes) -> dict[str, list]:
@@ -793,11 +874,19 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
     clients = _clients_de(emp.employee_name)
     commandes = _commandes_livrees(emp.user_id, clients, debut, fin, depuis)
     retours = _retours(emp.user_id, clients, debut, fin, depuis) if depuis else []
-    noms = list({c.name for c in commandes} | {r.commande for r in retours})
+    # Ventes non payées : les commandes dont une perte de non paiement a été passée dans la période.
+    regle_pertes = (config or {}).get("pertes") or {}
+    perdues = pertes_par_commande(_pertes(debut, fin, regle_pertes["depuis"]), regle_pertes.get("tolerance")) \
+        if regle_pertes.get("depuis") and str(regle_pertes["depuis"]) <= str(fin) else {}
+    # … y compris celles livrées avant la période (vente de l'an dernier, perte passée cette année).
+    anciennes = [c for c in _commandes_livrees(emp.user_id, clients, "2000-01-01", fin, depuis,
+                                               noms=tuple(set(perdues) - {c.name for c in commandes}))] \
+        if set(perdues) - {c.name for c in commandes} else []
+    noms = list({c.name for c in commandes} | {r.commande for r in retours} | {c.name for c in anciennes})
     equipes = _equipes_de_vente(noms)
-    montants = _montants([c.name for c in commandes])
+    montants = _montants([c.name for c in commandes] + [c.name for c in anciennes])
     er = _commandes_er(noms)
-    tous_clients = [c.customer for c in commandes] + [r.customer for r in retours]
+    tous_clients = [c.customer for c in commandes] + [r.customer for r in retours] + [c.customer for c in anciennes]
     pros = _livraisons_des_pros(tous_clients, config["groupes_nouveau"]) if depuis else {}
     partage = bool(depuis) and bool(flt(config.get("part_traite")) or flt(config.get("part_affecte")))
     equipes_clients = _equipes_des_clients(tous_clients) if partage else {}
@@ -848,6 +937,7 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             "partage": {"role": role, "avec": avec} if role else None,
             "nouveau_depuis": str(nouveau) if nouveau else None,
             "type": "E/R" if c.name in er else "",
+            "perte": perdues.get(c.name),
         })
     for r in retours:
         part, role, avec = part_de(r.commande, r.owner, r.customer, r.date_livraison)
@@ -875,6 +965,47 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             "nouveau_depuis": str(nouveau) if nouveau else None,
             "type": "Retour",
         })
+    if perdues:
+        # Ce que les retours ont déjà repris de ces commandes (toutes périodes) : la perte ne retire que le reste.
+        repris = defaultdict(float)
+        if depuis:
+            for r in _retours(emp.user_id, clients, "2000-01-01", fin, depuis):
+                repris[r.commande] += flt(r.ht_e)
+        for c in list(commandes) + anciennes:
+            perte = perdues.get(c.name)
+            if not perte:
+                continue
+            part, role, avec = part_de(c.name, c.owner, c.customer, c.date_livraison)
+            m = montants.get(c.name) or {}
+            ht_e = flt(m.get("ht_e"))
+            reste_ht_e = max(ht_e + repris.get(c.name, 0.0), 0.0)
+            if part is None or not reste_ht_e or not ht_e:
+                continue
+            ratio = reste_ht_e / ht_e
+            # La perte reprend la prime au taux que la commande avait gagné (nouveau client, partage).
+            taux_ligne, nouveau = taux_de(c.customer, c.date_livraison)
+            taux_ligne = taux_ligne * part
+            lignes.append({
+                "commande": c.name,
+                "retour": perte["piece"],
+                "perte": perte,
+                "date_commande": str(c.transaction_date),
+                "date_livraison": perte["jour"],
+                "date_vente": str(c.date_livraison or c.delivery_date or c.transaction_date),
+                "trimestre": trimestre_de(perte["jour"]) if getdate(perte["jour"]).year == annee else None,
+                "client": c.customer,
+                "client_nom": c.customer_name,
+                "ttc": flt(-flt(m.get("ttc")) * ratio, PRECISION),
+                "ttc_e": flt(-flt(m.get("ttc_e")) * ratio, PRECISION),
+                "ht": flt(-flt(m.get("ht")) * ratio, PRECISION),
+                "ht_e": flt(-reste_ht_e, PRECISION),
+                "prime": prime_de(-reste_ht_e, taux_ligne),
+                "taux": taux_ligne,
+                "part": part,
+                "partage": {"role": role, "avec": avec} if role else None,
+                "nouveau_depuis": str(nouveau) if nouveau else None,
+                "type": "Perte",
+            })
     lignes.sort(key=lambda l: (l["date_livraison"], l["commande"], 1 if l.get("retour") else 0))
     return lignes
 
@@ -1225,7 +1356,10 @@ def _regles(config: dict) -> dict:
             "part_traite": config.get("part_traite"), "part_affecte": config.get("part_affecte"),
             # … et ce que ces parts donnent avec le taux normal des ventes (75 % de 2 % = 1,5 %).
             "taux_traite": flt(config.get("part_traite")) * flt(config.get("taux_vente")),
-            "taux_affecte": flt(config.get("part_affecte")) * flt(config.get("taux_vente"))}
+            "taux_affecte": flt(config.get("part_affecte")) * flt(config.get("taux_vente")),
+            # Ventes non payées : à partir de quand, et la perte tolérée par commande.
+            "pertes_depuis": (config.get("pertes") or {}).get("depuis"),
+            "perte_toleree": flt((config.get("pertes") or {}).get("tolerance"))}
 
 
 def _ma_construction(config: dict, employee: str) -> dict | None:
@@ -1622,8 +1756,11 @@ def _detail_employe(annee: int, employee: str) -> dict:
 
 def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
     """Les nouvelles règles, en une phrase, quand elles ont une date de départ."""
+    pertes = (f"<br>Vente non payée : une commande dont la perte de non paiement dépasse {flt(regles.get('perte_toleree'), 3):g} DT "
+              f"sort de la prime, au trimestre de la perte (pertes passées à partir du {format_date(regles['pertes_depuis'])})."
+              ) if regles.get("pertes_depuis") else ""
     if not regles.get("depuis"):
-        return ""
+        return pertes
     groupes = ", ".join(esc(g) for g in regles.get("groupes") or [])
     nouveau = (f"{flt(flt(regles.get('taux_nouveau')) * 100, 2):g} % pour un nouveau client pro ({groupes}) pendant "
                f"ses 12 premiers mois ; ") if groupes else ""
@@ -1633,7 +1770,7 @@ def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
         partage = (f" ; client d'un autre vendeur : {pc('part_traite')} de la commande pour celui qui l'a traitée "
                    f"({pc('taux_traite')}), {pc('part_affecte')} pour le vendeur du client ({pc('taux_affecte')})")
     return (f"<br>Livraisons à partir du {format_date(regles['depuis'])} : {nouveau}un retour retire sa prime dans le "
-            f"trimestre du retour{partage}.")
+            f"trimestre du retour{partage}.") + pertes
 
 
 def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
@@ -1649,7 +1786,7 @@ def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
 def _type_pdf(l: dict, esc) -> str:
     badges = []
     if l.get("retour"):
-        badges.append("<span class=badge>Retour</span>")
+        badges.append("<span class=badge>Perte de non paiement</span>" if l.get("type") == "Perte" else "<span class=badge>Retour</span>")
     elif l.get("type"):
         badges.append(f"<span class=badge>{esc(l['type'])}</span>")
     partage = l.get("partage") or {}

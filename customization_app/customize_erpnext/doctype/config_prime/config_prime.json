@@ -19,6 +19,10 @@
   "column_break_3",
   "part_traite",
   "part_affecte",
+  "section_pertes",
+  "date_pertes",
+  "column_break_pertes",
+  "perte_toleree",
   "section_paliers",
   "note_paliers",
   "mode_paliers",
@@ -171,6 +175,29 @@
    "fieldname": "part_affecte",
    "fieldtype": "Percent",
    "label": "Le vendeur du client (% de la commande)"
+  },
+  {
+   "fieldname": "section_pertes",
+   "fieldtype": "Section Break",
+   "label": "Ventes non payées (perte de non paiement)"
+  },
+  {
+   "fieldname": "date_pertes",
+   "fieldtype": "Date",
+   "label": "Ventes non payées retirées à partir du",
+   "default": "2026-01-01",
+   "description": "Une commande dont le client n’a pas payé (écriture passée au compte « Perte de non paiement », liée à la commande ou à sa facture) sort de la prime de vente, au trimestre où la perte est passée. Ne comptent que les pertes passées à partir de ce jour. Vide : cette règle ne s’applique pas."
+  },
+  {
+   "fieldname": "column_break_pertes",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "perte_toleree",
+   "fieldtype": "Currency",
+   "label": "Perte tolérée par commande",
+   "default": "10",
+   "description": "Un petit écart (timbre, arrondi) ne retire pas la vente : la commande sort de la prime seulement si sa perte dépasse ce montant."
   },
   {
    "fieldname": "mode_paliers",
@@ -338,7 +365,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 03:00:00.000000",
+ "modified": "2026-12-08 04:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

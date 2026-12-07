@@ -405,6 +405,17 @@ class TestNouvellesReglesPures(unittest.TestCase):
         self.assertEqual(d(["2027-05-01", "2027-09-01"], "2027-05-01"), getdate("2027-05-01"))
         self.assertEqual(d([], "2027-05-01"), getdate("2027-05-01"))
 
+    def test_pertes_de_non_paiement_par_commande(self):
+        p = lambda commande, jour, montant, piece="P": {"commande": commande, "jour": jour, "montant": montant, "piece": piece, "piece_type": "Payment Entry"}
+        r = RP.pertes_par_commande([p("A", "2026-05-09", 90, "P1"), p("B", "2026-05-09", 1, "P2"),       # B : un timbre, tolérée
+                                    p("C", "2026-03-01", 6, "P3"), p("C", "2026-09-14", 7, "P4"),        # C : deux petites qui dépassent ensemble
+                                    p("D", "2026-02-01", 10, "P5")], 10)                                 # D : pile la tolérance, reste
+        self.assertEqual(set(r), {"A", "C"})
+        self.assertEqual(r["A"], {"montant": 90.0, "jour": "2026-05-09", "piece": "P1", "piece_type": "Payment Entry", "pieces": 1})
+        self.assertEqual((r["C"]["montant"], r["C"]["jour"], r["C"]["piece"], r["C"]["pieces"]), (13.0, "2026-09-14", "P4", 2))   # au jour de la dernière
+        self.assertEqual(RP.pertes_par_commande([], 10), {})
+        self.assertEqual(set(RP.pertes_par_commande([p("B", "2026-05-09", 1)], 0)), {"B"})               # tolérance 0 : toute perte retire
+
     def test_regles_actives(self):
         self.assertFalse(RP.regles_actives("2027-03-01", None))
         self.assertFalse(RP.regles_actives("2026-12-31", "2027-01-01"))
@@ -681,12 +692,14 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         frappe.db.rollback(save_point="nouvelles_regles")
         frappe.clear_cache(doctype="Config Prime")
 
-    def _regler(self, depuis, paliers=(), partage=(0, 0), mode=None, employes=None, construction=None):
+    def _regler(self, depuis, paliers=(), partage=(0, 0), mode=None, employes=None, construction=None, pertes=None):
         """`paliers` : [(de, à ou None, %)] pour le vendeur du test ; `partage` : parts de la commande
         (% pour celui qui traite, % pour le vendeur du client) ; `construction` : (date de départ,
-        [(employé, %)], [articles]) — sans elle, personne n'est payé sur la construction."""
+        [(employé, %)], [articles]) — sans elle, personne n'est payé sur la construction ; `pertes` :
+        (date de départ, perte tolérée) — sans elle, les ventes non payées restent dans la prime."""
         import frappe
         cfg = frappe.get_doc("Config Prime")
+        cfg.date_pertes, cfg.perte_toleree = pertes or (None, RP.PERTE_TOLEREE_DEFAUT)
         cfg.taux_vente, cfg.taux_nouveau_client, cfg.date_nouvelles_regles = 2, 3, depuis
         cfg.part_traite, cfg.part_affecte = partage
         cfg.mode_paliers = mode or RP.MODE_TRANCHE
@@ -781,6 +794,38 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         self.assertEqual(d["detail"]["trimestres"][3]["annuelle"], a["montant"])
         if d["detail"]["trimestres"][3]["ouvert"]:
             self.assertIn("dont prime annuelle", RP._html_pdf(RP._detail_employe(self.annee, self.emp.name), "TND"))
+
+    def test_ventes_non_payees_retirees_de_la_prime(self):
+        # Sa demande du 07/12/2026 : « enlève des calculs de la prime les ventes où il y a une perte de non paiement ».
+        import frappe
+        sans = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None))
+        self.assertFalse([l for l in sans if l["type"] == "Perte" or l.get("perte")])
+        debut_annee = f"{self.annee}-01-01"
+        config = self._regler(None, pertes=(debut_annee, 10))
+        self.assertEqual(config["pertes"], {"depuis": debut_annee, "tolerance": 10.0})
+        avec = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, config)
+        pertes = [l for l in avec if l["type"] == "Perte"]
+        # Les commandes sont les mêmes : la perte ajoute des lignes négatives, elle n'en retire pas.
+        self.assertEqual([(l["commande"], l["prime"]) for l in avec if l["type"] != "Perte"], [(l["commande"], l["prime"]) for l in sans])
+        attendues = RP.pertes_par_commande(RP._pertes(self.debut, self.fin, debut_annee), 10)
+        self.assertTrue({l["commande"] for l in pertes} <= set(attendues))
+        primes = {l["commande"]: l["prime"] for l in sans}
+        for l in pertes:
+            with self.subTest(commande=l["commande"]):
+                self.assertLess(l["prime"], 0)
+                self.assertGreater(l["perte"]["montant"], 10)
+                self.assertEqual(l["retour"], l["perte"]["piece"])
+                self.assertEqual(l["date_livraison"], l["perte"]["jour"])            # rangée au trimestre de la perte
+                self.assertEqual(l["trimestre"], RP.trimestre_de(l["perte"]["jour"]))
+                if l["commande"] in primes:                                             # vente de l'année : sa prime est reprise en entier
+                    self.assertAlmostEqual(l["prime"], -primes[l["commande"]], places=3)
+                    self.assertTrue(next(x for x in avec if x["commande"] == l["commande"] and x["type"] != "Perte")["perte"])
+        self.assertAlmostEqual(sum(l["prime"] for l in avec), sum(l["prime"] for l in sans) + sum(l["prime"] for l in pertes), places=3)
+        # Une tolérance que rien ne dépasse : aucune vente retirée. Une date dans le futur : non plus.
+        self.assertFalse([l for l in RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None, pertes=(debut_annee, 10 ** 9))) if l["type"] == "Perte"])
+        self.assertFalse([l for l in RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None, pertes=(f"{self.annee + 1}-01-01", 10))) if l["type"] == "Perte"])
+        if not pertes:
+            self.skipTest("aucune vente non payée pour ce vendeur cette année sur ce site (règles vérifiées à vide)")
 
     def test_partage_sur_les_vraies_commandes(self):
         """Partage 1,5 % / 0,5 % depuis le 1er janvier, entre tous les vendeurs du site."""

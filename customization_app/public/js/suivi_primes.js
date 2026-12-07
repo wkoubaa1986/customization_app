@@ -137,14 +137,17 @@ class RapportPrime {
   // Nouvelles règles des ventes (Config Prime) : dites en clair, avec leur date de départ.
   _phrase_regles(d) {
     const r = d.regles || {};
-    if (!r.depuis) return "";
+    const pertes = r.pertes_depuis
+      ? `<br>Vente non payée : une commande dont la <b>perte de non paiement</b> dépasse ${this._fmt(r.perte_toleree)} sort de la prime, au trimestre de la perte (pertes passées à partir du <b>${frappe.datetime.str_to_user(r.pertes_depuis)}</b>).`
+      : "";
+    if (!r.depuis) return pertes;
     const groupes = (r.groupes || []).map((g) => frappe.utils.escape_html(g)).join(", ");
     return `<br>Livraisons à partir du <b>${frappe.datetime.str_to_user(r.depuis)}</b> : ` +
       (groupes ? `<b>${flt(r.taux_nouveau * 100, 2)} %</b> pour un nouveau client pro (${groupes}) pendant ses 12 premiers mois — premier achat, ou retour après plus d’un an sans achat ; ` : "") +
       `un retour retire sa prime dans le trimestre du retour` +
       (flt(r.part_traite) || flt(r.part_affecte)
         ? ` ; client affecté à un autre vendeur : <b>${flt(r.part_traite * 100, 2)} % de la commande</b> pour celui qui l’a traitée (${flt(r.taux_traite * 100, 2)} %), <b>${flt(r.part_affecte * 100, 2)} %</b> pour le vendeur du client (${flt(r.taux_affecte * 100, 2)} %).`
-        : ".");
+        : ".") + pertes;
   }
 
   // Prime de construction de machines (Config Prime, onglet « Construction de machines »).
@@ -292,45 +295,99 @@ class RapportPrime {
     // Machines construites chez nous et livrées
     this._render_machines(det, d);
 
-    // Commandes par trimestre
-    const nb_retours = det.lignes.filter((l) => l.retour).length, nb_cdes = det.lignes.length - nb_retours;
-    this.$root.find("#rp-det-sub").text(`${nb_cdes} commande${nb_cdes > 1 ? "s" : ""}` + (nb_retours ? ` · ${nb_retours} retour${nb_retours > 1 ? "s" : ""} déduit${nb_retours > 1 ? "s" : ""}` : ""));
+    // Ventes : un onglet par trimestre
+    this._render_lignes(det, d);
+  }
+
+  // Ventes — commandes prises en compte : un onglet par trimestre (le trimestre en cours d'abord),
+  // « Toute l'année » en dernier. Les lignes retirées (retour, vente non payée) sont en rouge.
+  _render_lignes(det, d) {
+    const esc = frappe.utils.escape_html;
+    const pertes = det.lignes.filter((l) => l.type === "Perte").length;
+    const nb_retours = det.lignes.filter((l) => l.retour && l.type !== "Perte").length;
+    const nb_cdes = det.lignes.filter((l) => !l.retour).length;
+    this.$root.find("#rp-det-sub").text(`${nb_cdes} commande${nb_cdes > 1 ? "s" : ""}`
+      + (nb_retours ? ` · ${nb_retours} retour${nb_retours > 1 ? "s" : ""} déduit${nb_retours > 1 ? "s" : ""}` : "")
+      + (pertes ? ` · ${pertes} vente${pertes > 1 ? "s" : ""} non payée${pertes > 1 ? "s" : ""} retirée${pertes > 1 ? "s" : ""}` : ""));
     this.$root.find("#rp-card-lignes").toggle(!!(det.lignes.length || this._compte_ventes(det.mode)));
     if (!det.lignes.length) {
       this.$root.find("#rp-lignes").html('<div class="rp-empty">Aucune commande livrée sur la période.</div>');
       return;
     }
-    let h = `<table class="rp-tbl"><thead><tr><th>Commande</th><th>Date commande</th><th>Livraison</th><th>Client</th>
-      <th class="num">TTC</th><th class="num">TTC éligible</th><th class="num">HT</th><th class="num">HT éligible</th><th class="num">Prime</th><th>Type</th></tr></thead><tbody>`;
     const groupes = {};
     det.lignes.forEach((l) => { (groupes[l.trimestre || "hors"] = groupes[l.trimestre || "hors"] || []).push(l); });
-    const ordre = ["Q1", "Q2", "Q3", "Q4", "hors"];
-    ordre.forEach((t) => {
-      const ls = groupes[t];
-      if (!ls) return;
-      const trim = det.trimestres.find((x) => x.code === t);
-      const lib = trim ? trim.libelle : `Hors ${d.annee} (non comptées)`;
-      const tot = ls.reduce((a, l) => ({ ttc: a.ttc + l.ttc, ttc_e: a.ttc_e + l.ttc_e, ht: a.ht + l.ht, ht_e: a.ht_e + l.ht_e, p: a.p + l.prime }),
-        { ttc: 0, ttc_e: 0, ht: 0, ht_e: 0, p: 0 });
-      const nb_r = ls.filter((l) => l.retour).length, nb_c = ls.length - nb_r;
-      h += `<tr class="rp-trim"><td colspan="4"><span class="rp-toggle" data-trimestre="${t}">▾ ${lib}</span> <span class="rp-muted">· ${nb_c} commande${nb_c > 1 ? "s" : ""}${nb_r ? ` · ${nb_r} retour${nb_r > 1 ? "s" : ""}` : ""}</span></td>
+    const somme = (ls) => ls.reduce((a, l) => ({ ttc: a.ttc + l.ttc, ttc_e: a.ttc_e + l.ttc_e, ht: a.ht + l.ht, ht_e: a.ht_e + l.ht_e, p: a.p + l.prime }),
+      { ttc: 0, ttc_e: 0, ht: 0, ht_e: 0, p: 0 });
+    const ouverts = det.trimestres.filter((t) => t.ouvert).map((t) => t.code);
+    // Onglet ouvert : celui choisi tant qu'on reste sur le même employé et la même année, sinon le trimestre en cours.
+    const cle = `${det.employee}|${d.annee}`;
+    if (this._onglet_cle !== cle || !this._onglet_ventes) {
+      this._onglet_cle = cle;
+      this._onglet_ventes = ouverts[ouverts.length - 1] || "Q1";
+    }
+    const actif = this._onglet_ventes;
+    let onglets = det.trimestres.map((t) => {
+      const tot = somme(groupes[t.code] || []);
+      return `<button type="button" class="rp-onglet${actif === t.code ? " actif" : ""}${t.ouvert ? "" : " ferme"}" data-onglet="${t.code}">${t.libelle}
+        <span>${(groupes[t.code] || []).length ? this._fmt(tot.p) : t.ouvert ? "aucune vente" : "à venir"}</span></button>`;
+    }).join("");
+    if (groupes.hors) onglets += `<button type="button" class="rp-onglet${actif === "hors" ? " actif" : ""}" data-onglet="hors">Hors ${d.annee}<span>non comptées</span></button>`;
+    onglets += `<button type="button" class="rp-onglet${actif === "tout" ? " actif" : ""}" data-onglet="tout">Toute l’année<span>${this._fmt(somme(det.lignes.filter((l) => l.trimestre)).p)}</span></button>`;
+
+    const entete = `<table class="rp-tbl"><thead><tr><th>Commande</th><th>Date commande</th><th>Livraison</th><th>Client</th>
+      <th class="num">TTC</th><th class="num">TTC éligible</th><th class="num">HT</th><th class="num">HT éligible</th><th class="num">Prime</th><th>Type</th></tr></thead><tbody>`;
+    const ligne = (l) => {
+      const piece = l.type === "Perte"
+        ? `<div class="rp-muted" style="font-size:10.5px">✖ <a href="/app/${l.perte.piece_type === "Journal Entry" ? "journal-entry" : "payment-entry"}/${l.retour}" target="_blank">${l.retour}</a> · vente du ${frappe.datetime.str_to_user(l.date_vente)}</div>`
+        : l.retour ? `<div class="rp-muted" style="font-size:10.5px">↩ <a href="/app/delivery-note/${l.retour}" target="_blank">${l.retour}</a></div>` : "";
+      return `<tr${l.retour ? ' class="rp-retour"' : l.perte ? ' class="rp-perdue"' : ""}><td><a href="/app/sales-order/${l.commande}" target="_blank">${l.commande}</a>${piece}</td>
+        <td>${frappe.datetime.str_to_user(l.date_commande)}</td><td>${frappe.datetime.str_to_user(l.date_livraison)}</td>
+        <td><a href="/app/customer/${encodeURIComponent(l.client)}" target="_blank">${esc(l.client_nom || l.client)}</a></td>
+        <td class="num">${this._fmt(l.ttc)}</td><td class="num">${this._fmt(l.ttc_e)}</td><td class="num">${this._fmt(l.ht)}</td><td class="num">${this._fmt(l.ht_e)}</td>
+        <td class="num"><b>${this._fmt(l.prime)}</b></td><td>${this._badges_ligne(l)}</td></tr>`;
+    };
+    const total = (lib, ls, cls) => {
+      const tot = somme(ls);
+      return `<tr class="${cls}"><td colspan="4">${lib}</td>
         <td class="num">${this._fmt(tot.ttc)}</td><td class="num">${this._fmt(tot.ttc_e)}</td><td class="num">${this._fmt(tot.ht)}</td><td class="num">${this._fmt(tot.ht_e)}</td><td class="num">${this._fmt(tot.p)}</td><td></td></tr>`;
-      ls.forEach((l) => {
-        h += `<tr data-trim="${t}"${l.retour ? ' class="rp-retour"' : ""}><td><a href="/app/sales-order/${l.commande}" target="_blank">${l.commande}</a>${l.retour ? `<div class="rp-muted" style="font-size:10.5px">↩ <a href="/app/delivery-note/${l.retour}" target="_blank">${l.retour}</a></div>` : ""}</td>
-          <td>${frappe.datetime.str_to_user(l.date_commande)}</td><td>${frappe.datetime.str_to_user(l.date_livraison)}</td>
-          <td><a href="/app/customer/${encodeURIComponent(l.client)}" target="_blank">${frappe.utils.escape_html(l.client_nom || l.client)}</a></td>
-          <td class="num">${this._fmt(l.ttc)}</td><td class="num">${this._fmt(l.ttc_e)}</td><td class="num">${this._fmt(l.ht)}</td><td class="num">${this._fmt(l.ht_e)}</td>
-          <td class="num"><b>${this._fmt(l.prime)}</b></td><td>${this._badges_ligne(l)}</td></tr>`;
+    };
+    const compte = (ls) => {
+      const r = ls.filter((l) => l.retour && l.type !== "Perte").length, p = ls.filter((l) => l.type === "Perte").length, c = ls.filter((l) => !l.retour).length;
+      return `${c} commande${c > 1 ? "s" : ""} prise${c > 1 ? "s" : ""} en compte${r ? ` · ${r} retour${r > 1 ? "s" : ""} déduit${r > 1 ? "s" : ""}` : ""}${p ? ` · ${p} vente${p > 1 ? "s" : ""} non payée${p > 1 ? "s" : ""} retirée${p > 1 ? "s" : ""}` : ""}`;
+    };
+    let h = `<div class="rp-onglets">${onglets}</div>`;
+    if (actif === "tout") {
+      h += entete;
+      ["Q1", "Q2", "Q3", "Q4"].forEach((t) => {
+        const ls = groupes[t];
+        if (!ls) return;
+        const trim = det.trimestres.find((x) => x.code === t);
+        h += total(`${trim ? trim.libelle : t} <span class="rp-muted">· ${compte(ls)}</span>`, ls, "rp-trim") + ls.map(ligne).join("");
       });
-    });
-    h += "</tbody></table>";
+      h += total("Total de l’année", det.lignes.filter((l) => l.trimestre), "rp-total") + "</tbody></table>";
+    } else {
+      const ls = groupes[actif] || [];
+      const trim = det.trimestres.find((x) => x.code === actif);
+      if (!ls.length) {
+        h += `<div class="rp-empty">${trim && !trim.ouvert ? "Trimestre à venir." : "Aucune vente prise en compte sur ce trimestre."}</div>`;
+      } else {
+        h += `<div class="rp-onglet-resume">${compte(ls)}${actif === "hors" ? " — livrées avant l’année, non comptées" : ""}</div>`
+          + entete + ls.map(ligne).join("") + total(actif === "hors" ? "Total (non compté)" : `Total ${trim ? trim.libelle : ""}`, ls, "rp-total") + "</tbody></table>";
+      }
+    }
     this.$root.find("#rp-lignes").html(h);
+    this.$root.find("#rp-lignes .rp-onglet").on("click", (e) => {
+      this._onglet_ventes = $(e.currentTarget).attr("data-onglet");
+      this._render_lignes(det, d);
+    });
   }
 
   // Type d'une ligne de vente : retour déduit, nouveau client pro (avec son taux), entretien / réparation.
   _badges_ligne(l) {
     const b = [];
-    if (l.retour) b.push('<span class="rp-badge retour">Retour</span>');
+    if (l.type === "Perte") b.push(`<span class="rp-badge retour" title="Perte de non paiement de ${this._fmt(l.perte.montant)} passée le ${frappe.datetime.str_to_user(l.perte.jour)} : la vente sort de la prime">Vente non payée</span>`);
+    else if (l.retour) b.push('<span class="rp-badge retour">Retour</span>');
+    else if (l.perte) b.push(`<span class="rp-badge perdue" title="Perte de non paiement de ${this._fmt(l.perte.montant)} : sa prime est retirée le ${frappe.datetime.str_to_user(l.perte.jour)}">Non payée · retirée le ${frappe.datetime.str_to_user(l.perte.jour)}</span>`);
     else if (l.type) b.push(`<span class="rp-badge">${l.type}</span>`);
     if (l.nouveau_depuis && !l.partage) {
       b.push(`<span class="rp-badge nouveau" title="Nouveau client pro depuis le ${frappe.datetime.str_to_user(l.nouveau_depuis)}">Nouveau pro · ${flt(l.taux * 100, 2)} %</span>`);
