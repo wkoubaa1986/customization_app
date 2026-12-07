@@ -242,7 +242,9 @@ def _pieces(commandes: tuple, clients: tuple, depuis) -> tuple[dict, dict]:
         if commande not in voulues:
             continue
         if est_papier(r.mode):
-            papiers[commande].append((max(getdate(r.jour), getdate(r.jour_piece or r.jour)), flt(r.montant)))
+            # (jour d'entrée en banque, montant, jour où le papier a été REÇU)
+            papiers[commande].append((max(getdate(r.jour), getdate(r.jour_piece or r.jour)), flt(r.montant),
+                                      min(getdate(r.jour), getdate(r.jour_piece or r.jour))))
         else:
             payes[commande].append((r.jour, flt(r.montant)))
     return payes, papiers
@@ -266,6 +268,23 @@ def _factures(commandes: tuple) -> dict[str, object]:
         SELECT i.sales_order, MIN(si.posting_date) FROM `tabSales Invoice Item` i
         JOIN `tabSales Invoice` si ON si.name = i.parent AND si.docstatus = 1 AND si.is_return = 0
         WHERE i.sales_order IN %s GROUP BY i.sales_order""", (commandes,)))
+
+
+def derniers_reglements(commandes: tuple, clients: tuple, depuis, seuil: float = SEUIL) -> dict[str, object]:
+    """{commande: jour de son DERNIER règlement} — pour la prime comptée au paiement complet. Un chèque / une traite
+    compte le jour où il est REÇU (« reçu vaut payé »), pas le jour de sa banque. Les lignes de moins de `seuil`
+    dinars (timbre, arrondi) ne comptent pas. Une commande sans règlement retrouvé n'y figure pas."""
+    if not commandes:
+        return {}
+    payes, papiers = _echeancier(commandes)
+    payes_pieces, papiers_pieces = _pieces(commandes, clients, depuis)
+    out = {}
+    for c in commandes:
+        jours = [getdate(j) for j, m in payes.get(c, []) + papiers.get(c, []) + payes_pieces.get(c, []) if j and flt(m) >= flt(seuil)]
+        jours += [getdate(recu) for _j, m, recu in papiers_pieces.get(c, []) if recu and flt(m) >= flt(seuil)]
+        if jours:
+            out[c] = max(jours)
+    return out
 
 
 def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> dict[str, dict]:
@@ -299,7 +318,7 @@ def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> di
         c = v["commande"]
         fiche = fiches[v["client"]]
         s = juger(regle, depart, payes.get(c, []) + payes_pieces.get(c, []),
-                  papiers.get(c, []) + papiers_pieces.get(c, []), dettes.get(c), aujourdhui)
+                  papiers.get(c, []) + [(j, m) for j, m, _recu in papiers_pieces.get(c, [])], dettes.get(c), aujourdhui)
         if s:
             out[c] = dict(s, groupe=fiche["groupe"], jours_dette=regle["jours_dette"], jours_echeance=regle["jours_echeance"],
                           depart=str(depart), mensuel=fiche["mensuel"], facturee=bool(factures.get(c)),

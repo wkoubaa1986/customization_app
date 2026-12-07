@@ -140,14 +140,17 @@ class RapportPrime {
     const pertes = r.pertes_depuis
       ? `<br>Vente non payée : une commande dont la <b>perte de non paiement</b> dépasse ${this._fmt(r.perte_toleree)} sort de la prime, au trimestre de la perte (pertes passées à partir du <b>${frappe.datetime.str_to_user(r.pertes_depuis)}</b>).`
       : "";
-    if (!r.depuis) return pertes;
+    const au_paiement = r.au_paiement_depuis
+      ? `<br><b>Prime au paiement complet</b> (ventes livrées à partir du <b>${frappe.datetime.str_to_user(r.au_paiement_depuis)}</b>) : une vente encore en dette reste affichée, à zéro ; sa prime se compte au trimestre où elle est payée en entier, l’année suivante si le paiement arrive l’année suivante.`
+      : "";
+    if (!r.depuis) return au_paiement + pertes;
     const groupes = (r.groupes || []).map((g) => frappe.utils.escape_html(g)).join(", ");
     return `<br>Livraisons à partir du <b>${frappe.datetime.str_to_user(r.depuis)}</b> : ` +
       (groupes ? `<b>${flt(r.taux_nouveau * 100, 2)} %</b> pour un nouveau client pro (${groupes}) pendant ses 12 premiers mois — premier achat, ou retour après plus d’un an sans achat ; ` : "") +
       `un retour retire sa prime dans le trimestre du retour` +
       (flt(r.part_traite) || flt(r.part_affecte)
         ? ` ; client affecté à un autre vendeur : <b>${flt(r.part_traite * 100, 2)} % de la commande</b> pour celui qui l’a traitée (${flt(r.taux_traite * 100, 2)} %), <b>${flt(r.part_affecte * 100, 2)} %</b> pour le vendeur du client (${flt(r.taux_affecte * 100, 2)} %).`
-        : ".") + pertes;
+        : ".") + au_paiement + pertes;
   }
 
   // Prime de construction de machines (Config Prime, onglet « Construction de machines »).
@@ -345,6 +348,8 @@ class RapportPrime {
 
     const entete = `<table class="rp-tbl"><thead><tr><th>Commande</th><th>Date commande</th><th>Livraison</th><th>Client</th>
       <th class="num">TTC</th><th class="num">TTC éligible</th><th class="num">HT</th><th class="num">HT éligible</th><th class="num">Prime</th><th>Type</th></tr></thead><tbody>`;
+    // Prime comptée au paiement complet : la ligne reste, à zéro ; ce qu’elle vaudra est écrit dessous, en petit.
+    const attend = (l, champ) => (l.attente ? `<div class="rp-attend" title="${l.attente.etat === "reportee" ? "Sera comptée dans l’année du paiement" : "Sera comptée quand la vente sera payée en entier"}">${l.attente.etat === "reportee" ? "en " + l.attente.annee : "en attente"} : ${this._fmt(l.attente[champ])}</div>` : "");
     const ligne = (l) => {
       const piece = l.type === "Perte"
         ? `<div class="rp-muted" style="font-size:10.5px">✖ <a href="/app/${l.perte.piece_type === "Journal Entry" ? "journal-entry" : "payment-entry"}/${l.retour}" target="_blank">${l.retour}</a> · vente du ${frappe.datetime.str_to_user(l.date_vente)}</div>`
@@ -352,8 +357,8 @@ class RapportPrime {
       return `<tr${l.retour ? ' class="rp-retour"' : l.perte ? ' class="rp-perdue"' : (l.paiement && l.paiement.etat === "hors") ? ' class="rp-hors"' : l.dette ? ' class="rp-dette"' : ""}><td><a href="/app/sales-order/${l.commande}" target="_blank">${l.commande}</a>${piece}</td>
         <td>${frappe.datetime.str_to_user(l.date_commande)}</td><td>${frappe.datetime.str_to_user(l.date_livraison)}</td>
         <td><a href="/app/customer/${encodeURIComponent(l.client)}" target="_blank">${esc(l.client_nom || l.client)}</a></td>
-        <td class="num">${this._fmt(l.ttc)}</td><td class="num">${this._fmt(l.ttc_e)}</td><td class="num">${this._fmt(l.ht)}</td><td class="num">${this._fmt(l.ht_e)}</td>
-        <td class="num"><b>${this._fmt(l.prime)}</b></td><td>${this._badges_ligne(l)}</td></tr>`;
+        <td class="num">${this._fmt(l.ttc)}</td><td class="num">${this._fmt(l.ttc_e)}</td><td class="num">${this._fmt(l.ht)}</td><td class="num">${this._fmt(l.ht_e)}${attend(l, "ht_e")}</td>
+        <td class="num"><b>${this._fmt(l.prime)}</b>${attend(l, "prime")}</td><td>${this._badges_ligne(l)}</td></tr>`;
     };
     const total = (lib, ls, cls) => {
       const tot = somme(ls);
@@ -369,8 +374,11 @@ class RapportPrime {
       const dues = ls.filter((l) => l.dette && !l.retour && !l.perte);
       if (!dues.length) return "";
       const du = dues.reduce((a, l) => a + l.dette.montant, 0), prime = dues.reduce((a, l) => a + l.prime, 0);
+      const attente = dues.reduce((a, l) => a + (l.attente ? l.attente.prime : 0), 0);
       const hors = dues.filter((l) => l.paiement && l.paiement.etat === "hors").length;
-      return `<div class="rp-dette-resume"><b>${dues.length} vente${dues.length > 1 ? "s" : ""} encore en dette</b> (en jaune${hors ? ", en orange si le délai est dépassé" : ""}) : ${this._fmt(du)} restent à payer · prime comptée dessus : ${this._fmt(prime)}</div>`;
+      return `<div class="rp-dette-resume"><b>${dues.length} vente${dues.length > 1 ? "s" : ""} encore en dette</b> (en jaune${hors ? ", en orange si le délai est dépassé" : ""}) : ${this._fmt(du)} restent à payer`
+        + (attente ? ` · <b>prime en attente : ${this._fmt(attente)}</b>, comptée quand la vente sera payée en entier` : "")
+        + (prime > 0.0005 ? ` · prime comptée dessus : ${this._fmt(prime)}` : "") + `</div>`;
     };
     // Politique de paiement (Config Prime, par groupe de clients) : la mesure des ventes jugées. Rien n’est retiré.
     const politique = (ls) => {
@@ -434,8 +442,19 @@ class RapportPrime {
         : `<span class="rp-badge tard" title="Réglée après le ${frappe.datetime.str_to_user(pp.limite)} (${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après ${depuis})">Payée en retard · ${pp.retard} j</span>`);
     }
     if (pp && pp.accord && pp.etat !== "ok") b.push(`<span class="rp-badge accord" title="Ce client a un accord de paiement : dette acceptée ${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après ${depuis}">Accord</span>`);
+    if (l.attente && l.attente.etat === "reportee") {
+      b.push(`<span class="rp-badge attente" title="Payée en entier le ${frappe.datetime.str_to_user(l.attente.payee_le)} : sa prime (${this._fmt(l.attente.prime)}) compte en ${l.attente.annee}">Payée en ${l.attente.annee} · comptée en ${l.attente.annee}</span>`);
+    } else if (l.attente && l.retour) {
+      b.push(`<span class="rp-badge attente" title="La vente attend son paiement : ce retour ne reprend rien pour l’instant">Vente en attente</span>`);
+    } else if (l.attente) {
+      b.push(`<span class="rp-badge attente" title="La prime (${this._fmt(l.attente.prime)}) sera comptée au trimestre où la vente sera payée en entier">Prime en attente</span>`);
+    } else if (l.reportee_de && !l.retour) {
+      b.push(`<span class="rp-badge paye" title="Vente livrée le ${frappe.datetime.str_to_user(l.date_livraison)}, payée en entier le ${frappe.datetime.str_to_user(l.payee_le)} : elle compte au trimestre du paiement">Vente de ${l.reportee_de} · payée le ${frappe.datetime.str_to_user(l.payee_le)}</span>`);
+    } else if (l.payee_le && !l.retour) {
+      b.push(`<span class="rp-badge paye" title="Vente livrée le ${frappe.datetime.str_to_user(l.date_livraison)}, payée en entier le ${frappe.datetime.str_to_user(l.payee_le)} : elle compte au trimestre du paiement">Payée le ${frappe.datetime.str_to_user(l.payee_le)}</span>`);
+    }
     if (l.dette && !l.retour && !l.perte) {
-      b.push(`<span class="rp-badge dette" title="${frappe.utils.escape_html((l.dette.natures || []).join(", "))} depuis le ${frappe.datetime.str_to_user(l.dette.depuis)}${pp && pp.etat === "delai" ? ` — dans le délai jusqu’au ${frappe.datetime.str_to_user(pp.limite)}` : ""} : la prime de cette vente reste comptée">En dette · ${this._fmt(l.dette.montant)}</span>`);
+      b.push(`<span class="rp-badge dette" title="${frappe.utils.escape_html((l.dette.natures || []).join(", "))} depuis le ${frappe.datetime.str_to_user(l.dette.depuis)}${pp && pp.etat === "delai" ? ` — dans le délai jusqu’au ${frappe.datetime.str_to_user(pp.limite)}` : ""}${l.attente ? "" : " : la prime de cette vente reste comptée"}">En dette · ${this._fmt(l.dette.montant)}</span>`);
     }
     if (l.nouveau_depuis && !l.partage) {
       b.push(`<span class="rp-badge nouveau" title="Nouveau client pro depuis le ${frappe.datetime.str_to_user(l.nouveau_depuis)}">Nouveau pro · ${flt(l.taux * 100, 2)} %</span>`);

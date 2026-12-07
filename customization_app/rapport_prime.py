@@ -120,6 +120,9 @@ PAIEMENT_ANNUELLE_DEFAUT = {"seuil_bas": 1000.0, "seuil_haut": 6000.0, "mois_moy
 COMPTE_PERTE = "Perte de non paiement"     # nom du compte (sans le suffixe de la société)
 DATE_PERTES_DEFAUT = "2026-01-01"          # pertes passées à partir de ce jour — mon choix, à confirmer
 PERTE_TOLEREE_DEFAUT = 10.0                # DT par commande : en dessous (timbre, arrondi), la vente reste
+# Prime comptée au PAIEMENT COMPLET (07/12/2026) : « ceux qui ne sont pas encore payés doivent figurer sur les lignes et
+# montrer zéro ; calculé lorsque le paiement est reçu en totalité ; reçu l'année d'après, la valeur passe à l'année d'après ».
+DATE_AU_PAIEMENT_DEFAUT = "2026-01-01"
 HEURE_ARRIVEE_DEFAUT = "08:30:00"  # arrivée au magasin le matin (discipline) — son choix à confirmer
 TOLERANCE_ARRIVEE_DEFAUT = 15      # minutes : à l'heure jusqu'à 08:45
 # Prime de construction de machines (ses demandes du 07/12/2026) : un pourcentage du COÛT des
@@ -402,6 +405,32 @@ def dettes_par_commande(pieces: list[dict]) -> dict[str, dict]:
     return {c: dict(e, montant=flt(e["montant"], PRECISION)) for c, e in par.items() if flt(e["montant"], PRECISION) > 0.009}
 
 
+def prime_au_paiement(livree_le, dette: dict | None = None, payee_le=None, tolerance: float = PERTE_TOLEREE_DEFAUT,
+                      aujourdhui=None) -> dict | None:
+    """PURE. Quand la prime d'une vente livrée se compte-t-elle ?
+    - None : à sa livraison (payée au plus tard dans le trimestre de la livraison, ou aucun règlement tardif connu) ;
+    - {"etat": "attente", "du"} : elle doit encore plus que `tolerance` — prime à zéro tant qu'elle n'est pas payée
+      en entier (un reste de quelques dinars, timbre ou arrondi, ne bloque pas) ;
+    - {"etat": "payee", "payee_le", "trimestre"} : payée en entier un autre trimestre de la MÊME année — la prime se
+      compte à ce trimestre ;
+    - {"etat": "reportee", "payee_le", "annee"} : payée en entier une AUTRE année — elle compte dans cette année-là."""
+    if not livree_le:
+        return None
+    livree_le = getdate(livree_le)
+    if dette and flt(dette.get("montant")) > flt(tolerance):
+        return {"etat": "attente", "du": flt(dette["montant"], PRECISION)}
+    if not payee_le or getdate(payee_le) <= livree_le:
+        return None
+    payee_le = getdate(payee_le)
+    if payee_le > getdate(aujourdhui or nowdate()):
+        return {"etat": "attente", "du": 0.0, "prevue_le": str(payee_le)}        # échéance à venir, pas encore reçue
+    if payee_le.year != livree_le.year:
+        return {"etat": "reportee", "payee_le": str(payee_le), "annee": payee_le.year}
+    if trimestre_de(payee_le) != trimestre_de(livree_le):
+        return {"etat": "payee", "payee_le": str(payee_le), "trimestre": trimestre_de(payee_le)}
+    return None
+
+
 def regle_machine(item_group: str | None, item_code: str | None, machines: dict) -> dict | None:
     """PURE. Cette ligne vendue est-elle une machine construite chez nous ? Rend sa règle
     {"transformee": ne compte que si un reconditionnement l'a produite, "delais": (j100, j50, j20)}
@@ -545,7 +574,7 @@ def _config() -> dict:
                 "baremes": {}, "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0,
                 "annee_comportements": ANNEE_COMPORTEMENTS_DEFAUT, "cible_interventions": CIBLE_INTERVENTIONS_DEFAUT,
                 "heure_arrivee": HEURE_ARRIVEE_DEFAUT, "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT,
-                "pertes": {"depuis": None, "tolerance": PERTE_TOLEREE_DEFAUT},
+                "pertes": {"depuis": None, "tolerance": PERTE_TOLEREE_DEFAUT}, "au_paiement": None,
                 "paiement_annuelle": dict(PAIEMENT_ANNUELLE_DEFAUT),
                 "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}}}}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
@@ -569,6 +598,7 @@ def _config() -> dict:
             "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT if cfg.get("tolerance_arrivee") is None else cint(cfg.get("tolerance_arrivee")),
             "pertes": {"depuis": str(cfg.get("date_pertes")) if cfg.get("date_pertes") else None,
                        "tolerance": PERTE_TOLEREE_DEFAUT if cfg.get("perte_toleree") is None else flt(cfg.get("perte_toleree"))},
+            "au_paiement": str(cfg.get("date_prime_au_paiement")) if cfg.get("date_prime_au_paiement") else None,
             "paiement_annuelle": {
                 "seuil_bas": flt(cfg.get("annuelle_seuil_bas")) or PAIEMENT_ANNUELLE_DEFAUT["seuil_bas"],
                 "seuil_haut": flt(cfg.get("annuelle_seuil_haut")) or PAIEMENT_ANNUELLE_DEFAUT["seuil_haut"],
@@ -623,6 +653,7 @@ def poser_defauts():
                           ("cible_interventions", CIBLE_INTERVENTIONS_DEFAUT),
                           ("heure_arrivee_magasin", HEURE_ARRIVEE_DEFAUT), ("tolerance_arrivee", TOLERANCE_ARRIVEE_DEFAUT),
                           ("date_pertes", DATE_PERTES_DEFAUT), ("perte_toleree", PERTE_TOLEREE_DEFAUT),
+                          ("date_prime_au_paiement", DATE_AU_PAIEMENT_DEFAUT),
                           ("annuelle_seuil_bas", PAIEMENT_ANNUELLE_DEFAUT["seuil_bas"]),
                           ("annuelle_seuil_haut", PAIEMENT_ANNUELLE_DEFAUT["seuil_haut"]),
                           ("annuelle_mois_moyen", PAIEMENT_ANNUELLE_DEFAUT["mois_moyen"]),
@@ -1057,11 +1088,32 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
     anciennes = [c for c in _commandes_livrees(emp.user_id, clients, "2000-01-01", fin, depuis,
                                                noms=tuple(set(perdues) - {c.name for c in commandes}))] \
         if set(perdues) - {c.name for c in commandes} else []
-    noms = list({c.name for c in commandes} | {r.commande for r in retours} | {c.name for c in anciennes})
+    # Prime comptée au PAIEMENT COMPLET, pour les ventes livrées à partir de `au_paiement` : en dette = zéro ; payée un
+    # autre trimestre = comptée ce trimestre-là ; payée une autre année = comptée cette année-là (et donc, ici, les
+    # ventes des années d'avant payées en entier dans la période).
+    au_paiement = (config or {}).get("au_paiement")
+    tolerance_dette = regle_pertes.get("tolerance", PERTE_TOLEREE_DEFAUT)
+    dettes = _dettes_ouvertes()
+    payees_le, reportees = {}, []
+    if au_paiement and str(au_paiement) <= str(fin):
+        from customization_app import politique_paiement as PP
+
+        d_avant = _commandes_livrees(emp.user_id, clients, au_paiement, str(frappe.utils.add_days(debut, -1)), depuis) \
+            if str(au_paiement) < str(debut) else []
+        suivies = [c for c in list(commandes) + d_avant if c.date_livraison and str(c.date_livraison) >= str(au_paiement)]
+        if suivies:
+            payees_le = PP.derniers_reglements(tuple({c.name for c in suivies}), tuple({c.customer for c in suivies}),
+                                               frappe.utils.add_days(min(getdate(c.date_livraison) for c in suivies), -PP.AVANCE_JOURS))
+        for c in d_avant:
+            r = prime_au_paiement(c.date_livraison, dettes.get(c.name), payees_le.get(c.name), tolerance_dette)
+            if r and r["etat"] == "reportee" and str(debut) <= r["payee_le"] <= str(fin) and c.name not in perdues:
+                reportees.append(c)
+    noms = list({c.name for c in commandes} | {r.commande for r in retours} | {c.name for c in anciennes} | {c.name for c in reportees})
     equipes = _equipes_de_vente(noms)
-    montants = _montants([c.name for c in commandes] + [c.name for c in anciennes])
+    montants = _montants([c.name for c in commandes] + [c.name for c in anciennes] + [c.name for c in reportees])
     er = _commandes_er(noms)
-    tous_clients = [c.customer for c in commandes] + [r.customer for r in retours] + [c.customer for c in anciennes]
+    tous_clients = ([c.customer for c in commandes] + [r.customer for r in retours] + [c.customer for c in anciennes]
+                    + [c.customer for c in reportees])
     pros = _livraisons_des_pros(tous_clients, config["groupes_nouveau"]) if depuis else {}
     partage = bool(depuis) and bool(flt(config.get("part_traite")) or flt(config.get("part_affecte")))
     equipes_clients = _equipes_des_clients(tous_clients) if partage else {}
@@ -1085,9 +1137,8 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
         depart = depart_premiere_annee(pros[client], jour_livraison)
         return (config["taux_nouveau"], depart) if depart else (taux, None)
 
-    dettes = _dettes_ouvertes()
     lignes = []
-    for c in commandes:
+    for c in list(commandes) + reportees:
         part, role, avec = part_de(c.name, c.owner, c.customer, c.date_livraison)
         if part is None:
             continue
@@ -1117,6 +1168,22 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             # Encore en dette aujourd'hui : SIGNALÉE (ligne jaune), la prime reste comptée.
             "dette": None if perdues.get(c.name) else dettes.get(c.name),
         })
+        ligne = lignes[-1]
+        if not au_paiement or not c.date_livraison or str(c.date_livraison) < str(au_paiement) or perdues.get(c.name):
+            continue
+        quand = prime_au_paiement(c.date_livraison, dettes.get(c.name), payees_le.get(c.name), tolerance_dette)
+        if not quand:
+            continue
+        if quand["etat"] == "payee":
+            ligne.update(trimestre=quand["trimestre"], payee_le=quand["payee_le"])
+        elif quand["etat"] == "reportee" and getdate(quand["payee_le"]).year == annee:
+            # Vente d'une année d'avant, payée en entier cette année : elle compte ici, au trimestre du paiement.
+            ligne.update(trimestre=trimestre_de(quand["payee_le"]), payee_le=quand["payee_le"],
+                         reportee_de=getdate(c.date_livraison).year)
+        elif ligne["trimestre"]:
+            # Encore en dette, ou payée une autre année : la ligne reste là, à zéro ; ce qu'elle vaudra est gardé à part.
+            ligne["attente"] = dict(quand, prime=ligne["prime"], ht_e=ligne["ht_e"])
+            ligne["prime"], ligne["ht_e"] = 0.0, 0.0
     for r in retours:
         part, role, avec = part_de(r.commande, r.owner, r.customer, r.date_livraison)
         if part is None or not flt(r.ht_e):
@@ -1184,6 +1251,12 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
                 "nouveau_depuis": str(nouveau) if nouveau else None,
                 "type": "Perte",
             })
+    # Un retour sur une vente dont la prime attend le paiement ne reprend rien : il n'y a encore rien à reprendre.
+    en_attente = {l["commande"]: l["attente"] for l in lignes if l.get("attente")}
+    for l in lignes:
+        if l.get("retour") and l.get("type") != "Perte" and l["commande"] in en_attente:
+            l["attente"] = dict(en_attente[l["commande"]], prime=l["prime"], ht_e=l["ht_e"])
+            l["prime"], l["ht_e"] = 0.0, 0.0
     # Politique de paiement (par groupe de clients) : le verdict de chaque vente. MONTRÉ, la prime ne change pas.
     from customization_app import politique_paiement as PP
 
@@ -1556,6 +1629,7 @@ def _regles(config: dict) -> dict:
             "taux_traite": flt(config.get("part_traite")) * flt(config.get("taux_vente")),
             "taux_affecte": flt(config.get("part_affecte")) * flt(config.get("taux_vente")),
             # Ventes non payées : à partir de quand, et la perte tolérée par commande.
+            "au_paiement_depuis": config.get("au_paiement"),
             "pertes_depuis": (config.get("pertes") or {}).get("depuis"),
             "perte_toleree": flt((config.get("pertes") or {}).get("tolerance"))}
 
@@ -1954,9 +2028,13 @@ def _detail_employe(annee: int, employee: str) -> dict:
 
 def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
     """Les nouvelles règles, en une phrase, quand elles ont une date de départ."""
+    au_paiement = (f"<br>Prime au paiement complet (ventes livrées à partir du {format_date(regles['au_paiement_depuis'])}) : une vente "
+                   f"encore en dette reste affichée, à zéro ; sa prime se compte au trimestre où elle est payée en entier, "
+                   f"l'année suivante si le paiement arrive l'année suivante.") if regles.get("au_paiement_depuis") else ""
     pertes = (f"<br>Vente non payée : une commande dont la perte de non paiement dépasse {flt(regles.get('perte_toleree'), 3):g} DT "
               f"sort de la prime, au trimestre de la perte (pertes passées à partir du {format_date(regles['pertes_depuis'])})."
               ) if regles.get("pertes_depuis") else ""
+    pertes = au_paiement + pertes
     if not regles.get("depuis"):
         return pertes
     groupes = ", ".join(esc(g) for g in regles.get("groupes") or [])
@@ -2004,6 +2082,13 @@ def _type_pdf(l: dict, esc) -> str:
         badges.append(f"<span class=badge>Payée en retard · {cint(pp.get('retard'))} j</span>")
     if l.get("dette") and not l.get("retour"):
         badges.append(f"<span class='badge dette'>En dette · {flt(l['dette']['montant'], 3):g}</span>")
+    att = l.get("attente")
+    if att and att.get("etat") == "reportee":
+        badges.append(f"<span class=badge>Payée en {cint(att.get('annee'))} : comptée cette année-là ({flt(att.get('prime'), 3):g})</span>")
+    elif att:
+        badges.append(f"<span class=badge>Prime en attente du paiement : {flt(att.get('prime'), 3):g}</span>")
+    elif l.get("payee_le") and not l.get("retour"):
+        badges.append("<span class=badge>Comptée au paiement</span>")
     partage = l.get("partage") or {}
     if l.get("nouveau_depuis"):
         badges.append("<span class=badge>Nouveau pro</span>" if partage.get("role")

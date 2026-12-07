@@ -23,6 +23,7 @@
   "date_pertes",
   "column_break_pertes",
   "perte_toleree",
+  "date_prime_au_paiement",
   "section_paliers",
   "note_paliers",
   "mode_paliers",
@@ -448,11 +449,17 @@
    "label": "Accords de paiement",
    "options": "Config Prime Accord Paiement",
    "description": "Un compromis passé avec un client : ses délais à lui passent avant la règle de son groupe. Se pose aussi depuis « Relance paiements » (bouton 🤝 sur le client)."
+  },
+  {
+   "fieldname": "date_prime_au_paiement",
+   "fieldtype": "Date",
+   "label": "Prime comptée au paiement complet : ventes livrées à partir du",
+   "description": "Une vente encore en dette reste affichée, sa prime à zéro. La prime se compte au trimestre où la vente est payée en entier (un reste inférieur à la perte tolérée ne bloque pas) ; payée l’année suivante, elle compte l’année suivante. Vide = la prime se compte à la livraison, payée ou non."
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 07:00:00.000000",
+ "modified": "2026-12-08 08:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

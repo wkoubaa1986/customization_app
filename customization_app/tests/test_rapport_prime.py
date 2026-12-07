@@ -442,6 +442,24 @@ class TestNouvellesReglesPures(unittest.TestCase):
         self.assertEqual((r["C"]["montant"], r["C"]["natures"]), (100.0, ["Chèques sans provision"]))
         self.assertEqual(RP.dettes_par_commande([]), {})
 
+    def test_prime_au_paiement_complet(self):
+        """Ses mots (07/12/2026) : en dette = la ligne reste, à zéro ; comptée quand le paiement est reçu en totalité ;
+        reçu l'année d'après, la valeur passe à l'année d'après."""
+        p = lambda **k: RP.prime_au_paiement("2026-05-20", aujourdhui="2027-03-01", **k)
+        self.assertIsNone(p())                                                          # aucun règlement tardif connu : à la livraison
+        self.assertIsNone(p(payee_le="2026-05-20"))                                     # payée comptant
+        self.assertIsNone(p(payee_le="2026-06-28"))                                     # payée plus tard, même trimestre
+        self.assertEqual(p(dette={"montant": 300.0}), {"etat": "attente", "du": 300.0})
+        self.assertEqual(p(dette={"montant": 300.0}, payee_le="2026-06-01")["etat"], "attente")   # un acompte ne suffit pas
+        self.assertIsNone(p(dette={"montant": 0.485}))                                  # un arrondi ne bloque pas…
+        self.assertIsNone(p(dette={"montant": 10.0}))                                   # … ni un reste égal à la tolérance
+        self.assertEqual(p(dette={"montant": 4.0}, tolerance=0)["etat"], "attente")
+        self.assertEqual(p(payee_le="2026-09-14"), {"etat": "payee", "payee_le": "2026-09-14", "trimestre": "Q3"})
+        self.assertEqual(p(payee_le="2027-01-15"), {"etat": "reportee", "payee_le": "2027-01-15", "annee": 2027})
+        # Une échéance notée dans le futur n'est pas un paiement reçu.
+        self.assertEqual(RP.prime_au_paiement("2026-05-20", payee_le="2026-12-30", aujourdhui="2026-12-07")["etat"], "attente")
+        self.assertIsNone(RP.prime_au_paiement(None, dette={"montant": 300.0}))
+
     def test_regles_actives(self):
         self.assertFalse(RP.regles_actives("2027-03-01", None))
         self.assertFalse(RP.regles_actives("2026-12-31", "2027-01-01"))
@@ -747,7 +765,8 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         frappe.db.rollback(save_point="nouvelles_regles")
         frappe.clear_cache(doctype="Config Prime")
 
-    def _regler(self, depuis, paliers=(), partage=(0, 0), mode=None, employes=None, construction=None, pertes=None):
+    def _regler(self, depuis, paliers=(), partage=(0, 0), mode=None, employes=None, construction=None, pertes=None,
+                au_paiement=None):
         """`paliers` : [(de, à ou None, %)] pour le vendeur du test ; `partage` : parts de la commande
         (% pour celui qui traite, % pour le vendeur du client) ; `construction` : (date de départ,
         [(employé, %)], [articles]) — sans elle, personne n'est payé sur la construction ; `pertes` :
@@ -755,6 +774,7 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         import frappe
         cfg = frappe.get_doc("Config Prime")
         cfg.date_pertes, cfg.perte_toleree = pertes or (None, RP.PERTE_TOLEREE_DEFAUT)
+        cfg.date_prime_au_paiement = au_paiement       # sans date : la prime se compte à la livraison, payée ou non
         cfg.taux_vente, cfg.taux_nouveau_client, cfg.date_nouvelles_regles = 2, 3, depuis
         cfg.part_traite, cfg.part_affecte = partage
         cfg.mode_paliers = mode or RP.MODE_TRANCHE
@@ -912,6 +932,37 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
             frappe.flags.pop("_prime_dettes", None)
         self.assertFalse([l for l in sans if l.get("dette")])
         self.assertEqual([(l["commande"], l["prime"], l["type"]) for l in sans], [(l["commande"], l["prime"], l["type"]) for l in lignes])
+
+    def test_prime_comptee_au_paiement_sur_les_vraies_commandes(self):
+        """Sur le site : rien ne se perd — la prime comptée + la prime en attente = la prime d'avant la règle."""
+        import frappe
+        debut_annee = f"{self.annee}-01-01"
+        sans = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None))
+        avec = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None, au_paiement=debut_annee))
+        self.assertFalse([l for l in sans if l.get("attente") or l.get("payee_le")])
+        self.assertEqual([l["commande"] for l in sans], [l["commande"] for l in avec])          # mêmes lignes, aucune ne disparaît
+        total = lambda ls: sum(l["prime"] for l in ls if l["trimestre"])
+        attente = sum(l["attente"]["prime"] for l in avec if l.get("attente"))
+        self.assertAlmostEqual(total(avec) + attente, total(sans), places=2)
+        dettes = RP._dettes_ouvertes()
+        for l in avec:
+            if l.get("attente"):
+                self.assertEqual((l["prime"], l["ht_e"]), (0.0, 0.0))                           # affichée, à zéro
+                if l["attente"]["etat"] == "attente" and not l.get("retour"):
+                    self.assertGreater(dettes[l["commande"]]["montant"], RP.PERTE_TOLEREE_DEFAUT)
+            elif l.get("payee_le"):
+                self.assertEqual(l["trimestre"], RP.trimestre_de(l["payee_le"]))                # comptée au trimestre du paiement
+                self.assertGreater(l["payee_le"], l["date_livraison"])
+            elif l.get("dette") and not l.get("retour"):
+                self.assertLessEqual(l["dette"]["montant"], RP.PERTE_TOLEREE_DEFAUT)            # un reste toléré ne bloque pas
+        # La base de la prime de fin d'année ne compte pas les ventes en attente.
+        self.assertAlmostEqual(RP.base_annuelle(avec) + sum(l["attente"]["ht_e"] * l.get("part", 1.0) for l in avec if l.get("attente")),
+                               RP.base_annuelle(sans), places=2)
+        # Une date de départ dans le futur : rien ne change.
+        futur = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None, au_paiement=f"{self.annee + 1}-01-01"))
+        self.assertEqual([(l["commande"], l["prime"], l["trimestre"]) for l in futur], [(l["commande"], l["prime"], l["trimestre"]) for l in sans])
+        if not [l for l in avec if l.get("attente") or l.get("payee_le")]:
+            self.skipTest("aucune vente en dette ni payée en retard pour ce vendeur sur ce site (règle vérifiée à vide)")
 
     def test_partage_sur_les_vraies_commandes(self):
         """Partage 1,5 % / 0,5 % depuis le 1er janvier, entre tous les vendeurs du site."""
