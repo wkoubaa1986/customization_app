@@ -8,7 +8,10 @@
   "item_group",
   "item_code",
   "item_name",
-  "seulement_transformee"
+  "seulement_transformee",
+  "jours_100",
+  "jours_50",
+  "jours_20"
  ],
  "fields": [
   {
@@ -17,7 +20,7 @@
    "in_list_view": 1,
    "label": "Groupe d’articles",
    "options": "Item Group",
-   "columns": 3,
+   "columns": 2,
    "description": "Le groupe exact (sans ses sous-groupes)."
   },
   {
@@ -26,7 +29,7 @@
    "in_list_view": 1,
    "label": "ou un article précis",
    "options": "Item",
-   "columns": 3
+   "columns": 2
   },
   {
    "fetch_from": "item_code.item_name",
@@ -40,14 +43,41 @@
    "fieldname": "seulement_transformee",
    "fieldtype": "Check",
    "in_list_view": 1,
-   "columns": 3,
-   "label": "Seulement si transformée chez nous",
+   "columns": 2,
+   "label": "Si transformée",
    "description": "Coché : une machine vendue ne compte que si un « Reconditionnement » validé l’a produite avant sa livraison."
+  },
+  {
+   "fieldname": "jours_100",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "columns": 1,
+   "label": "100% (j)",
+   "default": "4",
+   "description": "Nombre de jours entre la commande et la livraison jusqu’où la prime est entière."
+  },
+  {
+   "fieldname": "jours_50",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "columns": 1,
+   "label": "50% (j)",
+   "default": "7",
+   "description": "Au-delà du premier délai et jusqu’à celui-ci : la moitié de la prime."
+  },
+  {
+   "fieldname": "jours_20",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "columns": 1,
+   "label": "20% (j)",
+   "default": "14",
+   "description": "Au-delà du deuxième délai et jusqu’à celui-ci : 20 % de la prime. Plus tard : rien. Les trois délais vides : pas de dégression."
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-12-07 22:00:00.000000",
+ "modified": "2026-12-07 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime Machine",

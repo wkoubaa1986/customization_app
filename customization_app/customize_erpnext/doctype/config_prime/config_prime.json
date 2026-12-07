@@ -204,7 +204,7 @@
   {
    "fieldname": "note_construction",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Prime de construction : chaque employé de la liste « Qui est payé » touche son pourcentage du prix HT des machines construites chez nous, quand elles sont livrées au client (bon de livraison validé), quel que soit le vendeur. Un retour de machine vient en moins. Cette prime s’ajoute aux autres primes de l’employé et suit le coefficient du trimestre.</p>"
+   "options": "<p class=\"text-muted\">Prime de construction : chaque employé de la liste « Qui est payé » touche son pourcentage du <b>coût</b> des machines construites chez nous (le coût de sortie du stock, sur le bon de livraison validé), quel que soit le vendeur. La prime baisse avec le délai entre la commande du client et la livraison : entière, puis 50 %, puis 20 %, puis rien — les délais se règlent sur chaque ligne de machine. Un retour de machine vient en moins. Cette prime s’ajoute aux autres primes de l’employé et suit le coefficient du trimestre.</p>"
   },
   {
    "fieldname": "date_construction",
@@ -222,7 +222,7 @@
    "fieldtype": "Table",
    "label": "Machines qui donnent la prime",
    "options": "Config Prime Machine",
-   "description": "Une ligne par famille : un groupe d’articles, ou un article précis. « Seulement si transformée chez nous » : pour les machines achetées prêtes que l’on modifie parfois (machines commerciales)."
+   "description": "Une ligne par famille : un groupe d’articles, ou un article précis (l’article l’emporte sur son groupe). « Si transformée » : pour les machines achetées prêtes que l’on modifie parfois (machines commerciales) — elle ne compte que si un « Reconditionnement » validé l’a produite avant sa livraison. Colonnes « 100% (j) », « 50% (j) », « 20% (j) » : jusqu’à combien de jours entre la commande et la livraison la prime est payée à 100 %, à 50 %, à 20 % ; après, rien."
   },
   {
    "fieldname": "section_construction_employes",
@@ -234,7 +234,7 @@
    "fieldtype": "Table",
    "label": "Employés payés sur la construction",
    "options": "Config Prime Construction",
-   "description": "Chacun touche son pourcentage sur chaque machine. À 0 % : la ligne reste sans effet."
+   "description": "Chacun touche son pourcentage du coût de chaque machine. À 0 % : la ligne reste sans effet."
   },
   {
    "default": "0",
@@ -246,7 +246,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 22:30:00.000000",
+ "modified": "2026-12-07 23:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

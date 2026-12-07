@@ -531,7 +531,7 @@ class TestNouvellesReglesPures(unittest.TestCase):
                   {"trimestre": "Q3", "client": "C9", "ht_e": 500.0, "prime": 10.0}]                    # client sans groupe connu
         taches = [{"trimestre": "Q1", "client": "C2", "part": 300.0, "prime": 18.0}]
         g = RP.cout_par_groupe(lignes, taches, {"C1": "Individuel", "C2": "Technicien"})
-        sans_machine = {"ht_machines": 0.0, "prime_construction": 0.0}
+        sans_machine = {"cout_machines": 0.0, "prime_construction": 0.0}
         self.assertEqual(g["Individuel"], {"ventes_primees": 900.0, "prime_ventes": 18.0, "ht_mo": 0.0, "prime_mo": 0.0, **sans_machine})
         self.assertEqual(g["Technicien"], {"ventes_primees": 1500.0, "prime_ventes": 30.0, "ht_mo": 300.0, "prime_mo": 18.0, **sans_machine})
         self.assertEqual(g[RP.SANS_GROUPE]["prime_ventes"], 10.0)
@@ -590,19 +590,29 @@ class TestNouvellesReglesPures(unittest.TestCase):
 class TestPrimeConstruction(unittest.TestCase):
     """Prime de construction de machines (07/12/2026) : règles pures."""
 
-    MACHINES = {"groupes": {"Bi-osmose": False, "Osmoseurs Industriels": False, "Appareils commerciaux": True},
-                "articles": {"AP-SPECIAL": False, "OsI-REVENTE": True}}
+    T, N = {"transformee": True, "delais": (4, 7, 14)}, {"transformee": False, "delais": (4, 7, 14)}
+    MACHINES = {"groupes": {"Bi-osmose": N, "Osmoseurs Industriels": N, "Appareils commerciaux": T},
+                "articles": {"AP-SPECIAL": {"transformee": False, "delais": (10, 0, 0)}, "OsI-REVENTE": T}}
 
     def test_quelle_ligne_est_une_machine_construite(self):
-        f = RP.machine_comptee
-        self.assertEqual(f("Bi-osmose", "AP-SM-6-Bi2-75GPD", self.MACHINES), "toujours")
-        self.assertEqual(f("Appareils commerciaux", "AP-SM-5-400GPD", self.MACHINES), "transformee")
+        f = RP.regle_machine
+        self.assertEqual(f("Bi-osmose", "AP-SM-6-Bi2-75GPD", self.MACHINES), self.N)
+        self.assertTrue(f("Appareils commerciaux", "AP-SM-5-400GPD", self.MACHINES)["transformee"])
         self.assertIsNone(f("RO domestique avec pompe", "AP-SM", self.MACHINES))
         self.assertIsNone(f("Accessoires osmoseurs industriels", "S-Ind-G", self.MACHINES))    # le groupe exact, pas ses sous-groupes
-        # L'article précis l'emporte sur son groupe, dans les deux sens.
-        self.assertEqual(f("Appareils commerciaux", "AP-SPECIAL", self.MACHINES), "toujours")
-        self.assertEqual(f("Osmoseurs Industriels", "OsI-REVENTE", self.MACHINES), "transformee")
+        # L'article précis l'emporte sur son groupe, dans les deux sens, avec ses propres délais.
+        self.assertEqual(f("Appareils commerciaux", "AP-SPECIAL", self.MACHINES), {"transformee": False, "delais": (10, 0, 0)})
+        self.assertTrue(f("Osmoseurs Industriels", "OsI-REVENTE", self.MACHINES)["transformee"])
         self.assertIsNone(f("Bi-osmose", "X", {}))
+
+    def test_prime_degressive_selon_le_delai(self):
+        """Sa règle du 07/12/2026 : dans les 4 jours 100 %, de 4 à 7 jours 50 %, au-delà 20 %, plus de deux semaines 0 %."""
+        f = RP.part_selon_delai
+        self.assertEqual([f(j, (4, 7, 14)) for j in (0, 4, 5, 7, 8, 14, 15, 40)], [1.0, 1.0, 0.5, 0.5, 0.2, 0.2, 0.0, 0.0])
+        self.assertEqual(f(None, (4, 7, 14)), 1.0)                       # livraison sans commande : délai inconnu
+        self.assertEqual((f(30, (0, 0, 0)), f(30, ()), f(30, None)), (1.0, 1.0, 1.0))       # aucun délai réglé : pas de dégression
+        self.assertEqual([f(j, (10, 0, 0)) for j in (10, 11)], [1.0, 0.0])                  # un seul délai : entière puis rien
+        self.assertEqual([f(j, (2, 5, 0)) for j in (2, 5, 6)], [1.0, 0.5, 0.0])
 
     def test_unites_transformees_servent_une_fois_a_la_livraison_qui_suit(self):
         f = RP.unites_transformees
@@ -641,10 +651,10 @@ class TestPrimeConstruction(unittest.TestCase):
         self.assertFalse(RP.compte_ventes(RP.MODE_CONSTRUCTION) or RP.compte_main_oeuvre(RP.MODE_CONSTRUCTION))
         machines = [{"trimestre": "Q1", "client": "C1", "part": 4000.0, "prime": 20.0}, {"trimestre": None, "client": "C1", "part": 999.0, "prime": 9.0}]
         e = RP.cout_employe([], [], RP._synthese([], [], "Q4", machines=machines), RP.MODE_CONSTRUCTION, machines)
-        self.assertEqual((e["ht_machines"], e["prime_construction"], e["total"], e["base"], e["base_libelle"], e["pct"]),
+        self.assertEqual((e["cout_machines"], e["prime_construction"], e["total"], e["base"], e["base_libelle"], e["pct"]),
                          (4000.0, 20.0, 20.0, 4000.0, "machines construites", 0.5))
         g = RP.cout_par_groupe([], [], {"C1": "Compte Pro"}, machines)
-        self.assertEqual((g["Compte Pro"]["ht_machines"], g["Compte Pro"]["prime_construction"]), (4000.0, 20.0))
+        self.assertEqual((g["Compte Pro"]["cout_machines"], g["Compte Pro"]["prime_construction"]), (4000.0, 20.0))
         self.assertEqual(RP.repartir_par_groupe(g, 10.0, 0.0), {"Compte Pro": 10.0})                # coefficient 50 % : tout reste au groupe
 
 
@@ -688,7 +698,7 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         depart, payes, articles = construction or (None, [], [])
         cfg.date_construction = depart
         cfg.set("construction_employes", [{"employee": e, "role": "Construction", "taux": t} for e, t in payes])
-        cfg.set("machines_construites", [{"item_code": a} for a in articles])
+        cfg.set("machines_construites", [{"item_code": a, "jours_100": 0, "jours_50": 0, "jours_20": 0} for a in articles])    # sans dégression
         cfg.save()
         frappe.clear_cache(doctype="Config Prime")
         return RP._config()
@@ -901,40 +911,55 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         import frappe
         from frappe.utils import flt, getdate
         r = frappe.db.sql("""
-            SELECT dn.name, dn.posting_date, i.item_code, SUM(i.base_net_amount) AS ht, COUNT(*) AS n
+            SELECT dn.name, dn.posting_date, i.item_code, SUM(i.qty * i.incoming_rate) AS cout, so.transaction_date
             FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
-            WHERE dn.docstatus = 1 AND dn.is_return = 0 AND i.base_net_amount > 0
-            GROUP BY dn.name, i.item_code ORDER BY dn.posting_date DESC LIMIT 1""", as_dict=True)
+            JOIN `tabSales Order` so ON so.name = i.against_sales_order
+            WHERE dn.docstatus = 1 AND dn.is_return = 0 AND i.incoming_rate > 0 AND i.qty > 0
+            GROUP BY dn.name, i.item_code HAVING COUNT(DISTINCT i.against_sales_order) = 1
+            ORDER BY dn.posting_date DESC LIMIT 1""", as_dict=True)
         if not r:
-            self.skipTest("aucun bon de livraison validé")
+            self.skipTest("aucun bon de livraison validé avec un coût et une commande")
         r = r[0]
         annee = getdate(r.posting_date).year
         debut, fin = f"{annee}-01-01", f"{annee}-12-31"
-        config = {"modes": {}, "construction": {"depuis": debut, "parts": {"E-CONS": {"taux": 0.03, "role": "Construction"}},
-                                                "machines": {"groupes": {}, "articles": {r.item_code: False}}}}
-        livrees = RP._machines_livrees(annee, debut, fin, config)
+        jours = max((getdate(r.posting_date) - getdate(r.transaction_date)).days, 0)
+
+        def config(delais, transformee=False, depuis=debut):
+            return {"modes": {}, "construction": {"depuis": depuis, "parts": {"E-CONS": {"taux": 0.05, "role": "Construction"}},
+                                                  "machines": {"groupes": {}, "articles": {r.item_code: {"transformee": transformee, "delais": delais}}}}}
+
+        # Sans dégression : la base est le COÛT de sortie du stock, pas le prix de vente.
+        livrees = RP._machines_livrees(annee, debut, fin, config((0, 0, 0)))
         du_bl = [m for m in livrees if m["bl"] == r.name]
         self.assertTrue(du_bl and all(m["item_code"] == r.item_code and m["trimestre"] for m in livrees))
-        self.assertAlmostEqual(sum(m["part"] for m in du_bl), flt(r.ht), places=2)
+        self.assertAlmostEqual(sum(m["cout"] for m in du_bl), flt(r.cout), places=2)
+        self.assertAlmostEqual(sum(m["part"] for m in du_bl), flt(r.cout), places=2)
+        self.assertTrue(all(m["jours"] == jours and not m["cout_manquant"] for m in du_bl))
+        # Délai dépassé d'un jour sur le premier palier : la moitié ; au-delà de tous : rien.
+        moitie = [m for m in RP._machines_livrees(annee, debut, fin, config((max(jours - 1, 0) or 0, jours + 1, jours + 2))) if m["bl"] == r.name]
+        attendu = 0.5 if jours > 0 else 1.0                     # livrée le jour de la commande : toujours dans le premier délai… s'il existe
+        if jours > 0:
+            self.assertAlmostEqual(sum(m["part"] for m in moitie), flt(r.cout) * attendu, places=2)
+        if jours > 1:
+            rien = [m for m in RP._machines_livrees(annee, debut, fin, config((1, 0, 0))) if m["bl"] == r.name]
+            self.assertEqual(sum(m["part"] for m in rien), 0.0)
         emp = frappe._dict(name="E-CONS")
-        mes = RP._constructions_employe(emp, annee, debut, fin, config, livrees)
-        self.assertAlmostEqual(sum(m["prime"] for m in mes), sum(RP.prime_de(m["part"], 0.03) for m in livrees), places=2)
-        self.assertEqual(RP._constructions_employe(frappe._dict(name="E-AUTRE"), annee, debut, fin, config, livrees), [])
+        mes = RP._constructions_employe(emp, annee, debut, fin, config((0, 0, 0)), livrees)
+        self.assertAlmostEqual(sum(m["prime"] for m in mes), sum(RP.prime_de(m["part"], 0.05) for m in livrees), places=2)
+        self.assertEqual(RP._constructions_employe(frappe._dict(name="E-AUTRE"), annee, debut, fin, config((0, 0, 0)), livrees), [])
         # Avant la date de départ, ou sans date : rien.
-        apres = {**config, "construction": {**config["construction"], "depuis": f"{annee + 1}-01-01"}}
-        self.assertEqual(RP._machines_livrees(annee, debut, fin, apres), [])
-        self.assertEqual(RP._machines_livrees(annee, debut, fin, {**config, "construction": {**config["construction"], "depuis": None}}), [])
-        # « Seulement si transformée » sans aucun reconditionnement de cet article avant la livraison : rien à compter,
-        # ou au plus la part transformée.
-        transformee = {**config, "construction": {**config["construction"], "machines": {"groupes": {}, "articles": {r.item_code: True}}}}
-        self.assertLessEqual(sum(m["part"] for m in RP._machines_livrees(annee, debut, fin, transformee)), sum(m["part"] for m in livrees) + 0.01)
+        self.assertEqual(RP._machines_livrees(annee, debut, fin, config((0, 0, 0), depuis=f"{annee + 1}-01-01")), [])
+        self.assertEqual(RP._machines_livrees(annee, debut, fin, config((0, 0, 0), depuis=None)), [])
+        # « Seulement si transformée » : au plus la part sortie d'un reconditionnement.
+        self.assertLessEqual(sum(m["part"] for m in RP._machines_livrees(annee, debut, fin, config((0, 0, 0), transformee=True))),
+                             sum(m["part"] for m in livrees) + 0.01)
 
     def test_prime_de_construction_reglee_dans_config_prime(self):
         """Un employé payé sur la construction seule : listé, vu dans les coûts, sans prime de vente."""
         import frappe
         from frappe.utils import flt
         r = frappe.db.sql("""
-            SELECT i.item_code, SUM(i.base_net_amount) AS ht
+            SELECT i.item_code, SUM(i.qty * i.incoming_rate) AS ht
             FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
             WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %s AND %s
             GROUP BY i.item_code HAVING ht > 0 ORDER BY ht DESC LIMIT 1""", (f"{self.annee}-01-01", f"{self.annee}-12-31"), as_dict=True)
@@ -950,7 +975,7 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         par = {e["employee"]: e for e in d["employes"]}
         self.assertEqual(set(par), {self.emp.name, autre.name})
         e = par[autre.name]
-        self.assertAlmostEqual(e["ht_machines"], flt(r[0].ht), places=1)
+        self.assertAlmostEqual(e["cout_machines"], flt(r[0].ht), places=1)
         self.assertEqual((e["prime_ventes"], e["ventes_ht"], e["base_libelle"]), (0.0, 0.0, "machines construites"))
         self.assertAlmostEqual(d["total"]["prime_construction"], e["prime_construction"], places=2)
         self.assertAlmostEqual(sum(g["prime"] for g in d["groupes"]), d["total"]["total"], places=1)

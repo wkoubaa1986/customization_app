@@ -152,17 +152,25 @@ class RapportPrime {
   _phrase_construction(d) {
     const esc = frappe.utils.escape_html;
     const depuis = (c) => (c.depuis ? `, livraisons à partir du <b>${frappe.datetime.str_to_user(c.depuis)}</b>` : " — <b>pas de date de départ : non calculée</b>");
+    const degressif = "la prime baisse avec le délai entre la commande et la livraison";
     if (d.construction && (d.construction.parts || []).length) {
       const c = d.construction;
       const qui = c.parts.map((p) => `${esc(p.employee_name)} <b>${flt(p.taux * 100, 2)} %</b> (${esc(p.role || "")})`).join(", ");
-      const quoi = (c.machines || []).map((m) => esc(m.nom) + (m.transformee ? " si transformée chez nous" : "")).join(", ");
-      return `<br>Construction de machines : ${qui} du HT des machines construites chez nous et livrées (${quoi || "aucune machine réglée"})${depuis(c)}.`;
+      const quoi = (c.machines || []).map((m) => esc(m.nom) + (m.transformee ? " si transformée chez nous" : "") + this._delais_txt(m.delais)).join(", ");
+      return `<br>Construction de machines : ${qui} du <b>coût</b> des machines construites chez nous et livrées — ${quoi || "aucune machine réglée"} ; ${degressif}${depuis(c)}.`;
     }
     const mien = d.detail && d.detail.construction;
     if (!d.global && mien) {
-      return `<br>Construction de machines : <b>${flt(mien.taux * 100, 2)} %</b> du HT des machines construites chez nous et livrées${depuis(mien)}.`;
+      return `<br>Construction de machines : <b>${flt(mien.taux * 100, 2)} %</b> du coût des machines construites chez nous et livrées ; ${degressif}${depuis(mien)}.`;
     }
     return "";
+  }
+
+  // « (100 % jusqu’à 4 j, 50 % jusqu’à 7 j, 20 % jusqu’à 14 j) » ; rien si aucun délai n'est réglé.
+  _delais_txt(delais) {
+    const parts = [100, 50, 20];
+    const t = (delais || []).map((j, i) => (cint(j) > 0 ? `${parts[i]} % jusqu’à ${cint(j)} j` : "")).filter(Boolean);
+    return t.length ? ` (${t.join(", ")}, rien après)` : "";
   }
 
   _render_synthese() {
@@ -573,7 +581,7 @@ class RapportPrime {
     $card.show();
     const esc = frappe.utils.escape_html;
     const nb = machines.filter((m) => !m.retour).length;
-    this.$root.find("#rp-machines-sub").text(`${nb} ligne${nb > 1 ? "s" : ""}` + (c ? ` · ${flt(c.taux * 100, 2)} % du HT de la machine (${c.role || "Construction"})` : ""));
+    this.$root.find("#rp-machines-sub").text(`${nb} ligne${nb > 1 ? "s" : ""}` + (c ? ` · ${flt(c.taux * 100, 2)} % du coût de la machine (${c.role || "Construction"}), selon le délai` : ""));
     if (!machines.length) {
       const avant = c && c.depuis && d.periode.fin < c.depuis;
       this.$root.find("#rp-machines").html(`<div class="rp-empty">${avant
@@ -581,8 +589,10 @@ class RapportPrime {
         : "Aucune machine construite livrée sur la période."}</div>`);
       return;
     }
-    let h = `<table class="rp-tbl"><thead><tr><th>Bon de livraison</th><th>Livraison</th><th>Client</th><th>Machine</th>
-      <th class="num">Qté</th><th class="num">HT machine</th><th class="num">HT compté</th><th class="num">Prime</th></tr></thead><tbody>`;
+    const sans_cout = machines.filter((m) => m.cout_manquant).length;
+    let h = sans_cout ? `<div class="rp-empty" style="color:#b02a37;text-align:left;padding:6px 0">⚠️ ${sans_cout} machine${sans_cout > 1 ? "s" : ""} sans coût enregistré sur le bon de livraison : pas de prime calculée dessus.</div>` : "";
+    h += `<table class="rp-tbl"><thead><tr><th>Bon de livraison</th><th>Commande</th><th>Livraison</th><th>Client</th><th>Machine</th>
+      <th class="num">Qté</th><th class="num">Coût</th><th class="num">Délai</th><th class="num">Coût compté</th><th class="num">Prime</th></tr></thead><tbody>`;
     const groupes = {};
     machines.forEach((m) => { (groupes[m.trimestre || "hors"] = groupes[m.trimestre || "hors"] || []).push(m); });
     ["Q1", "Q2", "Q3", "Q4", "hors"].forEach((q) => {
@@ -590,18 +600,23 @@ class RapportPrime {
       if (!ls) return;
       const trim = det.trimestres.find((x) => x.code === q);
       const lib = trim ? trim.libelle : `Hors ${d.annee} (non comptées)`;
-      const tot = ls.reduce((a, m) => ({ ht: a.ht + m.ht, part: a.part + m.part, p: a.p + m.prime }), { ht: 0, part: 0, p: 0 });
-      h += `<tr class="rp-trim"><td colspan="5"><span class="rp-toggle" data-trimestre="m${q}">▾ ${lib}</span> <span class="rp-muted">· ${ls.length} ligne${ls.length > 1 ? "s" : ""}</span></td>
-        <td class="num">${this._fmt(tot.ht)}</td><td class="num">${this._fmt(tot.part)}</td><td class="num">${this._fmt(tot.p)}</td></tr>`;
+      const tot = ls.reduce((a, m) => ({ cout: a.cout + m.cout, part: a.part + m.part, p: a.p + m.prime }), { cout: 0, part: 0, p: 0 });
+      h += `<tr class="rp-trim"><td colspan="6"><span class="rp-toggle" data-trimestre="m${q}">▾ ${lib}</span> <span class="rp-muted">· ${ls.length} ligne${ls.length > 1 ? "s" : ""}</span></td>
+        <td class="num">${this._fmt(tot.cout)}</td><td></td><td class="num">${this._fmt(tot.part)}</td><td class="num">${this._fmt(tot.p)}</td></tr>`;
       ls.forEach((m) => {
-        const marque = m.retour ? ' <span class="rp-badge" style="background:#fde2e2;color:#b02a37">↩ retour</span>'
-          : m.transformee ? ' <span class="rp-badge">transformée</span>' : "";
+        const marque = (m.retour ? ' <span class="rp-badge" style="background:#fde2e2;color:#b02a37">↩ retour</span>' : m.transformee ? ' <span class="rp-badge">transformée</span>' : "")
+          + (m.cout_manquant ? ' <span class="rp-badge" style="background:#fde2e2;color:#b02a37">coût non enregistré</span>' : "");
+        const pct = Math.round(flt(m.part_delai) * 100);
+        const couleur = pct >= 100 ? "#1e7e34" : pct > 0 ? "#b45309" : "#b02a37";
+        const delai = m.jours === null || m.jours === undefined ? '<span class="rp-muted">sans commande</span>'
+          : `${m.jours} j <b style="color:${couleur}">→ ${pct} %</b>`;
         h += `<tr data-trim="m${q}"><td><a href="/app/delivery-note/${encodeURIComponent(m.bl)}" target="_blank">${esc(m.bl)}</a></td>
+          <td>${m.commande ? `<a href="/app/sales-order/${encodeURIComponent(m.commande)}" target="_blank">${frappe.datetime.str_to_user(m.date_commande)}</a>` : "—"}</td>
           <td>${frappe.datetime.str_to_user(m.date)}</td>
           <td><a href="/app/customer/${encodeURIComponent(m.client)}" target="_blank">${esc(m.client_nom || m.client)}</a></td>
-          <td>${esc(m.item_code)} <span class="rp-muted">${esc((m.item_name || "").slice(0, 60))}</span>${marque}</td>
-          <td class="num">${flt(m.qty, 2)}</td><td class="num">${this._fmt(m.ht)}</td><td class="num">${this._fmt(m.part)}</td>
-          <td class="num"><b>${this._fmt(m.prime)}</b></td></tr>`;
+          <td>${esc(m.item_code)} <span class="rp-muted">${esc((m.item_name || "").slice(0, 50))}</span>${marque}</td>
+          <td class="num">${flt(m.qty, 2)}</td><td class="num">${this._fmt(m.cout)}</td><td class="num">${delai}</td>
+          <td class="num">${this._fmt(m.part)}</td><td class="num"><b>${this._fmt(m.prime)}</b></td></tr>`;
       });
     });
     h += "</tbody></table>";

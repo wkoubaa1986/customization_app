@@ -56,14 +56,18 @@ class ConfigPrime(Document):
             if cle in vues:
                 frappe.throw(_("Machines construites : {0} apparaît deux fois.").format(l.item_code or l.item_group))
             vues.add(cle)
+            delais = [cint(l.get(c)) for c in ("jours_100", "jours_50", "jours_20")]
+            if min(delais) < 0 or [x for x in delais if x] != sorted(x for x in delais if x):
+                frappe.throw(_("Machines construites, {0} : les délais doivent aller en augmentant (par exemple 4, 7, 14 jours).")
+                             .format(l.item_code or l.item_group))
         total = 0.0
         for l in self.get("construction_employes") or []:
             if flt(l.taux) < 0 or flt(l.taux) > 100:
                 frappe.throw(_("Prime de construction de {0} : le pourcentage doit être entre 0 et 100 %.").format(l.employee_name or l.employee))
             total += flt(l.taux)
-        if total > 10:
+        if total > 15:
             # Permis (c'est son choix), mais dit : ces pourcentages s'additionnent sur chaque machine.
-            frappe.msgprint(_("Prime de construction : les pourcentages de la liste font {0} % du prix de chaque machine.").format(flt(total, 2)),
+            frappe.msgprint(_("Prime de construction : les pourcentages de la liste font {0} % du coût de chaque machine.").format(flt(total, 2)),
                             indicator="orange", alert=True)
         if (self.get("construction_employes") or []) and not self.get("date_construction"):
             frappe.msgprint(_("Prime de construction : sans date de départ, elle ne sera pas calculée."), indicator="orange", alert=True)

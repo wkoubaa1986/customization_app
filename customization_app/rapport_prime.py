@@ -105,11 +105,14 @@ SANS_GROUPE = "Sans groupe"
 # s'en servir à partir de 2027 (sa décision du 07/12/2026).
 ANNEE_COMPORTEMENTS_DEFAUT = 2027
 CIBLE_INTERVENTIONS_DEFAUT = 4.0   # interventions terminées par jour de terrain qui valent 100
-# Prime de construction de machines (sa demande du 07/12/2026) : 3 % du HT des machines construites
-# chez nous — bi-osmose, osmoseurs industriels, machines commerciales transformées — pour celui
-# qui construit, plus une part pour l'aide aux achats locaux. Tout se règle dans Config Prime.
-TAUX_CONSTRUCTION_DEFAUT = 3.0
+# Prime de construction de machines (ses demandes du 07/12/2026) : un pourcentage du COÛT des
+# machines construites chez nous — bi-osmose, osmoseurs industriels, machines commerciales
+# transformées — pour celui qui construit, plus une part pour l'aide aux achats locaux. La prime
+# baisse avec le délai entre la commande et la livraison : entière jusqu'à 4 jours, 50 % jusqu'à 7,
+# 20 % jusqu'à 14, rien au-delà (délais réglables par machine). Tout se règle dans Config Prime.
 DATE_CONSTRUCTION_DEFAUT = "2027-01-01"
+DELAIS_DEFAUT = (4, 7, 14)                 # jours : prime entière, à 50 %, à 20 %
+PARTS_DELAI = (1.0, 0.5, 0.2)              # la part de prime de chacun de ces délais ; après le dernier : 0
 MACHINES_DEFAUT = (("Bi-osmose", 0), ("Osmoseurs Industriels", 0), ("Appareils commerciaux", 1))  # (groupe, seulement transformée)
 MODE_TRANCHE = "À la part des ventes située dans la tranche"
 MODE_TOTAL = "À tout le total de l’année"
@@ -291,17 +294,29 @@ def part_de_prime(nom: str, est_traitant: bool, affectes: list[str], traitant_ve
     return 1.0, None, None                               # créée par quelqu'un sans prime de vente : tout pour lui
 
 
-def machine_comptee(item_group: str | None, item_code: str | None, machines: dict) -> str | None:
-    """PURE. Cette ligne vendue est-elle une machine construite chez nous ? "toujours" (bi-osmose,
-    industrielle), "transformee" (ne compte que si un reconditionnement l'a produite) ou None.
-    `machines` : {"groupes": {groupe: seulement_transformee}, "articles": {article: seulement_transformee}}.
+def regle_machine(item_group: str | None, item_code: str | None, machines: dict) -> dict | None:
+    """PURE. Cette ligne vendue est-elle une machine construite chez nous ? Rend sa règle
+    {"transformee": ne compte que si un reconditionnement l'a produite, "delais": (j100, j50, j20)}
+    ou None. `machines` : {"groupes": {groupe: règle}, "articles": {article: règle}}.
     L'article précis l'emporte sur son groupe."""
     articles, groupes = machines.get("articles") or {}, machines.get("groupes") or {}
     if item_code in articles:
-        return "transformee" if articles[item_code] else "toujours"
-    if item_group in groupes:
-        return "transformee" if groupes[item_group] else "toujours"
-    return None
+        return articles[item_code]
+    return groupes.get(item_group)
+
+
+def part_selon_delai(jours, delais) -> float:
+    """PURE. La part de la prime de construction selon le délai (en jours) entre la commande et la
+    livraison. `delais` : (jusqu'à … jours la prime entière, jusqu'à … 50 %, jusqu'à … 20 %) ;
+    au-delà du dernier délai rempli : rien. Aucun délai rempli, ou délai inconnu (livraison sans
+    commande) : prime entière."""
+    paliers = [(cint(limite), part) for limite, part in zip(delais or (), PARTS_DELAI) if cint(limite) > 0]
+    if not paliers or jours is None:
+        return 1.0
+    for limite, part in paliers:
+        if cint(jours) <= limite:
+            return part
+    return 0.0
 
 
 def unites_transformees(livraisons, transformations) -> dict:
@@ -330,11 +345,11 @@ def pourcentage(part: float, total: float) -> float:
 
 def cout_par_groupe(lignes: list[dict], taches: list[dict], groupe_de: dict, machines: list[dict] | None = None) -> dict[str, dict]:
     """PURE. Ce que les ventes à chaque groupe de clients ont rapporté en prime, AVANT coefficient :
-    {groupe: {ventes_primees, prime_ventes, ht_mo, prime_mo, ht_machines, prime_construction}}.
+    {groupe: {ventes_primees, prime_ventes, ht_mo, prime_mo, cout_machines, prime_construction}}.
     `groupe_de` : {client: groupe}. Seules comptent les lignes de l'année (trimestre connu) ; un
     retour vient en moins. `machines` : les lignes de la prime de construction."""
     out = defaultdict(lambda: {"ventes_primees": 0.0, "prime_ventes": 0.0, "ht_mo": 0.0, "prime_mo": 0.0,
-                               "ht_machines": 0.0, "prime_construction": 0.0})
+                               "cout_machines": 0.0, "prime_construction": 0.0})
     for l in lignes:
         if l["trimestre"]:
             g = out[groupe_de.get(l["client"]) or SANS_GROUPE]
@@ -348,7 +363,7 @@ def cout_par_groupe(lignes: list[dict], taches: list[dict], groupe_de: dict, mac
     for c in machines or []:
         if c["trimestre"]:
             g = out[groupe_de.get(c["client"]) or SANS_GROUPE]
-            g["ht_machines"] += flt(c["part"])
+            g["cout_machines"] += flt(c["part"])
             g["prime_construction"] += flt(c["prime"])
     return {nom: {k: flt(v, PRECISION) for k, v in g.items()} for nom, g in out.items()}
 
@@ -371,14 +386,14 @@ def cout_employe(lignes: list[dict], taches: list[dict], synthese: dict, mode: s
     """PURE. Ce que coûte la prime d'un employé sur l'année et ce qu'elle pèse dans SES ventes.
     `synthese` : `_synthese` calculée sur toute l'année (4 trimestres ouverts). Le pourcentage se
     lit sur ses ventes HT s'il est payé sur les ventes, sinon sur sa main-d'œuvre, sinon (prime de
-    construction seule) sur le HT des machines construites."""
+    construction seule) sur le coût compté des machines construites."""
     ventes = base_annuelle(lignes)
     ht_mo = flt(sum(flt(t["part"]) for t in taches if t["trimestre"]), PRECISION)
-    ht_machines = flt(sum(flt(c["part"]) for c in machines or [] if c["trimestre"]), PRECISION)
+    cout_machines = flt(sum(flt(c["part"]) for c in machines or [] if c["trimestre"]), PRECISION)
     sur_ventes = compte_ventes(mode)
     base, libelle = (ventes, "ventes") if sur_ventes else (ht_mo, "main-d’œuvre") if compte_main_oeuvre(mode) \
-        else (ht_machines, "machines construites")
-    return {"ventes_ht": ventes, "ht_mo": ht_mo, "ht_machines": ht_machines,
+        else (cout_machines, "machines construites")
+    return {"ventes_ht": ventes, "ht_mo": ht_mo, "cout_machines": cout_machines,
             "prime_ventes": synthese["total_vente"], "prime_mo": synthese["total_mo"],
             "prime_construction": synthese.get("total_construction", 0.0),
             "annuelle": synthese["total_annuelle"], "brut": synthese["total_brut"],
@@ -451,10 +466,12 @@ def _config_construction(cfg) -> dict:
                                  "role": l.role if not ancien else f"{ancien['role']} + {l.role}"}
     machines = {"groupes": {}, "articles": {}}
     for l in cfg.get("machines_construites") or []:
+        regle = {"transformee": bool(cint(l.seulement_transformee)),
+                 "delais": (cint(l.get("jours_100")), cint(l.get("jours_50")), cint(l.get("jours_20")))}
         if l.get("item_code"):
-            machines["articles"][l.item_code] = bool(cint(l.seulement_transformee))
+            machines["articles"][l.item_code] = regle
         elif l.get("item_group"):
-            machines["groupes"][l.item_group] = bool(cint(l.seulement_transformee))
+            machines["groupes"][l.item_group] = regle
     return {"depuis": str(cfg.get("date_construction")) if cfg.get("date_construction") else None,
             "parts": parts, "machines": machines}
 
@@ -500,7 +517,9 @@ def poser_defauts():
         if not cfg.get("machines_construites"):
             for groupe, transformee in MACHINES_DEFAUT:
                 if frappe.db.exists("Item Group", groupe):
-                    cfg.append("machines_construites", {"item_group": groupe, "seulement_transformee": transformee})
+                    cfg.append("machines_construites", {"item_group": groupe, "seulement_transformee": transformee,
+                                                        "jours_100": DELAIS_DEFAUT[0], "jours_50": DELAIS_DEFAUT[1],
+                                                        "jours_20": DELAIS_DEFAUT[2]})
         cfg.defauts_construction_poses = 1
         cfg.flags.ignore_permissions = True
         cfg.save()
@@ -965,10 +984,12 @@ def _proportions_transformees(articles: list[str]) -> dict[tuple, float]:
 
 def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[dict]:
     """Les machines construites chez nous et livrées sur la période (bons de livraison validés,
-    quel que soit le vendeur ; un retour vient en moins) : une ligne par ligne de bon de livraison,
-    avec `part` = le HT qui compte pour la prime de construction. Rien avant la date de départ.
-    Le groupe est celui de la fiche article d'aujourd'hui (celui recopié sur un ancien bon de
-    livraison peut dater d'avant un reclassement)."""
+    quel que soit le vendeur ; un retour vient en moins) : une ligne par ligne de bon de livraison.
+    `cout` : le coût de sortie du stock de la machine (celui du bon de livraison) ; `jours` : le
+    délai entre la commande du client et la livraison ; `part` = coût × part selon le délai, la base
+    de la prime de construction. Rien avant la date de départ. Le groupe est celui de la fiche
+    article d'aujourd'hui (celui recopié sur un ancien bon de livraison peut dater d'avant un
+    reclassement). Un retour reprend le délai de la livraison d'origine."""
     construction = config.get("construction") or {}
     depuis, machines = construction.get("depuis"), construction.get("machines") or {}
     groupes, articles = tuple(machines.get("groupes") or ()), tuple(machines.get("articles") or ())
@@ -977,39 +998,50 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
     rows = frappe.db.sql("""
         SELECT dn.name AS bl, dn.posting_date, dn.customer, dn.customer_name, dn.is_return, dn.return_against,
                i.item_code, i.item_name, COALESCE(it.item_group, i.item_group) AS item_group, i.qty,
-               i.base_net_amount AS ht, i.against_sales_order AS commande
+               i.base_net_amount AS ht, i.incoming_rate, i.against_sales_order AS commande,
+               so.transaction_date AS date_commande, origine.posting_date AS date_origine
         FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
         LEFT JOIN `tabItem` it ON it.name = i.item_code
+        LEFT JOIN `tabSales Order` so ON so.name = i.against_sales_order
+        LEFT JOIN `tabDelivery Note` origine ON origine.name = dn.return_against
         WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %(d)s AND %(f)s AND dn.posting_date >= %(depuis)s
           AND (COALESCE(it.item_group, i.item_group) IN %(groupes)s OR i.item_code IN %(articles)s)
         ORDER BY dn.posting_date, dn.name, i.idx
     """, {"d": debut, "f": fin, "depuis": depuis, "groupes": groupes or ("",), "articles": articles or ("",)}, as_dict=True)
-    sortes = {id(r): machine_comptee(r.item_group, r.item_code, machines) for r in rows}
-    proportions = _proportions_transformees(sorted({r.item_code for r in rows if sortes[id(r)] == "transformee"}))
+    regles = {id(r): regle_machine(r.item_group, r.item_code, machines) for r in rows}
+    proportions = _proportions_transformees(sorted({r.item_code for r in rows if (regles[id(r)] or {}).get("transformee")}))
     lignes = []
     for r in rows:
-        sorte = sortes[id(r)]
-        if not sorte:
+        regle = regles[id(r)]
+        if not regle:
             continue
         # Une machine « transformée » ne compte que pour la part sortie d'un reconditionnement ;
         # son retour reprend la part du bon de livraison d'origine.
-        fraction = 1.0 if sorte == "toujours" else flt(proportions.get((r.return_against if cint(r.is_return) else r.bl, r.item_code)))
+        retour = bool(cint(r.is_return))
+        fraction = flt(proportions.get((r.return_against if retour else r.bl, r.item_code))) if regle["transformee"] else 1.0
         if not fraction:
             continue
         jour = getdate(r.posting_date)
+        livree = getdate(r.date_origine) if retour and r.date_origine else jour
+        jours = max((livree - getdate(r.date_commande)).days, 0) if r.date_commande else None
+        part_delai = part_selon_delai(jours, regle["delais"])
+        cout = flt(flt(r.qty) * flt(r.incoming_rate) * fraction, PRECISION)
         lignes.append({
             "bl": r.bl, "date": str(jour), "trimestre": trimestre_de(jour) if jour.year == annee else None,
-            "commande": r.commande, "client": r.customer, "client_nom": r.customer_name,
+            "commande": r.commande, "date_commande": str(r.date_commande) if r.date_commande else None,
+            "client": r.customer, "client_nom": r.customer_name,
             "item_code": r.item_code, "item_name": r.item_name, "item_group": r.item_group,
-            "qty": flt(r.qty), "ht": flt(r.ht, PRECISION), "part": flt(flt(r.ht) * fraction, PRECISION),
-            "transformee": sorte == "transformee", "retour": bool(cint(r.is_return)),
+            "qty": flt(r.qty), "ht": flt(r.ht, PRECISION), "cout": cout, "cout_manquant": not flt(r.incoming_rate),
+            "jours": jours, "part_delai": part_delai, "delais": list(regle["delais"]),
+            "part": flt(cout * part_delai, PRECISION),
+            "transformee": regle["transformee"], "retour": retour,
         })
     return lignes
 
 
 def _constructions_employe(emp: dict, annee: int, debut: str, fin: str, config: dict, machines: list[dict] | None = None) -> list[dict]:
     """Les machines construites qui donnent une prime à cet employé, avec SA prime (son pourcentage
-    du HT qui compte). Vide s'il n'est pas dans « Qui est payé ». `machines` : le résultat de
+    du coût compté). Vide s'il n'est pas dans « Qui est payé ». `machines` : le résultat de
     `_machines_livrees`, pour ne pas le relire à chaque employé."""
     part = _parts_construction(config).get(emp.name)
     if not part or _mode_de(config, emp.name) == MODE_EXCLU:
@@ -1208,8 +1240,8 @@ def _regle_construction(config: dict) -> dict | None:
     machines = construction.get("machines") or {}
     return {"depuis": construction.get("depuis"),
             "parts": [{"employee": e, "employee_name": noms.get(e, e), "taux": p["taux"], "role": p["role"]} for e, p in parts.items()],
-            "machines": [{"nom": n, "transformee": t} for n, t in list((machines.get("groupes") or {}).items())
-                         + list((machines.get("articles") or {}).items())]}
+            "machines": [{"nom": n, "transformee": r["transformee"], "delais": list(r["delais"])}
+                         for n, r in list((machines.get("groupes") or {}).items()) + list((machines.get("articles") or {}).items())]}
 
 
 def _ma_prime(annee: int, employee: str) -> dict:
@@ -1388,7 +1420,7 @@ def cout_des_primes(annee=None, comme_si=0):
         "regles": _regles(config), "regles_depuis": depuis_reel if regles_a_venir else None, "comme_si": comme_si,
         "construction_depuis": depuis_construction if construction_a_venir else None,
         "comme_si_possible": regles_a_venir or construction_a_venir,
-        "ht_machines": flt(sum(m["part"] for m in livrees if m["trimestre"]), PRECISION),
+        "cout_machines": flt(sum(m["part"] for m in livrees if m["trimestre"]), PRECISION),
         "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"],
         "employes": employes, "non_listes": non_listes, "groupes": groupes,
         "total": {
@@ -1604,7 +1636,8 @@ def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
         return ""
     depuis = f", livraisons à partir du {format_date(construction['depuis'])}" if construction.get("depuis") else ""
     return (f" · construction de machines ({construction.get('role') or 'Construction'}) : "
-            f"{flt(flt(construction.get('taux')) * 100, 2):g} % du HT des machines construites chez nous et livrées{depuis}")
+            f"{flt(flt(construction.get('taux')) * 100, 2):g} % du coût des machines construites chez nous et livrées, "
+            f"dégressif selon le délai entre la commande et la livraison{depuis}")
 
 
 def _type_pdf(l: dict, esc) -> str:
@@ -1731,8 +1764,8 @@ def _html_pdf(d: dict, devise: str) -> str:
         if not machines:
             h.append("<div class='muted'>Aucune machine construite livrée sur la période.</div>")
         else:
-            h.append("<table><thead><tr><th>Bon de livraison</th><th>Livraison</th><th>Client</th><th>Machine</th><th class='num'>Qté</th>"
-                     "<th class='num'>HT de la machine</th><th class='num'>HT compté</th><th class='num'>Taux</th><th class='num'>Prime</th></tr></thead><tbody>")
+            h.append("<table><thead><tr><th>Bon de livraison</th><th>Commande</th><th>Livraison</th><th>Client</th><th>Machine</th><th class='num'>Qté</th>"
+                     "<th class='num'>Coût</th><th class='num'>Délai</th><th class='num'>Coût compté</th><th class='num'>Taux</th><th class='num'>Prime</th></tr></thead><tbody>")
             groupes = defaultdict(list)
             for c in machines:
                 groupes[c["trimestre"] or "hors"].append(c)
@@ -1741,15 +1774,19 @@ def _html_pdf(d: dict, devise: str) -> str:
                 if not ls:
                     continue
                 lib = LIBELLES.get(q, f"Hors {d['annee']} (non comptées)")
-                h.append(f"<tr class='trim'><td colspan='5'>{lib} · {len(ls)} ligne{'s' if len(ls) > 1 else ''}</td>"
-                         f"<td class='num'>{m(sum(c['ht'] for c in ls))}</td><td class='num'>{m(sum(c['part'] for c in ls))}</td><td></td>"
+                h.append(f"<tr class='trim'><td colspan='6'>{lib} · {len(ls)} ligne{'s' if len(ls) > 1 else ''}</td>"
+                         f"<td class='num'>{m(sum(c['cout'] for c in ls))}</td><td></td><td class='num'>{m(sum(c['part'] for c in ls))}</td><td></td>"
                          f"<td class='num'>{m(sum(c['prime'] for c in ls))}</td></tr>")
                 for c in ls:
                     note = " ↩ retour" if c.get("retour") else " (transformée)" if c.get("transformee") else ""
-                    h.append(f"<tr><td>{esc(c['bl'])}</td><td>{format_date(c['date'])}</td><td>{esc(c['client_nom'] or c['client'])}</td>"
-                             f"<td>{esc(c['item_code'])} — {esc((c['item_name'] or '')[:60])}{note}</td><td class='num'>{flt(c['qty'], 2):g}</td>"
-                             f"<td class='num'>{m(c['ht'])}</td><td class='num'>{m(c['part'])}</td><td class='num'>{flt(c['taux'] * 100, 2):g} %</td>"
-                             f"<td class='num'><b>{m(c['prime'])}</b></td></tr>")
+                    if c.get("cout_manquant"):
+                        note += " — coût non enregistré"
+                    delai = "sans commande" if c.get("jours") is None else f"{c['jours']} j → {flt(c['part_delai'] * 100, 0):g} %"
+                    h.append(f"<tr><td>{esc(c['bl'])}</td><td>{format_date(c['date_commande']) if c.get('date_commande') else '—'}</td>"
+                             f"<td>{format_date(c['date'])}</td><td>{esc(c['client_nom'] or c['client'])}</td>"
+                             f"<td>{esc(c['item_code'])} — {esc((c['item_name'] or '')[:50])}{note}</td><td class='num'>{flt(c['qty'], 2):g}</td>"
+                             f"<td class='num'>{m(c['cout'])}</td><td class='num'>{delai}</td><td class='num'>{m(c['part'])}</td>"
+                             f"<td class='num'>{flt(c['taux'] * 100, 2):g} %</td><td class='num'><b>{m(c['prime'])}</b></td></tr>")
             h.append("</tbody></table>")
 
     if d["lignes"] or compte_ventes(d.get("mode", MODE_VENTES)):
