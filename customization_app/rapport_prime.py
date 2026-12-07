@@ -229,11 +229,25 @@ def prochaine_tranche(total: float, tranches) -> tuple | None:
     return None
 
 
+def annee_en_vigueur(par_annee: dict, annee: int):
+    """PURE. `par_annee` : {année de départ: …}. L'année de départ la plus récente déjà atteinte
+    cette année-là ; None pour une année d'avant la première."""
+    en_vigueur = [a for a in par_annee if cint(a) <= cint(annee)]
+    return max(en_vigueur, key=cint) if en_vigueur else None
+
+
 def paliers_de_l_annee(par_annee: dict, annee: int) -> list:
     """PURE. `par_annee` : {année de départ: tranches}. Le barème le plus récent déjà en vigueur
     cette année-là ; rien pour une année d'avant le premier barème."""
-    en_vigueur = [a for a in par_annee if cint(a) <= cint(annee)]
-    return list(par_annee[max(en_vigueur, key=cint)]) if en_vigueur else []
+    depart = annee_en_vigueur(par_annee, annee)
+    return list(par_annee[depart]) if depart is not None else []
+
+
+def bareme_de(config: dict, employee: str, annee: int) -> str | None:
+    """PURE. Le nom du barème de prime annuelle affecté à l'employé pour cette année."""
+    par_annee = (config.get("baremes") or {}).get(employee) or {}
+    depart = annee_en_vigueur(par_annee, annee)
+    return par_annee[depart] if depart is not None else None
 
 
 def prime_annuelle(total: float, tranches, mode: str = MODE_TRANCHE) -> float:
@@ -278,7 +292,7 @@ def simulation(ventes_ht: float, nouveaux_ht: float, annee: int, employee: str, 
     detail = detail_tranches(ventes, tranches, mode)
     annuelle = flt(sum(t["montant"] for t in detail), PRECISION)
     total = flt(prime_ventes + prime_nouveaux + annuelle, PRECISION)
-    return {"annee": cint(annee), "ventes_ht": ventes, "nouveaux_ht": nouveaux,
+    return {"annee": cint(annee), "ventes_ht": ventes, "nouveaux_ht": nouveaux, "bareme": bareme_de(config, employee, annee),
             "taux_vente": config["taux_vente"], "taux_nouveau": taux_nouveau, "nouveau_actif": nouveau_actif,
             "regles_depuis": depuis, "prime_ventes": prime_ventes, "prime_nouveaux": prime_nouveaux,
             "tranches": detail, "mode_paliers": mode, "annuelle": annuelle, "total": total,
@@ -293,19 +307,31 @@ def _config() -> dict:
     if not cfg:
         return {"taux_vente": COMMISSION, "taux_mo": COMMISSION, "modes": {},
                 "depuis": None, "taux_nouveau": COMMISSION, "groupes_nouveau": (), "paliers": {},
-                "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0}
+                "baremes": {}, "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
-    paliers = defaultdict(lambda: defaultdict(list))      # {employé: {année de départ: [(de, à, taux)]}}
+    # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
+    paliers, baremes = defaultdict(dict), defaultdict(dict)
     for p in cfg.get("paliers") or []:
-        paliers[p.employee][cint(p.annee)].append((flt(p.seuil), flt(p.get("plafond")) or None, flt(p.taux)))
+        if p.get("bareme"):
+            paliers[p.employee][cint(p.annee)] = tranches_du_bareme(p.bareme)
+            baremes[p.employee][cint(p.annee)] = p.bareme
     return {"taux_vente": flt(cfg.taux_vente) / 100.0, "taux_mo": flt(cfg.taux_main_oeuvre) / 100.0, "modes": modes,
             "depuis": str(cfg.get("date_nouvelles_regles")) if cfg.get("date_nouvelles_regles") else None,
             "taux_nouveau": flt(cfg.get("taux_nouveau_client")) / 100.0,
             "groupes_nouveau": tuple(g.customer_group for g in cfg.get("groupes_nouveau_client") or []),
-            "paliers": {e: {a: tranches_normalisees(ps) for a, ps in par_annee.items()}
-                        for e, par_annee in paliers.items()},
+            "paliers": {e: dict(par_annee) for e, par_annee in paliers.items()},
+            "baremes": {e: dict(par_annee) for e, par_annee in baremes.items()},
             "mode_paliers": cfg.get("mode_paliers") if cfg.get("mode_paliers") in (MODE_TRANCHE, MODE_TOTAL) else MODE_TRANCHE,
             "part_traite": flt(cfg.get("part_traite")) / 100.0, "part_affecte": flt(cfg.get("part_affecte")) / 100.0}
+
+
+def tranches_du_bareme(nom: str) -> list[tuple]:
+    """Les tranches [(de, à ou None, %)] d'un « Bareme Prime Annuelle » ; rien s'il n'existe plus."""
+    try:
+        bareme = frappe.get_cached_doc("Bareme Prime Annuelle", nom)
+    except frappe.DoesNotExistError:
+        return []
+    return tranches_normalisees([(t.seuil, t.plafond, t.taux) for t in bareme.tranches or []])
 
 
 def poser_defauts():
@@ -684,6 +710,7 @@ def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> di
     mode = config.get("mode_paliers") or MODE_TRANCHE
     suivante = prochaine_tranche(total, tranches)
     return {
+        "bareme": bareme_de(config, employee, annee),
         "total_ht": total,
         "mode": mode,
         "sur_tout_le_total": mode == MODE_TOTAL,
@@ -919,23 +946,27 @@ def _ma_prime(annee: int, employee: str) -> dict:
 
 
 def _ventes_de_reference(employee: str, annee: int, config: dict) -> tuple[float, float]:
-    """Pour pré-remplir le simulateur : les ventes HT de l'employé sur l'année, et la part faite
-    chez des clients qui seraient « nouveaux pros » — comme si les nouvelles règles valaient depuis
+    """Pour pré-remplir le simulateur : les ventes HT de l'employé sur l'année telles qu'elles
+    comptent aujourd'hui pour sa prime annuelle (le même total que la carte « Prime annuelle »),
+    et la part faite chez des clients qui seraient « nouveaux pros » si cette règle valait depuis
     le 1er janvier de cette année (rien n'est enregistré)."""
     emp = frappe.db.get_value("Employee", employee, ["name", "employee_name", "user_id"], as_dict=True)
     if not emp or not compte_ventes(_mode_de(config, employee)):
         return 0.0, 0.0
-    comme_si = {**config, "depuis": f"{annee}-01-01"}
-    lignes = [l for l in _lignes_employe(emp, annee, f"{annee}-01-01", f"{annee}-12-31", config["taux_vente"], comme_si)
-              if l["trimestre"]]
-    return base_annuelle(lignes), base_annuelle([l for l in lignes if l["nouveau_depuis"]])
+    debut, fin = f"{annee}-01-01", f"{annee}-12-31"
+    ventes = base_annuelle(_lignes_employe(emp, annee, debut, fin, config["taux_vente"], config))
+    comme_si = {**config, "depuis": debut, "part_traite": 0.0, "part_affecte": 0.0}
+    nouveaux = base_annuelle([l for l in _lignes_employe(emp, annee, debut, fin, config["taux_vente"], comme_si)
+                              if l["nouveau_depuis"] and not l.get("retour")])
+    return ventes, min(nouveaux, max(ventes, 0.0))
 
 
 @frappe.whitelist()
-def simuler(employee=None, annee=None, ventes_ht=None, nouveaux_ht=None):
+def simuler(employee=None, annee=None, ventes_ht=None, nouveaux_ht=None, bareme=None):
     """Simulateur des deux primes de vente d'un employé (prime sur les ventes + prime annuelle par
     tranches) pour un total de ventes HT. Sans montant : pré-rempli avec ses ventes de l'année en
-    cours. `annee` : l'année dont on applique les règles (celle-ci ou la suivante).
+    cours. `annee` : l'année dont on applique les règles (celle-ci ou la suivante). `bareme` (la
+    direction seulement) : essayer un autre barème que celui de l'employé, sans le lui affecter.
     La direction simule pour tout le monde ; un employé, pour lui seul. Rien n'est enregistré."""
     employee = _employe_autorise(employee)
     if not employee:
@@ -943,13 +974,24 @@ def simuler(employee=None, annee=None, ventes_ht=None, nouveaux_ht=None):
     courante = getdate(nowdate()).year
     annee = cint(annee) or courante
     config = _config()
+    direction = voit_tout()
+    essai = None
+    if bareme and direction:
+        if not frappe.db.exists("Bareme Prime Annuelle", bareme):
+            frappe.throw(_("Barème introuvable : {0}").format(bareme))
+        essai = bareme
+        # Année de départ 0 : ce barème vaut pour toute année simulée, à la place de celui de l'employé.
+        config = {**config, "paliers": {**config["paliers"], employee: {0: tranches_du_bareme(bareme)}},
+                  "baremes": {**config["baremes"], employee: {0: bareme}}}
     reference = None
     if ventes_ht in (None, ""):
         reference = _ventes_de_reference(employee, courante, config)
         ventes_ht, nouveaux_ht = reference
     out = simulation(flt(ventes_ht), flt(nouveaux_ht), annee, employee, config)
     out.update({"employee": employee, "annees": [courante, courante + 1], "annee_reference": courante,
-                "pre_rempli": reference is not None})
+                "pre_rempli": reference is not None, "bareme_essai": essai,
+                "bareme_employe": bareme_de(_config(), employee, annee),
+                "baremes": frappe.get_all("Bareme Prime Annuelle", pluck="name", order_by="name") if direction else []})
     return out
 
 
@@ -1207,7 +1249,8 @@ def _html_pdf(d: dict, devise: str) -> str:
                     f"de {m(x['de'])} à {m(x['a']) if x.get('a') else 'plus'} : {flt(x['taux'], 3):g} % de {m(x['base'])} = {m(x['montant'])}"
                     for x in a.get("tranches") or [] if flt(x.get("montant")))
                 h.append(f"<tr><td colspan='13' class='muted' style='padding:2px 6px 6px 18px'>dont prime annuelle "
-                         f"{m(t['annuelle'])} sur {m(a.get('total_ht'))} de ventes HT de l'année ({tranches}), "
+                         f"{m(t['annuelle'])} sur {m(a.get('total_ht'))} de ventes HT de l'année "
+                         f"({('barème « ' + esc(a['bareme']) + ' » : ') if a.get('bareme') else ''}{tranches}), "
                          f"hors coefficient</td></tr>")
             if appr:
                 # Sous le trimestre, en rouge : l'appréciation du responsable.

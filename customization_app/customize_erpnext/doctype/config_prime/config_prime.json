@@ -76,7 +76,7 @@
    "fieldname": "date_nouvelles_regles",
    "fieldtype": "Date",
    "label": "Les nouvelles règles commencent le",
-   "description": "Livraisons à partir de ce jour : taux « nouveau client pro », retours déduits de la prime (au trimestre du retour) et partage quand un vendeur traite le client d’un autre. Vide : ces règles ne s’appliquent pas. La prime annuelle par paliers ne dépend pas de cette date : chaque tranche a son année."
+   "description": "Livraisons à partir de ce jour : taux « nouveau client pro », retours déduits de la prime (au trimestre du retour) et partage quand un vendeur traite le client d’un autre. Vide : ces règles ne s’appliquent pas. La prime annuelle ne dépend pas de cette date : chaque barème affecté a son année."
   },
   {
    "fieldname": "column_break_2",
@@ -102,12 +102,12 @@
   {
    "fieldname": "note_paliers",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Pour les employés dont la prime est calculée sur les ventes. Une ligne par tranche et par employé : « de 0 à 90 000 : 0 % », « de 90 000 à 120 000 : 2 % », et ainsi de suite, avec l’année à partir de laquelle elle vaut. Le barème d’une année reste valable les années suivantes tant qu’un barème plus récent n’est pas saisi pour cet employé. Le total compté est celui des ventes HT de l’année, hors main-d’œuvre et livraison. Cette prime s’ajoute au 4e trimestre. Un employé sans ligne n’a pas de prime annuelle.</p>"
+   "options": "<p class=\"text-muted\">Pour les employés dont la prime est calculée sur les ventes. 1) Créez un barème : un nom et ses tranches (« de 0 à 90 000 : 0 % », « de 90 000 à 120 000 : 2 % »…) — <a href=\"/app/bareme-prime-annuelle\">voir ou créer les barèmes</a>. 2) Affectez-le ci-dessous à chaque employé, avec l’année à partir de laquelle il vaut ; le même barème peut servir à plusieurs employés. Il reste valable les années suivantes tant qu’une ligne plus récente n’est pas ajoutée pour cet employé. Le total compté est celui des ventes HT de l’année, hors main-d’œuvre et livraison. Cette prime s’ajoute au 4e trimestre. Un employé sans ligne n’a pas de prime annuelle.</p>"
   },
   {
    "fieldname": "paliers",
    "fieldtype": "Table",
-   "label": "Tranches",
+   "label": "Barème de chaque employé",
    "options": "Config Prime Palier"
   },
   {
@@ -151,7 +151,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 17:00:00.000000",
+ "modified": "2026-12-07 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

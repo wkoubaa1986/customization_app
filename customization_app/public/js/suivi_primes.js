@@ -340,6 +340,7 @@ class RapportPrime {
     return `<div class="rp-kpi annuelle">
         <div class="k-lbl">Prime annuelle ${d.annee}</div>
         <div class="k-val">${this._fmt(a.montant)}</div>
+        ${a.bareme ? `<div class="k-line rp-muted"><span>Barème « ${frappe.utils.escape_html(a.bareme)} »</span></div>` : ""}
         <div class="k-line"><span>Ventes HT de l’année</span><b>${this._fmt(a.total_ht)}</b></div>
         <div class="k-line rp-muted"><span>hors main-d’œuvre et livraison · ${a.sur_tout_le_total ? "% sur tout le total" : "% sur la part dans la tranche"}</span></div>
         ${tranches}
@@ -378,6 +379,11 @@ class RapportPrime {
             <input type="number" class="form-control" id="rp-simu-ventes" min="0" step="1000"></div>
           <div class="rp-field"><label>dont nouveaux clients pros</label>
             <input type="number" class="form-control" id="rp-simu-nouveaux" min="0" step="1000"></div>
+          ${(r.baremes || []).length ? `<div class="rp-field"><label>Barème annuel</label>
+            <select class="form-control" id="rp-simu-bareme" style="width:230px">
+              <option value="">${r.bareme_employe ? "Le sien : " + frappe.utils.escape_html(r.bareme_employe) : "Le sien (aucun)"}</option>
+              ${r.baremes.map((b) => `<option value="${frappe.utils.escape_html(b)}">Essayer : ${frappe.utils.escape_html(b)}</option>`).join("")}
+            </select></div>` : ""}
           <button class="btn btn-default btn-sm" data-action="simu-reprendre" title="Remettre ses ventes de l’année">↺ Ses ventes ${r.annee_reference}</button>
         </div>
         <div class="rp-muted" style="font-size:11.5px;margin:6px 0 10px">Pré-rempli avec les ventes de ${frappe.utils.escape_html(det.employee_name)} en ${r.annee_reference} (hors main-d’œuvre et livraison). Changez les montants : rien n’est enregistré.</div>
@@ -390,10 +396,10 @@ class RapportPrime {
         clearTimeout(attente);
         attente = setTimeout(() => this._simuler({
           annee: $z.find("#rp-simu-annee").val(), ventes_ht: $z.find("#rp-simu-ventes").val() || 0,
-          nouveaux_ht: $z.find("#rp-simu-nouveaux").val() || 0 }), 350);
+          nouveaux_ht: $z.find("#rp-simu-nouveaux").val() || 0, bareme: $z.find("#rp-simu-bareme").val() || "" }), 350);
       };
       $z.find("#rp-simu-ventes, #rp-simu-nouveaux").on("input", relancer);
-      $z.find("#rp-simu-annee").on("change", relancer);
+      $z.find("#rp-simu-annee, #rp-simu-bareme").on("change", relancer);
       $z.find("[data-action='simu-reprendre']").on("click", () => { this._simu = null; this._simuler(); });
     }
     const pct = (v) => `<span class="rp-taux">${flt(v, 3)} %</span>`;
@@ -402,7 +408,7 @@ class RapportPrime {
       <tr><td>Nouveaux clients pros ${pct(r.taux_nouveau * 100)}${r.nouveau_actif ? "" : `<div class="rp-muted" style="font-size:11.5px">taux majoré ${r.regles_depuis ? "seulement à partir du " + frappe.datetime.str_to_user(r.regles_depuis) : "non réglé"}</div>`}</td>
         <td class="num">${this._fmt0(r.nouveaux_ht)}</td><td class="num"><b>${this._fmt(r.prime_nouveaux)}</b></td></tr>`;
     if (!(r.tranches || []).length) {
-      h += `<tr><td colspan="3" class="rp-muted">Prime annuelle : aucune tranche saisie pour cet employé en ${r.annee} (⚙️ Réglages).</td></tr>`;
+      h += `<tr><td colspan="3" class="rp-muted">Prime annuelle : aucun barème affecté à cet employé en ${r.annee} (⚙️ Réglages).</td></tr>`;
     }
     (r.tranches || []).forEach((t) => {
       h += `<tr class="${t.atteinte ? "" : "rp-muted"}"><td>Prime annuelle · ${this._tranche(t)} ${pct(t.taux)}</td>
@@ -410,7 +416,7 @@ class RapportPrime {
     });
     h += `<tr class="rp-total"><td>Total des primes de vente <span class="rp-taux" style="white-space:normal">soit ${flt(r.taux_effectif, 2)} % des ventes</span></td><td class="num">${this._fmt0(r.ventes_ht)}</td>
         <td class="num">${this._fmt(r.total)}</td></tr></tbody></table></div>
-      <div class="rp-muted" style="font-size:11.5px;margin-top:6px">dont prime annuelle <b>${this._fmt(r.annuelle)}</b> (${r.mode_paliers === "À tout le total de l’année" ? "pourcentage appliqué à tout le total" : "pourcentage appliqué à la part des ventes dans chaque tranche"}). Avant coefficient du trimestre, sans les retours ni les ventes partagées avec un autre vendeur.</div>`;
+      <div class="rp-muted" style="font-size:11.5px;margin-top:6px">dont prime annuelle <b>${this._fmt(r.annuelle)}</b>${r.bareme ? ` — barème « ${frappe.utils.escape_html(r.bareme)} »${r.bareme_essai ? " à l’essai, non affecté" : ""}` : ""} (${r.mode_paliers === "À tout le total de l’année" ? "pourcentage appliqué à tout le total" : "pourcentage appliqué à la part des ventes dans chaque tranche"}). Avant coefficient du trimestre, sans les retours ni les ventes partagées avec un autre vendeur.</div>`;
     $z.find("#rp-simu-resultat").html(h);
   }
 

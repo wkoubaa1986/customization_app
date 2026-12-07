@@ -8,9 +8,7 @@
   "employee",
   "employee_name",
   "annee",
-  "seuil",
-  "plafond",
-  "taux"
+  "bareme"
  ],
  "fields": [
   {
@@ -39,36 +37,18 @@
    "columns": 1
   },
   {
-   "fieldname": "seuil",
-   "fieldtype": "Float",
+   "fieldname": "bareme",
+   "fieldtype": "Link",
    "in_list_view": 1,
-   "label": "De (ventes HT)",
-   "precision": "3",
-   "reqd": 0,
-   "columns": 2
-  },
-  {
-   "fieldname": "plafond",
-   "fieldtype": "Float",
-   "in_list_view": 1,
-   "label": "À",
-   "precision": "3",
-   "columns": 2,
-   "description": "Vide : jusqu’à la tranche suivante, ou sans limite pour la dernière."
-  },
-  {
-   "fieldname": "taux",
-   "fieldtype": "Percent",
-   "in_list_view": 1,
-   "label": "Prime (%)",
-   "precision": "3",
-   "reqd": 0,
-   "columns": 1
+   "label": "Barème",
+   "options": "Bareme Prime Annuelle",
+   "reqd": 1,
+   "columns": 4
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-12-07 15:00:00.000000",
+ "modified": "2026-12-07 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime Palier",

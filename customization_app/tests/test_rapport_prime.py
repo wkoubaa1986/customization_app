@@ -447,8 +447,12 @@ class TestNouvellesReglesPures(unittest.TestCase):
                   {"trimestre": "Q3", "ht_e": -20000.0, "retour": "DN-R"},        # retour déduit de la base
                   {"trimestre": None, "ht_e": 90000.0}]                           # hors année : ne compte pas
         bareme = RP.tranches_normalisees([(400000, None, 0.25), (450000, None, 0.5)])
-        config = {"depuis": "2027-01-01", "paliers": {"E1": {2026: bareme, 2028: [(600000.0, None, 1.0)]}}}
+        config = {"depuis": "2027-01-01", "paliers": {"E1": {2026: bareme, 2028: [(600000.0, None, 1.0)]}},
+                  "baremes": {"E1": {2026: "Vendeur", 2028: "Vendeur 2028"}}}
         a = RP._annuelle("E1", 2027, lignes, config)
+        self.assertEqual((a["bareme"], RP._annuelle("E1", 2028, lignes, config)["bareme"]), ("Vendeur", "Vendeur 2028"))
+        self.assertEqual((RP.bareme_de(config, "E1", 2025), RP.bareme_de(config, "E2", 2027), RP.bareme_de({}, "E1", 2027)),
+                         (None, None, None))
         self.assertEqual((a["total_ht"], a["montant"], a["sur_tout_le_total"]), (430000.0, 75.0, False))   # 0,25 % de 30 000
         self.assertEqual(a["prochain"], {"seuil": 450000.0, "taux": 0.5, "manque": 20000.0})
         self.assertEqual([(t["atteinte"], t["base"]) for t in a["tranches"]], [(True, 30000.0), (False, 0.0)])
@@ -589,11 +593,18 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         cfg.set("employes", [{"employee": e, "mode": "Ventes"} for e in (employes or [self.emp.name])])
         cfg.set("groupes_nouveau_client", [{"customer_group": g} for g in RP.GROUPES_PROS_DEFAUT
                                            if frappe.db.exists("Customer Group", g)])
-        cfg.set("paliers", [{"employee": self.emp.name, "annee": self.annee, "seuil": de, "plafond": a, "taux": t}
-                            for de, a, t in paliers])
+        cfg.set("paliers", [{"employee": self.emp.name, "annee": self.annee, "bareme": self._bareme(paliers)}]
+                if paliers else [])
         cfg.save()
         frappe.clear_cache(doctype="Config Prime")
         return RP._config()
+
+    def _bareme(self, tranches, titre=None):
+        """Un barème de prime annuelle créé pour le test (annulé à la fin) → son nom."""
+        import frappe
+        self.n_baremes = getattr(self, "n_baremes", 0) + 1
+        return frappe.get_doc({"doctype": "Bareme Prime Annuelle", "titre": titre or f"Essai test {self.n_baremes}",
+                               "tranches": [{"seuil": de, "plafond": a, "taux": t} for de, a, t in tranches]}).insert().name
 
     def test_sans_date_rien_ne_change(self):
         avant = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02)
@@ -726,7 +737,8 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
             autre = frappe.db.get_value("Employee", {"status": "Active", "name": ["!=", self.emp.name]}, "name")
             frappe.set_user(self.emp.user_id)
             try:
-                self.assertEqual(RP.simuler(autre, self.annee + 1, 1000, 0)["employee"], self.emp.name)
+                s = RP.simuler(autre, self.annee + 1, 1000, 0, bareme="N'importe lequel")     # ignoré : pas la direction
+                self.assertEqual((s["employee"], s["bareme_essai"], s["baremes"]), (self.emp.name, None, []))
             finally:
                 frappe.set_user("Administrator")
         sans_prime = frappe.db.get_value("User", {"enabled": 1, "user_type": "System User",
@@ -740,14 +752,56 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
 
     def test_reglages_refuses(self):
         import frappe
-        for paliers in ([(100, 50, 1)],                               # « à » avant « de »
-                        [(0, 100, 1), (50, 200, 2)],                  # deux tranches qui se chevauchent
-                        [(0, 100, 150)]):                             # pourcentage impossible
-            with self.subTest(paliers=paliers):
-                self.assertRaises(frappe.ValidationError, self._regler, None, paliers)
+        for tranches in ([(100, 50, 1)],                              # « à » avant « de »
+                         [(0, 100, 1), (50, 200, 2)],                 # deux tranches qui se chevauchent
+                         [(0, 100, 150)],                             # pourcentage impossible
+                         []):                                         # barème sans tranche
+            with self.subTest(tranches=tranches):
+                self.assertRaises(frappe.ValidationError, self._bareme, tranches)
         self.assertRaises(frappe.ValidationError, self._regler, None, (), (150, 0))
         self._regler(None, (), (80, 40))                              # plus de 100 % à deux : permis, signalé
         self._regler(None, [(0, 100, 1), (100, None, 2)])            # bout à bout : accepté
+        # Le même employé ne peut pas avoir deux barèmes pour la même année ; un barème affecté ne se supprime pas.
+        cfg = frappe.get_doc("Config Prime")
+        nom = cfg.paliers[0].bareme
+        cfg.append("paliers", {"employee": self.emp.name, "annee": self.annee, "bareme": nom})
+        self.assertRaises(frappe.ValidationError, cfg.save)
+        self.assertRaises(frappe.LinkExistsError, frappe.delete_doc, "Bareme Prime Annuelle", nom)
+
+    def test_un_bareme_pour_plusieurs_employes_et_par_annee(self):
+        """Sa demande : « un type palier tout seul que j'affecte à un employé pour l'annuelle »."""
+        import frappe
+        autre = frappe.db.get_value("Employee", {"status": "Active", "name": ["!=", self.emp.name]}, "name")
+        commun = self._bareme([(0, 90000, 0), (90000, 120000, 2), (120000, None, 3)], "Essai vendeur")
+        plus_tard = self._bareme([(0, None, 1)], "Essai plus tard")
+        cfg = frappe.get_doc("Config Prime")
+        cfg.set("employes", [{"employee": self.emp.name, "mode": "Ventes"}, {"employee": autre, "mode": "Ventes"}])
+        cfg.set("paliers", [{"employee": self.emp.name, "annee": self.annee, "bareme": commun},
+                            {"employee": autre, "annee": self.annee, "bareme": commun},
+                            {"employee": self.emp.name, "annee": self.annee + 1, "bareme": plus_tard}])
+        cfg.save()
+        frappe.clear_cache(doctype="Config Prime")
+        config = RP._config()
+        attendu = [(0.0, 90000.0, 0.0), (90000.0, 120000.0, 2.0), (120000.0, None, 3.0)]
+        self.assertEqual(config["paliers"][self.emp.name][self.annee], attendu)
+        self.assertEqual(config["paliers"][autre][self.annee], attendu)
+        self.assertEqual((RP.bareme_de(config, self.emp.name, self.annee), RP.bareme_de(config, self.emp.name, self.annee + 1),
+                          RP.bareme_de(config, autre, self.annee + 1), RP.bareme_de(config, autre, self.annee - 1)),
+                         ("Essai vendeur", "Essai plus tard", "Essai vendeur", None))
+        self.assertEqual(RP.simuler(self.emp.name, self.annee, 150000, 0)["annuelle"], 1500.0)
+        self.assertEqual(RP.simuler(self.emp.name, self.annee + 1, 150000, 0)["annuelle"], 1500.0)   # 1 % de tout
+        # Modifier le barème change la prime de tous ceux qui l'ont, tout de suite.
+        b = frappe.get_doc("Bareme Prime Annuelle", commun)
+        b.tranches[1].taux = 4
+        b.save()
+        self.assertEqual(RP.simuler(autre, self.annee, 150000, 0)["annuelle"], 2100.0)               # 4 % de 30 000 + 3 % de 30 000
+        # La direction essaie un autre barème dans le simulateur sans l'affecter.
+        s = RP.simuler(autre, self.annee, 150000, 0, bareme=plus_tard)
+        self.assertEqual((s["annuelle"], s["bareme"], s["bareme_essai"], s["bareme_employe"]),
+                         (1500.0, "Essai plus tard", "Essai plus tard", "Essai vendeur"))
+        self.assertIn("Essai vendeur", s["baremes"])
+        self.assertEqual(RP.bareme_de(RP._config(), autre, self.annee), "Essai vendeur")             # rien n'a été affecté
+        self.assertRaises(frappe.ValidationError, RP.simuler, autre, self.annee, 1000, 0, "Barème qui n'existe pas")
 
     def test_valeurs_de_depart_posees_une_seule_fois(self):
         import frappe

@@ -1,5 +1,6 @@
 """Config Prime — taux (ventes, main-d'œuvre), mode de calcul par employé, et depuis le 07/12/2026
-les nouvelles règles des ventes : taux « nouveau client pro », retours déduits, prime annuelle par paliers.
+les nouvelles règles des ventes : taux « nouveau client pro », retours déduits, partage avec le vendeur du
+client, et le barème de prime annuelle affecté à chaque employé (doctype « Bareme Prime Annuelle »).
 
 Lue par customization_app.rapport_prime. Un employé absent de la table est en
 mode « Ventes » ; « Exclu » le retire du rapport.
@@ -28,27 +29,18 @@ class ConfigPrime(Document):
             vus.add(l.employee)
         modes = {l.employee: l.mode for l in self.employes or []}
         sans_ventes = set()
-        tranches = {}
+        affectes = set()
         for p in self.paliers or []:
             nom = p.employee_name or p.employee
             if not 2023 <= cint(p.annee) <= 2100:
-                frappe.throw(_("Tranche de {0} : indiquez l'année à partir de laquelle elle vaut (par exemple 2026).").format(nom))
+                frappe.throw(_("Barème de {0} : indiquez l'année à partir de laquelle il vaut (par exemple 2026).").format(nom))
+            if (p.employee, cint(p.annee)) in affectes:
+                frappe.throw(_("{0} a deux barèmes pour {1} : gardez-en un seul.").format(nom, cint(p.annee)))
+            affectes.add((p.employee, cint(p.annee)))
             if modes.get(p.employee, "Ventes") not in ("Ventes", "Ventes + Main d'œuvre"):
                 sans_ventes.add(nom)
-            if flt(p.seuil) < 0 or (flt(p.plafond) and flt(p.plafond) <= flt(p.seuil)):
-                frappe.throw(_("Tranche de {0} : « À » doit être plus grand que « De ».").format(nom))
-            if flt(p.taux) < 0 or flt(p.taux) > 100:
-                frappe.throw(_("Tranche de {0} : le pourcentage doit être entre 0 et 100 %.").format(nom))
-            tranches.setdefault((p.employee, cint(p.annee), nom), []).append((flt(p.seuil), flt(p.plafond) or None))
-        montant = lambda v: frappe.format_value(v, {"fieldtype": "Float"})
-        for (_employe, annee, nom), bornes in tranches.items():
-            bornes.sort(key=lambda b: b[0])
-            for (de, a), (suivant, _a) in zip(bornes, bornes[1:]):
-                if de == suivant or (a and a > suivant):
-                    frappe.throw(_("{0}, {1} : la tranche qui commence à {2} chevauche celle qui commence à {3}.").format(
-                        nom, annee, montant(de), montant(suivant)))
         if sans_ventes:
-            # La prime annuelle se calcule sur les ventes : sans ventes comptées, ces tranches ne donneront rien.
+            # La prime annuelle se calcule sur les ventes : sans ventes comptées, ce barème ne donnera rien.
             frappe.msgprint(_("Prime annuelle : {0} n'a pas de prime calculée sur les ventes (voir « Mode par employé ») ; "
-                              "ses tranches resteront sans effet.").format(", ".join(sorted(sans_ventes))),
+                              "son barème restera sans effet.").format(", ".join(sorted(sans_ventes))),
                             indicator="orange", alert=True)
