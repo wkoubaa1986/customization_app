@@ -13,9 +13,14 @@ from frappe.utils import cint, flt
 
 class ConfigPrime(Document):
     def validate(self):
-        for champ in ("taux_vente", "taux_main_oeuvre", "taux_nouveau_client", "taux_traite", "taux_affecte"):
+        for champ in ("taux_vente", "taux_main_oeuvre", "taux_nouveau_client", "part_traite", "part_affecte"):
             if flt(self.get(champ)) < 0 or flt(self.get(champ)) > 100:
                 frappe.throw(_("Le taux {0} doit être entre 0 et 100 %.").format(_(self.meta.get_label(champ))))
+        if flt(self.get("part_traite")) + flt(self.get("part_affecte")) > 100:
+            # Permis (c'est son choix), mais dit : la vente partagée coûte alors plus qu'une vente normale.
+            frappe.msgprint(_("Client affecté à un autre vendeur : les deux parts font plus de 100 % de la commande ; "
+                              "une vente partagée rapportera plus de prime qu'une vente normale."),
+                            indicator="orange", alert=True)
         vus = set()
         for l in self.employes or []:
             if l.employee in vus:

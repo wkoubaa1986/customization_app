@@ -93,8 +93,10 @@ JOURS_NOUVEAU = 365            # « première année » d'un client, et silence 
 TAUX_NOUVEAU_DEFAUT = 3.0      # % — son chiffre du 07/12/2026
 GROUPES_PROS_DEFAUT = ("Technicien", "Quincaillerie", "Compte Pro", "Pro Grand Rayon")
 DATE_REGLES_DEFAUT = "2027-01-01"
-TAUX_TRAITE_DEFAUT = 1.5       # % — celui qui a traité la commande du client d'un autre (son exemple du 07/12/2026)
-TAUX_AFFECTE_DEFAUT = 0.5      # % — le vendeur du client
+# Partage quand un vendeur traite le client d'un autre, en PART DE LA COMMANDE (sa décision du 07/12/2026 :
+# « on peut rendre ça % de la commande ») : 75 % / 25 % = son exemple 1,5 % / 0,5 % avec un taux de 2 %.
+PART_TRAITE_DEFAUT = 75.0      # % de la commande — celui qui l'a traitée
+PART_AFFECTE_DEFAUT = 25.0     # % de la commande — le vendeur du client
 MODE_TRANCHE = "À la part des ventes située dans la tranche"
 MODE_TOTAL = "À tout le total de l’année"
 
@@ -240,22 +242,24 @@ def prime_annuelle(total: float, tranches, mode: str = MODE_TRANCHE) -> float:
 
 
 def part_de_prime(nom: str, est_traitant: bool, affectes: list[str], traitant_vendeur: str | None,
-                  taux_vente: float, taux_traite: float, taux_affecte: float) -> tuple:
+                  part_traite: float, part_affecte: float) -> tuple:
     """PURE. Partage quand un vendeur traite le client d'un autre → (part, rôle, avec qui) ; la
-    part est une fraction du taux normal (1 = tout), ou None si la commande ne compte pas pour lui.
+    part est la fraction de la commande comptée pour lui (1 = toute la commande) — elle vaut pour
+    sa prime sur la vente comme pour son total annuel —, ou None si la commande ne compte pas.
     `affectes` : les vendeurs à qui le client est affecté pour cette commande ; `traitant_vendeur` :
-    le nom de celui qui a créé la commande s'il a une prime de vente, sinon None."""
+    le nom de celui qui a créé la commande s'il a une prime de vente, sinon None ;
+    `part_traite` / `part_affecte` : les deux parts réglées, en fraction (0,75 et 0,25)."""
     autres = [a for a in affectes if a != nom]
     if est_traitant:
         if nom in affectes or not autres:
             return 1.0, None, None                       # son client, ou le client de personne
         if traitant_vendeur != nom:
             return None, None, None                      # il n'a pas de prime de vente : tout reste au vendeur du client
-        return flt(taux_traite) / flt(taux_vente), "traite", ", ".join(autres)
+        return flt(part_traite), "traite", ", ".join(autres)
     if nom not in affectes:
         return None, None, None
     if traitant_vendeur and traitant_vendeur != nom:
-        return flt(taux_affecte) / flt(taux_vente) / len(affectes), "affecte", traitant_vendeur
+        return flt(part_affecte) / len(affectes), "affecte", traitant_vendeur
     return 1.0, None, None                               # créée par quelqu'un sans prime de vente : tout pour lui
 
 
@@ -289,7 +293,7 @@ def _config() -> dict:
     if not cfg:
         return {"taux_vente": COMMISSION, "taux_mo": COMMISSION, "modes": {},
                 "depuis": None, "taux_nouveau": COMMISSION, "groupes_nouveau": (), "paliers": {},
-                "mode_paliers": MODE_TRANCHE, "taux_traite": 0.0, "taux_affecte": 0.0}
+                "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     paliers = defaultdict(lambda: defaultdict(list))      # {employé: {année de départ: [(de, à, taux)]}}
     for p in cfg.get("paliers") or []:
@@ -301,7 +305,7 @@ def _config() -> dict:
             "paliers": {e: {a: tranches_normalisees(ps) for a, ps in par_annee.items()}
                         for e, par_annee in paliers.items()},
             "mode_paliers": cfg.get("mode_paliers") if cfg.get("mode_paliers") in (MODE_TRANCHE, MODE_TOTAL) else MODE_TRANCHE,
-            "taux_traite": flt(cfg.get("taux_traite")) / 100.0, "taux_affecte": flt(cfg.get("taux_affecte")) / 100.0}
+            "part_traite": flt(cfg.get("part_traite")) / 100.0, "part_affecte": flt(cfg.get("part_affecte")) / 100.0}
 
 
 def poser_defauts():
@@ -315,7 +319,7 @@ def poser_defauts():
     meta = frappe.get_meta("Config Prime")
     deja = set(frappe.db.sql_list("select field from `tabSingles` where doctype = 'Config Prime'"))
     for champ, valeur in (("date_nouvelles_regles", DATE_REGLES_DEFAUT), ("taux_nouveau_client", TAUX_NOUVEAU_DEFAUT),
-                          ("taux_traite", TAUX_TRAITE_DEFAUT), ("taux_affecte", TAUX_AFFECTE_DEFAUT),
+                          ("part_traite", PART_TRAITE_DEFAUT), ("part_affecte", PART_AFFECTE_DEFAUT),
                           ("mode_paliers", MODE_TRANCHE)):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
@@ -583,7 +587,7 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
     er = _commandes_er(noms)
     tous_clients = [c.customer for c in commandes] + [r.customer for r in retours]
     pros = _livraisons_des_pros(tous_clients, config["groupes_nouveau"]) if depuis else {}
-    partage = bool(depuis) and flt(taux) > 0 and bool(flt(config.get("taux_traite")) or flt(config.get("taux_affecte")))
+    partage = bool(depuis) and bool(flt(config.get("part_traite")) or flt(config.get("part_affecte")))
     equipes_clients = _equipes_des_clients(tous_clients) if partage else {}
     vendeurs = _vendeurs_par_compte(config) if partage else {}
 
@@ -596,7 +600,7 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
         # à défaut (commande sans équipe), celle de la fiche client.
         affectes = equipe_cde or equipes_clients.get(client, [])
         return part_de_prime(emp.employee_name, createur == emp.user_id, affectes, vendeurs.get(createur),
-                             taux, config["taux_traite"], config["taux_affecte"])
+                             config["part_traite"], config["part_affecte"])
 
     def taux_de(client, jour_livraison):
         """(taux, jour où le client est devenu nouveau ou None) pour une commande livrée ce jour-là."""
@@ -665,7 +669,7 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
 
 def base_annuelle(lignes: list[dict]) -> float:
     """PURE. Ventes HT de l'année comptées pour l'employé : une vente partagée avec un autre
-    vendeur compte pour sa part (75 % / 25 % avec 1,5 % et 0,5 %), pas deux fois en entier."""
+    vendeur compte pour sa part de la commande (75 % / 25 %), pas deux fois en entier."""
     return flt(sum(flt(l["ht_e"]) * flt(l.get("part", 1.0)) for l in lignes if l["trimestre"]), PRECISION)
 
 
@@ -885,7 +889,10 @@ def _regles(config: dict) -> dict:
     """Les nouvelles règles, pour la phrase d'explication de l'écran et du PDF."""
     return {"depuis": config.get("depuis"), "taux_nouveau": config.get("taux_nouveau"),
             "groupes": list(config.get("groupes_nouveau") or []),
-            "taux_traite": config.get("taux_traite"), "taux_affecte": config.get("taux_affecte")}
+            "part_traite": config.get("part_traite"), "part_affecte": config.get("part_affecte"),
+            # … et ce que ces parts donnent avec le taux normal des ventes (75 % de 2 % = 1,5 %).
+            "taux_traite": flt(config.get("part_traite")) * flt(config.get("taux_vente")),
+            "taux_affecte": flt(config.get("part_affecte")) * flt(config.get("taux_vente"))}
 
 
 def _ma_prime(annee: int, employee: str) -> dict:
@@ -1128,9 +1135,10 @@ def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
     nouveau = (f"{flt(flt(regles.get('taux_nouveau')) * 100, 2):g} % pour un nouveau client pro ({groupes}) pendant "
                f"ses 12 premiers mois ; ") if groupes else ""
     partage = ""
-    if flt(regles.get("taux_traite")) or flt(regles.get("taux_affecte")):
-        partage = (f" ; client d'un autre vendeur : {flt(flt(regles.get('taux_traite')) * 100, 2):g} % pour celui qui a "
-                   f"traité la commande, {flt(flt(regles.get('taux_affecte')) * 100, 2):g} % pour le vendeur du client")
+    if flt(regles.get("part_traite")) or flt(regles.get("part_affecte")):
+        pc = lambda cle: f"{flt(flt(regles.get(cle)) * 100, 2):g} %"
+        partage = (f" ; client d'un autre vendeur : {pc('part_traite')} de la commande pour celui qui l'a traitée "
+                   f"({pc('taux_traite')}), {pc('part_affecte')} pour le vendeur du client ({pc('taux_affecte')})")
     return (f"<br>Livraisons à partir du {format_date(regles['depuis'])} : {nouveau}un retour retire sa prime dans le "
             f"trimestre du retour{partage}.")
 

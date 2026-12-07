@@ -476,9 +476,10 @@ class TestNouvellesReglesPures(unittest.TestCase):
 
     def test_partage_avec_le_vendeur_du_client(self):
         """Son exemple : le client est affecté à un autre, un vendeur traite la commande →
-        1,5 % pour celui qui l'a traitée, 0,5 % pour le vendeur du client (au lieu de 2 % pour un seul)."""
+        1,5 % pour celui qui l'a traitée, 0,5 % pour le vendeur du client (au lieu de 2 % pour un seul).
+        Réglé en parts de la commande : 75 % / 25 %."""
         def p(nom, traitant, affectes, vendeur):
-            return RP.part_de_prime(nom, traitant, affectes, vendeur, 0.02, 0.015, 0.005)
+            return RP.part_de_prime(nom, traitant, affectes, vendeur, 0.75, 0.25)
         # Jamel traite une commande d'un client de Néjib.
         self.assertEqual(p("Jamel", True, ["Nejib"], "Jamel"), (0.75, "traite", "Nejib"))
         self.assertEqual(p("Nejib", False, ["Nejib"], "Jamel"), (0.25, "affecte", "Jamel"))
@@ -541,8 +542,12 @@ class TestNouvellesReglesPures(unittest.TestCase):
         self.assertIn("Retour", RP._type_pdf({"retour": "DN-R", "type": "Retour"}, escape_html))
         self.assertIn("Nouveau pro 3 %", RP._type_pdf({"type": "", "nouveau_depuis": "2027-02-01", "taux": 0.03}, escape_html))
         self.assertNotIn("traité", phrase)                              # pas de partage réglé : pas un mot dessus
-        phrase = RP._phrase_regles_pdf({**regles, "taux_traite": 0.015, "taux_affecte": 0.005}, escape_html, format_date)
-        self.assertIn("1.5 % pour celui qui a traité la commande, 0.5 % pour le vendeur du client", phrase)
+        self.assertEqual({k: round(v, 6) for k, v in RP._regles({"taux_vente": 0.02, "part_traite": 0.75, "part_affecte": 0.25}).items()
+                          if k.startswith(("part_", "taux_t", "taux_a"))},
+                         {"part_traite": 0.75, "part_affecte": 0.25, "taux_traite": 0.015, "taux_affecte": 0.005})
+        phrase = RP._phrase_regles_pdf({**regles, "part_traite": 0.75, "part_affecte": 0.25, "taux_traite": 0.015,
+                                        "taux_affecte": 0.005}, escape_html, format_date)
+        self.assertIn("75 % de la commande pour celui qui l'a traitée (1.5 %), 25 % pour le vendeur du client (0.5 %)", phrase)
         self.assertIn("Client de Nejib · 1.5 %", RP._type_pdf(
             {"type": "", "taux": 0.015, "partage": {"role": "traite", "avec": "Nejib"}}, escape_html))
         self.assertIn("Traité par Jamel · 0.5 %", RP._type_pdf(
@@ -574,11 +579,12 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         frappe.clear_cache(doctype="Config Prime")
 
     def _regler(self, depuis, paliers=(), partage=(0, 0), mode=None, employes=None):
-        """`paliers` : [(de, à ou None, %)] pour le vendeur du test ; `partage` : (% traité, % affecté)."""
+        """`paliers` : [(de, à ou None, %)] pour le vendeur du test ; `partage` : parts de la commande
+        (% pour celui qui traite, % pour le vendeur du client)."""
         import frappe
         cfg = frappe.get_doc("Config Prime")
         cfg.taux_vente, cfg.taux_nouveau_client, cfg.date_nouvelles_regles = 2, 3, depuis
-        cfg.taux_traite, cfg.taux_affecte = partage
+        cfg.part_traite, cfg.part_affecte = partage
         cfg.mode_paliers = mode or RP.MODE_TRANCHE
         cfg.set("employes", [{"employee": e, "mode": "Ventes"} for e in (employes or [self.emp.name])])
         cfg.set("groupes_nouveau_client", [{"customer_group": g} for g in RP.GROUPES_PROS_DEFAUT
@@ -604,7 +610,7 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         avant = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02)
         total = sum(l["ht_e"] for l in avant if l["trimestre"])
         moitie = round(max(total / 2, 1), 3)
-        config = self._regler(f"{self.annee + 1}-01-01", paliers=[(0, moitie, 0), (moitie, None, 0.25)], partage=(1.5, 0.5))
+        config = self._regler(f"{self.annee + 1}-01-01", paliers=[(0, moitie, 0), (moitie, None, 0.25)], partage=(75, 25))
         lignes, _taches, _mode = RP._calcul_employe(self.emp, self.annee, self.debut, self.fin, config)
         self.assertEqual([(l["commande"], l["prime"]) for l in lignes], [(l["commande"], l["prime"]) for l in avant])
         self.assertFalse([l for l in lignes if l["partage"]])                       # pas de partage avant la date
@@ -666,7 +672,7 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         import frappe
         vendeurs = RP._employes_vendeurs(self.annee)
         avant = {e.name: RP._lignes_employe(e, self.annee, self.debut, self.fin, 0.02) for e in vendeurs}
-        config = self._regler(f"{self.annee}-01-01", partage=(1.5, 0.5), employes=[e.name for e in vendeurs])
+        config = self._regler(f"{self.annee}-01-01", partage=(75, 25), employes=[e.name for e in vendeurs])
         config = {**config, "groupes_nouveau": ()}                   # un seul sujet : le partage, pas le taux nouveau client
         apres = {e.name: [l for l in RP._lignes_employe(e, self.annee, self.debut, self.fin, 0.02, config) if not l.get("retour")]
                  for e in vendeurs}
@@ -704,7 +710,7 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
     def test_simulateur_pre_rempli_et_reserve(self):
         import frappe
         moitie = 50000
-        self._regler(f"{self.annee + 1}-01-01", paliers=[(0, moitie, 0), (moitie, None, 1)], partage=(1.5, 0.5))
+        self._regler(f"{self.annee + 1}-01-01", paliers=[(0, moitie, 0), (moitie, None, 1)], partage=(75, 25))
         s = RP.simuler(self.emp.name)                                 # sans montant : ses ventes de l'année
         self.assertTrue(s["pre_rempli"])
         self.assertEqual((s["employee"], s["annee"], s["annees"]), (self.emp.name, self.annee, [self.annee, self.annee + 1]))
@@ -740,6 +746,7 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
             with self.subTest(paliers=paliers):
                 self.assertRaises(frappe.ValidationError, self._regler, None, paliers)
         self.assertRaises(frappe.ValidationError, self._regler, None, (), (150, 0))
+        self._regler(None, (), (80, 40))                              # plus de 100 % à deux : permis, signalé
         self._regler(None, [(0, 100, 1), (100, None, 2)])            # bout à bout : accepté
 
     def test_valeurs_de_depart_posees_une_seule_fois(self):
@@ -749,19 +756,19 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         cfg.set("groupes_nouveau_client", [])
         cfg.save()
         # Champs qui viennent d'être ajoutés : pas encore de ligne en base.
-        frappe.db.delete("Singles", {"doctype": "Config Prime", "field": ["in", ["taux_traite", "taux_affecte", "mode_paliers"]]})
+        frappe.db.delete("Singles", {"doctype": "Config Prime", "field": ["in", ["part_traite", "part_affecte", "mode_paliers"]]})
         RP.poser_defauts()
         cfg = frappe.get_doc("Config Prime")
         self.assertEqual((cfg.date_nouvelles_regles, cfg.taux_nouveau_client, cfg.defauts_poses), (None, 0, 1))  # déjà enregistrés : gardés
-        self.assertEqual((cfg.taux_traite, cfg.taux_affecte, cfg.mode_paliers),
-                         (RP.TAUX_TRAITE_DEFAUT, RP.TAUX_AFFECTE_DEFAUT, RP.MODE_TRANCHE))
+        self.assertEqual((cfg.part_traite, cfg.part_affecte, cfg.mode_paliers),
+                         (RP.PART_TRAITE_DEFAUT, RP.PART_AFFECTE_DEFAUT, RP.MODE_TRANCHE))
         self.assertTrue(cfg.groupes_nouveau_client)
         frappe.db.delete("Singles", {"doctype": "Config Prime", "field": ["in", ["date_nouvelles_regles", "taux_nouveau_client"]]})
         RP.poser_defauts()
         cfg = frappe.get_doc("Config Prime")
         self.assertEqual((str(cfg.date_nouvelles_regles), cfg.taux_nouveau_client), (RP.DATE_REGLES_DEFAUT, RP.TAUX_NOUVEAU_DEFAUT))
-        cfg.taux_nouveau_client, cfg.date_nouvelles_regles, cfg.taux_traite = 4, None, 0      # la direction change d'avis…
+        cfg.taux_nouveau_client, cfg.date_nouvelles_regles, cfg.part_traite = 4, None, 0      # la direction change d'avis…
         cfg.save()
         RP.poser_defauts()                                                # … un nouveau migrate n'y touche pas
         cfg = frappe.get_doc("Config Prime")
-        self.assertEqual((cfg.date_nouvelles_regles, cfg.taux_nouveau_client, cfg.taux_traite), (None, 4, 0))
+        self.assertEqual((cfg.date_nouvelles_regles, cfg.taux_nouveau_client, cfg.part_traite), (None, 4, 0))

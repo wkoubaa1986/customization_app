@@ -142,8 +142,8 @@ class RapportPrime {
     return `<br>Livraisons à partir du <b>${frappe.datetime.str_to_user(r.depuis)}</b> : ` +
       (groupes ? `<b>${flt(r.taux_nouveau * 100, 2)} %</b> pour un nouveau client pro (${groupes}) pendant ses 12 premiers mois — premier achat, ou retour après plus d’un an sans achat ; ` : "") +
       `un retour retire sa prime dans le trimestre du retour` +
-      (flt(r.taux_traite) || flt(r.taux_affecte)
-        ? ` ; client affecté à un autre vendeur : <b>${flt(r.taux_traite * 100, 2)} %</b> pour celui qui a traité la commande, <b>${flt(r.taux_affecte * 100, 2)} %</b> pour le vendeur du client.`
+      (flt(r.part_traite) || flt(r.part_affecte)
+        ? ` ; client affecté à un autre vendeur : <b>${flt(r.part_traite * 100, 2)} % de la commande</b> pour celui qui l’a traitée (${flt(r.taux_traite * 100, 2)} %), <b>${flt(r.part_affecte * 100, 2)} %</b> pour le vendeur du client (${flt(r.taux_affecte * 100, 2)} %).`
         : ".");
   }
 

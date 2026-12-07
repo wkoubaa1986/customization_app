@@ -16,8 +16,8 @@
   "section_partage",
   "note_partage",
   "column_break_3",
-  "taux_traite",
-  "taux_affecte",
+  "part_traite",
+  "part_affecte",
   "section_paliers",
   "note_paliers",
   "mode_paliers",
@@ -124,21 +124,21 @@
   {
    "fieldname": "note_partage",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Quand un vendeur traite la commande d’un client affecté à un autre vendeur (équipe de vente de la fiche client), la prime est partagée : une part pour celui qui a créé la commande, une part pour le vendeur du client. Si la commande est créée par quelqu’un qui n’a pas de prime de vente, le vendeur du client garde tout. Pour un nouveau client pro, les deux parts montent dans la même proportion. Les deux taux à 0 : pas de partage, le calcul d’avant.</p>"
+   "options": "<p class=\"text-muted\">Quand un vendeur traite la commande d’un client affecté à un autre vendeur (équipe de vente de la fiche client), la commande est partagée entre eux : une part pour celui qui l’a créée, une part pour le vendeur du client. Avec 75 % et 25 % et un taux de 2 %, cela fait 1,5 % et 0,5 % de la commande ; pour un nouveau client pro à 3 %, 2,25 % et 0,75 %. La même part compte dans le total de l’année de chacun (prime annuelle). Si la commande est créée par quelqu’un qui n’a pas de prime de vente, le vendeur du client garde tout. Les deux parts à 0 : pas de partage, le calcul d’avant.</p>"
   },
   {
-   "fieldname": "taux_traite",
+   "fieldname": "part_traite",
    "fieldtype": "Percent",
-   "label": "Celui qui a traité la commande (%)"
+   "label": "Celui qui a traité la commande (% de la commande)"
   },
   {
    "fieldname": "column_break_3",
    "fieldtype": "Column Break"
   },
   {
-   "fieldname": "taux_affecte",
+   "fieldname": "part_affecte",
    "fieldtype": "Percent",
-   "label": "Le vendeur du client (%)"
+   "label": "Le vendeur du client (% de la commande)"
   },
   {
    "fieldname": "mode_paliers",
@@ -151,7 +151,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 16:00:00.000000",
+ "modified": "2026-12-07 17:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",
