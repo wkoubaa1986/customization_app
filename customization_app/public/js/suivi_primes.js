@@ -336,6 +336,7 @@ class RapportPrime {
     if (this._onglet_cle !== cle || !this._onglet_ventes) {
       this._onglet_cle = cle;
       this._onglet_ventes = ouverts[ouverts.length - 1] || "Q1";
+      this._filtre_ventes = "";
     }
     const actif = this._onglet_ventes;
     let onglets = det.trimestres.map((t) => {
@@ -391,31 +392,72 @@ class RapportPrime {
         + (tard ? ` · <span class="rp-badge tard">${tard} payée${tard > 1 ? "s" : ""} en retard</span>` : "")
         + ` <span class="rp-muted">— clients dont le groupe a un délai de paiement (compté depuis la facture pour un client facturé au mois) ; la prime n’est pas modifiée</span></div>`;
     };
-    let h = `<div class="rp-onglets">${onglets}</div>`;
+    // Filtres « où ça ne marche pas » : ne garder que les ventes à problème de l’onglet ouvert. Un filtre sans vente
+    // n’est pas proposé ; le total sous le tableau est alors celui des lignes affichées.
+    const vente = (l) => !l.retour && !l.perte;
+    const FILTRES = [
+      { cle: "attente", titre: "Prime en attente", aide: "Ventes encore en dette : leur prime vaut zéro tant qu’elles ne sont pas payées en entier", test: (l) => !!l.attente,
+        valeur: (ls) => ls.reduce((a, l) => a + l.attente.prime, 0) },
+      { cle: "hors", titre: "Hors règle de paiement", aide: "En dette après le délai de leur groupe de clients, ou chèque / traite impayé", test: (l) => vente(l) && l.paiement && l.paiement.etat === "hors" },
+      { cle: "dette", titre: "En dette", aide: "Toutes les ventes qui doivent encore de l’argent aujourd’hui", test: (l) => vente(l) && !!l.dette,
+        valeur: (ls) => ls.reduce((a, l) => a + l.dette.montant, 0) },
+      { cle: "tard", titre: "Payées en retard", aide: "Soldées, mais après le délai de leur groupe de clients", test: (l) => vente(l) && l.paiement && l.paiement.etat === "retard" },
+      { cle: "deplacee", titre: "Comptées à un autre trimestre", aide: "Payées en entier un autre trimestre que celui de la livraison : comptées au trimestre du paiement", test: (l) => vente(l) && !!l.payee_le },
+      { cle: "retiree", titre: "Retours et ventes non payées", aide: "Retours déduits et ventes retirées pour perte de non paiement", test: (l) => !!l.retour || !!l.perte },
+    ];
+    const base = actif === "tout" ? det.lignes.filter((l) => l.trimestre) : (groupes[actif] || []);
+    if (this._filtre_ventes && !FILTRES.some((f) => f.cle === this._filtre_ventes)) this._filtre_ventes = "";
+    const filtre = FILTRES.find((f) => f.cle === this._filtre_ventes);
+    const garde = (ls) => (filtre ? ls.filter(filtre.test) : ls);
+    const puces = FILTRES.map((f) => ({ f, ls: base.filter(f.test) })).filter((x) => x.ls.length || x.f === filtre);
+    const filtres = puces.length
+      ? `<div class="rp-filtres"><span class="rp-filtres-titre">Voir seulement :</span>
+          <button type="button" class="rp-filtre${filtre ? "" : " actif"}" data-filtre="">Tout <span>${base.length}</span></button>`
+        + puces.map(({ f, ls }) => `<button type="button" class="rp-filtre ${f.cle}${filtre === f ? " actif" : ""}" data-filtre="${f.cle}" title="${f.aide}">${f.titre}
+            <span>${ls.length}${f.valeur && ls.length ? " · " + this._fmt(f.valeur(ls)) : ""}</span></button>`).join("") + "</div>"
+      : "";
+    let h = `<div class="rp-onglets">${onglets}</div>${filtres}`;
+    const vide = `<div class="rp-empty">Aucune vente « ${filtre ? filtre.titre : ""} » ici. <a href="#" class="rp-filtre-retirer">Tout afficher</a></div>`;
     if (actif === "tout") {
-      h += entete;
-      ["Q1", "Q2", "Q3", "Q4"].forEach((t) => {
-        const ls = groupes[t];
-        if (!ls) return;
-        const trim = det.trimestres.find((x) => x.code === t);
-        h += total(`${trim ? trim.libelle : t} <span class="rp-muted">· ${compte(ls)}</span>`, ls, "rp-trim") + ls.map(ligne).join("");
-      });
-      h += total("Total de l’année", det.lignes.filter((l) => l.trimestre), "rp-total") + "</tbody></table>";
-      h += politique(det.lignes.filter((l) => l.trimestre)) + en_dette(det.lignes.filter((l) => l.trimestre));
-    } else {
-      const ls = groupes[actif] || [];
-      const trim = det.trimestres.find((x) => x.code === actif);
-      if (!ls.length) {
-        h += `<div class="rp-empty">${trim && !trim.ouvert ? "Trimestre à venir." : "Aucune vente prise en compte sur ce trimestre."}</div>`;
+      if (filtre && !garde(base).length) {
+        h += vide;
       } else {
-        h += `<div class="rp-onglet-resume">${compte(ls)}${actif === "hors" ? " — livrées avant l’année, non comptées" : ""}</div>`
-          + entete + ls.map(ligne).join("") + total(actif === "hors" ? "Total (non compté)" : `Total ${trim ? trim.libelle : ""}`, ls, "rp-total") + "</tbody></table>";
+        h += entete;
+        ["Q1", "Q2", "Q3", "Q4"].forEach((t) => {
+          const ls = garde(groupes[t] || []);
+          if (!ls.length) return;
+          const trim = det.trimestres.find((x) => x.code === t);
+          h += total(`${trim ? trim.libelle : t} <span class="rp-muted">· ${filtre ? `${ls.length} ligne${ls.length > 1 ? "s" : ""} affichée${ls.length > 1 ? "s" : ""}` : compte(ls)}</span>`, ls, "rp-trim") + ls.map(ligne).join("");
+        });
+        h += total(filtre ? "Total des lignes affichées" : "Total de l’année", garde(base), "rp-total") + "</tbody></table>";
+        h += politique(garde(base)) + en_dette(garde(base));
+      }
+    } else {
+      const tous = groupes[actif] || [], ls = garde(tous);
+      const trim = det.trimestres.find((x) => x.code === actif);
+      if (!tous.length) {
+        h += `<div class="rp-empty">${trim && !trim.ouvert ? "Trimestre à venir." : "Aucune vente prise en compte sur ce trimestre."}</div>`;
+      } else if (!ls.length) {
+        h += vide;
+      } else {
+        h += `<div class="rp-onglet-resume">${compte(tous)}${actif === "hors" ? " — livrées avant l’année, non comptées" : ""}${filtre ? ` — <b>${ls.length} affichée${ls.length > 1 ? "s" : ""}</b> (${filtre.titre})` : ""}</div>`
+          + entete + ls.map(ligne).join("")
+          + total(filtre ? "Total des lignes affichées" : actif === "hors" ? "Total (non compté)" : `Total ${trim ? trim.libelle : ""}`, ls, "rp-total") + "</tbody></table>";
         h += politique(ls) + en_dette(ls);
       }
     }
     this.$root.find("#rp-lignes").html(h);
     this.$root.find("#rp-lignes .rp-onglet").on("click", (e) => {
       this._onglet_ventes = $(e.currentTarget).attr("data-onglet");
+      this._render_lignes(det, d);
+    });
+    this.$root.find("#rp-lignes .rp-filtre").on("click", (e) => {
+      this._filtre_ventes = $(e.currentTarget).attr("data-filtre") || "";
+      this._render_lignes(det, d);
+    });
+    this.$root.find("#rp-lignes .rp-filtre-retirer").on("click", (e) => {
+      e.preventDefault();
+      this._filtre_ventes = "";
       this._render_lignes(det, d);
     });
   }
