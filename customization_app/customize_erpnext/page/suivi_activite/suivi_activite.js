@@ -16,7 +16,14 @@ frappe.pages["suivi-activite"].on_page_show = function (wrapper) {
   // Venu du Calendrier de travail (clic sur une réunion) : frappe.route_options.reunion = REU-…
   const ro = frappe.route_options || {};
   if (ro.reunion) { wrapper.suivi.reunion_a_ouvrir = ro.reunion; frappe.route_options = null; }
-  if (wrapper.suivi && wrapper.suivi.ctx) { wrapper.suivi.charger(); wrapper.suivi.ouvrir_reunion_demandee(); }
+  // /app/suivi-activite?onglet=primes (et l'ancienne page « Rapport Prime », qui renvoie ici).
+  if (ro.onglet === "primes") {
+    wrapper.suivi.primes_a_ouvrir = { annee: ro.annee, employee: ro.employee };
+    frappe.route_options = null;
+  }
+  if (wrapper.suivi && wrapper.suivi.ctx) {
+    wrapper.suivi.charger(); wrapper.suivi.ouvrir_reunion_demandee(); wrapper.suivi.ouvrir_primes_demandees();
+  }
 };
 
 const SA_API = "customization_app.suivi_activite";
@@ -94,7 +101,12 @@ class SuiviActivite {
     r.find("#sa-config").toggle(!!ctx.peut_configurer).on("click", () => frappe.set_route("Form", "Config Suivi Activite"));
     r.find(".sa-onglet").on("click", (e) => this.onglet($(e.currentTarget).attr("data-onglet")));
     this.reunions = new SuiviReunions(this);
+    // Onglet Primes : « Primes » pour la direction (tous les employés), « Ma prime » pour l'employé
+    // qui en a une ; absent pour les autres. Le serveur refait le contrôle à chaque appel.
+    const prime = ctx.prime || {};
+    if (prime.global || prime.employee) r.find("#sa-onglet-primes").text(prime.global ? "💰 Primes" : "💰 Ma prime").show();
     this.ouvrir_reunion_demandee();
+    this.ouvrir_primes_demandees();
     r.find("#sa-titre").on("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); this.ajouter(); } });
     r.find("#sa-envoi").on("click", () => this.ajouter());
     r.find("#sa-formaliser").on("click", () => this.formaliser({
@@ -116,17 +128,30 @@ class SuiviActivite {
     this.reunions.ouvrir(name);
   }
 
+  ouvrir_primes_demandees() {
+    const options = this.primes_a_ouvrir;
+    if (!options) return;
+    this.primes_a_ouvrir = null;
+    if (this.$root.find("#sa-onglet-primes").is(":visible")) this.onglet("primes", options);
+  }
+
   async formaliser(options) {
     await frappe.require("/assets/customization_app/js/suivi_activite_ia.js");
     return window.sa_formaliser_ia({ ctx: this.ctx, ...options });
   }
 
-  onglet(nom) {
+  async onglet(nom, options) {
     const r = this.$root;
     r.find(".sa-onglet").removeClass("actif").filter(`[data-onglet="${nom}"]`).addClass("actif");
     r.find("#sa-vue-activites").toggle(nom === "activites");
     r.find("#sa-vue-reunions").toggle(nom === "reunions");
+    r.find("#sa-vue-primes").toggle(nom === "primes");
     if (nom === "reunions") this.reunions.charger();
+    if (nom === "primes") {
+      if (this.primes) return this.primes.ouvrir(options);
+      await frappe.require("/assets/customization_app/js/suivi_primes.js");
+      if (!this.primes) this.primes = new window.RapportPrime(r.find("#sa-vue-primes"), options);
+    }
   }
 
   async ajouter() {

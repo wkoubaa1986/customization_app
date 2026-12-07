@@ -190,7 +190,19 @@ def get_context():
         [{"name": moi, "employee_name": frappe.db.get_value("Employee", moi, "employee_name")}] if moi else [])
     return {"responsable": responsable, "moi": moi, "employes": employes,
             "statuts": STATUTS, "priorites": PRIORITES,
-            "peut_configurer": "System Manager" in frappe.get_roles()}
+            "peut_configurer": "System Manager" in frappe.get_roles(),
+            "prime": _acces_prime()}
+
+
+def _acces_prime() -> dict:
+    """Onglet « Primes » : la direction voit tout, l'employé listé voit la sienne (rapport_prime.acces).
+    Une panne de ce côté ne doit pas fermer le suivi d'activité : on cache seulement l'onglet."""
+    try:
+        from customization_app import rapport_prime
+        return rapport_prime.acces()
+    except Exception:
+        frappe.log_error(title="Suivi d'activité : accès aux primes")
+        return {"global": False, "employee": None}
 
 
 @frappe.whitelist()

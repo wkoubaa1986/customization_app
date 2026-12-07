@@ -307,3 +307,75 @@ class TestAppreciation(unittest.TestCase):
             self.assertNotIn((emp, "Q2"), RP._coefficients(2026))
         finally:
             frappe.db.rollback(save_point="appr")
+
+
+class TestQuiVoitQuoi(unittest.TestCase):
+    """Onglet « Primes » du Suivi d'activité : la direction voit tout, l'employé listé voit SA prime
+    en lecture seule, les autres ne voient rien."""
+
+    def test_regle_pure(self):
+        modes = {"E1": "Ventes", "E2": "Main d'œuvre", "E3": "Ventes + Main d'œuvre", "E4": "Exclu"}
+        for employe in ("E1", "E2", "E3"):
+            self.assertTrue(RP.a_une_prime(employe, modes))
+        self.assertFalse(RP.a_une_prime("E4", modes))        # exclu
+        self.assertFalse(RP.a_une_prime("E9", modes))        # absent de la liste : rien, même si le calcul par défaut le compte
+        self.assertFalse(RP.a_une_prime(None, modes))        # compte sans fiche Employé
+
+    def test_le_raccourci_quitte_la_banque(self):
+        from customization_app.patches import ensure_raccourci_rapport_prime as P
+        blocs = [{"id": "a", "type": "header", "data": {"text": "Banque"}},
+                 {"id": "b", "type": "shortcut", "data": {"shortcut_name": "Rapport Prime"}},
+                 {"id": "c", "type": "shortcut", "data": {"shortcut_name": "Reglages"}}]
+        self.assertEqual([b["id"] for b in P.sans_le_raccourci(blocs)], ["a", "c"])
+        self.assertEqual(P.sans_le_raccourci(P.sans_le_raccourci(blocs)), P.sans_le_raccourci(blocs))
+
+    def test_un_employe_ne_voit_que_sa_prime(self):
+        import frappe
+        from frappe.utils import getdate, nowdate
+        annee = getdate(nowdate()).year
+        employes = [e for e in frappe.get_all("Employee", filters={"status": "Active", "user_id": ["is", "set"]},
+                                              fields=["name", "user_id"])
+                    if frappe.db.exists("User", {"name": e.user_id, "enabled": 1}) and not RP.voit_tout(e.user_id)]
+        if len(employes) < 2:
+            self.skipTest("il faut deux employés hors direction sur ce site")
+        moi, autre = employes[0], employes[1]
+        frappe.db.savepoint("qui_voit_quoi")
+        try:
+            cfg = frappe.get_doc("Config Prime")
+            cfg.set("employes", [])
+            cfg.append("employes", {"employee": moi.name, "mode": "Ventes"})
+            cfg.append("employes", {"employee": autre.name, "mode": "Exclu"})
+            cfg.save()
+            frappe.clear_cache(doctype="Config Prime")
+
+            frappe.set_user(moi.user_id)
+            self.assertEqual(RP.acces(), {"global": False, "employee": moi.name})
+            d = RP.get_data(annee, autre.name)               # il demande la prime d'un autre : il reçoit la sienne
+            self.assertFalse(d["global"])
+            self.assertEqual([s["employee"] for s in d["synthese"]], [moi.name])
+            self.assertEqual(d["detail"]["employee"], moi.name)
+            self.assertEqual([e["employee"] for e in d["employes"]], [moi.name])
+            self.assertFalse(d["peut_modifier"])
+            self.assertEqual(d["ecritures_candidates"], [])
+            self.assertEqual(RP._employe_autorise(autre.name), moi.name)     # le PDF suit la même règle
+            for ecrire in (lambda: RP.enregistrer_coefficient(moi.name, annee, "Q1", 50),
+                           lambda: RP.enregistrer_versement(moi.name, annee, "Q1", 10),
+                           lambda: RP.enregistrer_appreciation(moi.name, annee, "Q1", "bravo"),
+                           lambda: RP.supprimer_versement("PV-inexistant")):
+                self.assertRaises(frappe.PermissionError, ecrire)
+
+            frappe.set_user(autre.user_id)                   # exclu : ni onglet, ni chiffres
+            self.assertEqual(RP.acces(), {"global": False, "employee": None})
+            self.assertRaises(frappe.PermissionError, RP.get_data, annee)
+            self.assertRaises(frappe.PermissionError, RP.telecharger_pdf, annee, moi.name)
+
+            frappe.set_user("Administrator")                 # la direction : tout le monde, et les boutons
+            self.assertEqual(RP.acces(), {"global": True, "employee": None})
+            d = RP.get_data(annee, moi.name)
+            self.assertTrue(d["global"])
+            self.assertEqual(d["detail"]["employee"], moi.name)
+            self.assertIn(moi.name, [s["employee"] for s in d["synthese"]])
+        finally:
+            frappe.set_user("Administrator")
+            frappe.db.rollback(save_point="qui_voit_quoi")
+            frappe.clear_cache(doctype="Config Prime")

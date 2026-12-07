@@ -1,6 +1,6 @@
 <div class="rp-page">
   <style>
-    .rp-page { padding: 14px 18px; }
+    .rp-page { padding: 0; }
     .rp-card { background: var(--card-bg,#fff); border: 1px solid var(--border-color,#e4e8ee);
                border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
     .rp-filters { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: flex-end; }
@@ -60,7 +60,7 @@
     #rp-denied { display: none; margin: 40px auto; max-width: 520px; background: #f8d7da; border: 1px solid #f0b6bd;
                  border-radius: 10px; padding: 22px 26px; color: #721c24; font-size: 14px; font-weight: 600; text-align: center; }
     @media print {
-      .rp-filters, .rp-actions, .rp-vers-head .btn, .rp-cand, .rp-del { display: none !important; }
+      .rp-filters, .rp-actions, .rp-vers-head .btn, .rp-cand, .rp-del, .sa-onglets { display: none !important; }
       .rp-card { box-shadow: none; break-inside: avoid; }
     }
   </style>
@@ -74,7 +74,7 @@
           <label>Année</label>
           <select id="rp-annee" class="form-control" style="width:120px"></select>
         </div>
-        <div class="rp-field">
+        <div class="rp-field" id="rp-champ-employe">
           <label>Employé</label>
           <select id="rp-employe" class="form-control"><option value="">Tous (synthèse)</option></select>
         </div>
@@ -87,7 +87,7 @@
       <div class="rp-regle" id="rp-regle"></div>
     </div>
 
-    <div class="rp-card">
+    <div class="rp-card" id="rp-carte-synthese">
       <div class="rp-title">Synthèse par employé <span class="rp-sub">prime calculée / versée / reste, par trimestre — cliquer un employé pour le détail</span></div>
       <div class="rp-table-wrap" id="rp-synthese"><div class="rp-loading">⏳ Chargement…</div></div>
     </div>

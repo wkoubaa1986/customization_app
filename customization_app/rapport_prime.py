@@ -1,5 +1,12 @@
 """
-Rapport Prime (Page Desk « rapport-prime ») — prime trimestrielle des vendeurs.
+Primes (onglet « Primes » du Suivi d'activité, ex-page « rapport-prime ») — prime trimestrielle.
+
+Qui voit quoi (décision du 07/12/2026) :
+- la vue GLOBALE (tous les employés, versements, coefficients, réglages) : rôles ROLES seulement,
+  c'est-à-dire la direction ;
+- la vue « Ma prime » : l'employé listé dans « Config Prime » (mode autre que « Exclu ») voit SA
+  prime, en lecture seule. Un employé absent de la liste ne voit rien : le calcul par défaut
+  (« Ventes ») lui donnerait un montant que personne n'a décidé de lui verser.
 
 Porte l'ancien Script Report « Prime Jamel » (stocké en base, non versionné,
 rapport préparé) vers une API whitelisted rendue par
@@ -149,12 +156,45 @@ def _mode_de(config: dict, employee: str) -> str:
     return config["modes"].get(employee, MODE_VENTES)
 
 
+def voit_tout(user: str | None = None) -> bool:
+    """Vue globale : la direction (rôles ROLES) et elle seule."""
+    user = user or frappe.session.user
+    return user == "Administrator" or bool(set(frappe.get_roles(user)).intersection(ROLES))
+
+
+def a_une_prime(employee: str | None, modes: dict) -> bool:
+    """PURE. L'employé voit sa prime s'il est LISTÉ dans Config Prime avec un mode qui compte."""
+    return bool(employee) and modes.get(employee, MODE_EXCLU) in (MODE_VENTES, MODE_MO, MODE_LES_DEUX)
+
+
+def employe_avec_prime(user: str | None = None, config: dict | None = None) -> str | None:
+    """Fiche Employé active du compte, si elle a une prime à voir ; sinon None."""
+    employee = frappe.db.get_value("Employee", {"user_id": user or frappe.session.user, "status": "Active"}, "name")
+    return employee if a_une_prime(employee, (config or _config())["modes"]) else None
+
+
 def _verifier_acces():
-    if frappe.session.user == "Administrator":
-        return
-    roles = set(frappe.get_roles())
-    if not roles.intersection(ROLES):
+    """Tout ce qui écrit, et la vue de tous : la direction."""
+    if not voit_tout():
         frappe.throw(_("Accès non autorisé"), frappe.PermissionError)
+
+
+def _employe_autorise(employee: str | None = None) -> str | None:
+    """Direction : l'employé demandé (ou aucun = tous). Sinon : SA fiche, quoi qu'il demande."""
+    if voit_tout():
+        return employee or None
+    moi = employe_avec_prime()
+    if not moi:
+        frappe.throw(_("Accès non autorisé"), frappe.PermissionError)
+    return moi
+
+
+@frappe.whitelist()
+def acces():
+    """Pour l'écran : {"global": la vue de tous, "employee": la fiche dont on voit la prime}."""
+    if voit_tout():
+        return {"global": True, "employee": None}
+    return {"global": False, "employee": employe_avec_prime()}
 
 
 def _employes_vendeurs(annee: int, config: dict | None = None) -> list[dict]:
@@ -422,9 +462,12 @@ def _calcul_employe(emp: dict, annee: int, debut: str, fin: str, config: dict) -
 
 @frappe.whitelist()
 def get_data(annee=None, employee=None):
-    """Synthèse de tous les vendeurs pour l'année et, si `employee`, son détail."""
-    _verifier_acces()
+    """Synthèse de tous les vendeurs pour l'année et, si `employee`, son détail.
+    Hors direction : la seule prime de l'employé connecté (voir `_ma_prime`)."""
+    employee = _employe_autorise(employee)
     annee = cint(annee) or getdate(nowdate()).year
+    if not voit_tout():
+        return _ma_prime(annee, employee)
     debut, fin = periode(annee)
     dernier = trimestre_courant(annee)
     config = _config()
@@ -474,6 +517,29 @@ def get_data(annee=None, employee=None):
         "detail": detail,
         "ecritures_candidates": ecritures_prime_non_rattachees(annee),
         "peut_modifier": frappe.has_permission("Prime Versee", "create"),
+        "global": True,
+    }
+
+
+def _ma_prime(annee: int, employee: str) -> dict:
+    """Ce que l'employé voit : SA prime, rien des autres, rien à modifier, pas d'écriture de caisse."""
+    d = _detail_employe(annee, employee)
+    annee_courante = getdate(nowdate()).year
+    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "versements", "annee", "periode",
+                                                      "taux_vente", "taux_mo")}
+    return {
+        "annee": annee,
+        "annees": list(range(annee_courante, PREMIERE_ANNEE - 1, -1)),
+        "periode": {**d["periode"], "dernier_trimestre": trimestre_courant(annee)},
+        "commission": d["taux_vente"], "taux_vente": d["taux_vente"], "taux_mo": d["taux_mo"],
+        "currency": frappe.get_cached_value("Company", frappe.defaults.get_global_default("company"),
+                                            "default_currency") or "TND",
+        "employes": [{"employee": d["employee"], "employee_name": d["employee_name"]}],
+        "synthese": [resume],
+        "detail": d,
+        "ecritures_candidates": [],
+        "peut_modifier": False,
+        "global": False,
     }
 
 
@@ -779,7 +845,9 @@ def telecharger_pdf(annee, employee):
     """PDF d'UN vendeur : trimestres, versements, commandes prises en compte (paysage)."""
     from frappe.utils.pdf import get_pdf
 
-    _verifier_acces()
+    employee = _employe_autorise(employee)
+    if not employee:
+        frappe.throw(_("Choisissez un employé."))
     annee = cint(annee) or getdate(nowdate()).year
     d = _detail_employe(annee, employee)
     devise = frappe.get_cached_value("Company", frappe.defaults.get_global_default("company"),

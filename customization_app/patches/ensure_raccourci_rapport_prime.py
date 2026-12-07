@@ -1,9 +1,10 @@
-"""Raccourci « Rapport Prime » dans l'onglet Banque (Workspace de bank_retenue_sync).
+"""Le raccourci « Rapport Prime » QUITTE l'onglet Banque (07/12/2026).
 
-Même mécanique que ensure_raccourci_commandes_a_traiter : la table `shortcuts`
-déclare le raccourci, le champ `content` le place à l'écran ; il faut les deux.
-Rejoué à chaque migrate (after_migrate) car banque.json est réimporté par
-l'autre app et pourrait écraser la fiche. Idempotent.
+Les primes vivent maintenant dans l'onglet « Primes » du Suivi d'activité (page suivi-activite,
+voir customization_app.rapport_prime) ; l'ancienne page /app/rapport-prime n'est plus qu'un renvoi.
+Ce module posait le raccourci à chaque migrate (after_migrate, hooks.py) : il le RETIRE désormais,
+table `shortcuts` et bloc du champ `content`, au cas où un ancien banque.json le ramènerait.
+Idempotent ; le nom du module est gardé pour ne pas toucher à hooks.py.
 """
 
 import json
@@ -15,27 +16,23 @@ PAGE = "rapport-prime"
 LIBELLE = "Rapport Prime"
 
 
+def sans_le_raccourci(blocs: list[dict]) -> list[dict]:
+    """PURE. Les blocs de l'espace, sans celui du raccourci."""
+    return [b for b in blocs
+            if not (b.get("type") == "shortcut" and (b.get("data") or {}).get("shortcut_name") == LIBELLE)]
+
+
 def execute():
-    if not frappe.db.exists("Workspace", ESPACE) or not frappe.db.exists("Page", PAGE):
+    if not frappe.db.exists("Workspace", ESPACE):
         return
     espace = frappe.get_doc("Workspace", ESPACE)
-    change = False
-
-    if not any(s.link_to == PAGE for s in (espace.shortcuts or [])):
-        espace.append("shortcuts", {"type": "Page", "label": LIBELLE, "link_to": PAGE, "color": "Green"})
-        change = True
-
+    gardes = [s for s in (espace.shortcuts or []) if s.link_to != PAGE and s.label != LIBELLE]
     blocs = json.loads(espace.content or "[]")
-    if not any(b.get("type") == "shortcut" and (b.get("data") or {}).get("shortcut_name") == LIBELLE
-               for b in blocs):
-        bloc = {"id": "rapportPrimeRac", "type": "shortcut", "data": {"shortcut_name": LIBELLE, "col": 3}}
-        derniers = [i for i, b in enumerate(blocs) if b.get("type") == "shortcut"]
-        blocs.insert(derniers[-1] + 1 if derniers else len(blocs), bloc)
-        espace.content = json.dumps(blocs)
-        change = True
-
-    if not change:
+    restants = sans_le_raccourci(blocs)
+    if len(gardes) == len(espace.shortcuts or []) and len(restants) == len(blocs):
         return
+    espace.set("shortcuts", gardes)
+    espace.content = json.dumps(restants)
     espace.flags.ignore_permissions = True
     espace.save()
     frappe.clear_cache()
