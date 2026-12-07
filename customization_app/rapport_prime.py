@@ -105,6 +105,8 @@ SANS_GROUPE = "Sans groupe"
 # s'en servir à partir de 2027 (sa décision du 07/12/2026).
 ANNEE_COMPORTEMENTS_DEFAUT = 2027
 CIBLE_INTERVENTIONS_DEFAUT = 4.0   # interventions terminées par jour de terrain qui valent 100
+HEURE_ARRIVEE_DEFAUT = "08:30:00"  # arrivée au magasin le matin (discipline) — son choix à confirmer
+TOLERANCE_ARRIVEE_DEFAUT = 15      # minutes : à l'heure jusqu'à 08:45
 # Prime de construction de machines (ses demandes du 07/12/2026) : un pourcentage du COÛT des
 # machines construites chez nous — bi-osmose, osmoseurs industriels, machines commerciales
 # transformées — pour celui qui construit, plus une part pour l'aide aux achats locaux. La prime
@@ -434,6 +436,7 @@ def _config() -> dict:
                 "depuis": None, "taux_nouveau": COMMISSION, "groupes_nouveau": (), "paliers": {},
                 "baremes": {}, "mode_paliers": MODE_TRANCHE, "part_traite": 0.0, "part_affecte": 0.0,
                 "annee_comportements": ANNEE_COMPORTEMENTS_DEFAUT, "cible_interventions": CIBLE_INTERVENTIONS_DEFAUT,
+                "heure_arrivee": HEURE_ARRIVEE_DEFAUT, "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT,
                 "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}}}}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
@@ -452,6 +455,8 @@ def _config() -> dict:
             "part_traite": flt(cfg.get("part_traite")) / 100.0, "part_affecte": flt(cfg.get("part_affecte")) / 100.0,
             "annee_comportements": cint(cfg.get("annee_comportements")) or ANNEE_COMPORTEMENTS_DEFAUT,
             "cible_interventions": flt(cfg.get("cible_interventions")) or CIBLE_INTERVENTIONS_DEFAUT,
+            "heure_arrivee": str(cfg.get("heure_arrivee_magasin") or HEURE_ARRIVEE_DEFAUT),
+            "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT if cfg.get("tolerance_arrivee") is None else cint(cfg.get("tolerance_arrivee")),
             "construction": _config_construction(cfg)}
 
 
@@ -499,6 +504,7 @@ def poser_defauts():
                           ("part_traite", PART_TRAITE_DEFAUT), ("part_affecte", PART_AFFECTE_DEFAUT),
                           ("mode_paliers", MODE_TRANCHE), ("annee_comportements", ANNEE_COMPORTEMENTS_DEFAUT),
                           ("cible_interventions", CIBLE_INTERVENTIONS_DEFAUT),
+                          ("heure_arrivee_magasin", HEURE_ARRIVEE_DEFAUT), ("tolerance_arrivee", TOLERANCE_ARRIVEE_DEFAUT),
                           ("date_construction", DATE_CONSTRUCTION_DEFAUT)):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)

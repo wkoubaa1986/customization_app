@@ -39,12 +39,15 @@ TOLERANCE_MINUTES = 15          # arrivée chez le client : à l'heure jusqu'à 
 JOURS_LIVRAISON_RAPIDE = 2
 ECART_CAISSE = 0.5              # DT — en dessous, la caisse est juste
 NOTE_MAX = 5                    # note à la main : 1 à 5
+ARRIVEE_MATIN_MAX = 12 * 60     # une arrivée au magasin après midi n'est pas une arrivée du matin (demi-journée)
+TRAJET_MATIN_MAX = 180          # minutes : au-delà, il est passé par le terrain avant d'arriver
 
 # cle → (axe, libellé, explication). « cadence » : nombre par jour comparé à une cible, pas un taux.
 INDICATEURS = {
     "caisse_jour_meme": ("discipline", "Caisse comptée le jour même", "clôtures de caisse qu’il a comptées le jour de la clôture"),
     "verification_stock": ("discipline", "Vérifications de stock terminées", "fiches de vérification de stock menées jusqu’au bout"),
     "pointage_gps": ("discipline", "Arrivée pointée chez le client", "interventions terminées avec l’arrivée enregistrée (GPS)"),
+    "arrivee_magasin": ("discipline", "Arrivée au magasin à l’heure", "matins où il est arrivé au magasin à l’heure, d’après le GPS de son véhicule (Présence Aquaworld) ; ne comptent pas : la voiture restée au magasin la nuit, le matin commencé chez un client"),
     "livraison_rapide": ("rapidite", f"Commandes livrées sous {JOURS_LIVRAISON_RAPIDE} jours", "commandes qu’il a saisies, de la commande à la première livraison"),
     "cadence": ("rapidite", "Interventions par jour", "interventions terminées par jour de terrain, comparées à la cible"),
     "avis_traite": ("rapidite", "« Pas content » traité sous 24 h", "avis négatifs qu’il a traités dans la journée qui suit"),
@@ -94,6 +97,47 @@ def trimestre_de(jour) -> str:
 def est_technicien(poste: str | None) -> bool:
     """PURE. Le nombre d'interventions par jour ne juge que celui dont c'est le métier."""
     return "technicien" in (poste or "").lower()
+
+
+def minutes_de(heure) -> int | None:
+    """PURE. « 08:30:00 », « 8:30 » ou une durée → minutes depuis minuit (510)."""
+    if heure in (None, ""):
+        return None
+    if hasattr(heure, "total_seconds"):
+        return int(heure.total_seconds() // 60)
+    if hasattr(heure, "hour"):
+        return heure.hour * 60 + heure.minute
+    morceaux = str(heure).strip().split(":")
+    try:
+        return cint(morceaux[0]) * 60 + (cint(morceaux[1]) if len(morceaux) > 1 else 0)
+    except Exception:
+        return None
+
+
+def arrivee_jugee(journee: dict, premiere_intervention=None) -> int | None:
+    """PURE. L'heure d'arrivée au magasin (minutes depuis minuit) qu'on peut JUGER pour une journée de
+    présence, ou None si la journée ne dit rien de sa ponctualité :
+    - le véhicule a dormi au magasin (il est venu autrement : on ne voit pas son arrivée) ;
+    - pas d'arrivée au magasin, ou arrivée après midi (demi-journée, ou journée commencée ailleurs) ;
+    - trajet du matin inconnu ou de plus de 3 h (il est passé par le terrain) ;
+    - il était déjà chez un client avant d'arriver (`premiere_intervention` : son premier pointage
+      d'arrivée chez un client ce jour-là) : il a commencé sa journée sur le terrain, pas en retard."""
+    arrivee = journee.get("arrivee_aquaworld")
+    if not arrivee or journee.get("nuit_avant_lieu") == "Magasin":
+        return None
+    arrivee = get_datetime(arrivee)
+    minutes = arrivee.hour * 60 + arrivee.minute
+    duree = journee.get("duree_matin")
+    if minutes >= ARRIVEE_MATIN_MAX or duree is None or flt(duree) > TRAJET_MATIN_MAX:
+        return None
+    if premiere_intervention and get_datetime(premiere_intervention) < arrivee:
+        return None
+    return minutes
+
+
+def a_l_heure(minutes: int, heure, tolerance) -> bool:
+    """PURE. Arrivé au plus tard à l'heure réglée + la tolérance."""
+    return minutes <= (minutes_de(heure) or 0) + cint(tolerance)
 
 
 def toile(mesures: dict, notes_main: dict, cible_cadence: float) -> dict:
@@ -197,6 +241,7 @@ def _mesures(emp: dict, annee: int) -> dict[str, dict]:
     # Ses interventions chez les clients.
     premier_gps = frappe.db.sql("SELECT MIN(custom_gps_arrivee) FROM `tabTache de travail`")[0][0]
     jours_terrain = defaultdict(set)
+    premier_client = {}                  # {jour: son premier pointage d'arrivée chez un client}
     for r in frappe.db.sql("""
         SELECT starts_on, status, raison_annulation, custom_gps_arrivee, IFNULL(custom_tournee_fixe, 0) AS heure_fixe,
                IFNULL(`toute_la_journée`, 0) AS journee
@@ -210,6 +255,9 @@ def _mesures(emp: dict, annee: int) -> dict[str, dict]:
         for periode in ("annee", trimestre_de(r.starts_on)):
             m["cadence"][periode][0] += 1
             jours_terrain[periode].add(getdate(r.starts_on))
+        if r.custom_gps_arrivee:
+            jour = getdate(r.custom_gps_arrivee)
+            premier_client[jour] = min(premier_client.get(jour) or get_datetime(r.custom_gps_arrivee), get_datetime(r.custom_gps_arrivee))
         if premier_gps and get_datetime(r.starts_on) >= get_datetime(premier_gps):     # pas avant que le pointage existe
             _ajouter(m["pointage_gps"], r.starts_on, bool(r.custom_gps_arrivee))
         if r.heure_fixe and not r.journee and r.custom_gps_arrivee:
@@ -220,6 +268,13 @@ def _mesures(emp: dict, annee: int) -> dict[str, dict]:
             m["cadence"][periode][1] = float(len(jours))
     else:
         m["cadence"] = _vide()           # commercial, magasin, accueil : pas jugés au nombre d'interventions
+
+    # Arrivée au magasin le matin, d'après la présence (GPS du véhicule, le sien ou celui de son équipage).
+    config = RP._config()
+    for j in _journees_presence(annee, debut, fin).get(emp.name, ()):
+        minutes = arrivee_jugee(j, premier_client.get(getdate(j["date"])))
+        if minutes is not None:
+            _ajouter(m["arrivee_magasin"], j["date"], a_l_heure(minutes, config.get("heure_arrivee"), config.get("tolerance_arrivee")))
 
     # Vérifications de stock dont il a la charge.
     for r in frappe.db.sql("""
@@ -247,6 +302,24 @@ def _mesures(emp: dict, annee: int) -> dict[str, dict]:
     """, (emp.name, debut, fin_dt), as_dict=True):
         _ajouter(m["avis_content"], r.repondu_le, r.reponse == "Content")
     return m
+
+
+def _journees_presence(annee: int, debut, fin) -> dict[str, list]:
+    """{employé: ses journées de présence de l'année}. Lu une fois par requête (la vue d'équipe
+    demande toutes les toiles) ; si la présence n'est pas lisible, l'indicateur reste vide."""
+    cache = frappe.flags.setdefault("_toile_presence", {})
+    if annee not in cache:
+        par = defaultdict(list)
+        try:
+            from customization_app import flotte_presence
+
+            for l in flotte_presence.journees_qualifiees(debut, fin):
+                if l.get("employe"):
+                    par[l["employe"]].append(l)
+        except Exception:
+            frappe.log_error(frappe.get_traceback(), "Toile : arrivée au magasin (présence)")
+        cache[annee] = par
+    return cache[annee]
 
 
 def _notes_main(employee: str, annee: int) -> dict[str, dict]:
@@ -305,6 +378,12 @@ def toile_employe(employee=None, annee=None):
         t["ouvert"] = p == "annee" or RP.TRIMESTRES.index(p) <= RP.TRIMESTRES.index(courant)
         t["remarques"] = (notes.get(p) or {}).get("remarques") or {} if p != "annee" else {}
         t["coefficient_propose"] = coefficient_propose(t["note"]) if compte and p != "annee" else None
+        # L'heure réglée, dite dans l'explication de l'indicateur.
+        for a in t["axes"]:
+            for i in a["indicateurs"]:
+                if i["cle"] == "arrivee_magasin":
+                    limite = (minutes_de(config.get("heure_arrivee")) or 0) + cint(config.get("tolerance_arrivee"))
+                    i["aide"] = f"{i['aide']} — à l’heure jusqu’à {limite // 60:02d}:{limite % 60:02d}"
         periodes[p] = t
     return {"visible": True, "employee": employee, "employee_name": emp.employee_name, "poste": emp.designation,
             "annee": annee, "depart": depart, "compte": compte, "direction": direction, "trimestre_courant": courant,

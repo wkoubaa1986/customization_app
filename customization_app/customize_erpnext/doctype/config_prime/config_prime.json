@@ -28,6 +28,8 @@
   "annee_comportements",
   "column_break_4",
   "cible_interventions",
+  "heure_arrivee_magasin",
+  "tolerance_arrivee",
   "section_employes",
   "note_html",
   "employes",
@@ -186,7 +188,7 @@
   {
    "fieldname": "note_comportements",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Quatre comportements notés sur 100 pour chaque employé, par trimestre : discipline, rapidité d’exécution, tâches à temps, qualité. Les notes viennent des données (caisse, interventions, livraisons, étapes du Suivi d’activité, vérifications de stock, avis des clients) et de la note que vous donnez à la main (1 à 5). La toile se voit dans l’onglet Primes, sur la fiche de chaque employé.</p>"
+   "options": "<p class=\"text-muted\">Quatre comportements notés sur 100 pour chaque employé, par trimestre : discipline, rapidité d’exécution, tâches à temps, qualité. Les notes viennent des données (arrivée au magasin le matin, caisse, interventions, livraisons, étapes du Suivi d’activité, vérifications de stock, avis des clients) et de la note que vous donnez à la main (1 à 5). La toile se voit dans l’onglet Primes, sur la fiche de chaque employé.</p>"
   },
   {
    "fieldname": "annee_comportements",
@@ -206,6 +208,20 @@
    "default": "4",
    "precision": "1",
    "description": "Pour la rapidité d’un technicien : nombre d’interventions terminées par jour de terrain qui vaut 100."
+  },
+  {
+   "fieldname": "heure_arrivee_magasin",
+   "fieldtype": "Time",
+   "label": "Heure d’arrivée au magasin",
+   "default": "08:30:00",
+   "description": "Pour la discipline : l’heure à laquelle chacun doit être au magasin le matin. Mesurée par la Présence Aquaworld (GPS des véhicules)."
+  },
+  {
+   "fieldname": "tolerance_arrivee",
+   "fieldtype": "Int",
+   "label": "Tolérance à l’arrivée (minutes)",
+   "default": "15",
+   "description": "Arrivé jusqu’à ce nombre de minutes après l’heure : compté à l’heure. 0 = aucune tolérance."
   },
   {
    "fieldname": "onglet_construction",
@@ -322,7 +338,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 02:00:00.000000",
+ "modified": "2026-12-08 03:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

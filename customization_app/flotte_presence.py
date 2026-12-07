@@ -705,6 +705,22 @@ def _qualifier(l: dict, depot: tuple, departs: dict) -> dict:
     return l
 
 
+def journees_qualifiees(du, au) -> list:
+    """Les journées d'une période : attribuées (la nuit prime), qualifiées (lieu des nuits, durée du trajet du matin) et
+    héritées par les coéquipiers — le même enchaînement que `presence`, SANS garde de rôle ni masquage des employés
+    partis. Lecture INTERNE (toile des comportements : arrivée au magasin) : ne pas l'exposer telle quelle."""
+    cfg_t = to.config()
+    depot, departs = cfg_t["depot"], cfg_t["departs"]
+    lignes = frappe.get_all(fg.JOURNEE, filters={"date": ["between", [getdate(du), getdate(au)]]}, limit_page_length=0,
+                            fields=["name", "date", "vehicule", "cbox", "employe", "employe_nom", *CHAMPS])
+    employes = frappe.get_all("Employee", fields=["name", "employee_name", "date_of_joining", "relieving_date"], limit_page_length=0)
+    noms = {e.name: e.employee_name for e in employes}
+    lignes = reattribuer_pure([dict(l) for l in lignes], departs, noms, depot=depot)
+    lignes = [_qualifier(l, depot, departs) for l in lignes]
+    suivies = [l for l in lignes if l.get("nuit_avant_lat") or l.get("nuit_lat") or l.get("arrivee_aquaworld")]
+    return heriter_pure(suivies, equipages(), noms, {e.name: (e.date_of_joining, e.relieving_date) for e in employes})
+
+
 @frappe.whitelist()
 def presence(du=None, au=None, employe=None, anciens=0):
     """Les journées d'une période (heures, nuits qualifiées, coéquipiers hérités), statistiques et trajets par employé,

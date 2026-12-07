@@ -48,6 +48,27 @@ class TestReglesPures(unittest.TestCase):
         self.assertEqual(([a["note"] for a in t["axes"]], t["note"], t["mesures"]), ([100.0, None, None, None], 100.0, 1))
         self.assertEqual(C.toile({}, {}, 4)["note"], None)
 
+    def test_arrivee_au_magasin(self):
+        # Sa demande du 07/12/2026 : la discipline compte l'arrivée au magasin, lue dans la Présence Aquaworld.
+        self.assertEqual([C.minutes_de(h) for h in ("08:30:00", "8:30", None, "")], [510, 510, None, None])
+        import datetime
+        self.assertEqual(C.minutes_de(datetime.timedelta(hours=8, minutes=30)), 510)
+        matin = {"date": "2026-11-10", "arrivee_aquaworld": "2026-11-10 08:40:00", "nuit_avant_lieu": "Domicile", "duree_matin": 35}
+        self.assertEqual(C.arrivee_jugee(matin), 520)
+        # Ne disent rien : voiture restée au magasin, pas d'arrivée, arrivée l'après-midi, trajet par le terrain
+        # ou inconnu, déjà chez un client avant d'arriver.
+        self.assertIsNone(C.arrivee_jugee(dict(matin, nuit_avant_lieu="Magasin")))
+        self.assertIsNone(C.arrivee_jugee(dict(matin, arrivee_aquaworld=None)))
+        self.assertIsNone(C.arrivee_jugee(dict(matin, arrivee_aquaworld="2026-11-10 14:05:00")))
+        self.assertIsNone(C.arrivee_jugee(dict(matin, duree_matin=200)))
+        self.assertIsNone(C.arrivee_jugee(dict(matin, duree_matin=None)))
+        self.assertIsNone(C.arrivee_jugee(matin, "2026-11-10 08:05:00"))
+        self.assertEqual(C.arrivee_jugee(matin, "2026-11-10 09:30:00"), 520)     # le client venait après : jugé
+        # À l'heure jusqu'à l'heure réglée + la tolérance.
+        self.assertEqual([C.a_l_heure(m, "08:30:00", 15) for m in (500, 510, 525, 526)], [True, True, True, False])
+        self.assertEqual([C.a_l_heure(m, "08:30:00", 0) for m in (510, 511)], [True, False])
+        self.assertEqual(C.INDICATEURS["arrivee_magasin"][0], "discipline")
+
     def test_notes_a_la_main_de_l_annee(self):
         self.assertEqual(C._notes_main_annee({"Q1": {"discipline": 4}, "Q2": {"discipline": 5, "qualite": 2}, "Q3": {}}),
                          {"discipline": 4, "qualite": 2})                          # (4 + 5) / 2 arrondi
