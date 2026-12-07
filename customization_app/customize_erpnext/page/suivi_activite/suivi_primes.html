@@ -62,6 +62,25 @@
     }
     table.rp-tbl tr.rp-retour > td { color: #b02a37; }
     table.rp-tbl tr.rp-complement > td { color: #4b5563; background: #f8fafc; }
+    .rp-courbes { --rp-serie: #257de0; margin: 2px 0 12px; }
+    :root[data-theme="dark"] .rp-courbes { --rp-serie: #338ced; }
+    .rp-courbes-titre { font-size: 12px; color: var(--text-muted, #6b7280); margin-bottom: 6px; }
+    .rp-courbes-titre b { color: var(--text-color, #191919); }
+    .rp-courbes-grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+    .rp-courbe { position: relative; border: 1px solid var(--border-color, #e5e7eb); border-radius: 10px; padding: 8px 10px 6px; }
+    .rp-courbe-nom { font-size: 12px; font-weight: 700; color: var(--text-color, #191919); margin-bottom: 2px; }
+    .rp-courbe-regle { font-size: 11px; color: var(--text-muted, #6b7280); }
+    .rp-courbe svg { display: block; overflow: visible; }
+    .rp-courbe-grille { stroke: var(--border-color, #e5e7eb); stroke-width: 1; }
+    .rp-courbe-axe { font-size: 10px; fill: var(--text-muted, #6b7280); }
+    .rp-courbe-ligne { fill: none; stroke: var(--rp-serie); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+    .rp-courbe-anneau { fill: none; stroke: var(--card-bg, #ffffff); stroke-width: 6; stroke-linejoin: round; }
+    .rp-courbe-repere { stroke: var(--text-muted, #9ca3af); stroke-width: 1; }
+    .rp-courbe-point { fill: var(--rp-serie); stroke: var(--card-bg, #ffffff); stroke-width: 2; }
+    .rp-courbe-zone { fill: transparent; cursor: crosshair; }
+    .rp-courbe-bulle { position: absolute; top: 5px; transform: translateX(-50%); white-space: nowrap; text-align: center; pointer-events: none;
+      background: var(--card-bg, #ffffff); color: var(--text-color, #191919); border: 1px solid var(--border-color, #e5e7eb);
+      border-radius: 8px; padding: 3px 8px; font-size: 11px; box-shadow: 0 2px 8px rgba(0,0,0,.08); z-index: 2; }
     table.rp-tbl tr.rp-perdue > td { color: #9ca3af; }
     .rp-badge.perdue { background: #e5e7eb; color: #4b5563; }
     table.rp-tbl tr.rp-dette > td { background: #fef9c3; }

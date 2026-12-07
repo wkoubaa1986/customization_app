@@ -793,19 +793,23 @@ class RapportPrime {
     if (!c && !machines.length) { $card.hide(); return; }
     $card.show();
     const esc = frappe.utils.escape_html;
+    // Les délais de la prime de construction, en courbes (une par famille de machines), au-dessus du tableau.
+    const courbes = this._courbes_delais((c && c.machines) || (d.construction && d.construction.machines) || [],
+      (c || d.construction || {}).degression_depuis);
     const nb = machines.filter((m) => !m.retour).length;
     this.$root.find("#rp-machines-sub").text(`${nb} ligne${nb > 1 ? "s" : ""}` + (c ? ` · ${flt(c.taux * 100, 2)} % du coût de la machine (${c.role || "Construction"}), selon le délai` : ""));
     if (!machines.length) {
       const avant = c && c.depuis && d.periode.fin < c.depuis;
-      this.$root.find("#rp-machines").html(`<div class="rp-empty">${avant
+      this.$root.find("#rp-machines").html(courbes + `<div class="rp-empty">${avant
         ? `La prime de construction commence le ${frappe.datetime.str_to_user(c.depuis)} : rien à compter avant.`
         : "Aucune machine construite livrée sur la période."}</div>`);
+      this._bind_courbes();
       return;
     }
     const sans_cout = machines.filter((m) => m.cout_manquant && !m.retiree).length;
     const estimes = machines.filter((m) => m.cout_source === "prix_public" && !m.retiree).length;
     const direction = !!d.global;
-    let h = sans_cout ? `<div class="rp-empty" style="color:#b02a37;text-align:left;padding:6px 0">⚠️ ${sans_cout} machine${sans_cout > 1 ? "s" : ""} sans coût : ni achat ni fabrication saisis, et pas de prix public — pas de prime calculée dessus.</div>` : "";
+    let h = courbes + (sans_cout ? `<div class="rp-empty" style="color:#b02a37;text-align:left;padding:6px 0">⚠️ ${sans_cout} machine${sans_cout > 1 ? "s" : ""} sans coût : ni achat ni fabrication saisis, et pas de prix public — pas de prime calculée dessus.</div>` : "");
     if (estimes) h += `<div class="rp-empty" style="color:#92400e;text-align:left;padding:6px 0">${estimes} machine${estimes > 1 ? "s" : ""} sans achat ni fabrication saisis avant la livraison : coût <b>estimé</b> sur le prix public HT (badge « coût estimé »). Une fabrication saisie (Reconditionnement) donne le vrai coût.</div>`;
     h += `<table class="rp-tbl"><thead><tr><th>Bon de livraison</th><th>Commande</th><th>Livraison</th><th>Client</th><th>Machine</th>
       <th class="num">Qté</th><th class="num">Coût</th><th class="num">Délai</th><th class="num">Coût compté</th><th class="num">Prime</th>${direction ? "<th></th>" : ""}</tr></thead><tbody>`;
@@ -843,6 +847,79 @@ class RapportPrime {
     });
     h += "</tbody></table>";
     this.$root.find("#rp-machines").html(h);
+    this._bind_courbes();
+  }
+
+  // Une petite courbe en escalier par famille de machines (mêmes échelles pour les comparer) : la part de la prime
+  // selon le nombre de jours entre la commande et la livraison. Les familles aux mêmes délais partagent une courbe.
+  _courbes_delais(familles, degression_depuis) {
+    const esc = frappe.utils.escape_html;
+    const groupes = [];
+    (familles || []).forEach((f) => {
+      const cle = (f.delais || []).map((x) => cint(x)).join("/") + (f.transformee ? "/t" : "");
+      const g = groupes.find((x) => x.cle === cle);
+      const nom = esc(f.nom) + (f.transformee ? " <span class=\"rp-muted\">(si transformée)</span>" : "");
+      if (g) g.noms.push(nom); else groupes.push({ cle, noms: [nom], delais: (f.delais || []).map((x) => cint(x)) });
+    });
+    if (!groupes.length) return "";
+    const PARTS = [100, 50, 20];
+    const paliers = (delais) => delais.map((j, i) => [j, PARTS[i]]).filter(([j]) => j > 0);
+    const part_au = (delais, jour) => { const p = paliers(delais); if (!p.length) return 100; const t = p.find(([j]) => jour <= j); return t ? t[1] : 0; };
+    const x_max = Math.max(10, ...groupes.map((g) => Math.max(0, ...g.delais) + 3));
+    const W = 300, H = 150, ml = 38, mr = 10, mt = 12, mb = 26;
+    const X = (j) => ml + (j / x_max) * (W - ml - mr), Y = (v) => mt + (1 - v / 100) * (H - mt - mb);
+    this._courbes = { x_max, W, H, ml, mr, mt, mb, groupes: groupes.map((g) => g.delais), part_au };
+    const aujourdhui = frappe.datetime.get_today();
+    const titre = !degression_depuis
+      ? "<b>Délais de la prime de construction</b> : part de la prime selon le nombre de jours entre la commande et la livraison."
+      : degression_depuis > aujourdhui
+        ? `<b>Délais appliqués à partir du ${frappe.datetime.str_to_user(degression_depuis)}</b> : part de la prime selon le nombre de jours entre la commande et la livraison. Livraisons d’avant : prime entière, quel que soit le délai.`
+        : `<b>Délais appliqués depuis le ${frappe.datetime.str_to_user(degression_depuis)}</b> : part de la prime selon le nombre de jours entre la commande et la livraison.`;
+    const svg = (g, i) => {
+      const p = paliers(g.delais);
+      let d = `M${X(0)},${Y(p.length ? p[0][1] : 100)}`;
+      p.forEach(([j], k) => { d += ` H${X(j + 0.5)} V${Y(k + 1 < p.length ? p[k + 1][1] : 0)}`; });
+      d += ` H${X(x_max)}`;
+      const grille = [0, 20, 50, 100].map((v) => `<line class="rp-courbe-grille" x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}"/>
+        <text class="rp-courbe-axe" x="${ml - 6}" y="${Y(v) + 3.5}" text-anchor="end">${v ? v + " %" : "0"}</text>`).join("");
+      // Un repère trop près du précédent est omis (la règle sous la courbe et le survol donnent chaque valeur).
+      let dernier = -Infinity;
+      const ticks = [0, ...p.map(([j]) => j)].filter((j) => (X(j) - dernier >= 20 ? ((dernier = X(j)), true) : false))
+        .map((j) => `<text class="rp-courbe-axe" x="${X(j)}" y="${H - 8}" text-anchor="middle">${j} j</text>`).join("");
+      return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" data-courbe="${i}"
+          aria-label="Part de la prime selon le délai : ${p.map(([j, v]) => `${v} % jusqu’à ${j} jours`).join(", ") || "100 % quel que soit le délai"}${p.length ? ", rien après" : ""}">
+        ${grille}${ticks}
+        <path class="rp-courbe-anneau" d="${d}"/><path class="rp-courbe-ligne" d="${d}"/>
+        <line class="rp-courbe-repere" x1="0" x2="0" y1="${mt}" y2="${H - mb}" style="display:none"/>
+        <circle class="rp-courbe-point" r="4.5" cx="0" cy="0" style="display:none"/>
+        <rect class="rp-courbe-zone" x="${ml}" y="${mt}" width="${W - ml - mr}" height="${H - mt - mb}"/>
+      </svg>`;
+    };
+    return `<div class="rp-courbes"><div class="rp-courbes-titre">${titre}</div><div class="rp-courbes-grille">`
+      + groupes.map((g, i) => `<div class="rp-courbe"><div class="rp-courbe-nom">${g.noms.join(" · ")}</div>${svg(g, i)}
+          <div class="rp-courbe-bulle" style="display:none"></div>
+          <div class="rp-courbe-regle">${this._delais_txt(g.delais).replace(/^ \(|\)$/g, "") || "100 % quel que soit le délai"}</div></div>`).join("")
+      + "</div></div>";
+  }
+
+  // Survol d'une courbe : le jour sous la souris et la part de prime qu'il donne.
+  _bind_courbes() {
+    const k = this._courbes;
+    if (!k) return;
+    this.$root.find(".rp-courbe svg").each((_, el) => {
+      const $svg = $(el), i = cint($svg.data("courbe")), $bulle = $svg.siblings(".rp-courbe-bulle");
+      const X = (j) => k.ml + (j / k.x_max) * (k.W - k.ml - k.mr), Y = (v) => k.mt + (1 - v / 100) * (k.H - k.mt - k.mb);
+      $svg.find(".rp-courbe-zone").on("mousemove", (e) => {
+        const r = el.getBoundingClientRect();
+        const x = ((e.clientX - r.left) / r.width) * k.W;
+        const jour = Math.max(0, Math.min(k.x_max, Math.round(((x - k.ml) / (k.W - k.ml - k.mr)) * k.x_max)));
+        const v = k.part_au(k.groupes[i], jour);
+        $svg.find(".rp-courbe-repere").attr({ x1: X(jour), x2: X(jour) }).show();
+        $svg.find(".rp-courbe-point").attr({ cx: X(jour), cy: Y(v) }).show();
+        $bulle.html(`<b>${jour} jour${jour > 1 ? "s" : ""}</b> de délai → <b>${v} %</b> de la prime`)
+          .css({ left: `${Math.max(36, Math.min(64, (X(jour) / k.W) * 100))}%` }).show();
+      }).on("mouseleave", () => { $svg.find(".rp-courbe-repere, .rp-courbe-point").hide(); $bulle.hide(); });
+    });
   }
 
   _render_taches(det, d) {

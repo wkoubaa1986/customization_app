@@ -1816,7 +1816,15 @@ def _ma_construction(config: dict, employee: str) -> dict | None:
         return None
     construction = config.get("construction") or {}
     return {"taux": part["taux"], "role": part["role"], "depuis": construction.get("depuis"),
-            "degression_depuis": construction.get("degression_depuis"), "prix_public": construction.get("prix_public")}
+            "degression_depuis": construction.get("degression_depuis"), "prix_public": construction.get("prix_public"),
+            "machines": _regles_machines(construction)}
+
+
+def _regles_machines(construction: dict) -> list[dict]:
+    """[{nom, transformee, delais}] : les familles de machines réglées, pour l'écran (phrase et courbes des délais)."""
+    machines = construction.get("machines") or {}
+    return [{"nom": n, "transformee": r["transformee"], "delais": list(r["delais"])}
+            for n, r in list((machines.get("groupes") or {}).items()) + list((machines.get("articles") or {}).items())]
 
 
 def _regle_construction(config: dict) -> dict | None:
@@ -1826,12 +1834,10 @@ def _regle_construction(config: dict) -> dict | None:
     if not parts:
         return None
     noms = dict(frappe.get_all("Employee", filters={"name": ["in", list(parts)]}, fields=["name", "employee_name"], as_list=True))
-    machines = construction.get("machines") or {}
     return {"depuis": construction.get("depuis"), "degression_depuis": construction.get("degression_depuis"),
             "prix_public": construction.get("prix_public"),
             "parts": [{"employee": e, "employee_name": noms.get(e, e), "taux": p["taux"], "role": p["role"]} for e, p in parts.items()],
-            "machines": [{"nom": n, "transformee": r["transformee"], "delais": list(r["delais"])}
-                         for n, r in list((machines.get("groupes") or {}).items()) + list((machines.get("articles") or {}).items())]}
+            "machines": _regles_machines(construction)}
 
 
 def _ma_prime(annee: int, employee: str) -> dict:
