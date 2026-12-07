@@ -45,7 +45,8 @@ from frappe.utils import add_days, cint, date_diff, flt, get_last_day, getdate, 
 OK, DELAI, HORS, RETARD = "ok", "delai", "hors", "retard"
 SEUIL = 5.0                                   # en dessous, c'est un arrondi, pas une dette (comme fiabilite_paiement)
 # Ses règles du 07/12/2026, posées une fois : (groupe, dette acceptée en jours, entrée en banque en jours).
-REGLES_DEFAUT = (("Compte Pro", 60, 90), ("Quincaillerie", 15, 90))
+# « Technicien : dette sans papier 15 jours maximum, 30 jours en banque ; grand rayon : 15 jours et un mois en banque. »
+REGLES_DEFAUT = (("Compte Pro", 60, 90), ("Quincaillerie", 15, 90), ("Technicien", 15, 30), ("Pro Grand Rayon", 15, 30))
 # Lignes d'échéancier qui ne sont pas un règlement du client à juger.
 MODES_HORS = ("Dette non payée", "Retenue a la source vente", "Avoir client", "Perte de paiement")
 PORTEFEUILLES = ("Chèques - A&S", "Traite Bancaire - A&S")       # chèque / traite reçu, pas encore en banque
