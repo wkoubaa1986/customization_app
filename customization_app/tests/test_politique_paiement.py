@@ -1,0 +1,119 @@
+"""Politique de paiement par groupe de clients — customization_app.politique_paiement.
+
+Lancement (jamais `bench run-tests` sur le site de dev) :
+    cd sites && ../env/bin/python <lanceur> customization_app.tests.test_politique_paiement
+"""
+import unittest
+
+from customization_app import politique_paiement as PP
+
+PRO = {"jours_dette": 60, "jours_echeance": 90}          # compte pro : deux mois de dette, chèque / traite en banque à 3 mois
+QUINCAILLERIE = {"jours_dette": 15, "jours_echeance": 90}
+
+
+class TestReglesPures(unittest.TestCase):
+    def test_regle_du_groupe(self):
+        regles = {"groupes": {"Compte Pro": PRO}, "defaut": None}
+        self.assertEqual(PP.regle_du_groupe(regles, "Compte Pro"), PRO)
+        self.assertIsNone(PP.regle_du_groupe(regles, "Individuel"))                 # groupe absent : pas de règle
+        self.assertIsNone(PP.regle_du_groupe(regles, None))
+        self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Individuel"), QUINCAILLERIE)   # ligne « tous les autres »
+        self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Compte Pro"), PRO)
+        self.assertIsNone(PP.regle_du_groupe(None, "Compte Pro"))
+
+    def test_est_papier(self):
+        for mode in ("Chèque", "Traite bancaire LC", "cheque", "Traite"):
+            self.assertTrue(PP.est_papier(mode), mode)
+        for mode in ("Espèces", "Virement", "Carte de crédit", None, ""):
+            self.assertFalse(PP.est_papier(mode), mode)
+
+    def test_dette_encore_ouverte(self):
+        j = lambda dette, jour: PP.juger(PRO, "2026-09-01", dette=dette, aujourdhui=jour)
+        dette = {"montant": 300.0, "natures": ["Dettes"]}
+        s = j(dette, "2026-10-15")                                                  # 44 jours : dans le délai
+        self.assertEqual((s["etat"], s["reste"], s["limite"]), (PP.DELAI, 16, "2026-10-31"))
+        self.assertEqual(j(dette, "2026-10-31")["etat"], PP.DELAI)                  # le dernier jour compte encore
+        s = j(dette, "2026-11-23")
+        self.assertEqual((s["etat"], s["motif"], s["retard"]), (PP.HORS, "dette", 23))
+        # Un reste de quelques dinars (timbre, arrondi) ne met pas la vente hors règle… et sans autre fait, pas de verdict.
+        self.assertIsNone(j({"montant": 0.485, "natures": ["Dettes"]}, "2026-12-31"))
+        # Chèque revenu impayé : hors règle tout de suite, même dans le délai.
+        s = j({"montant": 300.0, "natures": ["Chèques sans provision"]}, "2026-09-10")
+        self.assertEqual((s["etat"], s["motif"], s["retard"]), (PP.HORS, "impaye", 0))
+
+    def test_vente_soldee(self):
+        j = lambda regle=QUINCAILLERIE, **k: PP.juger(regle, "2026-03-05", aujourdhui="2026-12-07", **k)
+        self.assertEqual(j(reglements=[("2026-03-05", 500)])["etat"], PP.OK)        # comptant
+        self.assertEqual(j(reglements=[("2026-03-20", 500)])["etat"], PP.OK)        # pile au 15e jour
+        s = j(reglements=[("2026-03-05", 200), ("2026-04-22", 300)])                # le reste réglé 33 jours trop tard
+        self.assertEqual((s["etat"], s["motif"], s["retard"]), (PP.RETARD, "paye_tard", 33))
+        self.assertEqual(j(reglements=[("2026-03-05", 499), ("2026-06-01", 1.0)])["etat"], PP.OK)   # un timbre payé tard
+        # Traite : jugée sur l'entrée en banque (90 jours), pas sur les 15 jours.
+        self.assertEqual(j(entrees_banque=[("2026-06-03", 500)])["etat"], PP.OK)
+        s = j(entrees_banque=[("2026-06-12", 500)])
+        self.assertEqual((s["etat"], s["motif"], s["retard"], s["limite_banque"]), (PP.RETARD, "banque_tard", 9, "2026-06-03"))
+        # Sans règle sur les chèques / traites, ils suivent le délai de la dette.
+        s = j({"jours_dette": 15, "jours_echeance": 0}, entrees_banque=[("2026-04-01", 500)])
+        self.assertEqual((s["etat"], s["retard"]), (PP.RETARD, 12))
+        # Le pire des deux retards donne le motif.
+        s = j(reglements=[("2026-03-25", 100)], entrees_banque=[("2026-07-03", 400)])
+        self.assertEqual((s["motif"], s["retard"]), ("banque_tard", 30))
+
+    def test_pas_de_verdict_sans_fait(self):
+        self.assertIsNone(PP.juger(None, "2026-03-05", reglements=[("2026-03-05", 500)]))   # groupe sans règle
+        self.assertIsNone(PP.juger(PRO, None, reglements=[("2026-03-05", 500)]))            # pas livrée
+        self.assertIsNone(PP.juger(PRO, "2026-03-05"))                                      # aucun règlement retrouvé
+
+    def test_resume_et_clients(self):
+        s = lambda etat, **k: dict({"etat": etat}, **k)
+        r = PP.resume([s(PP.OK), s(PP.OK), s(PP.DELAI), s(PP.HORS), s(PP.RETARD), None])
+        self.assertEqual((r["total"], r["dans_la_regle"], r["hors"], r["retard"], r["taux"]), (5, 3, 1, 1, 60.0))
+        self.assertIsNone(PP.resume([])["taux"])
+        par = PP.clients_hors_regle([
+            {"client": "A", "montant": 100.0, "situation": s(PP.HORS, retard=12, motif="dette")},
+            {"client": "A", "montant": 50.5, "situation": s(PP.HORS, retard=40, motif="impaye")},
+            {"client": "A", "montant": 900.0, "situation": s(PP.DELAI)},
+            {"client": "B", "montant": 70.0, "situation": s(PP.DELAI)},
+            {"client": "C", "montant": 70.0, "situation": None}])
+        self.assertEqual(par, {"A": {"ventes": 2, "retard": 40, "montant": 150.5, "impaye": True}})
+
+
+class TestSurLeSite(unittest.TestCase):
+    """Sur la copie du site : les verdicts se tiennent avec les dettes de « Relance paiements »."""
+
+    def setUp(self):
+        import frappe
+        if not frappe.db or not frappe.db.exists("DocType", "Config Prime Politique Paiement"):
+            self.skipTest("réglage absent de ce site")
+        frappe.flags.pop("_prime_dettes", None)
+
+    def test_ventes_en_dette_jugees(self):
+        import frappe
+        from customization_app import rapport_prime as RP
+        regles = PP.regles()
+        if not PP.a_des_regles(regles):
+            self.skipTest("aucune politique de paiement réglée sur ce site")
+        dettes = RP._dettes_ouvertes()
+        ventes = PP.ventes_en_dette()
+        self.assertEqual({v["commande"] for v in ventes}, set(dettes))
+        groupes = dict(frappe.db.sql("SELECT name, customer_group FROM `tabCustomer`"))
+        for v in ventes:
+            s = v["situation"]
+            regle = PP.regle_du_groupe(regles, groupes.get(v["client"]))
+            if not regle:
+                self.assertIsNone(s)                                  # groupe sans règle : pas jugée
+            elif v["montant"] >= PP.SEUIL:
+                self.assertIn(s["etat"], (PP.DELAI, PP.HORS))         # elle doit encore de l'argent : jamais « ok »
+            # (un reste de moins de SEUIL dinars est un arrondi : la vente est jugée sur ses règlements)
+        clients = [{"customer": c} for c in {v["client"] for v in ventes}]
+        PP.completer_relance(clients)
+        hors = {c["customer"]: c["hors_regle"] for c in clients if c["hors_regle"]}
+        self.assertEqual(hors, PP.clients_hors_regle(ventes))
+
+    def test_sans_regle_rien_n_est_juge(self):
+        vide = {"groupes": {}, "defaut": None}
+        self.assertEqual(PP.situations([{"commande": "X", "client": "Y", "livree_le": "2026-01-01"}], r=vide), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

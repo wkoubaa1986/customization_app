@@ -1,0 +1,51 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 06:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "customer_group",
+  "jours_dette",
+  "jours_echeance"
+ ],
+ "fields": [
+  {
+   "fieldname": "customer_group",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Groupe de clients (vide = tous les autres)",
+   "options": "Customer Group",
+   "columns": 4
+  },
+  {
+   "fieldname": "jours_dette",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Dette acceptée sans papier (jours)",
+   "description": "Jours après la livraison. Passé ce délai, la vente doit être payée ou couverte par un chèque / une traite. 0 = paiement comptant.",
+   "non_negative": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "jours_echeance",
+   "fieldtype": "Int",
+   "in_list_view": 1,
+   "label": "Chèque / traite : en banque au plus tard (jours)",
+   "description": "Jours après la livraison. 0 = pas de règle sur les chèques et les traites.",
+   "non_negative": 1,
+   "columns": 3
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-08 06:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Config Prime Politique Paiement",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

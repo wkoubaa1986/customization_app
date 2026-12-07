@@ -349,7 +349,7 @@ class RapportPrime {
       const piece = l.type === "Perte"
         ? `<div class="rp-muted" style="font-size:10.5px">✖ <a href="/app/${l.perte.piece_type === "Journal Entry" ? "journal-entry" : "payment-entry"}/${l.retour}" target="_blank">${l.retour}</a> · vente du ${frappe.datetime.str_to_user(l.date_vente)}</div>`
         : l.retour ? `<div class="rp-muted" style="font-size:10.5px">↩ <a href="/app/delivery-note/${l.retour}" target="_blank">${l.retour}</a></div>` : "";
-      return `<tr${l.retour ? ' class="rp-retour"' : l.perte ? ' class="rp-perdue"' : l.dette ? ' class="rp-dette"' : ""}><td><a href="/app/sales-order/${l.commande}" target="_blank">${l.commande}</a>${piece}</td>
+      return `<tr${l.retour ? ' class="rp-retour"' : l.perte ? ' class="rp-perdue"' : (l.paiement && l.paiement.etat === "hors") ? ' class="rp-hors"' : l.dette ? ' class="rp-dette"' : ""}><td><a href="/app/sales-order/${l.commande}" target="_blank">${l.commande}</a>${piece}</td>
         <td>${frappe.datetime.str_to_user(l.date_commande)}</td><td>${frappe.datetime.str_to_user(l.date_livraison)}</td>
         <td><a href="/app/customer/${encodeURIComponent(l.client)}" target="_blank">${esc(l.client_nom || l.client)}</a></td>
         <td class="num">${this._fmt(l.ttc)}</td><td class="num">${this._fmt(l.ttc_e)}</td><td class="num">${this._fmt(l.ht)}</td><td class="num">${this._fmt(l.ht_e)}</td>
@@ -369,7 +369,19 @@ class RapportPrime {
       const dues = ls.filter((l) => l.dette && !l.retour && !l.perte);
       if (!dues.length) return "";
       const du = dues.reduce((a, l) => a + l.dette.montant, 0), prime = dues.reduce((a, l) => a + l.prime, 0);
-      return `<div class="rp-dette-resume"><b>${dues.length} vente${dues.length > 1 ? "s" : ""} encore en dette</b> (en jaune) : ${this._fmt(du)} restent à payer · prime comptée dessus : ${this._fmt(prime)}</div>`;
+      const hors = dues.filter((l) => l.paiement && l.paiement.etat === "hors").length;
+      return `<div class="rp-dette-resume"><b>${dues.length} vente${dues.length > 1 ? "s" : ""} encore en dette</b> (en jaune${hors ? ", en orange si le délai est dépassé" : ""}) : ${this._fmt(du)} restent à payer · prime comptée dessus : ${this._fmt(prime)}</div>`;
+    };
+    // Politique de paiement (Config Prime, par groupe de clients) : la mesure des ventes jugées. Rien n’est retiré.
+    const politique = (ls) => {
+      const j = ls.filter((l) => l.paiement && !l.retour && !l.perte);
+      if (!j.length) return "";
+      const n = (e) => j.filter((l) => l.paiement.etat === e).length;
+      const dans = n("ok") + n("delai"), hors = n("hors"), tard = n("retard");
+      return `<div class="rp-politique"><b>Politique de paiement</b> : ${dans} vente${dans > 1 ? "s" : ""} sur ${j.length} dans la règle (<b>${flt(100 * dans / j.length, 1)} %</b>)`
+        + (hors ? ` · <span class="rp-badge hors">${hors} hors règle</span>` : "")
+        + (tard ? ` · <span class="rp-badge tard">${tard} payée${tard > 1 ? "s" : ""} en retard</span>` : "")
+        + ` <span class="rp-muted">— clients dont le groupe a un délai de paiement ; la prime n’est pas modifiée</span></div>`;
     };
     let h = `<div class="rp-onglets">${onglets}</div>`;
     if (actif === "tout") {
@@ -381,7 +393,7 @@ class RapportPrime {
         h += total(`${trim ? trim.libelle : t} <span class="rp-muted">· ${compte(ls)}</span>`, ls, "rp-trim") + ls.map(ligne).join("");
       });
       h += total("Total de l’année", det.lignes.filter((l) => l.trimestre), "rp-total") + "</tbody></table>";
-      h += en_dette(det.lignes.filter((l) => l.trimestre));
+      h += politique(det.lignes.filter((l) => l.trimestre)) + en_dette(det.lignes.filter((l) => l.trimestre));
     } else {
       const ls = groupes[actif] || [];
       const trim = det.trimestres.find((x) => x.code === actif);
@@ -390,7 +402,7 @@ class RapportPrime {
       } else {
         h += `<div class="rp-onglet-resume">${compte(ls)}${actif === "hors" ? " — livrées avant l’année, non comptées" : ""}</div>`
           + entete + ls.map(ligne).join("") + total(actif === "hors" ? "Total (non compté)" : `Total ${trim ? trim.libelle : ""}`, ls, "rp-total") + "</tbody></table>";
-        h += en_dette(ls);
+        h += politique(ls) + en_dette(ls);
       }
     }
     this.$root.find("#rp-lignes").html(h);
@@ -407,8 +419,19 @@ class RapportPrime {
     else if (l.retour) b.push('<span class="rp-badge retour">Retour</span>');
     else if (l.perte) b.push(`<span class="rp-badge perdue" title="Perte de non paiement de ${this._fmt(l.perte.montant)} : sa prime est retirée le ${frappe.datetime.str_to_user(l.perte.jour)}">Non payée · retirée le ${frappe.datetime.str_to_user(l.perte.jour)}</span>`);
     else if (l.type) b.push(`<span class="rp-badge">${l.type}</span>`);
+    const pp = !l.retour && !l.perte ? l.paiement : null;
+    if (pp && pp.etat === "hors") {
+      const regle = `Règle du groupe ${frappe.utils.escape_html(pp.groupe || "")} : dette acceptée ${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après la livraison, soit jusqu’au ${frappe.datetime.str_to_user(pp.limite)}`;
+      b.push(pp.motif === "impaye"
+        ? `<span class="rp-badge hors" title="${regle}. Chèque ou traite revenu impayé.">Hors règle · impayé</span>`
+        : `<span class="rp-badge hors" title="${regle}">Hors règle · ${pp.retard} j de retard</span>`);
+    } else if (pp && pp.etat === "retard") {
+      b.push(pp.motif === "banque_tard"
+        ? `<span class="rp-badge tard" title="Chèque ou traite entré en banque après le ${frappe.datetime.str_to_user(pp.limite_banque)} (${pp.jours_echeance} jours après la livraison)">Chèque / traite tardif · ${pp.retard} j</span>`
+        : `<span class="rp-badge tard" title="Réglée après le ${frappe.datetime.str_to_user(pp.limite)} (${pp.jours_dette} jour${pp.jours_dette > 1 ? "s" : ""} après la livraison)">Payée en retard · ${pp.retard} j</span>`);
+    }
     if (l.dette && !l.retour && !l.perte) {
-      b.push(`<span class="rp-badge dette" title="${frappe.utils.escape_html((l.dette.natures || []).join(", "))} depuis le ${frappe.datetime.str_to_user(l.dette.depuis)} : la prime de cette vente reste comptée">En dette · ${this._fmt(l.dette.montant)}</span>`);
+      b.push(`<span class="rp-badge dette" title="${frappe.utils.escape_html((l.dette.natures || []).join(", "))} depuis le ${frappe.datetime.str_to_user(l.dette.depuis)}${pp && pp.etat === "delai" ? ` — dans le délai jusqu’au ${frappe.datetime.str_to_user(pp.limite)}` : ""} : la prime de cette vente reste comptée">En dette · ${this._fmt(l.dette.montant)}</span>`);
     }
     if (l.nouveau_depuis && !l.partage) {
       b.push(`<span class="rp-badge nouveau" title="Nouveau client pro depuis le ${frappe.datetime.str_to_user(l.nouveau_depuis)}">Nouveau pro · ${flt(l.taux * 100, 2)} %</span>`);

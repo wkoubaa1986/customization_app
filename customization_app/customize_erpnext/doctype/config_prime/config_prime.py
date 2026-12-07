@@ -84,3 +84,14 @@ class ConfigPrime(Document):
             vus.add(l.sales_person)
         if cint(self.get("jours_relance")) < 0:
             frappe.throw(_("Suivi des paiements : le rythme des relances ne peut pas être négatif."))
+        # Politique de paiement : une seule ligne par groupe de clients, une seule ligne « tous les autres ».
+        groupes = set()
+        for l in self.get("politique_paiement") or []:
+            cle = l.customer_group or ""
+            if cle in groupes:
+                frappe.throw(_("Politique de paiement : {0} figure deux fois.").format(l.customer_group or _("la ligne sans groupe (tous les autres)")))
+            groupes.add(cle)
+            if cint(l.jours_dette) < 0 or cint(l.jours_echeance) < 0:
+                frappe.throw(_("Politique de paiement : un délai ne peut pas être négatif."))
+            if cint(l.jours_echeance) and cint(l.jours_echeance) < cint(l.jours_dette):
+                frappe.throw(_("Politique de paiement ({0}) : le délai d'entrée en banque du chèque / de la traite ne peut pas être plus court que la dette acceptée.").format(l.customer_group or _("tous les autres")))

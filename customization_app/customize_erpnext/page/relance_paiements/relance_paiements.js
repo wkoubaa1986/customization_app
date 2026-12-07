@@ -100,6 +100,7 @@ class RelancePaiements {
 		.rp-resp .sous b.rouge { color:#b91c1c; } .rp-resp .sous b.vert { color:#15803d; }
 		.rp-resp.ras { cursor:default; background:#f8fafc; }
 		.rp-qui { font-size:12px; font-weight:600; white-space:nowrap; }
+		.rp-hors { display:inline-block; margin-top:3px; font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:8px; background:#f97316; color:#fff; white-space:nowrap; }
 		.rp-qui-ligne { display:flex; align-items:center; gap:4px; }
 		.rp-qui-main { font-size:11px; }
 		.rp-qui-edit { border:0; background:none; color:#64748b; cursor:pointer; padding:0 3px; font-size:13px; line-height:1; }
@@ -598,6 +599,15 @@ class RelancePaiements {
 		return `<div class="rp-qui-ligne">${affecte}${qui}${crayon}</div><div class="rp-qui-sous ${c.a_relancer ? 'rouge' : 'vert'}" title="${this.esc(pourquoi)}">${quand}</div>`;
 	}
 
+	// Politique de paiement (Config Prime) : ce client a une vente qui a dépassé le délai de son groupe.
+	hors_regle_html(c) {
+		const h = c.hors_regle;
+		if (!h) return '';
+		const quoi = `${h.ventes} ${h.ventes > 1 ? __('ventes hors règle') : __('vente hors règle')} : ${this.tnd(h.montant)}`;
+		const texte = h.retard > 0 ? `${__('Hors règle')} · ${h.retard} j` : __('Hors règle · impayé');
+		return `<div><span class="rp-hors" title="${this.esc(quoi)} — ${__('délai de paiement de son groupe de clients dépassé')}${h.impaye ? ' ; ' + __('chèque ou traite impayé') : ''}">${texte}</span></div>`;
+	}
+
 	raison_txt(c) {
 		return { client: __('affecté à la main'), confie: `${__('client de')} ${c.vendeur}`, vendeur: __('son vendeur'),
 			sans_vendeur: __('client sans vendeur'), vendeur_parti: `${__('vendeur')} ${c.vendeur} ${__('sans fiche active')}` }[c.responsable_raison] || '';
@@ -676,7 +686,7 @@ class RelancePaiements {
 					return `
 					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}">
 						<td><input type="checkbox" class="rp-row-check" ${checked}></td>
-						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}
+						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.hors_regle_html(c)}
 							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false) : ''}${this.resume_client(c)}</td>
 						<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
 						<td>${this.responsable_html(c)}</td>

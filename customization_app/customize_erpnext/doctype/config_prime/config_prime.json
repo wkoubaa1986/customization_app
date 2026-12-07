@@ -63,7 +63,11 @@
   "section_renvois",
   "paiements_renvois",
   "section_rythme",
-  "jours_relance"
+  "jours_relance",
+  "section_politique",
+  "note_politique",
+  "politique_paiement",
+  "defauts_politique_poses"
  ],
  "fields": [
   {
@@ -406,11 +410,35 @@
    "fieldtype": "Int",
    "label": "Une dette doit être relancée tous les (jours)",
    "description": "Au-delà, le client est compté « à relancer » dans le résumé de son responsable."
+  },
+  {
+   "fieldname": "section_politique",
+   "fieldtype": "Section Break",
+   "label": "Politique de paiement, par groupe de clients"
+  },
+  {
+   "fieldname": "note_politique",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">Le délai laissé à chaque groupe de clients pour payer, compté depuis la <b>livraison</b>. Une vente encore en dette après ce délai, ou dont le chèque / la traite est revenu impayé, est marquée <b>« Hors règle »</b> sur la page des primes et sur « Relance paiements ». La prime n’est pas modifiée : on montre et on mesure. Un groupe absent du tableau n’a pas de règle ; une ligne <b>sans groupe</b> vaut pour tous les autres groupes.</p>"
+  },
+  {
+   "fieldname": "politique_paiement",
+   "fieldtype": "Table",
+   "label": "Politique de paiement",
+   "options": "Config Prime Politique Paiement",
+   "description": "Exemple : Compte Pro, 60 jours de dette au plus, chèque ou traite en banque dans les 90 jours."
+  },
+  {
+   "default": "0",
+   "fieldname": "defauts_politique_poses",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Valeurs de départ de la politique de paiement posées"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 05:00:00.000000",
+ "modified": "2026-12-08 06:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

@@ -651,6 +651,19 @@ def poser_defauts():
         cfg.defauts_construction_poses = 1
         cfg.flags.ignore_permissions = True
         cfg.save()
+    if meta.has_field("defauts_politique_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_politique_poses")):
+        # Politique de paiement : ses deux règles du 07/12/2026 ; les autres groupes, c'est lui qui les saisit.
+        from customization_app.politique_paiement import REGLES_DEFAUT
+
+        cfg = frappe.get_doc("Config Prime")
+        if not cfg.get("politique_paiement"):
+            for groupe, jours_dette, jours_echeance in REGLES_DEFAUT:
+                if frappe.db.exists("Customer Group", groupe):
+                    cfg.append("politique_paiement", {"customer_group": groupe, "jours_dette": jours_dette,
+                                                      "jours_echeance": jours_echeance})
+        cfg.defauts_politique_poses = 1
+        cfg.flags.ignore_permissions = True
+        cfg.save()
     frappe.clear_cache(doctype="Config Prime")
 
 
@@ -1171,6 +1184,14 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
                 "nouveau_depuis": str(nouveau) if nouveau else None,
                 "type": "Perte",
             })
+    # Politique de paiement (par groupe de clients) : le verdict de chaque vente. MONTRÉ, la prime ne change pas.
+    from customization_app import politique_paiement as PP
+
+    ventes = [l for l in lignes if not l.get("retour")]
+    verdicts = PP.situations([{"commande": l["commande"], "client": l["client"], "livree_le": l["date_livraison"]}
+                              for l in ventes if not l.get("perte")])
+    for l in ventes:
+        l["paiement"] = verdicts.get(l["commande"])
     lignes.sort(key=lambda l: (l["date_livraison"], l["commande"], 1 if l.get("retour") else 0))
     return lignes
 
@@ -1960,12 +1981,27 @@ def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
             f"dégressif selon le délai entre la commande et la livraison{depuis}")
 
 
+def _classe_pdf(l: dict) -> str:
+    """Couleur d'une ligne de vente du PDF : orange hors règle de paiement, jaune encore en dette."""
+    if l.get("retour"):
+        return ""
+    if (l.get("paiement") or {}).get("etat") == "hors":
+        return " class=hors"
+    return " class=dette" if l.get("dette") else ""
+
+
 def _type_pdf(l: dict, esc) -> str:
     badges = []
     if l.get("retour"):
         badges.append("<span class=badge>Perte de non paiement</span>" if l.get("type") == "Perte" else "<span class=badge>Retour</span>")
     elif l.get("type"):
         badges.append(f"<span class=badge>{esc(l['type'])}</span>")
+    pp = None if l.get("retour") else l.get("paiement")
+    if pp and pp.get("etat") == "hors":
+        badges.append("<span class='badge hors'>Hors règle · impayé</span>" if pp.get("motif") == "impaye"
+                      else f"<span class='badge hors'>Hors règle · {cint(pp.get('retard'))} j de retard</span>")
+    elif pp and pp.get("etat") == "retard":
+        badges.append(f"<span class=badge>Payée en retard · {cint(pp.get('retard'))} j</span>")
     if l.get("dette") and not l.get("retour"):
         badges.append(f"<span class='badge dette'>En dette · {flt(l['dette']['montant'], 3):g}</span>")
     partage = l.get("partage") or {}
@@ -2034,6 +2070,7 @@ def _html_pdf(d: dict, devise: str) -> str:
       tr.trim td {{ background: #eef2f7; font-weight: bold; }} .kpi {{ font-size: 14px; font-weight: bold; }}
       .badge {{ font-size: 8.5px; font-weight: bold; padding: 1px 5px; border: 1px solid #9bb4d8; border-radius: 6px; color: #1f3a5f; }}
       tr.dette td {{ background: #fef9c3; }} .badge.dette {{ border-color: #ca8a04; color: #713f12; }}
+      tr.hors td {{ background: #ffedd5; }} .badge.hors {{ border-color: #ea580c; color: #9a3412; }}
       .ferme td {{ color: #aaa; }}
     </style></head><body>
     <h1>Rapport Prime {d['annee']} — {esc(d['employee_name'])}</h1>
@@ -2162,7 +2199,7 @@ def _html_pdf(d: dict, devise: str) -> str:
                      f"<td class='num'>{m(tot['ttc'])}</td><td class='num'>{m(tot['ttc_e'])}</td><td class='num'>{m(tot['ht'])}</td>"
                      f"<td class='num'>{m(tot['ht_e'])}</td><td class='num'>{m(tot['prime'])}</td><td></td></tr>")
             for l in ls:
-                h.append(f"<tr{' class=dette' if l.get('dette') and not l.get('retour') else ''}><td>{esc(l['commande'])}{' ↩ ' + esc(l['retour']) if l.get('retour') else ''}</td>"
+                h.append(f"<tr{_classe_pdf(l)}><td>{esc(l['commande'])}{' ↩ ' + esc(l['retour']) if l.get('retour') else ''}</td>"
                          f"<td>{format_date(l['date_commande'])}</td><td>{format_date(l['date_livraison'])}</td>"
                          f"<td>{esc(l['client_nom'] or l['client'])}</td><td class='num'>{m(l['ttc'])}</td><td class='num'>{m(l['ttc_e'])}</td>"
                          f"<td class='num'>{m(l['ht'])}</td><td class='num'>{m(l['ht_e'])}</td><td class='num'><b>{m(l['prime'])}</b></td>"

@@ -2991,6 +2991,11 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
     except Exception:
         frappe.log_error(frappe.get_traceback(), "Relance paiements : responsable des dettes")
 
+    # Politique de paiement (Config Prime) : les clients dont une vente a dépassé le délai de leur groupe.
+    from customization_app import politique_paiement
+
+    politique_paiement.completer_relance(result)
+
     # Tri par total décroissant
     result.sort(key=lambda x: x["total"], reverse=True)
 
