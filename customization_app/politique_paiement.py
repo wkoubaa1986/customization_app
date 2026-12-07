@@ -22,6 +22,12 @@ LES FAITS, commande par commande :
 - quand son chèque / sa traite est entré en banque : la pièce de paiement posée sur un compte de banque (le
   portefeuille « Chèques » / « Traite Bancaire » n'est pas la banque). Un chèque encore en portefeuille n'est pas jugé
   sur son échéance : elle n'est saisie nulle part.
+COMMANDE FACTURÉE : la dette et son règlement passent sur la FACTURE. La pièce garde le plus souvent la commande
+d'origine (`custom_source_sales_order`, ou son numéro dans la remarque) ; une facture d'une seule commande ne laisse
+aucun doute. Reste la facture de plusieurs commandes payée sans commande notée : le paiement du même montant que la
+dette d'une commande est le sien ; les autres (le chèque du mois) valent pour les commandes de cette facture dont la
+dette était passée sur la facture (échéancier resté sur « Dette non payée »), voir `repartir_sur_facture`. Une commande
+soldée par une écriture de journal (compensation avec un partenaire) est payée le jour de l'écriture.
 LIMITE CONNUE : le jour où le client REMET un chèque / une traite n'est pas saisi de façon sûre (la ligne de
 l'échéancier porte tantôt ce jour, tantôt l'échéance). Un chèque / une traite est donc jugé sur le seul délai de
 banque, pas sur « remis dans les 15 jours ». Et une vente dont on ne retrouve aucun règlement n'est PAS jugée.
@@ -191,6 +197,29 @@ def a_des_regles(r: dict | None = None) -> bool:
     return bool(r.get("groupes") or r.get("defaut") or r.get("accords"))
 
 
+def repartir_sur_facture(pieces, dettes: dict, tolerance: float = 0.05) -> dict:
+    """À quelles commandes reviennent les paiements d'une FACTURE de plusieurs commandes, quand la pièce ne dit pas
+    laquelle elle règle. PURE.
+
+    pieces : [(clé, montant)] dans l'ordre des jours ; dettes : {commande: montant de sa dette passée sur la facture}.
+    → {clé: [commandes]}. Un paiement du MÊME montant que la dette d'une commande est le sien, et cette commande est
+    alors réglée (à montants égaux : la plus ancienne commande d'abord). Les autres paiements — le chèque du mois, un
+    acompte — valent pour toutes les commandes qui restent. Une commande de la facture absente de `dettes` a été
+    réglée sur elle-même : ces paiements ne la concernent pas."""
+    reste = dict(dettes or {})
+    out, libres = {}, []
+    for cle, montant in pieces or []:
+        egales = sorted(c for c, d in reste.items() if abs(flt(d) - flt(montant)) <= flt(tolerance))
+        if egales:
+            out[cle] = [egales[0]]
+            reste.pop(egales[0])
+        else:
+            libres.append(cle)
+    for cle in libres:
+        out[cle] = sorted(reste)
+    return out
+
+
 def _echeancier(commandes: tuple) -> tuple[dict, dict]:
     """({commande: [(jour, montant)] réglés en espèces / virement / carte}, {commande: idem en chèque / traite}) :
     les lignes de l'échéancier de la commande (hors dette, retenue, avoir, perte). Le jour d'une ligne chèque / traite
@@ -209,14 +238,16 @@ def _pieces(commandes: tuple, clients: tuple, depuis) -> tuple[dict, dict]:
     """Les pièces de paiement de ces commandes, mêmes deux listes que `_echeancier`. Espèces / virement / carte : le
     jour de la pièce. Chèque / traite : le jour où il est ENTRÉ EN BANQUE (pièce posée sur un compte de banque ; la
     date du chèque si elle est plus tardive) — encore en portefeuille, il n'est pas jugé. La pièce vise la commande, ou
-    la facture du mois : elle revient alors à sa commande d'origine, sans rien deviner (`commande_d_une_dette`)."""
+    la FACTURE : elle revient alors à sa commande d'origine (`commande_d_une_dette`) ou, faute de la connaître, aux
+    commandes de cette facture dont la dette était passée sur la facture (`repartir_sur_facture`). Les écritures de
+    journal qui soldent une commande ou une facture comptent comme un règlement en espèces."""
     from customization_app.rapport_prime import COMPTE_PERTE, commande_d_une_dette
 
     payes, papiers = defaultdict(list), defaultdict(list)
     if not commandes or not clients:
         return payes, papiers
-    exclus = tuple(set(PORTEFEUILLES) | set(COMPTES_DETTE)
-                   | set(frappe.get_all("Account", filters={"account_name": COMPTE_PERTE}, pluck="name"))) or ("",)
+    pertes = tuple(frappe.get_all("Account", filters={"account_name": COMPTE_PERTE}, pluck="name")) or ("",)
+    exclus = tuple(set(PORTEFEUILLES) | set(COMPTES_DETTE) | set(pertes)) or ("",)
     source = "pe.custom_source_sales_order" if frappe.db.has_column("Payment Entry", "custom_source_sales_order") else "NULL"
     rows = frappe.db.sql(f"""
         SELECT pe.name AS piece, pe.mode_of_payment AS mode, pe.posting_date AS jour, pe.reference_date AS jour_piece,
@@ -229,7 +260,16 @@ def _pieces(commandes: tuple, clients: tuple, depuis) -> tuple[dict, dict]:
           AND IFNULL(pe.mode_of_payment, '') NOT IN %(modes)s AND pe.paid_to NOT IN %(exclus)s
           AND r.reference_doctype IN ('Sales Order', 'Sales Invoice')
     """, {"clients": clients, "depuis": depuis, "modes": MODES_HORS, "exclus": exclus}, as_dict=True)
-    factures = tuple({r.dn for r in rows if r.dt == "Sales Invoice"})
+    ecritures = frappe.db.sql("""
+        SELECT a.reference_type AS dt, a.reference_name AS dn, je.posting_date AS jour, a.credit AS montant
+        FROM `tabJournal Entry Account` a
+        JOIN `tabJournal Entry` je ON je.name = a.parent
+        WHERE je.docstatus = 1 AND je.voucher_type != 'Credit Note' AND je.posting_date >= %(depuis)s
+          AND a.party_type = 'Customer' AND a.party IN %(clients)s AND a.credit > 0
+          AND a.reference_type IN ('Sales Order', 'Sales Invoice')
+          AND NOT EXISTS (SELECT 1 FROM `tabJournal Entry Account` p WHERE p.parent = a.parent AND p.account IN %(pertes)s)
+    """, {"clients": clients, "depuis": depuis, "pertes": pertes}, as_dict=True)
+    factures = tuple({r.dn for r in rows + ecritures if r.dt == "Sales Invoice"})
     commandes_facture = defaultdict(list)
     if factures:
         for f in frappe.db.sql("""
@@ -237,16 +277,38 @@ def _pieces(commandes: tuple, clients: tuple, depuis) -> tuple[dict, dict]:
             WHERE parent IN %s AND IFNULL(sales_order, '') != ''""", (factures,), as_dict=True):
             commandes_facture[f.parent].append(f.sales_order)
     voulues = set(commandes)
-    for r in rows:
-        commande = r.dn if r.dt == "Sales Order" else commande_d_une_dette(r.source, r.remarque, commandes_facture.get(r.dn))
-        if commande not in voulues:
-            continue
-        if est_papier(r.mode):
-            # (jour d'entrée en banque, montant, jour où le papier a été REÇU)
-            papiers[commande].append((max(getdate(r.jour), getdate(r.jour_piece or r.jour)), flt(r.montant),
-                                      min(getdate(r.jour), getdate(r.jour_piece or r.jour))))
-        else:
-            payes[commande].append((r.jour, flt(r.montant)))
+    # RÉGLÉ PAR UNE ÉCRITURE (compensation avec un partenaire, compte en devises…) : même jour, même poids qu'un
+    # règlement en espèces. Ni l'avoir, ni la perte de non paiement : ce ne sont pas des paiements.
+    rows = sorted(list(rows) + list(ecritures), key=lambda r: (getdate(r.jour), r.get("piece") or ""))
+    # PAIEMENT PORTÉ PAR LA FACTURE (« il y a des commandes liées à des factures, le paiement devient lié à une
+    # facture », 07/12/2026). La pièce qui paie une facture garde le plus souvent sa commande d'origine. Sinon, sur une
+    # facture de plusieurs commandes, elle se répartit (`repartir_sur_facture`) entre les commandes dont la dette est
+    # « passée sur la facture » : celles dont l'échéancier porte encore une ligne « Dette non payée » (la caisse ne l'a
+    # pas réécrite, puisque le règlement s'est fait sur la facture).
+    designee, sans_commande = {}, defaultdict(list)
+    for i, r in enumerate(rows):
+        designee[i] = r.dn if r.dt == "Sales Order" else commande_d_une_dette(r.get("source"), r.get("remarque"), commandes_facture.get(r.dn))
+        if not designee[i]:
+            sans_commande[r.dn].append((i, flt(r.montant)))
+    reparties = {}
+    if sans_commande:
+        de_ces_factures = tuple({c for f in sans_commande for c in commandes_facture.get(f) or []}) or ("",)
+        sur_facture = dict(frappe.db.sql("""
+            SELECT parent, SUM(payment_amount) FROM `tabPayment Schedule`
+            WHERE parenttype = 'Sales Order' AND parent IN %s AND mode_of_payment = 'Dette non payée'
+            GROUP BY parent HAVING SUM(payment_amount) >= %s""", (de_ces_factures, SEUIL)))
+        for f, pieces in sans_commande.items():
+            reparties.update(repartir_sur_facture(pieces, {c: sur_facture[c] for c in commandes_facture.get(f) or [] if c in sur_facture}))
+    for i, r in enumerate(rows):
+        for commande in ([designee[i]] if designee[i] else reparties.get(i) or []):
+            if commande not in voulues:
+                continue
+            if est_papier(r.get("mode")):
+                # (jour d'entrée en banque, montant, jour où le papier a été REÇU)
+                papiers[commande].append((max(getdate(r.jour), getdate(r.jour_piece or r.jour)), flt(r.montant),
+                                          min(getdate(r.jour), getdate(r.jour_piece or r.jour))))
+            else:
+                payes[commande].append((r.jour, flt(r.montant)))
     return payes, papiers
 
 

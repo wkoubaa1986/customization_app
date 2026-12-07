@@ -98,6 +98,24 @@ class TestReglesPures(unittest.TestCase):
         self.assertIsNone(PP.juger(PRO, None, reglements=[("2026-03-05", 500)]))            # pas livrée
         self.assertIsNone(PP.juger(PRO, "2026-03-05"))                                      # aucun règlement retrouvé
 
+    def test_paiement_d_une_facture_de_plusieurs_commandes(self):
+        # La facture du mois : quatre commandes, dont une réglée sur elle-même (absente des dettes passées sur la facture).
+        dettes = {"SO-1": 161.2, "SO-2": 759.55, "SO-4": 373.45}
+        # Chaque paiement du même montant que la dette d'une commande est le sien : il ne repousse pas les autres.
+        r = PP.repartir_sur_facture([("a", 161.2), ("b", 759.55), ("c", 373.45)], dettes)
+        self.assertEqual(r, {"a": ["SO-1"], "b": ["SO-2"], "c": ["SO-4"]})
+        # Le chèque du mois (aucun montant ne correspond) vaut pour toutes les commandes passées sur la facture…
+        self.assertEqual(PP.repartir_sur_facture([("cheque", 1294.2)], dettes), {"cheque": ["SO-1", "SO-2", "SO-4"]})
+        # … mais plus pour celle qu'un paiement à son montant a déjà réglée.
+        r = PP.repartir_sur_facture([("a", 161.2), ("cheque", 1133.0)], dettes)
+        self.assertEqual(r, {"a": ["SO-1"], "cheque": ["SO-2", "SO-4"]})
+        # Deux dettes du même montant : un paiement chacune, la plus ancienne commande d'abord.
+        r = PP.repartir_sur_facture([("a", 50), ("b", 50)], {"SO-9": 50, "SO-3": 50})
+        self.assertEqual(r, {"a": ["SO-3"], "b": ["SO-9"]})
+        # Aucune commande passée sur la facture : le paiement ne se pose sur aucune, sans rien deviner.
+        self.assertEqual(PP.repartir_sur_facture([("a", 80)], {}), {"a": []})
+        self.assertEqual(PP.repartir_sur_facture([], dettes), {})
+
     def test_resume_et_clients(self):
         s = lambda etat, **k: dict({"etat": etat}, **k)
         r = PP.resume([s(PP.OK), s(PP.OK), s(PP.DELAI), s(PP.HORS), s(PP.RETARD), None])
@@ -143,6 +161,48 @@ class TestSurLeSite(unittest.TestCase):
         PP.completer_relance(clients)
         hors = {c["customer"]: c["hors_regle"] for c in clients if c["hors_regle"]}
         self.assertEqual(hors, PP.clients_hors_regle(ventes))
+
+    def test_paiement_porte_par_la_facture(self):
+        """« Il y a des commandes liées à des factures, le paiement devient lié à une facture » : le paiement d'une
+        facture de plusieurs commandes, sans commande notée, est retrouvé pour les commandes passées sur la facture."""
+        import frappe
+        from frappe.utils import add_days, flt
+        from customization_app import rapport_prime as RP
+
+        if not frappe.db.has_column("Payment Entry", "custom_source_sales_order"):
+            self.skipTest("champ absent de ce site")
+        exclus = tuple(set(PP.PORTEFEUILLES) | set(PP.COMPTES_DETTE)
+                       | set(frappe.get_all("Account", filters={"account_name": RP.COMPTE_PERTE}, pluck="name")))
+        pieces = frappe.db.sql("""
+            SELECT pe.name, pe.party, pe.posting_date, pe.remarks, r.reference_name AS facture, r.allocated_amount AS montant
+            FROM `tabPayment Entry` pe JOIN `tabPayment Entry Reference` r ON r.parent = pe.name
+            WHERE pe.docstatus = 1 AND pe.payment_type = 'Receive' AND pe.party_type = 'Customer'
+              AND r.reference_doctype = 'Sales Invoice' AND IFNULL(pe.custom_source_sales_order, '') = ''
+              AND IFNULL(pe.mode_of_payment, '') NOT IN %s AND pe.paid_to NOT IN %s AND r.allocated_amount >= %s
+            ORDER BY pe.posting_date DESC LIMIT 300""", (PP.MODES_HORS, exclus, PP.SEUIL), as_dict=True)
+        vues = 0
+        for piece in pieces:
+            commandes = frappe.db.sql_list("""SELECT DISTINCT sales_order FROM `tabSales Invoice Item`
+                                              WHERE parent = %s AND IFNULL(sales_order, '') != ''""", piece.facture)
+            if len(commandes) < 2 or RP.commande_d_une_dette(None, piece.remarks, commandes):
+                continue
+            sur_facture = set(frappe.db.sql_list("""
+                SELECT parent FROM `tabPayment Schedule` WHERE parenttype = 'Sales Order' AND parent IN %s
+                  AND mode_of_payment = 'Dette non payée' GROUP BY parent HAVING SUM(payment_amount) >= %s""",
+                                                 (tuple(commandes), PP.SEUIL)))
+            payes, papiers = PP._pieces(tuple(commandes), (piece.party,), add_days(piece.posting_date, -PP.AVANCE_JOURS))
+            recues = {c for c in commandes
+                      if any(abs(flt(l[1]) - flt(piece.montant)) < 0.005 for l in payes.get(c, []) + papiers.get(c, []))}
+            self.assertLessEqual(recues, sur_facture, piece.name)     # jamais sur une commande réglée sur elle-même
+            if sur_facture:
+                self.assertTrue(recues, piece.name)                   # le paiement n'est plus perdu
+                regles = PP.derniers_reglements(tuple(recues), (piece.party,), add_days(piece.posting_date, -PP.AVANCE_JOURS))
+                self.assertEqual(set(regles), recues)
+                vues += 1
+            if vues >= 5:
+                break
+        if not vues:
+            self.skipTest("aucune facture de plusieurs commandes payée sans commande notée sur ce site")
 
     def test_accorder_puis_retirer(self):
         """Sur le site, SANS TRACE : l'accord posé change le verdict du client, le retirer le remet à la règle du groupe."""
