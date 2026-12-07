@@ -40,6 +40,7 @@ class ConfigPrime(Document):
             if modes.get(p.employee, "Ventes") not in ("Ventes", "Ventes + Main d'œuvre"):
                 sans_ventes.add(nom)
         self._valider_construction()
+        self._valider_suivi_des_paiements()
         if sans_ventes:
             # La prime annuelle se calcule sur les ventes : sans ventes comptées, ce barème ne donnera rien.
             frappe.msgprint(_("Prime annuelle : {0} n'a pas de prime calculée sur les ventes (voir « Mode par employé ») ; "
@@ -71,3 +72,13 @@ class ConfigPrime(Document):
                             indicator="orange", alert=True)
         if (self.get("construction_employes") or []) and not self.get("date_construction"):
             frappe.msgprint(_("Prime de construction : sans date de départ, elle ne sera pas calculée."), indicator="orange", alert=True)
+
+    def _valider_suivi_des_paiements(self):
+        """Qui relance les dettes : un vendeur ne peut être confié qu'à une personne."""
+        vus = set()
+        for l in self.get("paiements_renvois") or []:
+            if l.sales_person in vus:
+                frappe.throw(_("Suivi des paiements : les clients de {0} sont confiés deux fois.").format(l.sales_person))
+            vus.add(l.sales_person)
+        if cint(self.get("jours_relance")) < 0:
+            frappe.throw(_("Suivi des paiements : le rythme des relances ne peut pas être négatif."))

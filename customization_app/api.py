@@ -2981,6 +2981,16 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
         c["derniere_relance"] = relances.get(c["customer"])
         c["commentaires"] = commentaires.get(c["customer"])
 
+    # Qui relance la dette de qui (Config Prime, onglet « Suivi des paiements ») : le responsable de chaque
+    # client et le résumé par personne. La page doit rester utilisable même si ce calcul échoue.
+    suivi = {"responsables": [], "jours": None, "ras": None}
+    try:
+        from customization_app import relance_responsable
+
+        suivi = relance_responsable.completer(result)
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Relance paiements : responsable des dettes")
+
     # Tri par total décroissant
     result.sort(key=lambda x: x["total"], reverse=True)
 
@@ -2992,7 +3002,7 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
         "total_traites": round(sum(c["traites"] for c in result), 3),
     }
 
-    return {"clients": result, "kpi": kpi}
+    return {"clients": result, "kpi": kpi, "suivi": suivi}
 
 
 @frappe.whitelist()

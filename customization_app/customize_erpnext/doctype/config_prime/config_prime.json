@@ -39,7 +39,18 @@
   "machines_construites",
   "section_construction_employes",
   "construction_employes",
-  "defauts_construction_poses"
+  "defauts_construction_poses",
+  "onglet_paiements",
+  "note_paiements",
+  "paiements_defaut",
+  "paiements_defaut_nom",
+  "column_break_5",
+  "paiements_ras",
+  "paiements_ras_nom",
+  "section_renvois",
+  "paiements_renvois",
+  "section_rythme",
+  "jours_relance"
  ],
  "fields": [
   {
@@ -242,11 +253,76 @@
    "fieldtype": "Check",
    "hidden": 1,
    "label": "Valeurs de départ de la construction posées"
+  },
+  {
+   "fieldname": "onglet_paiements",
+   "fieldtype": "Tab Break",
+   "label": "Suivi des paiements"
+  },
+  {
+   "fieldname": "note_paiements",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">Qui relance les dettes des clients. Règle de base : la dette d’un client est relancée par <b>son vendeur</b> (l’équipe de vente de la fiche client). Le tableau ci-dessous confie les clients d’un vendeur à quelqu’un d’autre ; un client sans vendeur va à la personne indiquée. Le responsable de chaque dette se voit sur la page « Relance paiements », avec un résumé par personne.</p>"
+  },
+  {
+   "fieldname": "paiements_defaut",
+   "fieldtype": "Link",
+   "options": "Employee",
+   "label": "Clients sans vendeur : relancés par"
+  },
+  {
+   "fetch_from": "paiements_defaut.employee_name",
+   "fieldname": "paiements_defaut_nom",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_5",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "paiements_ras",
+   "fieldtype": "Link",
+   "options": "Employee",
+   "label": "Retenues à la source : relancées par",
+   "description": "La personne qui réclame aux clients les certificats de retenue manquants."
+  },
+  {
+   "fetch_from": "paiements_ras.employee_name",
+   "fieldname": "paiements_ras_nom",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_renvois",
+   "fieldtype": "Section Break",
+   "label": "Clients d’un vendeur confiés à quelqu’un d’autre"
+  },
+  {
+   "fieldname": "paiements_renvois",
+   "fieldtype": "Table",
+   "label": "Renvois",
+   "options": "Config Prime Relance",
+   "description": "Exemple : les clients de Néjib sont relancés par Salma. Un vendeur absent de ce tableau relance lui-même ses clients."
+  },
+  {
+   "fieldname": "section_rythme",
+   "fieldtype": "Section Break",
+   "label": "Rythme"
+  },
+  {
+   "default": "15",
+   "fieldname": "jours_relance",
+   "fieldtype": "Int",
+   "label": "Une dette doit être relancée tous les (jours)",
+   "description": "Au-delà, le client est compté « à relancer » dans le résumé de son responsable."
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-07 23:30:00.000000",
+ "modified": "2026-12-08 00:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

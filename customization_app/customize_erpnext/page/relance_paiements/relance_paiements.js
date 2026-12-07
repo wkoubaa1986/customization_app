@@ -29,6 +29,10 @@ class RelancePaiements {
 		this.badges = {};
 		this.surveiller = [];
 		this.surveiller_ouvert = false;
+		// 👤 Qui relance la dette de qui (Config Prime, onglet « Suivi des paiements ») : le résumé par
+		// personne, et le filtre posé en cliquant sur une de ses cartes (null = tout le monde).
+		this.suivi = { responsables: [], jours: null, ras: null };
+		this.filtre_resp = null;
 
 		this.inject_styles();
 		this.render_layout();
@@ -82,6 +86,22 @@ class RelancePaiements {
 		.rp-kpi.surv { border-color:#fde047; background:#fefce8; } .rp-kpi.surv .val { color:#854d0e; }
 		.rp-kpi .sous { font-size:11px; color:#64748b; margin-top:2px; }
 		.rp-kpi.actif { box-shadow:0 0 0 2px #0f172a inset; }
+		.rp-resp-zone { margin:-6px 0 18px; }
+		.rp-resp-titre { font-size:12px; font-weight:700; color:#334155; margin-bottom:8px; }
+		.rp-resp-titre span { font-weight:400; color:#64748b; margin-left:6px; }
+		.rp-resps { display:flex; flex-wrap:wrap; gap:10px; }
+		.rp-resp { flex:1 1 200px; max-width:320px; background:#fff; border:1px solid #e2e8f0; border-radius:10px; padding:10px 14px; cursor:pointer; }
+		.rp-resp:hover { border-color:#94a3b8; }
+		.rp-resp.actif { box-shadow:0 0 0 2px #0f172a inset; }
+		.rp-resp.vide { background:#fef2f2; border-color:#fca5a5; }
+		.rp-resp .nom { font-weight:700; font-size:13px; }
+		.rp-resp .val { font-size:17px; font-weight:700; margin-top:2px; }
+		.rp-resp .sous { font-size:11.5px; color:#64748b; margin-top:2px; }
+		.rp-resp .sous b.rouge { color:#b91c1c; } .rp-resp .sous b.vert { color:#15803d; }
+		.rp-resp.ras { cursor:default; background:#f8fafc; }
+		.rp-qui { font-size:12px; font-weight:600; white-space:nowrap; }
+		.rp-qui-sous { font-size:11px; color:#64748b; white-space:nowrap; }
+		.rp-qui-sous.rouge { color:#b91c1c; font-weight:600; } .rp-qui-sous.vert { color:#15803d; }
 		.rp-surveiller { background:#fff; border:1px solid #fde047; border-radius:10px; margin-bottom:18px; overflow:auto; }
 		.rp-surveiller .titre { padding:10px 12px; font-weight:700; background:#fefce8; border-bottom:1px solid #fde047; }
 		.rp-surveiller .titre span { font-weight:400; color:#64748b; font-size:12px; }
@@ -244,6 +264,8 @@ class RelancePaiements {
 			this.group_field.set_value('');
 			this.type_field.set_value('');
 			this.paie_field.set_value('');
+			this.filtre_resp = null;
+			this.render_responsables();
 			this.apply_filters();
 			this.render_kpis();
 		});
@@ -350,6 +372,7 @@ class RelancePaiements {
 		this.$body.html(`
 			<div class="rp-toolbar"></div>
 			<div class="rp-kpis"></div>
+			<div class="rp-resp-zone"></div>
 			<div class="rp-surveiller-zone"></div>
 			<div class="rp-selbar">
 				<span class="rp-selcount">0 sélectionné(s)</span>
@@ -365,6 +388,13 @@ class RelancePaiements {
 		`);
 
 		this.$kpis = this.$body.find('.rp-kpis');
+		this.$resp = this.$body.find('.rp-resp-zone');
+		this.$resp.on('click', '.rp-resp[data-resp]', (e) => {
+			const qui = String($(e.currentTarget).data('resp'));
+			this.filtre_resp = this.filtre_resp === qui ? null : qui;
+			this.render_responsables();
+			this.apply_filters();
+		});
 		this.$surveiller = this.$body.find('.rp-surveiller-zone');
 		// Cartes « Mauvais payeurs » (filtre le tableau) et « À surveiller » (ouvre la liste).
 		this.$kpis.on('click', '.rp-kpi.mauvais', () => {
@@ -396,7 +426,7 @@ class RelancePaiements {
 			customer_group: this.group_field.get_value() || null,
 			debt_type: this.type_field.get_value() || null,
 		};
-		this.$tbody.html(`<tr><td colspan="9" class="rp-empty">${__('Chargement…')}</td></tr>`);
+		this.$tbody.html(`<tr><td colspan="10" class="rp-empty">${__('Chargement…')}</td></tr>`);
 		frappe.call({
 			method: 'customization_app.api.get_relance_clients',
 			args,
@@ -404,9 +434,11 @@ class RelancePaiements {
 				const data = r.message || { clients: [], kpi: {} };
 				this.clients = data.clients || [];
 				this.kpi = data.kpi || {};
+				this.suivi = data.suivi || { responsables: [], jours: null, ras: null };
 				this.selected.clear();
 				this.update_selbar();
 				this.render_kpis();
+				this.render_responsables();
 				this.apply_filters();
 				this.load_badges();
 			},
@@ -457,6 +489,7 @@ class RelancePaiements {
 
 		this.filtered = this.clients.filter((c) => {
 			if (grp && c.customer_group !== grp) return false;
+			if (this.filtre_resp !== null && String(c.responsable || '') !== this.filtre_resp) return false;
 			if (paie && this.badge_paiement(c.customer) !== paie) return false;
 			if (type === 'dettes' && c.dettes <= 0.009) return false;
 			if (type === 'cheques' && c.cheques <= 0.009) return false;
@@ -491,6 +524,45 @@ class RelancePaiements {
 		`);
 	}
 
+	// 👤 Résumé par responsable : sa dette à relancer, ses clients, combien attendent une relance.
+	// Un clic sur une carte ne montre que ses clients ; un second clic les remontre tous.
+	render_responsables() {
+		const liste = (this.suivi && this.suivi.responsables) || [];
+		if (!liste.length) { this.$resp.empty(); return; }
+		const jours = this.suivi.jours || 15;
+		const cartes = liste.map((r) => {
+			const actif = this.filtre_resp === String(r.employee || '') ? ' actif' : '';
+			const retard = r.a_relancer
+				? `<b class="rouge">${r.a_relancer} à relancer</b> (${this.tnd(r.dette_a_relancer)})${r.jamais ? ` · ${r.jamais} jamais relancé${r.jamais > 1 ? 's' : ''}` : ''}`
+				: `<b class="vert">${__('tous relancés')}</b>`;
+			return `<div class="rp-resp${actif}${r.employee ? '' : ' vide'}" data-resp="${this.esc(r.employee || '')}" title="${__('Cliquer pour ne voir que ses clients')}">
+				<div class="nom">👤 ${this.esc(r.employee_name)}</div>
+				<div class="val">${this.tnd(r.dette)}</div>
+				<div class="sous">${r.clients} client${r.clients > 1 ? 's' : ''} · ${retard}</div></div>`;
+		}).join('');
+		const ras = this.suivi.ras
+			? `<div class="rp-resp ras"><div class="nom">🧾 ${__('Retenues à la source')}</div>
+				<div class="sous">${__('Certificats réclamés par')} <b>${this.esc(this.suivi.ras.employee_name)}</b></div>
+				<div class="sous"><a href="/app/retenue-source-vente">${__('Voir les certificats manquants')}</a></div></div>`
+			: '';
+		this.$resp.html(`<div class="rp-resp-titre">👤 ${__('Qui relance')}
+				<span>${__('le vendeur du client, sinon la personne réglée — une dette se relance tous les')} ${jours} ${__('jours')}</span></div>
+			<div class="rp-resps">${cartes}${ras}</div>`);
+	}
+
+	// Cellule « Responsable » d'un client : qui doit le relancer, et depuis quand il ne l'a pas été.
+	responsable_html(c) {
+		if (c.responsable === undefined) return '';
+		const qui = c.responsable_nom
+			? `<div class="rp-qui">${this.esc(c.responsable_nom)}</div>`
+			: `<div class="rp-qui" style="color:#b91c1c">${__('Personne')}</div>`;
+		const j = c.jours_sans_relance;
+		const quand = j === null || j === undefined ? __('jamais relancé') : j === 0 ? __('relancé aujourd’hui') : `${__('relancé il y a')} ${j} j`;
+		const pourquoi = { confie: `${__('client de')} ${c.vendeur}`, vendeur: __('son vendeur'), sans_vendeur: __('client sans vendeur'),
+			vendeur_parti: `${__('vendeur')} ${c.vendeur} ${__('sans fiche active')}` }[c.responsable_raison] || '';
+		return `${qui}<div class="rp-qui-sous ${c.a_relancer ? 'rouge' : 'vert'}" title="${this.esc(pourquoi)}">${quand}</div>`;
+	}
+
 	// 🏷 « Mauvais payeurs » : doivent depuis plus de 60 jours (90 pour une société) ou ont un chèque / une traite sans
 	// provision. « À surveiller » : ne doivent plus rien, incident dans l'année.
 	kpi_badges_html() {
@@ -517,6 +589,7 @@ class RelancePaiements {
 				<th style="width:34px"><input type="checkbox" class="rp-check-all" ${allChecked ? 'checked' : ''}></th>
 				<th>Client</th>
 				<th>Groupe</th>
+				<th>Responsable</th>
 				<th>Téléphone</th>
 				<th class="num">Dettes</th>
 				<th class="num">Chèques</th>
@@ -527,7 +600,7 @@ class RelancePaiements {
 		`);
 
 		if (!this.filtered.length) {
-			this.$tbody.html(`<tr><td colspan="9" class="rp-empty">${__('Aucun client à relancer.')}</td></tr>`);
+			this.$tbody.html(`<tr><td colspan="10" class="rp-empty">${__('Aucun client à relancer.')}</td></tr>`);
 		} else {
 			const rows = this.filtered
 				.map((c) => {
@@ -542,6 +615,7 @@ class RelancePaiements {
 						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}
 							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false) : ''}${this.resume_client(c)}</td>
 						<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
+						<td>${this.responsable_html(c)}</td>
 						<td>${phone}</td>
 						<td class="num rp-amt-dettes">${c.dettes > 0.009 ? this.fmt(c.dettes) : '—'}</td>
 						<td class="num rp-amt-cheques">${c.cheques > 0.009 ? this.fmt(c.cheques) : '—'}</td>
@@ -730,7 +804,7 @@ class RelancePaiements {
 
 	detail_row_html(customer) {
 		return `<tr class="rp-detail-row" data-cust="${this.esc(customer)}">
-			<td></td><td colspan="8"><div class="rp-panneau">${this.detail_html(customer)}</div></td>
+			<td></td><td colspan="9"><div class="rp-panneau">${this.detail_html(customer)}</div></td>
 		</tr>`;
 	}
 
