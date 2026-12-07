@@ -76,6 +76,7 @@ déduits : reste = calculé − versé, par trimestre et en cumul.
 from __future__ import annotations
 
 import json
+import re
 from collections import defaultdict
 
 import frappe
@@ -359,6 +360,46 @@ def pertes_par_commande(pertes: list[dict], tolerance: float = PERTE_TOLEREE_DEF
         e["jour"], e["piece"], e["piece_type"] = str(p["jour"])[:10], p.get("piece"), p.get("piece_type")
         e["pieces"] += 1
     return {c: dict(e, montant=flt(e["montant"], PRECISION)) for c, e in par.items() if flt(e["montant"], PRECISION) > flt(tolerance)}
+
+
+NUMERO_COMMANDE = re.compile(r"SAL-ORD-\d{4}-\d+")
+
+
+def commande_d_une_dette(source: str | None, remarque: str | None, commandes_facture: list[str] | None) -> str | None:
+    """PURE. La commande que vise une dette rattachée à une FACTURE (la facture du mois regroupe
+    plusieurs commandes) : la commande d'origine notée sur la pièce ; à défaut le numéro de commande
+    écrit dans sa remarque, s'il fait partie de la facture ; à défaut la seule commande de la
+    facture. Sinon None : on ne devine pas."""
+    commandes = list(commandes_facture or [])
+    if source:
+        return source
+    for numero in NUMERO_COMMANDE.findall(remarque or ""):
+        if numero in commandes:
+            return numero
+    return commandes[0] if len(commandes) == 1 else None
+
+
+def dettes_par_commande(pieces: list[dict]) -> dict[str, dict]:
+    """PURE. Ce qui reste dû, commande par commande. `pieces` : une ligne par pièce de dette encore
+    ouverte ({piece, jour, nature, restant, parts: [(commande, montant de la pièce pour elle)]}).
+    Une pièce payée en partie ne laisse à chaque commande que sa part du restant.
+    → {commande: {"montant", "depuis" (la plus ancienne pièce), "pieces", "natures"}}."""
+    par = {}
+    for p in sorted(pieces, key=lambda p: (str(p.get("jour") or ""), str(p.get("piece") or ""))):
+        parts = [(c, flt(m)) for c, m in (p.get("parts") or []) if c and flt(m) > 0]
+        total = sum(m for _c, m in parts)
+        restant = flt(p.get("restant"))
+        if not total or restant <= 0:
+            continue
+        ratio = min(restant / total, 1.0)
+        for commande, montant in parts:
+            e = par.setdefault(commande, {"montant": 0.0, "depuis": str(p.get("jour") or "")[:10], "pieces": [], "natures": []})
+            e["montant"] += montant * ratio
+            if p.get("piece") and p["piece"] not in e["pieces"]:
+                e["pieces"].append(p["piece"])
+            if p.get("nature") and p["nature"] not in e["natures"]:
+                e["natures"].append(p["nature"])
+    return {c: dict(e, montant=flt(e["montant"], PRECISION)) for c, e in par.items() if flt(e["montant"], PRECISION) > 0.009}
 
 
 def regle_machine(item_group: str | None, item_code: str | None, machines: dict) -> dict | None:
@@ -819,6 +860,73 @@ def _pertes(debut: str, fin: str, depuis: str) -> list[dict]:
     return out
 
 
+def _dettes_ouvertes() -> dict[str, dict]:
+    """Ce que chaque commande doit ENCORE aujourd'hui, avec la règle de « Relance paiements » : les
+    pièces de paiement posées sur les comptes Dettes / Chèques sans provision / Traites sans
+    provision, règlements et pertes de non paiement déduits. Une dette rattachée à la facture du
+    mois revient à sa commande d'origine (`commande_d_une_dette`). Lu une fois par requête."""
+    if "_prime_dettes" in frappe.flags:
+        return frappe.flags["_prime_dettes"]
+    from customization_app.api import RELANCE_ACCOUNTS, _pertes_de_non_paiement, _relance_account_list
+
+    rows = frappe.db.sql("""
+        SELECT COALESCE(origine.name, pe.name) AS piece, gle.account AS compte,
+               SUM(gle.debit - gle.credit) AS restant
+        FROM `tabGL Entry` gle
+        INNER JOIN `tabPayment Entry` pe ON pe.name = gle.voucher_no
+        LEFT JOIN `tabPayment Entry` origine
+            ON pe.payment_type = 'Internal Transfer'
+           AND pe.paid_from = 'Chèques sans provision - A&S'
+           AND (origine.name = pe.custom_impaye_origine
+                OR (pe.paid_to = 'Espèces - A&S' AND origine.name = pe.reference_no))
+           AND origine.docstatus = 1
+        WHERE gle.voucher_type = 'Payment Entry' AND gle.is_cancelled = 0
+          AND gle.account IN %(comptes)s
+          AND COALESCE(origine.party_type, pe.party_type) = 'Customer'
+          AND COALESCE(origine.party, pe.party) IS NOT NULL
+        GROUP BY COALESCE(origine.name, pe.name), gle.account
+    """, {"comptes": _relance_account_list()}, as_dict=True)
+    restants, natures = defaultdict(float), {}
+    for r in rows:
+        restants[r.piece] += flt(r.restant)
+        natures.setdefault(r.piece, (RELANCE_ACCOUNTS.get(r.compte) or {}).get("label") or r.compte)
+    for p in _pertes_de_non_paiement():
+        if p.name in restants:
+            restants[p.name] -= flt(p.restant)
+    ouvertes = tuple(piece for piece, restant in restants.items() if restant > 0.009)
+    if not ouvertes:
+        frappe.flags["_prime_dettes"] = {}
+        return {}
+    source = "pe.custom_source_sales_order" if frappe.db.has_column("Payment Entry", "custom_source_sales_order") else "NULL"
+    refs = frappe.db.sql(f"""
+        SELECT pe.name AS piece, pe.posting_date AS jour, {source} AS source, pe.remarks AS remarque,
+               r.reference_doctype AS dt, r.reference_name AS dn, r.allocated_amount AS montant
+        FROM `tabPayment Entry` pe
+        JOIN `tabPayment Entry Reference` r ON r.parent = pe.name
+        WHERE pe.name IN %(pieces)s AND r.reference_doctype IN ('Sales Order', 'Sales Invoice')
+    """, {"pieces": ouvertes}, as_dict=True)
+    factures = tuple({r.dn for r in refs if r.dt == "Sales Invoice"})
+    commandes_facture = defaultdict(list)
+    if factures:
+        for f in frappe.db.sql("""
+            SELECT DISTINCT parent, sales_order FROM `tabSales Invoice Item`
+            WHERE parent IN %s AND IFNULL(sales_order, '') != ''""", (factures,), as_dict=True):
+            commandes_facture[f.parent].append(f.sales_order)
+    pieces = {}
+    for r in refs:
+        commande = r.dn if r.dt == "Sales Order" else commande_d_une_dette(r.source, r.remarque, commandes_facture.get(r.dn))
+        e = pieces.setdefault(r.piece, {"piece": r.piece, "jour": str(r.jour), "nature": natures.get(r.piece),
+                                        "restant": restants[r.piece], "parts": []})
+        # Une part sans commande reconnue reste dans la pièce : elle ne grossit pas la dette des autres.
+        e["parts"].append((commande, flt(r.montant)))
+    for e in pieces.values():
+        total = sum(m for _c, m in e["parts"])
+        connu = sum(m for c, m in e["parts"] if c)
+        e["restant"] = e["restant"] * (connu / total) if total else 0.0
+    frappe.flags["_prime_dettes"] = dettes_par_commande(list(pieces.values()))
+    return frappe.flags["_prime_dettes"]
+
+
 def _livraisons_des_pros(clients, groupes) -> dict[str, list]:
     """{client pro: dates de toutes ses livraisons} pour ceux de `clients` dont le groupe compte."""
     clients = [c for c in set(clients) if c]
@@ -964,6 +1072,7 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
         depart = depart_premiere_annee(pros[client], jour_livraison)
         return (config["taux_nouveau"], depart) if depart else (taux, None)
 
+    dettes = _dettes_ouvertes()
     lignes = []
     for c in commandes:
         part, role, avec = part_de(c.name, c.owner, c.customer, c.date_livraison)
@@ -992,6 +1101,8 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             "nouveau_depuis": str(nouveau) if nouveau else None,
             "type": "E/R" if c.name in er else "",
             "perte": perdues.get(c.name),
+            # Encore en dette aujourd'hui : SIGNALÉE (ligne jaune), la prime reste comptée.
+            "dette": None if perdues.get(c.name) else dettes.get(c.name),
         })
     for r in retours:
         part, role, avec = part_de(r.commande, r.owner, r.customer, r.date_livraison)
@@ -1855,6 +1966,8 @@ def _type_pdf(l: dict, esc) -> str:
         badges.append("<span class=badge>Perte de non paiement</span>" if l.get("type") == "Perte" else "<span class=badge>Retour</span>")
     elif l.get("type"):
         badges.append(f"<span class=badge>{esc(l['type'])}</span>")
+    if l.get("dette") and not l.get("retour"):
+        badges.append(f"<span class='badge dette'>En dette · {flt(l['dette']['montant'], 3):g}</span>")
     partage = l.get("partage") or {}
     if l.get("nouveau_depuis"):
         badges.append("<span class=badge>Nouveau pro</span>" if partage.get("role")
@@ -1920,6 +2033,7 @@ def _html_pdf(d: dict, devise: str) -> str:
       .zero {{ color: #888; }} .muted {{ color: #888; }} tr.tot td {{ font-weight: bold; background: #f7f7f7; }}
       tr.trim td {{ background: #eef2f7; font-weight: bold; }} .kpi {{ font-size: 14px; font-weight: bold; }}
       .badge {{ font-size: 8.5px; font-weight: bold; padding: 1px 5px; border: 1px solid #9bb4d8; border-radius: 6px; color: #1f3a5f; }}
+      tr.dette td {{ background: #fef9c3; }} .badge.dette {{ border-color: #ca8a04; color: #713f12; }}
       .ferme td {{ color: #aaa; }}
     </style></head><body>
     <h1>Rapport Prime {d['annee']} — {esc(d['employee_name'])}</h1>
@@ -2048,7 +2162,7 @@ def _html_pdf(d: dict, devise: str) -> str:
                      f"<td class='num'>{m(tot['ttc'])}</td><td class='num'>{m(tot['ttc_e'])}</td><td class='num'>{m(tot['ht'])}</td>"
                      f"<td class='num'>{m(tot['ht_e'])}</td><td class='num'>{m(tot['prime'])}</td><td></td></tr>")
             for l in ls:
-                h.append(f"<tr><td>{esc(l['commande'])}{' ↩ ' + esc(l['retour']) if l.get('retour') else ''}</td>"
+                h.append(f"<tr{' class=dette' if l.get('dette') and not l.get('retour') else ''}><td>{esc(l['commande'])}{' ↩ ' + esc(l['retour']) if l.get('retour') else ''}</td>"
                          f"<td>{format_date(l['date_commande'])}</td><td>{format_date(l['date_livraison'])}</td>"
                          f"<td>{esc(l['client_nom'] or l['client'])}</td><td class='num'>{m(l['ttc'])}</td><td class='num'>{m(l['ttc_e'])}</td>"
                          f"<td class='num'>{m(l['ht'])}</td><td class='num'>{m(l['ht_e'])}</td><td class='num'><b>{m(l['prime'])}</b></td>"

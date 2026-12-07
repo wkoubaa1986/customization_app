@@ -416,6 +416,32 @@ class TestNouvellesReglesPures(unittest.TestCase):
         self.assertEqual(RP.pertes_par_commande([], 10), {})
         self.assertEqual(set(RP.pertes_par_commande([p("B", "2026-05-09", 1)], 0)), {"B"})               # tolérance 0 : toute perte retire
 
+    def test_commande_d_une_dette_sur_facture(self):
+        """La dette posée sur la facture du mois revient à SA commande, sans rien deviner."""
+        c = RP.commande_d_une_dette
+        facture = ["SAL-ORD-2026-04543", "SAL-ORD-2026-04544"]
+        self.assertEqual(c("SAL-ORD-2026-04806", "peu importe", facture), "SAL-ORD-2026-04806")          # commande d'origine notée
+        self.assertEqual(c(None, "Référence de la transaction n° SAL-ORD-2026-04544 datée du 04-11", facture), "SAL-ORD-2026-04544")
+        self.assertIsNone(c(None, "Référence n° SAL-ORD-2026-00001", facture))                           # numéro étranger à la facture
+        self.assertEqual(c(None, "", ["SAL-ORD-2026-04711"]), "SAL-ORD-2026-04711")                       # facture d'une seule commande
+        self.assertIsNone(c(None, None, facture))
+        self.assertIsNone(c(None, None, []))
+
+    def test_dettes_par_commande(self):
+        p = lambda piece, jour, restant, parts, nature="Dettes": {"piece": piece, "jour": jour, "nature": nature, "restant": restant, "parts": parts}
+        r = RP.dettes_par_commande([
+            p("P2", "2026-11-25", 726, [("A", 1.0), ("B", 725.0)]),                    # une pièce, deux commandes
+            p("P1", "2026-06-10", 137, [("A", 137.0)]),                                # A doit aussi une pièce plus ancienne
+            p("P3", "2026-03-27", 100, [("C", 400.0)], "Chèques sans provision"),      # chèque impayé réglé aux trois quarts
+            p("P4", "2026-05-01", 0, [("D", 50.0)]),                                   # soldée
+            p("P5", "2026-05-01", 30, [(None, 30.0)]),                                 # commande inconnue
+        ])
+        self.assertEqual(set(r), {"A", "B", "C"})
+        self.assertEqual(r["A"], {"montant": 138.0, "depuis": "2026-06-10", "pieces": ["P1", "P2"], "natures": ["Dettes"]})
+        self.assertEqual((r["B"]["montant"], r["B"]["depuis"]), (725.0, "2026-11-25"))
+        self.assertEqual((r["C"]["montant"], r["C"]["natures"]), (100.0, ["Chèques sans provision"]))
+        self.assertEqual(RP.dettes_par_commande([]), {})
+
     def test_regles_actives(self):
         self.assertFalse(RP.regles_actives("2027-03-01", None))
         self.assertFalse(RP.regles_actives("2026-12-31", "2027-01-01"))
@@ -863,6 +889,29 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         self.assertFalse([l for l in RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None, pertes=(f"{self.annee + 1}-01-01", 10))) if l["type"] == "Perte"])
         if not pertes:
             self.skipTest("aucune vente non payée pour ce vendeur cette année sur ce site (règles vérifiées à vide)")
+
+    def test_ventes_encore_en_dette_signalees_sans_toucher_la_prime(self):
+        """Une vente encore en dette est SIGNALÉE (ligne jaune) ; sa prime reste la même."""
+        import frappe
+        from customization_app.api import get_relance_clients
+        frappe.flags.pop("_prime_dettes", None)
+        dettes = RP._dettes_ouvertes()
+        du = sum(c["total"] for c in get_relance_clients()["clients"])
+        # Jamais plus que ce que « Relance paiements » réclame (une pièce sans commande n'est pas rattachée).
+        self.assertLessEqual(sum(d["montant"] for d in dettes.values()), du + 0.01)
+        lignes = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None))
+        for l in lignes:
+            if l.get("dette"):
+                self.assertFalse(l.get("retour"))
+                self.assertFalse(l.get("perte"))
+                self.assertEqual(l["dette"], dettes[l["commande"]])
+        try:
+            frappe.flags["_prime_dettes"] = {}
+            sans = RP._lignes_employe(self.emp, self.annee, self.debut, self.fin, 0.02, self._regler(None))
+        finally:
+            frappe.flags.pop("_prime_dettes", None)
+        self.assertFalse([l for l in sans if l.get("dette")])
+        self.assertEqual([(l["commande"], l["prime"], l["type"]) for l in sans], [(l["commande"], l["prime"], l["type"]) for l in lignes])
 
     def test_partage_sur_les_vraies_commandes(self):
         """Partage 1,5 % / 0,5 % depuis le 1er janvier, entre tous les vendeurs du site."""
