@@ -561,20 +561,49 @@ class TestNouvellesReglesPures(unittest.TestCase):
         e = RP.cout_employe([], taches, RP._synthese([], [], "Q4", taches), "Main d'œuvre")       # technicien : sur sa main-d'œuvre
         self.assertEqual((e["base"], e["base_libelle"], e["pct"]), (300.0, "main-d’œuvre", 6.0))
 
-    def test_synthese_prime_annuelle_au_4e_trimestre_hors_coefficient(self):
+    def test_prime_de_fin_d_annee_a_part_des_trimestres(self):
+        # Sa règle du 07/12/2026 : « la prime de fin d'année est calculée à part de chaque trimestre ».
         lignes = [{"trimestre": "Q1", "prime": 100.0}, {"trimestre": "Q4", "prime": 40.0},
                   {"trimestre": "Q4", "prime": -10.0, "retour": "DN-R"}]
-        annuelle = {"montant": 500.0}
-        s = RP._synthese(lignes, [], "Q4", coefs={"Q4": {"coefficient": 50}}, annuelle=annuelle)
+        annuelle = {"montant": 500.0, "echeancier": RP.echeancier_annuelle(500.0, 2026)}
+        versements = [{"trimestre": "Q1", "montant": 60.0}, {"trimestre": RP.CODE_ANNUELLE, "montant": 200.0}]
+        s = RP._synthese(lignes, versements, "Q4", coefs={"Q4": {"coefficient": 50}}, annuelle=annuelle)
         q4 = s["trimestres"][3]
-        self.assertEqual((q4["brut"], q4["calcule"], q4["annuelle"], q4["commandes"]), (30.0, 515.0, 500.0, 1))
-        self.assertEqual((s["total_calcule"], s["total_annuelle"]), (615.0, 500.0))
-        # Tant que le 4e trimestre n'est pas ouvert, la prime annuelle se montre mais ne se doit pas.
+        self.assertEqual((q4["brut"], q4["calcule"], q4["commandes"]), (30.0, 15.0, 1))       # plus de prime annuelle dans le 4e
+        self.assertNotIn("annuelle", q4)
+        self.assertEqual((s["total_calcule"], s["total_verse"], s["reste"]), (115.0, 60.0, 55.0))   # les trimestres seuls
+        self.assertEqual((s["total_annuelle"], s["annuelle_verse"], s["annuelle_reste"], s["total_verse_tout"]), (500.0, 200.0, 300.0, 260.0))
+        self.assertEqual((s["annuelle"]["verse"], s["annuelle"]["reste"]), (200.0, 300.0))
+        self.assertEqual(s["annuelle"]["echeancier"], [{"mois": "2027-01", "montant": 500.0, "verse": 200.0, "reste": 300.0}])
+        # Elle se montre toute l'année (montant à ce jour), quel que soit le trimestre ouvert.
         s = RP._synthese(lignes, [], "Q3", annuelle=annuelle)
-        self.assertEqual((s["total_calcule"], s["total_annuelle"], s["annuelle"]), (100.0, 0.0, annuelle))
-        # Sans prime annuelle : rien ne change.
+        self.assertEqual((s["total_calcule"], s["total_annuelle"], s["annuelle_reste"]), (100.0, 500.0, 500.0))
+        # Sans prime de fin d'année : rien ne change.
         s = RP._synthese(lignes, [], "Q4")
-        self.assertEqual((s["total_calcule"], s["total_annuelle"], s["annuelle"]), (130.0, 0.0, None))
+        self.assertEqual((s["total_calcule"], s["total_annuelle"], s["annuelle"], s["annuelle_reste"]), (130.0, 0.0, None, 0.0))
+
+    def test_paiement_de_la_prime_de_fin_d_annee(self):
+        # « sur le mois de janvier si elle est inférieure à 1000 dinars, sur trois mois si elle est entre 1000 et 6000,
+        #   sur 5 mois si elle est supérieure à 6000 »
+        self.assertEqual([RP.mois_de_paiement(x) for x in (0, 999.999, 1000, 3500, 6000, 6000.001, 20000)], [0, 1, 3, 3, 3, 5, 5])
+        self.assertEqual(RP.echeancier_annuelle(800, 2026), [{"mois": "2027-01", "montant": 800.0}])
+        self.assertEqual(RP.echeancier_annuelle(1000, 2026), [{"mois": "2027-01", "montant": 333.333}, {"mois": "2027-02", "montant": 333.333},
+                                                                {"mois": "2027-03", "montant": 333.334}])       # la dernière prend l'arrondi
+        e = RP.echeancier_annuelle(7500, 2026)
+        self.assertEqual(([x["mois"] for x in e], [x["montant"] for x in e]), (["2027-01", "2027-02", "2027-03", "2027-04", "2027-05"], [1500.0] * 5))
+        self.assertEqual(RP.echeancier_annuelle(0, 2026), [])
+        # Réglable : seuils et durées.
+        regle = {"seuil_bas": 500, "seuil_haut": 2000, "mois_moyen": 2, "mois_haut": 4}
+        self.assertEqual([RP.mois_de_paiement(x, regle) for x in (499, 500, 2000, 2001)], [1, 2, 2, 4])
+        # Les versements soldent les échéances dans l'ordre.
+        suivi = RP.suivre_echeancier(e, 2000)
+        self.assertEqual([(x["verse"], x["reste"]) for x in suivi], [(1500.0, 0.0), (500.0, 1000.0), (0.0, 1500.0), (0.0, 1500.0), (0.0, 1500.0)])
+        self.assertEqual(RP.libelle_mois("2027-03"), "mars 2027")
+        html = RP._annuelle_pdf({"annee": 2026, "montant": 7500.0, "total_ht": 300000.0, "tranches": [], "verse": 2000.0, "reste": 5500.0,
+                                 "echeancier": suivi}, lambda v: f"{float(v or 0):.3f}", lambda t: t)
+        self.assertIn("sur 5 mois", html)
+        self.assertIn("mai 2027", html)
+        self.assertEqual(RP._annuelle_pdf(None, None, None), "")
 
     def test_pdf_dit_les_nouvelles_regles(self):
         from frappe.utils import escape_html, format_date
@@ -744,7 +773,10 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         self.assertFalse([l for l in lignes if l["partage"]])                       # pas de partage avant la date
         d = RP.get_data(self.annee, self.emp.name)["detail"]
         self.assertAlmostEqual(d["annuelle"]["montant"], (total - moitie) * 0.25 / 100, places=2)   # la part au-dessus
-        self.assertEqual(d["trimestres"][3]["annuelle"], d["annuelle"]["montant"])
+        self.assertNotIn("annuelle", d["trimestres"][3])                              # à part des trimestres
+        self.assertEqual((d["total_annuelle"], d["annuelle_reste"]), (d["annuelle"]["montant"], d["annuelle"]["montant"]))
+        self.assertEqual(len(d["annuelle"]["echeancier"]), RP.mois_de_paiement(d["annuelle"]["montant"]))
+        self.assertEqual(d["annuelle"]["echeancier"][0]["mois"] if d["annuelle"]["echeancier"] else f"{self.annee + 1}-01", f"{self.annee + 1}-01")
         self.assertIsNone(RP.get_data(self.annee - 1, self.emp.name)["detail"]["annuelle"])   # pas l'année d'avant
         # Réglage « à tout le total » : le pourcentage de la tranche atteinte, sur tout.
         self._regler(f"{self.annee + 1}-01-01", paliers=[(0, moitie, 0), (moitie, None, 0.25)], mode=RP.MODE_TOTAL)
@@ -786,14 +818,19 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         self.assertAlmostEqual(a["total_ht"], total, places=2)
         self.assertAlmostEqual(a["montant"], flt(total * 0.25 / 100, 3), places=3)
         self.assertEqual(a["prochain"]["taux"], 1)
-        # L'écran : la prime annuelle est dans le détail, et dans le 4e trimestre seulement.
+        # L'écran : la prime de fin d'année est dans le détail, à part des trimestres.
         d = RP.get_data(self.annee, self.emp.name)
         self.assertEqual(d["regles"]["depuis"], f"{self.annee}-01-01")
         self.assertEqual(d["detail"]["annuelle"]["montant"], a["montant"])
-        self.assertEqual([t["annuelle"] for t in d["detail"]["trimestres"]][:3], [0.0, 0.0, 0.0])
-        self.assertEqual(d["detail"]["trimestres"][3]["annuelle"], a["montant"])
-        if d["detail"]["trimestres"][3]["ouvert"]:
-            self.assertIn("dont prime annuelle", RP._html_pdf(RP._detail_employe(self.annee, self.emp.name), "TND"))
+        self.assertFalse([t for t in d["detail"]["trimestres"] if "annuelle" in t])
+        self.assertEqual(d["detail"]["total_annuelle"], a["montant"])
+        self.assertIn("Prime de fin d'année", RP._html_pdf(RP._detail_employe(self.annee, self.emp.name), "TND"))
+        # Un versement « Annuelle » se déduit de la prime de fin d'année, pas des trimestres.
+        avant_reste = d["detail"]["reste"]
+        RP.enregistrer_versement(self.emp.name, self.annee, RP.CODE_ANNUELLE, 1.5)
+        apres = RP.get_data(self.annee, self.emp.name)["detail"]
+        self.assertEqual((apres["annuelle_verse"], apres["reste"]), (1.5, avant_reste))
+        self.assertAlmostEqual(apres["annuelle_reste"], a["montant"] - 1.5, places=3)
 
     def test_ventes_non_payees_retirees_de_la_prime(self):
         # Sa demande du 07/12/2026 : « enlève des calculs de la prime les ventes où il y a une perte de non paiement ».

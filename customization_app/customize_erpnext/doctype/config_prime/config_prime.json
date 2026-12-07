@@ -27,6 +27,13 @@
   "note_paliers",
   "mode_paliers",
   "paliers",
+  "section_paiement_annuelle",
+  "note_paiement_annuelle",
+  "annuelle_seuil_bas",
+  "annuelle_seuil_haut",
+  "column_break_annuelle",
+  "annuelle_mois_moyen",
+  "annuelle_mois_haut",
   "section_comportements",
   "note_comportements",
   "annee_comportements",
@@ -145,6 +152,44 @@
    "fieldtype": "Table",
    "label": "Barème de chaque employé",
    "options": "Config Prime Palier"
+  },
+  {
+   "fieldname": "section_paiement_annuelle",
+   "fieldtype": "Section Break",
+   "label": "Paiement de la prime de fin d’année"
+  },
+  {
+   "fieldname": "note_paiement_annuelle",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">La prime de fin d’année se calcule à part des trimestres. Elle se paie à partir de janvier de l’année suivante : en une fois si elle est petite, en plusieurs mois (parts égales) si elle est plus grosse.</p>"
+  },
+  {
+   "fieldname": "annuelle_seuil_bas",
+   "fieldtype": "Currency",
+   "label": "En dessous de ce montant : payée en janvier, en une fois",
+   "default": "1000"
+  },
+  {
+   "fieldname": "annuelle_seuil_haut",
+   "fieldtype": "Currency",
+   "label": "Au-dessus de ce montant : la durée longue",
+   "default": "6000"
+  },
+  {
+   "fieldname": "column_break_annuelle",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "annuelle_mois_moyen",
+   "fieldtype": "Int",
+   "label": "Entre les deux montants : payée sur (mois)",
+   "default": "3"
+  },
+  {
+   "fieldname": "annuelle_mois_haut",
+   "fieldtype": "Int",
+   "label": "Durée longue (mois)",
+   "default": "5"
   },
   {
    "fieldname": "defauts_poses",
@@ -365,7 +410,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 04:00:00.000000",
+ "modified": "2026-12-08 05:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

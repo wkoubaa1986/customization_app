@@ -58,8 +58,11 @@ valent que pour les livraisons à partir de `date_nouvelles_regles` ; avant, rie
 Et, sans lien avec cette date :
 - PRIME ANNUELLE PAR TRANCHES, pour les employés payés sur les ventes : un barème « de … à … :
   x % » par employé ; le pourcentage s'applique à la part des ventes HT de l'année située dans
-  la tranche (ou, au choix du réglage, à tout le total). Elle s'ajoute au 4e trimestre, hors
-  coefficient. Chaque tranche porte l'année à partir de laquelle elle vaut (2026 : sa décision
+  la tranche (ou, au choix du réglage, à tout le total). PRIME DE FIN D'ANNÉE (sa règle du
+  07/12/2026) : elle se calcule À PART des trimestres (elle n'entre plus dans le 4e), hors
+  coefficient, avec ses propres versements (« trimestre » = `CODE_ANNUELLE`), et se paie à partir
+  de janvier de l'année suivante : en une fois en dessous de 1 000 DT, sur 3 mois de 1 000 à
+  6 000 DT, sur 5 mois au-dessus (seuils et durées réglables dans Config Prime). Chaque tranche porte l'année à partir de laquelle elle vaut (2026 : sa décision
   du 07/12/2026) ; le barème d'une année sert aux suivantes tant qu'un plus récent n'est pas saisi.
 - SIMULATEUR (`simuler`) : pour un employé et un montant de ventes, les deux primes de vente.
 
@@ -111,6 +114,8 @@ SANS_GROUPE = "Sans groupe"
 # s'en servir à partir de 2027 (sa décision du 07/12/2026).
 ANNEE_COMPORTEMENTS_DEFAUT = 2027
 CIBLE_INTERVENTIONS_DEFAUT = 4.0   # interventions terminées par jour de terrain qui valent 100
+CODE_ANNUELLE = "Annuelle"                 # « trimestre » d'un versement de la prime de fin d'année
+PAIEMENT_ANNUELLE_DEFAUT = {"seuil_bas": 1000.0, "seuil_haut": 6000.0, "mois_moyen": 3, "mois_haut": 5}
 COMPTE_PERTE = "Perte de non paiement"     # nom du compte (sans le suffixe de la société)
 DATE_PERTES_DEFAUT = "2026-01-01"          # pertes passées à partir de ce jour — mon choix, à confirmer
 PERTE_TOLEREE_DEFAUT = 10.0                # DT par commande : en dessous (timbre, arrondi), la vente reste
@@ -283,6 +288,43 @@ def prime_annuelle(total: float, tranches, mode: str = MODE_TRANCHE) -> float:
     return flt(sum(t["montant"] for t in detail_tranches(total, tranches, mode)), PRECISION)
 
 
+def mois_de_paiement(montant: float, regle: dict | None = None) -> int:
+    """PURE. En combien de mois se paie la prime de fin d'année : en une fois (janvier) en dessous
+    du seuil bas, sur `mois_moyen` du seuil bas au seuil haut compris, sur `mois_haut` au-dessus."""
+    r = {**PAIEMENT_ANNUELLE_DEFAUT, **(regle or {})}
+    montant = flt(montant, PRECISION)
+    if montant <= 0:
+        return 0
+    if montant < flt(r["seuil_bas"]):
+        return 1
+    return max(cint(r["mois_moyen"]), 1) if montant <= flt(r["seuil_haut"]) else max(cint(r["mois_haut"]), 1)
+
+
+def echeancier_annuelle(montant: float, annee: int, regle: dict | None = None) -> list[dict]:
+    """PURE. Les échéances de la prime de fin d'année de `annee` : parts égales, une par mois à
+    partir de janvier de l'année suivante ; la dernière prend l'arrondi.
+    → [{"mois": "2027-01", "montant": …}]."""
+    n = mois_de_paiement(montant, regle)
+    if not n:
+        return []
+    part = flt(flt(montant) / n, PRECISION)
+    out = [{"mois": f"{cint(annee) + 1 + (i // 12)}-{(i % 12) + 1:02d}", "montant": part} for i in range(n)]
+    out[-1]["montant"] = flt(flt(montant) - part * (n - 1), PRECISION)
+    return out
+
+
+def suivre_echeancier(echeancier: list[dict], verse: float) -> list[dict]:
+    """PURE. Ce qui est déjà versé sur chaque échéance : les versements soldent les échéances
+    dans l'ordre. → les mêmes échéances avec `verse` et `reste`."""
+    disponible = flt(verse)
+    out = []
+    for e in echeancier:
+        pris = min(max(disponible, 0.0), flt(e["montant"]))
+        disponible -= pris
+        out.append({**e, "verse": flt(pris, PRECISION), "reste": flt(flt(e["montant"]) - pris, PRECISION)})
+    return out
+
+
 def part_de_prime(nom: str, est_traitant: bool, affectes: list[str], traitant_vendeur: str | None,
                   part_traite: float, part_affecte: float) -> tuple:
     """PURE. Partage quand un vendeur traite le client d'un autre → (part, rôle, avec qui) ; la
@@ -422,9 +464,11 @@ def cout_employe(lignes: list[dict], taches: list[dict], synthese: dict, mode: s
             "prime_ventes": synthese["total_vente"], "prime_mo": synthese["total_mo"],
             "prime_construction": synthese.get("total_construction", 0.0),
             "annuelle": synthese["total_annuelle"], "brut": synthese["total_brut"],
-            "total": synthese["total_calcule"], "verse": synthese["total_verse"],
+            # La prime de fin d'année se calcule à part des trimestres : le coût de l'année les additionne.
+            "total": flt(synthese["total_calcule"] + synthese["total_annuelle"], PRECISION),
+            "verse": flt(synthese["total_verse"] + flt(synthese.get("annuelle_verse")), PRECISION),
             "base": base, "base_libelle": libelle,
-            "pct": pourcentage(synthese["total_calcule"], base)}
+            "pct": pourcentage(synthese["total_calcule"] + synthese["total_annuelle"], base)}
 
 
 def simulation(ventes_ht: float, nouveaux_ht: float, annee: int, employee: str, config: dict) -> dict:
@@ -461,6 +505,7 @@ def _config() -> dict:
                 "annee_comportements": ANNEE_COMPORTEMENTS_DEFAUT, "cible_interventions": CIBLE_INTERVENTIONS_DEFAUT,
                 "heure_arrivee": HEURE_ARRIVEE_DEFAUT, "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT,
                 "pertes": {"depuis": None, "tolerance": PERTE_TOLEREE_DEFAUT},
+                "paiement_annuelle": dict(PAIEMENT_ANNUELLE_DEFAUT),
                 "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}}}}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
@@ -483,6 +528,11 @@ def _config() -> dict:
             "tolerance_arrivee": TOLERANCE_ARRIVEE_DEFAUT if cfg.get("tolerance_arrivee") is None else cint(cfg.get("tolerance_arrivee")),
             "pertes": {"depuis": str(cfg.get("date_pertes")) if cfg.get("date_pertes") else None,
                        "tolerance": PERTE_TOLEREE_DEFAUT if cfg.get("perte_toleree") is None else flt(cfg.get("perte_toleree"))},
+            "paiement_annuelle": {
+                "seuil_bas": flt(cfg.get("annuelle_seuil_bas")) or PAIEMENT_ANNUELLE_DEFAUT["seuil_bas"],
+                "seuil_haut": flt(cfg.get("annuelle_seuil_haut")) or PAIEMENT_ANNUELLE_DEFAUT["seuil_haut"],
+                "mois_moyen": cint(cfg.get("annuelle_mois_moyen")) or PAIEMENT_ANNUELLE_DEFAUT["mois_moyen"],
+                "mois_haut": cint(cfg.get("annuelle_mois_haut")) or PAIEMENT_ANNUELLE_DEFAUT["mois_haut"]},
             "construction": _config_construction(cfg)}
 
 
@@ -532,6 +582,10 @@ def poser_defauts():
                           ("cible_interventions", CIBLE_INTERVENTIONS_DEFAUT),
                           ("heure_arrivee_magasin", HEURE_ARRIVEE_DEFAUT), ("tolerance_arrivee", TOLERANCE_ARRIVEE_DEFAUT),
                           ("date_pertes", DATE_PERTES_DEFAUT), ("perte_toleree", PERTE_TOLEREE_DEFAUT),
+                          ("annuelle_seuil_bas", PAIEMENT_ANNUELLE_DEFAUT["seuil_bas"]),
+                          ("annuelle_seuil_haut", PAIEMENT_ANNUELLE_DEFAUT["seuil_haut"]),
+                          ("annuelle_mois_moyen", PAIEMENT_ANNUELLE_DEFAUT["mois_moyen"]),
+                          ("annuelle_mois_haut", PAIEMENT_ANNUELLE_DEFAUT["mois_haut"]),
                           ("date_construction", DATE_CONSTRUCTION_DEFAUT)):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
@@ -1026,13 +1080,18 @@ def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> di
     total = base_annuelle(lignes)
     mode = config.get("mode_paliers") or MODE_TRANCHE
     suivante = prochaine_tranche(total, tranches)
+    montant = prime_annuelle(total, tranches, mode)
+    regle = config.get("paiement_annuelle") or PAIEMENT_ANNUELLE_DEFAUT
     return {
+        # Payée à part des trimestres, à partir de janvier de l'année suivante.
+        "annee": annee, "mois": mois_de_paiement(montant, regle), "echeancier": echeancier_annuelle(montant, annee, regle),
+        "regle_paiement": dict(regle),
         "bareme": bareme_de(config, employee, annee),
         "total_ht": total,
         "mode": mode,
         "sur_tout_le_total": mode == MODE_TOTAL,
         "tranches": detail_tranches(total, tranches, mode),
-        "montant": prime_annuelle(total, tranches, mode),
+        "montant": montant,
         "prochain": {"seuil": suivante[0], "taux": suivante[2], "manque": flt(suivante[0] - total, PRECISION)}
                     if suivante else None,
     }
@@ -1192,8 +1251,9 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
               coefs: dict | None = None, annuelle: dict | None = None, machines: list[dict] | None = None) -> dict:
     """Par trimestre : brut (ventes + main-d'œuvre + construction de machines), coefficient, calculé
     (= brut × coef), versé, reste ; cumul jusqu'au trimestre courant. `coefs` : {trimestre:
-    {coefficient, remarque}}. `annuelle` (voir `_annuelle`) : son montant s'ajoute au calculé du
-    4e trimestre, hors coefficient. `machines` : les lignes de `_constructions_employe`."""
+    {coefficient, remarque}}. `annuelle` (voir `_annuelle`) : la prime de fin d'année, À PART des
+    trimestres — son montant, ses versements (trimestre `CODE_ANNUELLE`) et son reste ont leurs
+    propres totaux, hors coefficient. `machines` : les lignes de `_constructions_employe`."""
     taches = taches or []
     machines = machines or []
     coefs = coefs or {}
@@ -1232,8 +1292,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
         coef_info = coefs.get(t) or {}
         coef = flt(coef_info.get("coefficient")) if coef_info else 100.0
         brut = flt(calc[t], PRECISION)
-        an = prime_an if t == "Q4" else 0.0
-        c, v = flt(applique_coefficient(brut, coef) + an, PRECISION), flt(verse[t], PRECISION)
+        c, v = flt(applique_coefficient(brut, coef), PRECISION), flt(verse[t], PRECISION)
         if ouvert:
             cumul_brut += brut
             cumul_calc += c
@@ -1244,14 +1303,18 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
             "brut": brut, "coefficient": coef, "coefficient_fiche": coef_info.get("name"),
             "coefficient_remarque": coef_info.get("remarque"),
             "appreciation": coef_info.get("appreciation") or "",
-            "annuelle": an,
             "calcule": c, "calcule_vente": applique_coefficient(calc_vente[t], coef),
             "calcule_mo": applique_coefficient(calc_mo[t], coef),
             "verse": v, "reste": reste(c, v),
             "cumul_calcule": flt(cumul_calc, PRECISION), "cumul_verse": flt(cumul_verse, PRECISION),
             "cumul_reste": reste(cumul_calc, cumul_verse),
         })
-    total_verse = flt(sum(flt(v["montant"]) for v in versements), PRECISION)
+    # Versé sur les trimestres d'un côté, sur la prime de fin d'année de l'autre.
+    annuelle_verse = flt(verse[CODE_ANNUELLE], PRECISION)
+    total_verse = flt(sum(flt(v["montant"]) for v in versements if v["trimestre"] != CODE_ANNUELLE), PRECISION)
+    if annuelle:
+        annuelle = {**annuelle, "verse": annuelle_verse, "reste": reste(prime_an, annuelle_verse),
+                    "echeancier": suivre_echeancier(annuelle.get("echeancier") or [], annuelle_verse)}
     ouverts = [t for t in trimestres if t["ouvert"]]
     return {
         "trimestres": trimestres,
@@ -1260,9 +1323,12 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
         "total_vente": flt(sum(t["calcule_vente"] for t in ouverts), PRECISION),
         "total_mo": flt(sum(t["calcule_mo"] for t in ouverts), PRECISION),
         "total_construction": flt(sum(t["calcule_construction"] for t in ouverts), PRECISION),
-        "total_annuelle": flt(sum(t["annuelle"] for t in ouverts), PRECISION),
+        "total_annuelle": flt(prime_an, PRECISION),
         "annuelle": annuelle,
+        "annuelle_verse": annuelle_verse,
+        "annuelle_reste": reste(prime_an, annuelle_verse) if annuelle else 0.0,
         "total_verse": total_verse,
+        "total_verse_tout": flt(total_verse + annuelle_verse, PRECISION),
         "reste": reste(cumul_calc, total_verse),
         "hors_annee": flt(sum(l["prime"] for l in lignes if not l["trimestre"])
                           + sum(t["prime"] for t in taches if not t["trimestre"])
@@ -1615,7 +1681,7 @@ def enregistrer_versement(employee, annee, trimestre, montant, date_versement=No
                           journal_entry=None, remarque=None, name=None, ecriture_soldee=0):
     """Crée (ou met à jour si `name`) un versement de prime."""
     _verifier_acces()
-    if trimestre not in TRIMESTRES:
+    if trimestre not in TRIMESTRES + (CODE_ANNUELLE,):
         frappe.throw(_("Trimestre invalide : {0}").format(trimestre))
     if flt(montant) <= 0:
         frappe.throw(_("Le montant doit être positif."))
@@ -1800,6 +1866,39 @@ def _type_pdf(l: dict, esc) -> str:
     return " ".join(badges)
 
 
+MOIS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre")
+
+
+def libelle_mois(mois: str) -> str:
+    """PURE. « 2027-01 » → « janvier 2027 »."""
+    annee, numero = str(mois).split("-")[:2]
+    return f"{MOIS[cint(numero) - 1]} {annee}"
+
+
+def _annuelle_pdf(a: dict | None, m, esc) -> str:
+    """Le bloc « Prime de fin d'année » du PDF : montant, tranches, échéancier, versé, reste."""
+    if not a:
+        return ""
+    tranches = " ; ".join(
+        f"de {m(x['de'])} à {m(x['a']) if x.get('a') else 'plus'} : {flt(x['taux'], 3):g} % de {m(x['base'])} = {m(x['montant'])}"
+        for x in a.get("tranches") or [] if flt(x.get("montant")))
+    h = [f"<h2>Prime de fin d'année {a.get('annee') or ''} — calculée à part des trimestres, hors coefficient</h2>",
+         f"<div class='muted'>{m(a.get('montant'))} sur {m(a.get('total_ht'))} de ventes HT de l'année"
+         f"{(' (barème « ' + esc(a['bareme']) + ' »' + (' : ' + tranches if tranches else '') + ')') if a.get('bareme') else (' (' + tranches + ')' if tranches else '')}."
+         f" Montant à ce jour : il est arrêté au 31 décembre.</div>"]
+    echeances = a.get("echeancier") or []
+    if echeances:
+        n = len(echeances)
+        h.append(f"<table><thead><tr><th>Paiement{' en une fois' if n == 1 else f' sur {n} mois'}</th><th class='num'>À verser</th>"
+                 f"<th class='num'>Versé</th><th class='num'>Reste</th></tr></thead><tbody>")
+        for e in echeances:
+            h.append(f"<tr><td>{libelle_mois(e['mois'])}</td><td class='num'>{m(e['montant'])}</td>"
+                     f"<td class='num'>{m(e.get('verse'))}</td><td class='num'>{m(e.get('reste', e['montant']))}</td></tr>")
+        h.append(f"<tr class='tot'><td>Total</td><td class='num'>{m(a.get('montant'))}</td><td class='num'>{m(a.get('verse'))}</td>"
+                 f"<td class='num'>{m(a.get('reste', a.get('montant')))}</td></tr></tbody></table>")
+    return "".join(h)
+
+
 def _html_pdf(d: dict, devise: str) -> str:
     """Rapport imprimable d'un vendeur : trimestres, versements, commandes prises en compte.
     Rien d'autre (pas la synthèse des autres vendeurs, pas les écritures à rattacher)."""
@@ -1841,15 +1940,6 @@ def _html_pdf(d: dict, devise: str) -> str:
                      f"<td class='num'>{m(t['verse'])}</td><td class='num {cls(t['reste'])}'>{m(t['reste'])}</td>"
                      f"<td class='num'>{m(t['cumul_calcule'])}</td><td class='num'>{m(t['cumul_verse'])}</td>"
                      f"<td class='num {cls(t['cumul_reste'])}'>{m(t['cumul_reste'])}</td></tr>")
-            if flt(t.get("annuelle")):
-                a = d.get("annuelle") or {}
-                tranches = " ; ".join(
-                    f"de {m(x['de'])} à {m(x['a']) if x.get('a') else 'plus'} : {flt(x['taux'], 3):g} % de {m(x['base'])} = {m(x['montant'])}"
-                    for x in a.get("tranches") or [] if flt(x.get("montant")))
-                h.append(f"<tr><td colspan='14' class='muted' style='padding:2px 6px 6px 18px'>dont prime annuelle "
-                         f"{m(t['annuelle'])} sur {m(a.get('total_ht'))} de ventes HT de l'année "
-                         f"({('barème « ' + esc(a['bareme']) + ' » : ') if a.get('bareme') else ''}{tranches}), "
-                         f"hors coefficient</td></tr>")
             if appr:
                 # Sous le trimestre, en rouge : l'appréciation du responsable.
                 h.append(f"<tr class='appr'><td colspan='14' style='color:#b02a37;font-style:italic;padding:2px 6px 8px 18px'>"
@@ -1863,6 +1953,7 @@ def _html_pdf(d: dict, devise: str) -> str:
              f"<td class='num'>{m(d['total_calcule'])}</td><td class='num'>{m(d['total_verse'])}</td>"
              f"<td class='num {cls(d['reste'])}'>{m(d['reste'])}</td><td colspan='3' class='muted'>reste à verser = calculé − versé</td></tr>")
     h.append("</tbody></table>")
+    h.append(_annuelle_pdf(d.get("annuelle"), m, esc))
 
     h.append("<h2>Primes versées</h2>")
     if not d["versements"]:
@@ -1873,7 +1964,7 @@ def _html_pdf(d: dict, devise: str) -> str:
             je = esc(v["journal_entry"] or "—") + (" (part)" if cint(v.get("ecriture_soldee")) else "")
             h.append(f"<tr><td>{format_date(v['date_versement'])}</td><td><span class='badge'>{v['trimestre']}</span></td>"
                      f"<td class='num'>{m(v['montant'])}</td><td>{je}</td><td class='muted'>{esc(v['remarque'] or '')}</td></tr>")
-        h.append(f"<tr class='tot'><td colspan='2'>Total versé</td><td class='num'>{m(d['total_verse'])}</td><td colspan='2'></td></tr></tbody></table>")
+        h.append(f"<tr class='tot'><td colspan='2'>Total versé</td><td class='num'>{m(d.get('total_verse_tout', d['total_verse']))}</td><td colspan='2'></td></tr></tbody></table>")
 
     taches = d.get("taches") or []
     if taches or compte_main_oeuvre(d.get("mode", MODE_VENTES)):

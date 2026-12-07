@@ -49,7 +49,8 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Trimestre",
-   "options": "Q1\nQ2\nQ3\nQ4",
+   "options": "Q1\nQ2\nQ3\nQ4\nAnnuelle",
+   "description": "« Annuelle » : un versement de la prime de fin d’année (payée à part des trimestres).",
    "reqd": 1
   },
   {
@@ -96,7 +97,7 @@
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-09-30 15:00:00.000000",
+ "modified": "2026-12-08 05:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Prime Versee",

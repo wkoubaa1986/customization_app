@@ -187,10 +187,12 @@ class RapportPrime {
     const trims = d.synthese[0].trimestres.filter((t) => t.ouvert);
     let h = '<table class="rp-tbl"><thead><tr><th rowspan="2">Employé</th>';
     trims.forEach((t) => { h += `<th class="grp" colspan="3">${t.libelle}</th>`; });
-    h += '<th class="grp" colspan="3">Total à ce jour</th></tr><tr>';
-    for (let i = 0; i <= trims.length; i++) h += '<th class="num first">Calculé</th><th class="num">Versé</th><th class="num">Reste</th>';
+    // La prime de fin d'année a ses colonnes à elle, après le total des trimestres, s'il y en a une.
+    const fin_annee = d.synthese.some((s) => s.annuelle);
+    h += `<th class="grp" colspan="3">Total à ce jour${fin_annee ? " (trimestres)" : ""}</th>${fin_annee ? '<th class="grp" colspan="3">Prime de fin d’année</th>' : ""}</tr><tr>`;
+    for (let i = 0; i <= trims.length + (fin_annee ? 1 : 0); i++) h += '<th class="num first">Calculé</th><th class="num">Versé</th><th class="num">Reste</th>';
     h += "</tr></thead><tbody>";
-    const tot = { t: trims.map(() => ({ c: 0, v: 0, r: 0 })), c: 0, v: 0, r: 0 };
+    const tot = { t: trims.map(() => ({ c: 0, v: 0, r: 0 })), c: 0, v: 0, r: 0, ac: 0, av: 0, ar: 0 };
     d.synthese.forEach((s) => {
       const actif = s.employee === this.employee ? " actif" : "";
       h += `<tr class="rp-emp${actif}" data-employee="${s.employee}"><td><b>${frappe.utils.escape_html(s.employee_name)}</b>
@@ -200,12 +202,21 @@ class RapportPrime {
         h += `<td class="num first">${this._fmt(t.calcule)}${coef}</td><td class="num">${this._fmt(t.verse)}</td><td class="num">${this._reste(t.reste)}</td>`;
         tot.t[i].c += t.calcule; tot.t[i].v += t.verse; tot.t[i].r += t.reste;
       });
-      h += `<td class="num first">${this._fmt(s.total_calcule)}</td><td class="num">${this._fmt(s.total_verse)}</td><td class="num">${this._reste(s.reste)}</td></tr>`;
+      h += `<td class="num first">${this._fmt(s.total_calcule)}</td><td class="num">${this._fmt(s.total_verse)}</td><td class="num">${this._reste(s.reste)}</td>`;
+      if (fin_annee) {
+        h += s.annuelle
+          ? `<td class="num first" title="${(s.annuelle.echeancier || []).length > 1 ? `payée sur ${s.annuelle.echeancier.length} mois` : "payée en une fois, en janvier"}">${this._fmt(s.total_annuelle)}</td><td class="num">${this._fmt(s.annuelle_verse)}</td><td class="num">${this._reste(s.annuelle_reste)}</td>`
+          : '<td class="num first rp-muted">—</td><td class="num rp-muted">—</td><td class="num rp-muted">—</td>';
+        tot.ac += flt(s.total_annuelle); tot.av += flt(s.annuelle_verse); tot.ar += flt(s.annuelle_reste);
+      }
+      h += "</tr>";
       tot.c += s.total_calcule; tot.v += s.total_verse; tot.r += s.reste;
     });
     h += '<tr class="rp-total"><td>Total</td>';
     tot.t.forEach((t) => { h += `<td class="num first">${this._fmt(t.c)}</td><td class="num">${this._fmt(t.v)}</td><td class="num">${this._reste(t.r)}</td>`; });
-    h += `<td class="num first">${this._fmt(tot.c)}</td><td class="num">${this._fmt(tot.v)}</td><td class="num">${this._reste(tot.r)}</td></tr>`;
+    h += `<td class="num first">${this._fmt(tot.c)}</td><td class="num">${this._fmt(tot.v)}</td><td class="num">${this._reste(tot.r)}</td>`;
+    if (fin_annee) h += `<td class="num first">${this._fmt(tot.ac)}</td><td class="num">${this._fmt(tot.av)}</td><td class="num">${this._reste(tot.ar)}</td>`;
+    h += "</tr>";
     h += "</tbody></table>";
     this.$root.find("#rp-synthese").html(h);
   }
@@ -228,7 +239,6 @@ class RapportPrime {
         <div class="k-val">${this._fmt(t.calcule)}</div>
         ${this._coef_line(det, t, d)}
         ${this._ventilation(det, t.calcule_vente, t.calcule_mo, t.commandes, t.taches, t.calcule_construction, t.machines)}
-        ${flt(t.annuelle) ? `<div class="k-line"><span>dont prime annuelle</span><b>${this._fmt(t.annuelle)}</b></div>` : ""}
         <div class="k-line"><span>Versé</span><b>${this._fmt(t.verse)}</b></div>
         <div class="k-line"><span>Reste</span>${t.ouvert ? this._reste(t.reste) : "—"}</div>
         <div class="k-line rp-muted"><span>Cumul reste</span><span>${t.ouvert ? this._fmt(t.cumul_reste) : "—"}</span></div>
@@ -236,14 +246,13 @@ class RapportPrime {
       </div>`;
     });
     k += `<div class="rp-kpi total">
-        <div class="k-lbl">Total à ce jour</div>
+        <div class="k-lbl">Total à ce jour${det.annuelle ? " · trimestres" : ""}</div>
         <div class="k-val">${this._reste(det.reste)}</div>
         <div class="k-line"><span>Calculé</span><b>${this._fmt(det.total_calcule)}</b></div>
-        ${flt(det.total_brut, 3) !== flt(det.total_calcule - flt(det.total_annuelle), 3) ? `<div class="k-line rp-muted"><span>brut avant coefficient</span><span>${this._fmt(det.total_brut)}</span></div>` : ""}
-        ${flt(det.total_annuelle) ? `<div class="k-line rp-muted"><span>dont prime annuelle</span><span>${this._fmt(det.total_annuelle)}</span></div>` : ""}
+        ${flt(det.total_brut, 3) !== flt(det.total_calcule, 3) ? `<div class="k-line rp-muted"><span>brut avant coefficient</span><span>${this._fmt(det.total_brut)}</span></div>` : ""}
         ${this._ventilation(det, det.total_vente, det.total_mo, undefined, undefined, det.total_construction)}
         <div class="k-line"><span>Versé</span><b>${this._fmt(det.total_verse)}</b></div>
-        <div class="k-line rp-muted"><span>reste à verser</span></div>
+        <div class="k-line rp-muted"><span>reste à verser${det.annuelle ? " — la prime de fin d’année est comptée à part" : ""}</span></div>
       </div>`;
     k += this._carte_annuelle(det, d);
     if (det.hors_annee) {
@@ -259,13 +268,13 @@ class RapportPrime {
     } else {
       v = '<table class="rp-tbl"><thead><tr><th>Date</th><th>Trimestre</th><th class="num">Montant</th><th>Écriture de caisse</th><th>Remarque</th><th></th></tr></thead><tbody>';
       det.versements.forEach((x) => {
-        v += `<tr><td>${frappe.datetime.str_to_user(x.date_versement)}</td><td><span class="rp-badge">${x.trimestre}</span></td>
+        v += `<tr><td>${frappe.datetime.str_to_user(x.date_versement)}</td><td><span class="rp-badge">${x.trimestre === "Annuelle" ? "Fin d’année" : x.trimestre}</span></td>
           <td class="num"><b>${this._fmt(x.montant)}</b></td>
           <td>${x.journal_entry ? `${d.global ? `<a href="/app/journal-entry/${x.journal_entry}" target="_blank">${x.journal_entry}</a>` : frappe.utils.escape_html(x.journal_entry)}${cint(x.ecriture_soldee) ? ' <span class="rp-muted" title="Le reste de l\'écriture est une autre prime">(part)</span>' : ""}` : '<span class="rp-muted">—</span>'}</td>
           <td class="rp-muted">${frappe.utils.escape_html(x.remarque || "")}</td>
           <td>${d.peut_modifier ? `<span class="rp-del" data-name="${x.name}" title="Supprimer">🗑️</span>` : ""}</td></tr>`;
       });
-      v += `<tr class="rp-total"><td colspan="2">Total versé</td><td class="num">${this._fmt(det.total_verse)}</td><td colspan="3"></td></tr></tbody></table>`;
+      v += `<tr class="rp-total"><td colspan="2">Total versé</td><td class="num">${this._fmt(det.total_verse_tout !== undefined ? det.total_verse_tout : det.total_verse)}</td><td colspan="3"></td></tr></tbody></table>`;
     }
     this.$root.find("#rp-versements").html(v);
     this.$root.find("[data-action='ajouter']").toggle(!!d.peut_modifier);
@@ -423,16 +432,40 @@ class RapportPrime {
       ? `<div class="k-line" style="margin-top:4px"><span>Il manque</span><b>${this._fmt(a.prochain.manque)}</b></div>
          <div class="k-line rp-muted"><span>pour la tranche à ${pct(a.prochain.taux)}</span></div>`
       : `<div class="k-line rp-muted" style="margin-top:4px"><span>Dernière tranche atteinte</span></div>`;
+    // Paiement : à part des trimestres, à partir de janvier de l'année suivante, en une fois ou sur plusieurs mois.
+    const ech = a.echeancier || [];
+    const r = a.regle_paiement || {};
+    const quand = !ech.length ? ""
+      : ech.length === 1 ? `Payée en <b>${this._mois(ech[0].mois)}</b>, en une fois`
+        : `Payée sur <b>${ech.length} mois</b>, de ${this._mois(ech[0].mois)} à ${this._mois(ech[ech.length - 1].mois)}`;
+    const echeances = ech.map((e) =>
+      `<div class="k-line tranche"><span>${flt(e.reste) <= 0.0005 ? "✅" : flt(e.verse) ? "◐" : "▫️"} ${this._mois(e.mois)}</span><span>${this._fmt(e.montant)}${flt(e.verse) && flt(e.reste) > 0.0005 ? ` <span class="rp-muted">(versé ${this._fmt(e.verse)})</span>` : ""}</span></div>`).join("");
+    const regle = r.seuil_bas
+      ? `<div class="k-line rp-muted" style="white-space:normal"><span>Règle : en janvier si elle fait moins de ${this._fmt(r.seuil_bas)} ; sur ${r.mois_moyen} mois jusqu’à ${this._fmt(r.seuil_haut)} ; sur ${r.mois_haut} mois au-dessus.</span></div>` : "";
+    const paiement = ech.length
+      ? `<div class="k-line" style="margin-top:8px;border-top:1px dashed #f3d9a4;padding-top:6px"><span>${quand}</span></div>
+         ${echeances}
+         <div class="k-line"><span>Versé</span><b>${this._fmt(a.verse)}</b></div>
+         <div class="k-line"><span>Reste</span>${this._reste(a.reste)}</div>${regle}`
+      : `<div class="k-line rp-muted" style="margin-top:8px"><span>Rien à payer pour l’instant.</span></div>${regle}`;
     return `<div class="rp-kpi annuelle">
-        <div class="k-lbl">Prime annuelle ${d.annee}</div>
+        <div class="k-lbl">Prime de fin d’année ${d.annee}</div>
         <div class="k-val">${this._fmt(a.montant)}</div>
+        <div class="k-line rp-muted"><span>à ce jour — arrêtée au 31 décembre · à part des trimestres · hors coefficient</span></div>
         ${a.bareme ? `<div class="k-line rp-muted"><span>Barème « ${frappe.utils.escape_html(a.bareme)} »</span></div>` : ""}
         <div class="k-line"><span>Ventes HT de l’année</span><b>${this._fmt(a.total_ht)}</b></div>
         <div class="k-line rp-muted"><span>hors main-d’œuvre et livraison · ${a.sur_tout_le_total ? "% sur tout le total" : "% sur la part dans la tranche"}</span></div>
         ${tranches}
         ${suite}
-        <div class="k-line rp-muted"><span>comptée au 4e trimestre</span></div>
+        ${paiement}
       </div>`;
+  }
+
+  // « 2027-01 » → « janvier 2027 »
+  _mois(m) {
+    const noms = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
+    const [an, mo] = String(m).split("-");
+    return `${noms[cint(mo) - 1]} ${an}`;
   }
 
   // ── Toile d'araignée des comportements : dessinée par suivi_toile.js, chargé à la demande ────
@@ -723,7 +756,8 @@ class RapportPrime {
       title: `Versement de prime — ${det.employee_name}`,
       fields: [
         { fieldname: "trimestre", fieldtype: "Select", label: "Trimestre", reqd: 1,
-          options: det.trimestres.map((t) => ({ value: t.code, label: `${t.libelle} (reste ${this._fmt(t.reste)})` })),
+          options: det.trimestres.map((t) => ({ value: t.code, label: `${t.libelle} (reste ${this._fmt(t.reste)})` }))
+            .concat(det.annuelle ? [{ value: "Annuelle", label: `Prime de fin d’année (reste ${this._fmt(det.annuelle.reste)})` }] : []),
           default: pre.trimestre || defaut },
         { fieldname: "date_versement", fieldtype: "Date", label: "Date du versement", reqd: 1,
           default: pre.date_versement || frappe.datetime.get_today() },
