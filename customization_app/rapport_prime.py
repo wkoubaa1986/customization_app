@@ -97,6 +97,7 @@ DATE_REGLES_DEFAUT = "2027-01-01"
 # « on peut rendre ça % de la commande ») : 75 % / 25 % = son exemple 1,5 % / 0,5 % avec un taux de 2 %.
 PART_TRAITE_DEFAUT = 75.0      # % de la commande — celui qui l'a traitée
 PART_AFFECTE_DEFAUT = 25.0     # % de la commande — le vendeur du client
+SANS_GROUPE = "Sans groupe"
 MODE_TRANCHE = "À la part des ventes située dans la tranche"
 MODE_TOTAL = "À tout le total de l’année"
 
@@ -275,6 +276,56 @@ def part_de_prime(nom: str, est_traitant: bool, affectes: list[str], traitant_ve
     if traitant_vendeur and traitant_vendeur != nom:
         return flt(part_affecte) / len(affectes), "affecte", traitant_vendeur
     return 1.0, None, None                               # créée par quelqu'un sans prime de vente : tout pour lui
+
+
+def pourcentage(part: float, total: float) -> float:
+    """PURE. `part` en pourcentage de `total` (2 décimales) ; 0 quand il n'y a pas de total."""
+    return flt(flt(part) / flt(total) * 100.0, 2) if flt(total) else 0.0
+
+
+def cout_par_groupe(lignes: list[dict], taches: list[dict], groupe_de: dict) -> dict[str, dict]:
+    """PURE. Ce que les ventes à chaque groupe de clients ont rapporté en prime, AVANT coefficient :
+    {groupe: {ventes_primees, prime_ventes, ht_mo, prime_mo}}. `groupe_de` : {client: groupe}.
+    Seules comptent les lignes de l'année (trimestre connu) ; un retour vient en moins."""
+    out = defaultdict(lambda: {"ventes_primees": 0.0, "prime_ventes": 0.0, "ht_mo": 0.0, "prime_mo": 0.0})
+    for l in lignes:
+        if l["trimestre"]:
+            g = out[groupe_de.get(l["client"]) or SANS_GROUPE]
+            g["ventes_primees"] += flt(l["ht_e"]) * flt(l.get("part", 1.0))
+            g["prime_ventes"] += flt(l["prime"])
+    for t in taches:
+        if t["trimestre"]:
+            g = out[groupe_de.get(t["client"]) or SANS_GROUPE]
+            g["ht_mo"] += flt(t["part"])
+            g["prime_mo"] += flt(t["prime"])
+    return {nom: {k: flt(v, PRECISION) for k, v in g.items()} for nom, g in out.items()}
+
+
+def repartir_par_groupe(par_groupe: dict[str, dict], retenu: float, annuelle: float) -> dict[str, float]:
+    """PURE. La prime d'un employé ramenée à chaque groupe de clients : sa prime retenue (après
+    coefficients, hors prime annuelle) au prorata de la prime brute gagnée sur le groupe, et sa
+    prime annuelle au prorata de ses ventes au groupe. La somme rend `retenu + annuelle`."""
+    brut = sum(g["prime_ventes"] + g["prime_mo"] for g in par_groupe.values())
+    ventes = sum(g["ventes_primees"] for g in par_groupe.values())
+    return {nom: flt(((g["prime_ventes"] + g["prime_mo"]) / brut * flt(retenu) if brut else 0.0)
+                     + (g["ventes_primees"] / ventes * flt(annuelle) if ventes > 0 else 0.0), PRECISION)
+            for nom, g in par_groupe.items()}
+
+
+def cout_employe(lignes: list[dict], taches: list[dict], synthese: dict, mode: str) -> dict:
+    """PURE. Ce que coûte la prime d'un employé sur l'année et ce qu'elle pèse dans SES ventes.
+    `synthese` : `_synthese` calculée sur toute l'année (4 trimestres ouverts). Le pourcentage se
+    lit sur ses ventes HT s'il est payé sur les ventes, sinon sur sa main-d'œuvre."""
+    ventes = base_annuelle(lignes)
+    ht_mo = flt(sum(flt(t["part"]) for t in taches if t["trimestre"]), PRECISION)
+    sur_ventes = compte_ventes(mode)
+    base = ventes if sur_ventes else ht_mo
+    return {"ventes_ht": ventes, "ht_mo": ht_mo,
+            "prime_ventes": synthese["total_vente"], "prime_mo": synthese["total_mo"],
+            "annuelle": synthese["total_annuelle"], "brut": synthese["total_brut"],
+            "total": synthese["total_calcule"], "verse": synthese["total_verse"],
+            "base": base, "base_libelle": "ventes" if sur_ventes else "main-d’œuvre",
+            "pct": pourcentage(synthese["total_calcule"], base)}
 
 
 def simulation(ventes_ht: float, nouveaux_ht: float, annee: int, employee: str, config: dict) -> dict:
@@ -993,6 +1044,113 @@ def simuler(employee=None, annee=None, ventes_ht=None, nouveaux_ht=None, bareme=
                 "bareme_employe": bareme_de(_config(), employee, annee),
                 "baremes": frappe.get_all("Bareme Prime Annuelle", pluck="name", order_by="name") if direction else []})
     return out
+
+
+def _ventes_societe_par_groupe(annee: int) -> dict[str, dict]:
+    """Ventes HT de la société sur l'année par groupe de clients — bons de livraison validés,
+    retours en moins : {groupe: {ht, ht_e}} (ht_e : hors main-d'œuvre et livraison)."""
+    rows = frappe.db.sql("""
+        SELECT COALESCE(NULLIF(c.customer_group, ''), NULLIF(dn.customer_group, ''), %(sans)s) AS groupe,
+               SUM(i.base_net_amount) AS ht,
+               SUM(IF(i.item_group IN %(grp)s OR i.item_code IN %(codes)s, 0, i.base_net_amount)) AS ht_e
+        FROM `tabDelivery Note Item` i
+        JOIN `tabDelivery Note` dn ON dn.name = i.parent
+        LEFT JOIN `tabCustomer` c ON c.name = dn.customer
+        WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %(d)s AND %(f)s
+        GROUP BY groupe
+    """, {"sans": SANS_GROUPE, "grp": GROUPES_NON_ELIGIBLES, "codes": CODES_NON_ELIGIBLES,
+          "d": f"{annee}-01-01", "f": f"{annee}-12-31"}, as_dict=True)
+    return {r.groupe: {"ht": flt(r.ht, PRECISION), "ht_e": flt(r.ht_e, PRECISION)} for r in rows}
+
+
+@frappe.whitelist()
+def cout_des_primes(annee=None, comme_si=0):
+    """Onglet « Coût des primes » (direction seulement) : ce que les primes réglées coûtent sur
+    l'année, comparé aux ventes — par employé (prime / ses ventes) et par groupe de clients
+    (prime / ventes de la société à ce groupe ; la prime annuelle et les coefficients y sont répartis
+    au prorata). Toute l'année est comptée.
+    `comme_si` : appliquer les nouvelles règles (nouveau client pro, retours, partage) depuis le
+    1er janvier de l'année, pour voir ce qu'elles auraient coûté. Rien n'est enregistré.
+    Seuls les employés LISTÉS dans Config Prime entrent dans les totaux : pour les autres, le
+    calcul par défaut donne un montant que personne n'a décidé — il est montré à part."""
+    _verifier_acces()
+    courante = getdate(nowdate()).year
+    annee = cint(annee) or courante
+    debut, fin = f"{annee}-01-01", f"{annee}-12-31"
+    config = _config()
+    depuis_reel = config.get("depuis")
+    comme_si = bool(cint(comme_si)) and bool(depuis_reel) and not regles_actives(debut, depuis_reel)
+    if comme_si:
+        config = {**config, "depuis": debut}
+    par_emp = defaultdict(list)
+    for v in _versements(annee):
+        par_emp[v["employee"]].append(v)
+    coefs_annee = _coefficients(annee)
+
+    calculs = []
+    for emp in _employes_vendeurs(annee, config):
+        lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
+        coefs = {t: c for (e, t), c in coefs_annee.items() if e == emp.name}
+        s = _synthese(lignes, par_emp.get(emp.name, []), "Q4", taches, coefs, _annuelle(emp.name, annee, lignes, config))
+        calculs.append((emp, lignes, taches, mode, s))
+
+    clients = {l["client"] for _e, lignes, taches, _m, _s in calculs for l in lignes + taches if l.get("client")}
+    groupe_de = dict(frappe.get_all("Customer", filters={"name": ["in", list(clients)]},
+                                    fields=["name", "customer_group"], as_list=True)) if clients else {}
+
+    employes, non_listes = [], []
+    primes_groupes = defaultdict(lambda: defaultdict(float))
+    for emp, lignes, taches, mode, s in calculs:
+        ligne = {"employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
+                 "bareme": bareme_de(config, emp.name, annee), **cout_employe(lignes, taches, s, mode)}
+        if emp.name not in config["modes"]:
+            if flt(ligne["total"]):
+                non_listes.append({"employee_name": emp.employee_name, "total": ligne["total"]})
+            continue
+        employes.append(ligne)
+        par_groupe = cout_par_groupe(lignes, taches, groupe_de)
+        for nom, g in par_groupe.items():
+            for k, v in g.items():
+                primes_groupes[nom][k] += v
+        for nom, montant in repartir_par_groupe(par_groupe, ligne["total"] - ligne["annuelle"], ligne["annuelle"]).items():
+            primes_groupes[nom]["prime"] += montant
+
+    ventes = _ventes_societe_par_groupe(annee)
+    ventes_ht = flt(sum(v["ht"] for v in ventes.values()), PRECISION)
+    ventes_ht_e = flt(sum(v["ht_e"] for v in ventes.values()), PRECISION)
+    groupes = []
+    for nom in sorted(set(ventes) | set(primes_groupes), key=lambda n: -flt((ventes.get(n) or {}).get("ht"))):
+        v, g = ventes.get(nom) or {"ht": 0.0, "ht_e": 0.0}, primes_groupes.get(nom) or {}
+        prime = flt(g.get("prime"), PRECISION)
+        groupes.append({"groupe": nom, "ventes_ht": v["ht"], "ventes_ht_e": v["ht_e"],
+                        "part_ventes": pourcentage(v["ht"], ventes_ht),
+                        "ventes_primees": flt(g.get("ventes_primees"), PRECISION),
+                        "prime": prime, "pct": pourcentage(prime, v["ht"]),
+                        "pct_primees": pourcentage(prime, flt(g.get("ventes_primees")))})
+
+    total = flt(sum(e["total"] for e in employes), PRECISION)
+    brut = flt(sum(e["brut"] for e in employes), PRECISION)
+    annuelle = flt(sum(e["annuelle"] for e in employes), PRECISION)
+    return {
+        "annee": annee, "annees": list(range(courante, PREMIERE_ANNEE - 1, -1)),
+        "currency": frappe.get_cached_value("Company", frappe.defaults.get_global_default("company"),
+                                            "default_currency") or "TND",
+        "regles": _regles(config), "regles_depuis": depuis_reel, "comme_si": comme_si,
+        "comme_si_possible": bool(depuis_reel) and not regles_actives(debut, depuis_reel),
+        "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"],
+        "employes": employes, "non_listes": non_listes, "groupes": groupes,
+        "total": {
+            "ventes_ht": ventes_ht, "ventes_ht_e": ventes_ht_e,
+            "ventes_primees": flt(sum(e["ventes_ht"] for e in employes), PRECISION),
+            "prime_ventes": flt(sum(e["prime_ventes"] for e in employes), PRECISION),
+            "prime_mo": flt(sum(e["prime_mo"] for e in employes), PRECISION),
+            "annuelle": annuelle, "brut": brut,
+            # Ce que les coefficients des trimestres ont retiré (ou ajouté) au brut.
+            "effet_coefficients": flt(total - annuelle - brut, PRECISION),
+            "total": total, "verse": flt(sum(e["verse"] for e in employes), PRECISION),
+            "pct_ventes": pourcentage(total, ventes_ht), "pct_ventes_e": pourcentage(total, ventes_ht_e),
+        },
+    }
 
 
 def ecritures_prime_non_rattachees(annee: int) -> list[dict]:

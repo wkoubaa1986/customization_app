@@ -96,7 +96,7 @@
     .sa-responsables-choix button { margin-top: 6px; }
     @media(max-width:760px) { .sa-etape,.sa-ajout { flex-wrap: wrap; } .sa-etape .lib { flex: 1 1 70%; } .sa-ajout .sa-nouvelle-etape { flex-basis: 100%; } .sa-responsables-choix { position: static; min-width: 0; } }
 
-    .sa-onglets { display: flex; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--border-color,#e4e8ee); }
+    .sa-onglets { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 12px; border-bottom: 1px solid var(--border-color,#e4e8ee); }
     .sa-onglet { padding: 8px 14px; font-size: 13.5px; font-weight: 600; color: #64748b; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
     .sa-onglet.actif { color: #111827; border-bottom-color: #111827; }
     .sa-onglet .n { background: #e2e8f0; border-radius: 999px; padding: 0 7px; font-size: 11px; margin-left: 4px; }
@@ -151,9 +151,11 @@
     <span class="sa-onglet actif" data-onglet="activites">☑️ Activités</span>
     <span class="sa-onglet" data-onglet="reunions">🗓️ Réunions <span class="n" id="sa-reu-n" style="display:none"></span></span>
     <span class="sa-onglet" data-onglet="primes" id="sa-onglet-primes" style="display:none">💰 Primes</span>
+    <span class="sa-onglet" data-onglet="cout" id="sa-onglet-cout" style="display:none">📊 Coût des primes</span>
   </div>
 
   <div id="sa-vue-primes" style="display:none"></div>
+  <div id="sa-vue-cout" style="display:none"></div>
 
   <div id="sa-vue-reunions" style="display:none">
     <div class="sa-card">

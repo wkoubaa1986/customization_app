@@ -105,6 +105,8 @@ class SuiviActivite {
     // qui en a une ; absent pour les autres. Le serveur refait le contrôle à chaque appel.
     const prime = ctx.prime || {};
     if (prime.global || prime.employee) r.find("#sa-onglet-primes").text(prime.global ? "💰 Primes" : "💰 Ma prime").show();
+    // Onglet « Coût des primes » : la direction seulement (ce que les primes pèsent dans les ventes).
+    if (prime.global) r.find("#sa-onglet-cout").show();
     this.ouvrir_reunion_demandee();
     this.ouvrir_primes_demandees();
     r.find("#sa-titre").on("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); this.ajouter(); } });
@@ -146,7 +148,17 @@ class SuiviActivite {
     r.find("#sa-vue-activites").toggle(nom === "activites");
     r.find("#sa-vue-reunions").toggle(nom === "reunions");
     r.find("#sa-vue-primes").toggle(nom === "primes");
+    r.find("#sa-vue-cout").toggle(nom === "cout");
     if (nom === "reunions") this.reunions.charger();
+    if (nom === "cout") {
+      if (this.cout) return this.cout.ouvrir();
+      await frappe.require("/assets/customization_app/js/suivi_cout_primes.js");
+      if (!this.cout) {
+        this.cout = new window.CoutPrimes(r.find("#sa-vue-cout"), {
+          ouvrir_employe: (annee, employee) => this.onglet("primes", { annee, employee }),
+        });
+      }
+    }
     if (nom === "primes") {
       if (this.primes) return this.primes.ouvrir(options);
       await frappe.require("/assets/customization_app/js/suivi_primes.js");

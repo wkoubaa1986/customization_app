@@ -522,6 +522,33 @@ class TestNouvellesReglesPures(unittest.TestCase):
         s = RP.simulation(-5, 0, 2027, "E1", config)
         self.assertEqual((s["ventes_ht"], s["total"], s["taux_effectif"]), (0.0, 0.0, 0.0))
 
+    def test_cout_des_primes_regles_pures(self):
+        self.assertEqual((RP.pourcentage(150, 10000), RP.pourcentage(5, 0), RP.pourcentage(1, 3)), (1.5, 0.0, 33.33))
+        lignes = [{"trimestre": "Q1", "client": "C1", "ht_e": 1000.0, "prime": 20.0},
+                  {"trimestre": "Q2", "client": "C2", "ht_e": 2000.0, "prime": 30.0, "part": 0.75},     # vente partagée
+                  {"trimestre": "Q2", "client": "C1", "ht_e": -100.0, "prime": -2.0, "retour": "DN-R"},
+                  {"trimestre": None, "client": "C1", "ht_e": 9999.0, "prime": 99.0},                   # hors année
+                  {"trimestre": "Q3", "client": "C9", "ht_e": 500.0, "prime": 10.0}]                    # client sans groupe connu
+        taches = [{"trimestre": "Q1", "client": "C2", "part": 300.0, "prime": 18.0}]
+        g = RP.cout_par_groupe(lignes, taches, {"C1": "Individuel", "C2": "Technicien"})
+        self.assertEqual(g["Individuel"], {"ventes_primees": 900.0, "prime_ventes": 18.0, "ht_mo": 0.0, "prime_mo": 0.0})
+        self.assertEqual(g["Technicien"], {"ventes_primees": 1500.0, "prime_ventes": 30.0, "ht_mo": 300.0, "prime_mo": 18.0})
+        self.assertEqual(g[RP.SANS_GROUPE]["prime_ventes"], 10.0)
+        # La prime retenue (après coefficients) et la prime annuelle ramenées à chaque groupe : la somme est exacte.
+        r = RP.repartir_par_groupe(g, 38.0, 29.0)            # brut 76 → retenu 38 (moitié) ; annuelle 29 sur 2 900 de ventes
+        self.assertEqual(r, {"Individuel": 18.0, "Technicien": 39.0, RP.SANS_GROUPE: 10.0})
+        self.assertAlmostEqual(sum(r.values()), 67.0)
+        self.assertEqual(RP.repartir_par_groupe({}, 0, 0), {})
+        # Par employé : la prime totale de l'année (coefficient et prime annuelle compris) sur SES ventes.
+        s = RP._synthese(lignes, [{"trimestre": "Q1", "montant": 25}], "Q4", taches,
+                         coefs={"Q1": {"coefficient": 50}}, annuelle={"montant": 40.0})
+        e = RP.cout_employe(lignes, taches, s, "Ventes + Main d'œuvre")
+        self.assertEqual((e["ventes_ht"], e["ht_mo"], e["annuelle"], e["verse"]), (2900.0, 300.0, 40.0, 25.0))
+        self.assertEqual((e["prime_ventes"], e["prime_mo"], e["total"]), (48.0, 9.0, 97.0))       # T1 à 50 % : 10 + 9 ; puis 28 + 10 + 40
+        self.assertEqual((e["base"], e["base_libelle"], e["pct"]), (2900.0, "ventes", 3.34))
+        e = RP.cout_employe([], taches, RP._synthese([], [], "Q4", taches), "Main d'œuvre")       # technicien : sur sa main-d'œuvre
+        self.assertEqual((e["base"], e["base_libelle"], e["pct"]), (300.0, "main-d’œuvre", 6.0))
+
     def test_synthese_prime_annuelle_au_4e_trimestre_hors_coefficient(self):
         lignes = [{"trimestre": "Q1", "prime": 100.0}, {"trimestre": "Q4", "prime": 40.0},
                   {"trimestre": "Q4", "prime": -10.0, "retour": "DN-R"}]
@@ -802,6 +829,44 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         self.assertIn("Essai vendeur", s["baremes"])
         self.assertEqual(RP.bareme_de(RP._config(), autre, self.annee), "Essai vendeur")             # rien n'a été affecté
         self.assertRaises(frappe.ValidationError, RP.simuler, autre, self.annee, 1000, 0, "Barème qui n'existe pas")
+
+    def test_cout_des_primes_de_l_annee(self):
+        """Onglet de la direction : les primes réglées comparées aux ventes, par employé et par groupe."""
+        import frappe
+        self._regler(f"{self.annee + 1}-01-01", paliers=[(0, None, 1)], partage=(75, 25))      # 1 % de tout
+        d = RP.cout_des_primes(self.annee)
+        t = d["total"]
+        self.assertEqual([e["employee"] for e in d["employes"]], [self.emp.name])        # seuls les employés listés comptent
+        self.assertFalse(d["comme_si"])
+        self.assertTrue(d["comme_si_possible"])
+        e = d["employes"][0]
+        self.assertGreater(e["ventes_ht"], 0)
+        self.assertAlmostEqual(e["annuelle"], e["ventes_ht"] / 100, places=2)
+        self.assertAlmostEqual(e["total"], e["prime_ventes"] + e["prime_mo"] + e["annuelle"], places=2)
+        self.assertEqual(e["pct"], RP.pourcentage(e["total"], e["ventes_ht"]))
+        self.assertGreater(e["pct"], 1.0)                                                # la prime annuelle seule fait déjà 1 %
+        self.assertAlmostEqual(t["total"], sum(x["total"] for x in d["employes"]), places=2)
+        # Les groupes de clients font le total (prime annuelle et coefficients répartis dedans).
+        self.assertAlmostEqual(sum(g["prime"] for g in d["groupes"]), t["total"], places=1)
+        self.assertAlmostEqual(sum(g["ventes_ht"] for g in d["groupes"]), t["ventes_ht"], places=1)
+        self.assertGreaterEqual(t["ventes_ht"], t["ventes_ht_e"])
+        self.assertEqual(t["pct_ventes"], RP.pourcentage(t["total"], t["ventes_ht"]))
+        # Le même total que l'onglet Primes pour cet employé quand toute l'année est ouverte.
+        detail = RP.get_data(self.annee, self.emp.name)["detail"]
+        self.assertAlmostEqual(e["ventes_ht"], RP.base_annuelle(detail["lignes"]), places=2)
+        # « Comme si » : les nouvelles règles depuis le 1er janvier, sans rien enregistrer.
+        essai = RP.cout_des_primes(self.annee, 1)
+        self.assertTrue(essai["comme_si"])
+        self.assertEqual(essai["regles"]["depuis"], f"{self.annee}-01-01")
+        self.assertEqual(RP._config()["depuis"], f"{self.annee + 1}-01-01")
+        self.assertFalse(RP.cout_des_primes(self.annee + 1, 1)["comme_si"])              # déjà en vigueur : rien à essayer
+        # Réservé à la direction.
+        if self.emp.user_id and not RP.voit_tout(self.emp.user_id):
+            frappe.set_user(self.emp.user_id)
+            try:
+                self.assertRaises(frappe.PermissionError, RP.cout_des_primes, self.annee)
+            finally:
+                frappe.set_user("Administrator")
 
     def test_valeurs_de_depart_posees_une_seule_fois(self):
         import frappe
