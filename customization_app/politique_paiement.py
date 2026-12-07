@@ -332,21 +332,44 @@ def _factures(commandes: tuple) -> dict[str, object]:
         WHERE i.sales_order IN %s GROUP BY i.sales_order""", (commandes,)))
 
 
-def derniers_reglements(commandes: tuple, clients: tuple, depuis, seuil: float = SEUIL) -> dict[str, object]:
-    """{commande: jour de son DERNIER règlement} — pour la prime comptée au paiement complet. Un chèque / une traite
-    compte le jour où il est REÇU (« reçu vaut payé »), pas le jour de sa banque. Les lignes de moins de `seuil`
-    dinars (timbre, arrondi) ne comptent pas. Une commande sans règlement retrouvé n'y figure pas."""
+def apparier(echeancier, pieces, tolerance: float = 0.01) -> list:
+    """PURE. Les règlements d'une commande, sans les compter deux fois : [(jour, montant)] dans l'ordre des jours.
+
+    echeancier : les lignes réglées de l'échéancier de la commande ; pieces : les pièces de paiement retrouvées. Un
+    même règlement est souvent des deux côtés (la caisse réécrit l'échéancier ET crée la pièce), parfois à un jour
+    d'écart : une ligne de l'échéancier du même montant qu'une pièce est cette pièce — on garde le jour de la pièce
+    (c'est elle qui dit quand l'argent est arrivé). Les lignes sans pièce restent, à leur jour."""
+    restes = sorted((getdate(j), flt(m)) for j, m in echeancier or [] if j)
+    out = []
+    for j, m in sorted((getdate(j), flt(m)) for j, m in pieces or [] if j):
+        egale = next((i for i, (_jj, mm) in enumerate(restes) if abs(mm - m) <= flt(tolerance)), None)
+        if egale is not None:
+            restes.pop(egale)
+        out.append((j, m))
+    return sorted(out + restes)
+
+
+def reglements_par_commande(commandes: tuple, clients: tuple, depuis, seuil: float = SEUIL) -> dict[str, list]:
+    """{commande: [(jour, montant)]} : chaque règlement retrouvé, une seule fois (`apparier`), pour la prime qui suit
+    l'argent reçu. Un chèque / une traite compte le jour où il est REÇU (« reçu vaut payé »), pas le jour de sa
+    banque. Les lignes de moins de `seuil` dinars (timbre, arrondi) ne comptent pas. Une commande sans règlement
+    retrouvé n'y figure pas."""
     if not commandes:
         return {}
     payes, papiers = _echeancier(commandes)
     payes_pieces, papiers_pieces = _pieces(commandes, clients, depuis)
     out = {}
     for c in commandes:
-        jours = [getdate(j) for j, m in payes.get(c, []) + papiers.get(c, []) + payes_pieces.get(c, []) if j and flt(m) >= flt(seuil)]
-        jours += [getdate(recu) for _j, m, recu in papiers_pieces.get(c, []) if recu and flt(m) >= flt(seuil)]
-        if jours:
-            out[c] = max(jours)
+        pieces = payes_pieces.get(c, []) + [(recu, m) for _j, m, recu in papiers_pieces.get(c, [])]
+        reglements = [(j, m) for j, m in apparier(payes.get(c, []) + papiers.get(c, []), pieces) if flt(m) >= flt(seuil)]
+        if reglements:
+            out[c] = reglements
     return out
+
+
+def derniers_reglements(commandes: tuple, clients: tuple, depuis, seuil: float = SEUIL) -> dict[str, object]:
+    """{commande: jour de son DERNIER règlement} (voir `reglements_par_commande`)."""
+    return {c: max(j for j, _m in r) for c, r in reglements_par_commande(commandes, clients, depuis, seuil).items()}
 
 
 def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> dict[str, dict]:

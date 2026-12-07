@@ -116,6 +116,18 @@ class TestReglesPures(unittest.TestCase):
         self.assertEqual(PP.repartir_sur_facture([("a", 80)], {}), {"a": []})
         self.assertEqual(PP.repartir_sur_facture([], dettes), {})
 
+    def test_un_reglement_compte_une_fois(self):
+        from datetime import date
+        d = lambda x: date.fromisoformat(x)
+        # La caisse réécrit l'échéancier ET crée la pièce, parfois à un jour d'écart : on garde le jour de la pièce.
+        self.assertEqual(PP.apparier([("2026-08-31", 700), ("2026-11-23", 34)], [("2026-09-01", 700), ("2026-11-23", 34)]),
+                         [(d("2026-09-01"), 700), (d("2026-11-23"), 34)])
+        self.assertEqual(PP.apparier([("2026-04-21", 775)], []), [(d("2026-04-21"), 775)])      # sans pièce : l'échéancier
+        self.assertEqual(PP.apparier([], [("2026-04-21", 775)]), [(d("2026-04-21"), 775)])      # sans échéancier : la pièce
+        # Deux règlements du même montant, une seule pièce : l'autre ligne reste.
+        self.assertEqual(PP.apparier([("2026-04-30", 500), ("2026-05-30", 500)], [("2026-05-02", 500)]),
+                         [(d("2026-05-02"), 500), (d("2026-05-30"), 500)])
+
     def test_resume_et_clients(self):
         s = lambda etat, **k: dict({"etat": etat}, **k)
         r = PP.resume([s(PP.OK), s(PP.OK), s(PP.DELAI), s(PP.HORS), s(PP.RETARD), None])

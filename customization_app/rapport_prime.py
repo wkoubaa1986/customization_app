@@ -120,9 +120,11 @@ PAIEMENT_ANNUELLE_DEFAUT = {"seuil_bas": 1000.0, "seuil_haut": 6000.0, "mois_moy
 COMPTE_PERTE = "Perte de non paiement"     # nom du compte (sans le suffixe de la société)
 DATE_PERTES_DEFAUT = "2026-01-01"          # pertes passées à partir de ce jour — mon choix, à confirmer
 PERTE_TOLEREE_DEFAUT = 10.0                # DT par commande : en dessous (timbre, arrondi), la vente reste
-# Prime comptée au PAIEMENT COMPLET (07/12/2026) : « ceux qui ne sont pas encore payés doivent figurer sur les lignes et
-# montrer zéro ; calculé lorsque le paiement est reçu en totalité ; reçu l'année d'après, la valeur passe à l'année d'après ».
+# Prime comptée AU PAIEMENT (07/12/2026) : « ceux qui ne sont pas encore payés doivent figurer sur les lignes et montrer
+# zéro ; calculé lorsque le paiement est reçu ; reçu l'année d'après, la valeur passe à l'année d'après » — puis, le même
+# jour : « il y a une partie payée » → chaque paiement compte sa part de la prime au trimestre où il est reçu.
 DATE_AU_PAIEMENT_DEFAUT = "2026-01-01"
+SEUIL_REGLEMENT = 5.0                      # un règlement de moins de 5 DT (timbre, arrondi) ne déplace rien
 HEURE_ARRIVEE_DEFAUT = "08:30:00"  # arrivée au magasin le matin (discipline) — son choix à confirmer
 TOLERANCE_ARRIVEE_DEFAUT = 15      # minutes : à l'heure jusqu'à 08:45
 # Prime de construction de machines (ses demandes du 07/12/2026) : un pourcentage du COÛT des
@@ -405,30 +407,56 @@ def dettes_par_commande(pieces: list[dict]) -> dict[str, dict]:
     return {c: dict(e, montant=flt(e["montant"], PRECISION)) for c, e in par.items() if flt(e["montant"], PRECISION) > 0.009}
 
 
-def prime_au_paiement(livree_le, dette: dict | None = None, payee_le=None, tolerance: float = PERTE_TOLEREE_DEFAUT,
-                      aujourdhui=None) -> dict | None:
-    """PURE. Quand la prime d'une vente livrée se compte-t-elle ?
-    - None : à sa livraison (payée au plus tard dans le trimestre de la livraison, ou aucun règlement tardif connu) ;
-    - {"etat": "attente", "du"} : elle doit encore plus que `tolerance` — prime à zéro tant qu'elle n'est pas payée
-      en entier (un reste de quelques dinars, timbre ou arrondi, ne bloque pas) ;
-    - {"etat": "payee", "payee_le", "trimestre"} : payée en entier un autre trimestre de la MÊME année — la prime se
-      compte à ce trimestre ;
-    - {"etat": "reportee", "payee_le", "annee"} : payée en entier une AUTRE année — elle compte dans cette année-là."""
+def prime_au_paiement(livree_le, total: float = 0.0, reglements=(), dette: dict | None = None, annee: int | None = None,
+                      tolerance: float = PERTE_TOLEREE_DEFAUT, aujourdhui=None, seuil: float = SEUIL_REGLEMENT) -> dict | None:
+    """PURE. La prime d'une vente suit l'argent reçu (ses mots, 07/12/2026 : « il y a une partie payée »).
+
+    total : ce que la vente doit (TTC de la commande) ; reglements : [(jour, montant)] reçus, chacun une fois (un
+    chèque / une traite : le jour où il est reçu) ; dette : ce qui reste dû aujourd'hui ; annee : l'année du calcul.
+    Chaque règlement compte sa part de la prime (montant ÷ total) au trimestre où il est reçu — jamais avant la
+    livraison (un acompte compte à la livraison). Ce qui reste dû au-delà de `tolerance` (un timbre, un arrondi ne
+    bloque pas) et une échéance pas encore arrivée attendent. Ce que les règlements retrouvés n'expliquent pas
+    (comptant non noté, retenue à la source, avoir) compte à la livraison.
+    → None : toute la prime compte au trimestre de la livraison (le cas courant). Sinon :
+      {"parts": [{"cle", "part", "payee_le", "montant"}] dans l'ordre des jours — cle = trimestre de `annee` ("Q1"…)
+       ou une autre année (int) ; "attente" : part encore due ou à venir ; "du" : montant dû ; "prevue_le"}."""
     if not livree_le:
         return None
     livree_le = getdate(livree_le)
-    if dette and flt(dette.get("montant")) > flt(tolerance):
-        return {"etat": "attente", "du": flt(dette["montant"], PRECISION)}
-    if not payee_le or getdate(payee_le) <= livree_le:
+    jour = getdate(aujourdhui or nowdate())
+    annee = cint(annee) or livree_le.year
+    total = flt(total)
+    du = flt(dette.get("montant")) if dette and flt(dette.get("montant")) > flt(tolerance) else 0.0
+    if total <= 0:
+        # Total inconnu : tout ou rien.
+        return {"parts": [], "attente": 1.0, "du": flt(du, PRECISION), "prevue_le": None} if du else None
+    du = min(du, total)
+    reste = total - du                      # ce qui a été réglé, à placer dans le temps
+    recus, a_venir, prevue = defaultdict(float), 0.0, None
+    for j, m in sorted((max(getdate(j), livree_le), flt(m)) for j, m in reglements or () if j and flt(m) >= flt(seuil)):
+        m = min(m, reste)
+        if m <= 0.0005:
+            break
+        reste -= m
+        if j > jour:
+            a_venir += m                    # échéance notée dans le futur : pas encore reçue
+            prevue = min(prevue or j, j)
+        else:
+            recus[j] += m
+    recus[livree_le] += reste
+    cle = lambda j: trimestre_de(j) if j.year == annee else j.year
+    parts = {}
+    for j in sorted(recus):
+        if recus[j] <= 0.0005:
+            continue
+        p = parts.setdefault(cle(j), {"cle": cle(j), "montant": 0.0, "payee_le": None})
+        p["montant"] += recus[j]
+        p["payee_le"] = str(j)
+    attente = du + a_venir
+    if attente <= 0.0005 and list(parts) == [cle(livree_le)]:
         return None
-    payee_le = getdate(payee_le)
-    if payee_le > getdate(aujourdhui or nowdate()):
-        return {"etat": "attente", "du": 0.0, "prevue_le": str(payee_le)}        # échéance à venir, pas encore reçue
-    if payee_le.year != livree_le.year:
-        return {"etat": "reportee", "payee_le": str(payee_le), "annee": payee_le.year}
-    if trimestre_de(payee_le) != trimestre_de(livree_le):
-        return {"etat": "payee", "payee_le": str(payee_le), "trimestre": trimestre_de(payee_le)}
-    return None
+    return {"parts": [dict(p, part=p["montant"] / total, montant=flt(p["montant"], PRECISION)) for p in parts.values()],
+            "attente": attente / total, "du": flt(du, PRECISION), "prevue_le": str(prevue) if prevue else None}
 
 
 def regle_machine(item_group: str | None, item_code: str | None, machines: dict) -> dict | None:
@@ -804,7 +832,7 @@ def _commandes_livrees(user_id: str, clients: tuple, debut: str, fin: str, depui
     `noms` : seulement ces commandes (pour retrouver une commande d'une autre période)."""
     return frappe.db.sql("""
         SELECT so.name, so.owner, so.customer, so.customer_name, so.transaction_date,
-               so.delivery_date, MIN(dn.posting_date) AS date_livraison
+               so.delivery_date, so.grand_total, MIN(dn.posting_date) AS date_livraison
         FROM `tabSales Order` so
         LEFT JOIN `tabDelivery Note Item` dni ON dni.against_sales_order = so.name
         LEFT JOIN `tabDelivery Note` dn ON dn.name = dni.parent
@@ -1071,6 +1099,57 @@ def _versements(annee: int, employee: str | None = None) -> list[dict]:
         order_by="date_versement asc, creation asc")
 
 
+def _au_fil_des_paiements(ligne: dict, quand: dict, annee: int) -> list[dict]:
+    """PURE. Applique `prime_au_paiement` à la ligne d'une vente (modifiée sur place) ; rend les lignes en plus.
+
+    La ligne reste au trimestre de sa livraison avec la part payée dans ce trimestre ; sans rien de payé ce
+    trimestre-là, elle va au premier trimestre de `annee` où un paiement arrive (`payee_le`). Chaque autre trimestre
+    de `annee` où un paiement arrive a sa ligne « paiement reçu » (`complement`). Ce qui reste dû ou se paie une autre
+    année est gardé dans `attente` (sa part, sa prime, son HT), sur la ligne d'une vente de `annee`. Une vente d'une
+    année d'avant (`trimestre` None) ne garde ici que ses paiements de `annee` (`reportee_de`)."""
+    prime, ht_e = flt(ligne["prime"]), flt(ligne["ht_e"])
+    livraison = ligne["trimestre"]
+    vente_de_l_annee = livraison is not None
+    ici = [p for p in quand["parts"] if isinstance(p["cle"], str)]
+    principale = next((p for p in ici if p["cle"] == livraison), None) or (ici[0] if ici else None)
+    compte_prime = compte_ht = 0.0
+    if principale:
+        ligne["prime"], ligne["ht_e"] = flt(prime * principale["part"], PRECISION), flt(ht_e * principale["part"], PRECISION)
+        if principale["cle"] != livraison:
+            ligne.update(trimestre=principale["cle"], payee_le=principale["payee_le"])
+            if not vente_de_l_annee:
+                ligne["reportee_de"] = getdate(ligne["date_livraison"]).year
+        if principale["part"] < 0.9995:
+            ligne["part_payee"] = {"part": principale["part"], "montant": principale["montant"], "payee_le": principale["payee_le"]}
+        compte_prime, compte_ht = ligne["prime"], ligne["ht_e"]
+    else:
+        ligne["prime"], ligne["ht_e"] = 0.0, 0.0
+    autres = []
+    for p in ici:
+        if p is principale:
+            continue
+        l = dict(ligne, trimestre=p["cle"], date_vente=ligne["date_livraison"], date_livraison=p["payee_le"],
+                 ttc=0.0, ttc_e=0.0, ht=0.0, ht_e=flt(ht_e * p["part"], PRECISION), prime=flt(prime * p["part"], PRECISION),
+                 complement={"payee_le": p["payee_le"], "montant": p["montant"], "part": p["part"]}, payee_le=p["payee_le"],
+                 dette=None, paiement=None)
+        for cle in ("part_payee", "attente"):
+            l.pop(cle, None)
+        if not vente_de_l_annee:
+            l["reportee_de"] = getdate(ligne["date_livraison"]).year
+        compte_prime += l["prime"]
+        compte_ht += l["ht_e"]
+        autres.append(l)
+    ailleurs = [p for p in quand["parts"] if not isinstance(p["cle"], str) and p["cle"] > annee]
+    part_attente = flt(quand["attente"]) + sum(p["part"] for p in ailleurs)
+    if vente_de_l_annee and part_attente > 0.0005:
+        ligne["attente"] = {"etat": "attente" if flt(quand["attente"]) > 0.0005 else "reportee",
+                            "du": quand["du"], "prevue_le": quand.get("prevue_le"), "part": part_attente,
+                            "prime": flt(prime - compte_prime, PRECISION), "ht_e": flt(ht_e - compte_ht, PRECISION)}
+        if ailleurs:
+            ligne["attente"].update(annee=ailleurs[-1]["cle"], payee_le=ailleurs[-1]["payee_le"])
+    return autres
+
+
 def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = COMMISSION,
                     config: dict | None = None) -> list[dict]:
     """Les commandes livrées de l'employé et leur prime. Avec `config` et une date de nouvelles
@@ -1088,26 +1167,29 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
     anciennes = [c for c in _commandes_livrees(emp.user_id, clients, "2000-01-01", fin, depuis,
                                                noms=tuple(set(perdues) - {c.name for c in commandes}))] \
         if set(perdues) - {c.name for c in commandes} else []
-    # Prime comptée au PAIEMENT COMPLET, pour les ventes livrées à partir de `au_paiement` : en dette = zéro ; payée un
-    # autre trimestre = comptée ce trimestre-là ; payée une autre année = comptée cette année-là (et donc, ici, les
-    # ventes des années d'avant payées en entier dans la période).
+    # Prime comptée AU PAIEMENT, pour les ventes livrées à partir de `au_paiement` : chaque paiement compte sa part au
+    # trimestre où il est reçu ; ce qui reste dû vaut zéro ; reçu une autre année = compté cette année-là (et donc, ici,
+    # la part des ventes des années d'avant payée dans la période).
     au_paiement = (config or {}).get("au_paiement")
     tolerance_dette = regle_pertes.get("tolerance", PERTE_TOLEREE_DEFAUT)
     dettes = _dettes_ouvertes()
-    payees_le, reportees = {}, []
+    au_fil, reportees = {}, []
     if au_paiement and str(au_paiement) <= str(fin):
         from customization_app import politique_paiement as PP
 
         d_avant = _commandes_livrees(emp.user_id, clients, au_paiement, str(frappe.utils.add_days(debut, -1)), depuis) \
             if str(au_paiement) < str(debut) else []
-        suivies = [c for c in list(commandes) + d_avant if c.date_livraison and str(c.date_livraison) >= str(au_paiement)]
-        if suivies:
-            payees_le = PP.derniers_reglements(tuple({c.name for c in suivies}), tuple({c.customer for c in suivies}),
-                                               frappe.utils.add_days(min(getdate(c.date_livraison) for c in suivies), -PP.AVANCE_JOURS))
-        for c in d_avant:
-            r = prime_au_paiement(c.date_livraison, dettes.get(c.name), payees_le.get(c.name), tolerance_dette)
-            if r and r["etat"] == "reportee" and str(debut) <= r["payee_le"] <= str(fin) and c.name not in perdues:
-                reportees.append(c)
+        suivies = [c for c in list(commandes) + d_avant if c.date_livraison and str(c.date_livraison) >= str(au_paiement)
+                   and c.name not in perdues]
+        reglements = PP.reglements_par_commande(
+            tuple({c.name for c in suivies}), tuple({c.customer for c in suivies}),
+            frappe.utils.add_days(min(getdate(c.date_livraison) for c in suivies), -PP.AVANCE_JOURS)) if suivies else {}
+        for c in suivies:
+            r = prime_au_paiement(c.date_livraison, c.grand_total, reglements.get(c.name), dettes.get(c.name), annee,
+                                  tolerance_dette)
+            if r:
+                au_fil[c.name] = r
+        reportees = [c for c in d_avant if any(isinstance(p["cle"], str) for p in (au_fil.get(c.name) or {}).get("parts", []))]
     noms = list({c.name for c in commandes} | {r.commande for r in retours} | {c.name for c in anciennes} | {c.name for c in reportees})
     equipes = _equipes_de_vente(noms)
     montants = _montants([c.name for c in commandes] + [c.name for c in anciennes] + [c.name for c in reportees])
@@ -1168,22 +1250,8 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             # Encore en dette aujourd'hui : SIGNALÉE (ligne jaune), la prime reste comptée.
             "dette": None if perdues.get(c.name) else dettes.get(c.name),
         })
-        ligne = lignes[-1]
-        if not au_paiement or not c.date_livraison or str(c.date_livraison) < str(au_paiement) or perdues.get(c.name):
-            continue
-        quand = prime_au_paiement(c.date_livraison, dettes.get(c.name), payees_le.get(c.name), tolerance_dette)
-        if not quand:
-            continue
-        if quand["etat"] == "payee":
-            ligne.update(trimestre=quand["trimestre"], payee_le=quand["payee_le"])
-        elif quand["etat"] == "reportee" and getdate(quand["payee_le"]).year == annee:
-            # Vente d'une année d'avant, payée en entier cette année : elle compte ici, au trimestre du paiement.
-            ligne.update(trimestre=trimestre_de(quand["payee_le"]), payee_le=quand["payee_le"],
-                         reportee_de=getdate(c.date_livraison).year)
-        elif ligne["trimestre"]:
-            # Encore en dette, ou payée une autre année : la ligne reste là, à zéro ; ce qu'elle vaudra est gardé à part.
-            ligne["attente"] = dict(quand, prime=ligne["prime"], ht_e=ligne["ht_e"])
-            ligne["prime"], ligne["ht_e"] = 0.0, 0.0
+        if c.name in au_fil:
+            lignes.extend(_au_fil_des_paiements(lignes[-1], au_fil[c.name], annee))
     for r in retours:
         part, role, avec = part_de(r.commande, r.owner, r.customer, r.date_livraison)
         if part is None or not flt(r.ht_e):
@@ -1251,16 +1319,19 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
                 "nouveau_depuis": str(nouveau) if nouveau else None,
                 "type": "Perte",
             })
-    # Un retour sur une vente dont la prime attend le paiement ne reprend rien : il n'y a encore rien à reprendre.
-    en_attente = {l["commande"]: l["attente"] for l in lignes if l.get("attente")}
+    # Un retour sur une vente dont une part de la prime attend le paiement ne reprend que sur la part comptée.
+    en_attente = {l["commande"]: l["attente"] for l in lignes if l.get("attente") and not l.get("retour")}
     for l in lignes:
         if l.get("retour") and l.get("type") != "Perte" and l["commande"] in en_attente:
-            l["attente"] = dict(en_attente[l["commande"]], prime=l["prime"], ht_e=l["ht_e"])
-            l["prime"], l["ht_e"] = 0.0, 0.0
+            att = en_attente[l["commande"]]
+            f = min(max(flt(att.get("part", 1.0)), 0.0), 1.0)
+            prime, ht_e = flt(l["prime"] * (1 - f), PRECISION), flt(l["ht_e"] * (1 - f), PRECISION)
+            l["attente"] = dict(att, prime=flt(l["prime"] - prime, PRECISION), ht_e=flt(l["ht_e"] - ht_e, PRECISION))
+            l["prime"], l["ht_e"] = prime, ht_e
     # Politique de paiement (par groupe de clients) : le verdict de chaque vente. MONTRÉ, la prime ne change pas.
     from customization_app import politique_paiement as PP
 
-    ventes = [l for l in lignes if not l.get("retour")]
+    ventes = [l for l in lignes if not l.get("retour") and not l.get("complement")]
     verdicts = PP.situations([{"commande": l["commande"], "client": l["client"], "livree_le": l["date_livraison"]}
                               for l in ventes if not l.get("perte")])
     for l in ventes:
@@ -1479,7 +1550,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
         if l["trimestre"]:
             calc[l["trimestre"]] += l["prime"]
             calc_vente[l["trimestre"]] += l["prime"]
-            if not l.get("retour"):
+            if not l.get("retour") and not l.get("complement"):
                 nb[l["trimestre"]] += 1
     for t in taches:
         if t["trimestre"]:
@@ -2028,9 +2099,10 @@ def _detail_employe(annee: int, employee: str) -> dict:
 
 def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
     """Les nouvelles règles, en une phrase, quand elles ont une date de départ."""
-    au_paiement = (f"<br>Prime au paiement complet (ventes livrées à partir du {format_date(regles['au_paiement_depuis'])}) : une vente "
-                   f"encore en dette reste affichée, à zéro ; sa prime se compte au trimestre où elle est payée en entier, "
-                   f"l'année suivante si le paiement arrive l'année suivante.") if regles.get("au_paiement_depuis") else ""
+    au_paiement = (f"<br>Prime au paiement (ventes livrées à partir du {format_date(regles['au_paiement_depuis'])}) : chaque "
+                   f"paiement compte sa part de la prime au trimestre où il est reçu (jamais avant la livraison) ; ce qui reste "
+                   f"dû est affiché à zéro et compte quand il est payé, l'année suivante si le paiement arrive l'année suivante."
+                   ) if regles.get("au_paiement_depuis") else ""
     pertes = (f"<br>Vente non payée : une commande dont la perte de non paiement dépasse {flt(regles.get('perte_toleree'), 3):g} DT "
               f"sort de la prime, au trimestre de la perte (pertes passées à partir du {format_date(regles['pertes_depuis'])})."
               ) if regles.get("pertes_depuis") else ""
@@ -2061,11 +2133,21 @@ def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
 
 def _classe_pdf(l: dict) -> str:
     """Couleur d'une ligne de vente du PDF : orange hors règle de paiement, jaune encore en dette."""
-    if l.get("retour"):
+    if l.get("retour") or l.get("complement"):
         return ""
     if (l.get("paiement") or {}).get("etat") == "hors":
         return " class=hors"
     return " class=dette" if l.get("dette") else ""
+
+
+def _jj_mm(jour) -> str:
+    """« 09/11 » ; rien sans date."""
+    return getdate(jour).strftime("%d/%m") if jour else ""
+
+
+def _pourcent(part) -> str:
+    """0.989 → « 98,9 % »."""
+    return f"{flt(flt(part) * 100, 1):g} %".replace(".", ",")
 
 
 def _type_pdf(l: dict, esc) -> str:
@@ -2083,11 +2165,17 @@ def _type_pdf(l: dict, esc) -> str:
     if l.get("dette") and not l.get("retour"):
         badges.append(f"<span class='badge dette'>En dette · {flt(l['dette']['montant'], 3):g}</span>")
     att = l.get("attente")
+    comp = l.get("complement")
+    if comp:
+        badges.append(f"<span class=badge>Paiement du {_jj_mm(comp.get('payee_le'))} · {flt(comp.get('montant'), 3):g} DT "
+                      f"({_pourcent(comp.get('part'))}) · vente du {_jj_mm(l.get('date_vente'))}</span>")
+    elif l.get("part_payee"):
+        badges.append(f"<span class=badge>Comptée à {_pourcent(l['part_payee'].get('part'))} (payé ce trimestre)</span>")
     if att and att.get("etat") == "reportee":
-        badges.append(f"<span class=badge>Payée en {cint(att.get('annee'))} : comptée cette année-là ({flt(att.get('prime'), 3):g})</span>")
+        badges.append(f"<span class=badge>Reste payé en {cint(att.get('annee'))} : compté cette année-là ({flt(att.get('prime'), 3):g})</span>")
     elif att:
         badges.append(f"<span class=badge>Prime en attente du paiement : {flt(att.get('prime'), 3):g}</span>")
-    elif l.get("payee_le") and not l.get("retour"):
+    elif l.get("payee_le") and not l.get("retour") and not comp:
         badges.append("<span class=badge>Comptée au paiement</span>")
     partage = l.get("partage") or {}
     if l.get("nouveau_depuis"):
@@ -2260,7 +2348,7 @@ def _html_pdf(d: dict, devise: str) -> str:
             h.append("</tbody></table>")
 
     if d["lignes"] or compte_ventes(d.get("mode", MODE_VENTES)):
-        h.append(f"<h2>Ventes — commandes prises en compte ({len([l for l in d['lignes'] if not l.get('retour')])})</h2>")
+        h.append(f"<h2>Ventes — commandes prises en compte ({len([l for l in d['lignes'] if not l.get('retour') and not l.get('complement')])})</h2>")
     if not compte_ventes(d.get("mode", MODE_VENTES)) and not d["lignes"]:
         pass
     elif not d["lignes"]:
@@ -2278,14 +2366,16 @@ def _html_pdf(d: dict, devise: str) -> str:
             lib = LIBELLES.get(t, f"Hors {d['annee']} (non comptées)")
             tot = {k: sum(l[k] for l in ls) for k in ("ttc", "ttc_e", "ht", "ht_e", "prime")}
             nb_r = len([l for l in ls if l.get("retour")])
-            nb_c = len(ls) - nb_r
-            retours = f" · {nb_r} retour{'s' if nb_r > 1 else ''}" if nb_r else ""
+            nb_p = len([l for l in ls if l.get("complement")])
+            nb_c = len(ls) - nb_r - nb_p
+            retours = (f" · {nb_r} retour{'s' if nb_r > 1 else ''}" if nb_r else "") \
+                + (f" · {nb_p} paiement{'s' if nb_p > 1 else ''} d'une vente d'avant" if nb_p else "")
             h.append(f"<tr class='trim'><td colspan='4'>{lib} · {nb_c} commande{'s' if nb_c > 1 else ''}{retours}</td>"
                      f"<td class='num'>{m(tot['ttc'])}</td><td class='num'>{m(tot['ttc_e'])}</td><td class='num'>{m(tot['ht'])}</td>"
                      f"<td class='num'>{m(tot['ht_e'])}</td><td class='num'>{m(tot['prime'])}</td><td></td></tr>")
             for l in ls:
                 h.append(f"<tr{_classe_pdf(l)}><td>{esc(l['commande'])}{' ↩ ' + esc(l['retour']) if l.get('retour') else ''}</td>"
-                         f"<td>{format_date(l['date_commande'])}</td><td>{format_date(l['date_livraison'])}</td>"
+                         f"<td>{format_date(l['date_commande'])}</td><td>{format_date(l.get('date_vente') if l.get('complement') else l['date_livraison'])}</td>"
                          f"<td>{esc(l['client_nom'] or l['client'])}</td><td class='num'>{m(l['ttc'])}</td><td class='num'>{m(l['ttc_e'])}</td>"
                          f"<td class='num'>{m(l['ht'])}</td><td class='num'>{m(l['ht_e'])}</td><td class='num'><b>{m(l['prime'])}</b></td>"
                          f"<td>{_type_pdf(l, esc)}</td></tr>")
