@@ -2106,7 +2106,7 @@ Object.assign(StockEntrepots.prototype, {
       const e = (await frappe.call({ method: SE_VC + "etat" })).message || {};
       this.etatVC = e;
       if (!e.autorise) return [];
-      return (e.ouvertes || []).filter((v) => (e.direction ? v.statut === "À valider" : v.statut === "En cours" && !v.pas_commence));
+      return (e.ouvertes || []).filter((v) => (e.valideur ? v.statut === "À valider" : v.statut === "En cours" && !v.pas_commence));
     } catch (err) { return []; }
   },
 
@@ -2137,8 +2137,8 @@ Object.assign(StockEntrepots.prototype, {
         <div class="plan">Entré en magasin le <b>${se_jour(v.entree_magasin)}</b>${v.pas_commence ? " (à venir)" : ""} · 👤 ${se_esc(v.responsable_nom || "personne")} · ${v.nb_comptees}/${v.nb_lignes} lignes comptées${v.nb_ecarts ? ` · <b class="neg">${v.nb_ecarts} écart(s)</b>` : ""}${v.renvois ? ` · renvoyé ${v.renvois}×` : ""}</div>
         ${v.motif_renvoi && v.statut === "En cours" ? `<div class="se-alerte">↩️ ${se_esc(v.motif_renvoi)}</div>` : ""}
         ${this.echeancesVC(v)}
-        ${v.statut === "À valider" ? `<div class="plan">✅ Tout compté et rangé le ${se_jour(v.termine_le)} : ${v.jours} j → ${Math.round((v.part_delai || 0) * 100)} %${e.direction ? "" : ` — <span class="se-attente">à valider par la direction</span>`}</div>` : ""}
-        <button type="button" class="btn btn-primary" data-vc="${se_esc(v.name)}">${v.statut === "À valider" ? (e.direction ? "🔍 Vérifier et valider" : "Voir") : v.nb_comptees ? "📦 Reprendre le comptage" : "📦 Compter"}</button></div>`;
+        ${v.statut === "À valider" ? `<div class="plan">✅ Tout compté et rangé le ${se_jour(v.termine_le)} : ${v.jours} j → ${Math.round((v.part_delai || 0) * 100)} %${e.valideur ? "" : ` — <span class="se-attente">à valider par Wassim ou Nejib</span>`}</div>` : ""}
+        <button type="button" class="btn btn-primary" data-vc="${se_esc(v.name)}">${v.statut === "À valider" ? (e.valideur ? "🔍 Vérifier et valider" : "Voir") : v.nb_comptees ? "📦 Reprendre le comptage" : "📦 Compter"}</button></div>`;
     const fermee = (v) => `<div class="se-v-h" data-vc="${se_esc(v.name)}"><span class="d">${se_jour(v.valide_le || v.entree_magasin)}</span>
         <span class="n">${v.statut === "Validée" ? `✅ ${se_esc(v.fournisseur || "")} · ${v.jours} j → ${Math.round((v.part_delai || 0) * 100)} % · prime ${se_argent(v.prime)}${v.purchase_receipt ? ` · réception ${se_esc(v.purchase_receipt)}` : ""}` : `✖️ ${se_esc(v.fournisseur || "")} annulée${v.motif_annulation ? ` · ${se_esc(v.motif_annulation)}` : ""}`}</span><span class="v"></span><span class="fleche">▶</span></div>`;
     const ouvertes = e.ouvertes || [];
@@ -2189,7 +2189,7 @@ Object.assign(StockEntrepots.prototype, {
     if (this.conteneur !== name || this.onglet !== "verif") return;
     this.$r.find("#se-v-contenu").hide();
     const $c = this.$r.find("#se-vc-contenu");
-    const f = d.fiche, peutCompter = f.actions.includes("compter"), dir = d.direction;
+    const f = d.fiche, peutCompter = f.actions.includes("compter"), dir = d.valideur;
     const zonesOpt = (l) => {
       const siennes = l.zones_article || [];
       const autres = d.zones.filter((z) => !siennes.includes(z.name));
@@ -2281,9 +2281,9 @@ Object.assign(StockEntrepots.prototype, {
       }, "＋ Article trouvé hors commande", "Ajouter");
     });
     $c.find("[data-vc-fin]").on("click", () => {
-      frappe.confirm("Tout est compté et rangé ? La direction est prévenue, et c’est cette date qui compte pour la prime.", async () => {
+      frappe.confirm("Tout est compté et rangé ? Wassim ou Nejib valide ensuite, et c’est cette date qui compte pour la prime.", async () => {
         await frappe.call({ method: SE_VC + "terminer", args: { name }, freeze: true });
-        frappe.show_alert({ message: "Terminé : à valider par la direction", indicator: "green" }, 5);
+        frappe.show_alert({ message: "Terminé : à valider par Wassim ou Nejib", indicator: "green" }, 5);
         this.ouvrirConteneur(name, "tout");
         this.chargerAttente();
       });

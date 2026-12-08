@@ -98,6 +98,52 @@ class TestPur(unittest.TestCase):
         self.assertEqual(out[1]["de"], "P-QF")
 
 
+class TestValideurs(unittest.TestCase):
+    def test_moi_ou_nejib(self):
+        self.assertTrue(R.peut_valider("aquaworld.servicing@gmail.com"))
+        self.assertTrue(R.peut_valider("Administrator"))
+        self.assertFalse(R.direction_autorisee("aquaworld.servicing@gmail.com"))   # il valide, il ne lance pas
+        self.assertEqual(R._actions(frappe._dict(statut=R.A_VALIDER), False, True), ["valider", "renvoyer"])
+        self.assertEqual(R._actions(frappe._dict(statut=R.A_VALIDER), False, False), [])
+        self.assertEqual(R._actions(frappe._dict(statut=R.A_VALIDER), True, True), ["valider", "renvoyer", "annuler"])
+
+
+class TestModeleSeulementALImport(unittest.TestCase):
+    """« Ces trucs-là sont autorisés que pour les imports » : un modèle (AP-C…) sur un achat d'import passe, ailleurs non."""
+
+    def _commande(self, fournisseur):
+        from customization_app.stock_entrepots import magasin
+
+        po = frappe.new_doc("Purchase Order")
+        po.supplier, po.transaction_date, po.schedule_date = fournisseur, nowdate(), nowdate()
+        po.flags.dont_auto_add_taxes = True
+        po.append("items", {"item_code": self.modele, "qty": 1, "rate": 10, "warehouse": magasin(), "schedule_date": nowdate()})
+        return po
+
+    def setUp(self):
+        self.modele = frappe.db.get_value("Item", {"has_variants": 1, "is_stock_item": 1, "is_purchase_item": 1, "disabled": 0})
+        def fournisseur(condition):
+            r = frappe.db.sql(f"""select name from tabSupplier where disabled = 0 and {condition}
+                                  and ifnull(default_currency, '') in ('', 'TND') order by name limit 1""")
+            return r[0][0] if r else None
+
+        self.import_ = fournisseur("supplier_group = 'Importation'")
+        self.local = fournisseur("ifnull(supplier_group, '') != 'Importation'")
+        if not (self.modele and self.import_ and self.local):
+            self.skipTest("données absentes")
+
+    def test_import_oui_local_non(self):
+        from customization_app.patches.override_get_item_details import achat_import
+
+        self.assertTrue(achat_import(frappe._dict(doctype="Purchase Order", supplier=self.import_)))
+        self.assertFalse(achat_import(frappe._dict(doctype="Purchase Order", supplier=self.local)))
+        self.assertFalse(achat_import(frappe._dict(doctype="Sales Order", supplier=self.import_)))
+        self._commande(self.import_).insert()
+        with self.assertRaises(frappe.ValidationError) as e:
+            self._commande(self.local).insert()
+        self.assertIn("template", str(e.exception))
+
+
 class TestPrime(unittest.TestCase):
     """Un conteneur « À valider » n'est pas payé ; validé, il l'est au trimestre du « Terminé »."""
 
@@ -166,7 +212,12 @@ class TestSurLeSite(unittest.TestCase):
         self.assertEqual(R.terminer(v)["statut"], R.A_VALIDER)
         attente = [x for x in R.pour_la_prime(300) if x["verification"] == v]
         self.assertTrue(attente and attente[0]["a_valider"])
+        nejib = next(iter(R.VALIDEURS))
+        if frappe.db.get_value("User", nejib, "enabled"):
+            frappe.set_user(nejib)                                          # « moi ou Nejib qui valide »
+            self.assertRaises(frappe.PermissionError, R.annuler, v, "essai")   # annuler : la direction seulement
         res = R.valider(v)
+        frappe.set_user("Administrator")
         pr = frappe.get_doc("Purchase Receipt", res["purchase_receipt"])
         self.assertEqual(pr.docstatus, 0)                                    # brouillon : le stock ne bouge pas
         self.assertAlmostEqual(flt(pr.items[0].qty), flt(fiche.lignes[0].qte_attendue) - 2)   # −1 manquant, −1 abîmé

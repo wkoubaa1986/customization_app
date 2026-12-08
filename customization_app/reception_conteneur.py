@@ -19,10 +19,10 @@ faciliter, je peux faire un truc par carton ».
    en plus (carton entamé, vrac) ; dont abîmées ; la zone où c'est rangé (zones de l'espace du Magasin). Un carton sur
    dix est à ouvrir (au moins un). À L'AVEUGLE pour celui qui compte : la quantité par carton et la quantité attendue
    ne lui sont montrées qu'une fois la ligne comptée (sinon un clic suffirait) ; il voit le nombre de cartons attendus.
-4. TERMINÉ (`terminer`) : tout compté et rangé → « À valider ». RENVOI (`renvoyer`) : retour « En cours » ; c'est son
-   prochain « Terminé » qui comptera pour la prime.
-5. VALIDATION (`valider`) : BROUILLON de réception d'achat depuis la commande, quantités comptées (abîmées déduites et
-   notées) — rien ne bouge dans le stock tant que la direction ne la valide pas ; zones posées sur les articles ; tâche
+4. TERMINÉ (`terminer`) : tout compté et rangé → « À valider ». RENVOI (`renvoyer`, la direction ou Nejib) : retour
+   « En cours » ; c'est son prochain « Terminé » qui comptera pour la prime.
+5. VALIDATION (`valider`, « moi ou Nejib qui valide ») : BROUILLON de réception d'achat depuis la commande, quantités
+   comptées (abîmées déduites et notées) — rien ne bouge dans le stock tant que la direction ne la valide pas ; zones posées sur les articles ; tâche
    terminée. La prime du conteneur (`prime_stock_achats`) lit ces fiches (`pour_la_prime`) : arrivée = entrée en
    magasin, rangé le = le « Terminé » accepté ; montant posé au lancement (réglage « Stock & achats »).
 """
@@ -44,6 +44,8 @@ OUVERTES = (EN_COURS, A_VALIDER)
 ABANDONNE = "Abandonné"
 UN_SUR = 10                                  # un carton à ouvrir sur dix
 ROLES_COMPTAGE = {"Inventaire Magasin", "Responsable magasin", "System Manager"}
+# « Moi ou Nejib qui valide » (09/12/2026) : valider / renvoyer une fiche terminée. Lancer et annuler restent à la direction.
+VALIDEURS = {"aquaworld.servicing@gmail.com"}    # Nejib Koubaa, gérant
 HEURE_TACHE = "08:30:00"
 EPS = 1e-6
 
@@ -57,13 +59,22 @@ def direction_autorisee(user: str | None = None) -> bool:
     return (user or frappe.session.user) in {"Administrator", ALLOWED_USER}
 
 
+def peut_valider(user: str | None = None) -> bool:
+    return direction_autorisee(user) or (user or frappe.session.user) in VALIDEURS
+
+
 def peut_compter(user: str | None = None) -> bool:
-    return direction_autorisee(user) or bool(ROLES_COMPTAGE & set(frappe.get_roles(user)))
+    return peut_valider(user) or bool(ROLES_COMPTAGE & set(frappe.get_roles(user)))
 
 
 def _direction():
     if not direction_autorisee():
         frappe.throw(_("Réservé à la direction."), frappe.PermissionError)
+
+
+def _valideur():
+    if not peut_valider():
+        frappe.throw(_("Réservé à la direction et à Nejib."), frappe.PermissionError)
 
 
 def _comptage():
@@ -508,15 +519,16 @@ def _recalculer(v) -> None:
     v.nb_lignes, v.nb_comptees, v.nb_ecarts = b["nb_lignes"], b["nb_comptees"], b["nb_ecarts"]
 
 
-def _actions(v, direction: bool) -> list[str]:
+def _actions(v, direction: bool, valideur: bool | None = None) -> list[str]:
+    valideur = direction if valideur is None else valideur
     if v.statut == EN_COURS:
         return ["compter", "terminer"] + (["annuler"] if direction else [])
     if v.statut == A_VALIDER:
-        return (["valider", "renvoyer", "annuler"] if direction else [])
+        return (["valider", "renvoyer"] if valideur else []) + (["annuler"] if direction else [])
     return []
 
 
-def _resume(v, direction: bool, delais) -> dict:
+def _resume(v, direction: bool, delais, valideur: bool | None = None) -> dict:
     from customization_app.prime_stock_achats import prime_conteneur
 
     fin = getdate(v.termine_le) if v.termine_le and v.statut in (A_VALIDER, VALIDEE) else None
@@ -531,7 +543,7 @@ def _resume(v, direction: bool, delais) -> dict:
             "echeances": echeances(v.entree_magasin, v.montant_prime, delais),
             "jours": p.get("jours"), "part_delai": p.get("part_delai"), "prime": p.get("prime") if v.statut == VALIDEE else 0.0,
             "pas_commence": getdate(v.entree_magasin) > getdate(nowdate()),
-            "actions": _actions(v, direction)}
+            "actions": _actions(v, direction, valideur)}
 
 
 CHAMPS_RESUME = ["name", "statut", "purchase_order", "fournisseur", "liste_commande", "conteneur_no", "entree_magasin",
@@ -544,16 +556,16 @@ def etat():
     """Bloc « 🚢 Conteneurs » de l'onglet Vérif. : fiches ouvertes, dernières fermées, commandes à lancer."""
     if not peut_compter() or not frappe.db.table_exists(DOCTYPE):
         return {"autorise": False}
-    direction = direction_autorisee()
+    direction, valideur = direction_autorisee(), peut_valider()
     delais = _montant_et_delais()[1]
     ouvertes = frappe.get_all(DOCTYPE, filters={"statut": ["in", OUVERTES]}, fields=CHAMPS_RESUME, order_by="entree_magasin, name")
     fermees = frappe.get_all(DOCTYPE, filters={"statut": ["in", [VALIDEE, ANNULEE]]}, fields=CHAMPS_RESUME,
                              order_by="modified desc", limit=5)
     defaut = responsable_par_defaut() if direction else None
-    return {"autorise": True, "direction": direction,
+    return {"autorise": True, "direction": direction, "valideur": valideur,
             "responsable_defaut": {"name": defaut, "nom": frappe.db.get_value("Employee", defaut, "employee_name")} if defaut else None,
-            "ouvertes": [_resume(v, direction, delais) for v in ouvertes],
-            "fermees": [_resume(v, direction, delais) for v in fermees],
+            "ouvertes": [_resume(v, direction, delais, valideur) for v in ouvertes],
+            "fermees": [_resume(v, direction, delais, valideur) for v in fermees],
             "a_lancer": len(commandes_a_recevoir()) if direction else 0}
 
 
@@ -569,7 +581,7 @@ def detail(name):
     ligne ne lui sont données qu'une fois la ligne comptée."""
     _comptage()
     v = frappe.get_doc(DOCTYPE, name)
-    direction = direction_autorisee()
+    direction, valideur = direction_autorisee(), peut_valider()
     delais = _montant_et_delais()[1]
     from customization_app.zones_magasin import DOCTYPE_LIEN
 
@@ -583,7 +595,7 @@ def detail(name):
             ranges.setdefault(r.parent, []).append(r.zone)
     lignes = []
     for l in v.lignes:
-        voit = direction or cint(l.compte) or v.statut != EN_COURS
+        voit = valideur or cint(l.compte) or v.statut != EN_COURS
         lignes.append({"name": l.name, "item_code": l.item_code, "item_name": l.item_name, "marque": l.marque,
                        "hors_commande": cint(l.hors_commande), "cartons_attendus": cint(l.cartons_attendus),
                        "a_ouvrir": cint(l.a_ouvrir),
@@ -594,7 +606,8 @@ def detail(name):
                        "qte_comptee": flt(l.qte_comptee), "ecart": flt(l.ecart) if voit else None, "compte": cint(l.compte),
                        "zone": l.zone, "zones_article": ranges.get(l.item_code, []), "photo": l.photo,
                        "commentaire": l.commentaire, "compte_par": l.compte_par})
-    return {"fiche": _resume(v, direction, delais), "lignes": lignes, "zones": zones, "direction": direction,
+    return {"fiche": _resume(v, direction, delais, valideur), "lignes": lignes, "zones": zones, "direction": direction,
+            "valideur": valideur,
             "bilan": bilan([l.as_dict() for l in v.lignes])}
 
 
@@ -672,25 +685,26 @@ def terminer(name, note=None):
     _recalculer(v)
     v.flags.ignore_permissions = True
     v.save()
-    return _resume(v, direction_autorisee(), _montant_et_delais()[1])
+    return _resume(v, direction_autorisee(), _montant_et_delais()[1], peut_valider())
 
 
 @frappe.whitelist(methods=["POST"])
 def renvoyer(name, motif):
-    """La direction renvoie la fiche (« zone B2 pas rangée ») : c'est le prochain « Terminé » qui comptera."""
-    _direction()
+    """La direction ou Nejib renvoie la fiche (« zone B2 pas rangée ») : c'est le prochain « Terminé » qui comptera."""
+    _valideur()
     v = _ouverte(name, A_VALIDER)
     v.statut, v.renvois, v.motif_renvoi = EN_COURS, cint(v.renvois) + 1, motif
     v.flags.ignore_permissions = True
     v.save()
     v.add_comment("Info", _("Renvoyée : {0}").format(motif or ""))
-    return _resume(v, True, _montant_et_delais()[1])
+    return _resume(v, direction_autorisee(), _montant_et_delais()[1], True)
 
 
 @frappe.whitelist(methods=["POST"])
 def valider(name):
-    """Brouillon de réception d'achat aux quantités comptées (abîmées déduites), zones posées, tâche terminée."""
-    _direction()
+    """Brouillon de réception d'achat aux quantités comptées (abîmées déduites), zones posées, tâche terminée.
+    La direction ou Nejib."""
+    _valideur()
     v = _ouverte(name, A_VALIDER)
     pr = _brouillon_reception(v)
     from customization_app import zones_magasin as Z
@@ -703,7 +717,7 @@ def valider(name):
     v.save()
     if v.tache:
         frappe.db.set_value("Tache de travail", v.tache, "status", "Completed")
-    return {"purchase_receipt": pr, "fiche": _resume(v, True, _montant_et_delais()[1])}
+    return {"purchase_receipt": pr, "fiche": _resume(v, direction_autorisee(), _montant_et_delais()[1], True)}
 
 
 def _brouillon_reception(v) -> str | None:
@@ -741,6 +755,7 @@ def _brouillon_reception(v) -> str | None:
     pr.set("taxes", [])
     pr.taxes_and_charges = None
     pr.flags.dont_auto_add_taxes = True
+    pr.flags.ignore_permissions = True        # geste réservé (_valideur) : Nejib n'a pas forcément le droit de créer une réception
     pr.insert()
     return pr.name
 
