@@ -415,7 +415,7 @@ def evenements_par_client(clients: list) -> tuple[dict, dict]:
     if not clients:
         return {}, {}
     lignes = frappe.db.sql(
-        """SELECT so.customer, COALESCE(so.delivery_date, so.transaction_date) AS d, soi.name AS ligne,
+        """SELECT so.customer, so.name AS commande, COALESCE(so.delivery_date, so.transaction_date) AS d, soi.name AS ligne,
                   soi.item_code, soi.item_name, i.item_group
            FROM `tabSales Order Item` soi
            JOIN `tabSales Order` so ON so.name = soi.parent
@@ -474,7 +474,9 @@ def evenements_par_client(clients: list) -> tuple[dict, dict]:
         if achat or machine or auto:
             par_client.setdefault(l.customer, []).append(
                 {"date": l.d, "achat": achat, "machine": machine, "auto_uv": auto, "code": l.item_code,
-                 "articles_par_piece": {cle: sorted(codes) for cle, codes in articles_par_piece.items()}})
+                 "articles_par_piece": {cle: sorted(codes) for cle, codes in articles_par_piece.items()},
+                 # la commande d'origine : pour rejouer ce qui était dû juste AVANT elle (prime de vente du technicien)
+                 "commande": l.commande})
     return par_client, noms
 
 

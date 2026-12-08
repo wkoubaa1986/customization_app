@@ -65,6 +65,7 @@
   "cadence_seuil",
   "column_break_cadence",
   "cadence_montant",
+  "cadence_montant_suivant",
   "section_retour",
   "jours_retour",
   "retours_comptes",
@@ -75,6 +76,9 @@
   "section_stock_technicien",
   "stock_dans_prime",
   "defauts_stock_poses",
+  "section_vente_technicien",
+  "taux_vente_technicien",
+  "defauts_vente_technicien_poses",
   "defauts_techniciens_poses",
   "onglet_paiements",
   "note_paiements",
@@ -421,18 +425,25 @@
    "fieldname": "cadence_seuil",
    "fieldtype": "Int",
    "label": "Interventions par jour comprises dans la prime de base",
-   "description": "Clients différents, intervention terminée avec sa commande. Au-delà, chaque intervention rapporte le bonus."
+   "description": "Clients différents, intervention terminée avec sa commande. Au-delà : le bonus du 1er client, puis celui de chaque client en plus."
   },
   {
    "fieldname": "column_break_cadence",
    "fieldtype": "Column Break"
   },
   {
-   "default": "3",
+   "default": "2",
    "fieldname": "cadence_montant",
    "fieldtype": "Currency",
-   "label": "Bonus pour chaque intervention au-delà (DT)",
-   "description": "0 : pas de bonus de cadence."
+   "label": "Bonus du 1er client au-delà (DT)",
+   "description": "0 : pas de bonus de cadence. Avec 4 / 2 / 1 : 5 clients → 2 DT, 6 → 3, 7 → 4…"
+  },
+  {
+   "default": "1",
+   "fieldname": "cadence_montant_suivant",
+   "fieldtype": "Currency",
+   "label": "Puis, chaque client en plus (DT)",
+   "description": "Vide : le même montant que le 1er."
   },
   {
    "fieldname": "section_retour",
@@ -495,6 +506,25 @@
    "fieldtype": "Check",
    "hidden": 1,
    "label": "Réglage du stock posé"
+  },
+  {
+   "fieldname": "section_vente_technicien",
+   "fieldtype": "Section Break",
+   "label": "Ventes du technicien (mode « Technicien »)"
+  },
+  {
+   "default": "3.5",
+   "fieldname": "taux_vente_technicien",
+   "fieldtype": "Percent",
+   "label": "Taux sur les entretiens complets",
+   "description": "Un employé en mode « Technicien » (onglet des employés) : la main-d’œuvre comme « Ventes + Main d’œuvre », mais en ventes SEULEMENT les commandes d’entretien ou de réparation où il a mis au moins tout ce que l’écran « Entretien proposé » lui proposait (pack filtre, T33, minéral, alcalin… dus chez le client) — à ce taux, sur toute la commande hors main-d’œuvre. Ses autres ventes ne comptent pas."
+  },
+  {
+   "default": "0",
+   "fieldname": "defauts_vente_technicien_poses",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Réglages du technicien posés"
   },
   {
    "default": "0",
@@ -613,7 +643,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 18:00:00.000000",
+ "modified": "2026-12-08 19:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

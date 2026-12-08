@@ -544,7 +544,11 @@ class RapportPrime {
     } else if (l.nouveau_depuis) {
       b.push(`<span class="rp-badge nouveau" title="Nouveau client pro depuis le ${frappe.datetime.str_to_user(l.nouveau_depuis)}">Nouveau pro</span>`);
     }
-    if (l.partage) {
+    if (l.entretien_complet) {
+      // mode « Technicien » (08/12/2026) : il a mis tout ce qui était proposé — seules ces ventes comptent pour lui
+      b.push(`<span class="rp-badge nouveau" title="Tout ce qui était dû chez le client y est : ${frappe.utils.escape_html((l.entretien_complet || []).join(", "))}">🔧 Entretien complet · ${flt(l.taux * 100, 2)} %</span>`);
+    }
+    if (l.partage && !l.entretien_complet) {
       const avec = frappe.utils.escape_html(l.partage.avec || "");
       b.push(l.partage.role === "traite"
         ? `<span class="rp-badge partage" title="Client affecté à ${avec} : vous avez traité la commande">Client de ${avec} · ${flt(l.taux * 100, 2)} %</span>`
@@ -782,8 +786,8 @@ class RapportPrime {
     dlg.show();
   }
 
-  _compte_ventes(mode) { return !mode || mode === "Ventes" || mode === "Ventes + Main d'œuvre"; }
-  _compte_mo(mode) { return mode === "Main d'œuvre" || mode === "Ventes + Main d'œuvre"; }
+  _compte_ventes(mode) { return !mode || mode === "Ventes" || mode === "Ventes + Main d'œuvre" || mode === "Technicien"; }
+  _compte_mo(mode) { return mode === "Main d'œuvre" || mode === "Ventes + Main d'œuvre" || mode === "Technicien"; }
 
   // Sous-lignes « ventes / main-d'œuvre / construction » d'une carte, seulement si l'employé a
   // plusieurs sortes de prime.
@@ -954,7 +958,11 @@ class RapportPrime {
     this.$root.find("#rp-int-sub").text(`${mois.length} mois · ${f(total)} au total`);
     const regle = [`${flt(d.taux_mo * 100, 2)} % de la main-d’œuvre des interventions terminées`];
     if (t.depuis) {
-      if (t.montant > 0) regle.push(`+ ${f(t.montant)} par client au-delà de ${t.seuil} dans la journée`);
+      if (t.montant > 0) {
+        const suivant = t.suivant == null ? t.montant : t.suivant;
+        regle.push(suivant === t.montant ? `+ ${f(t.montant)} par client au-delà de ${t.seuil} dans la journée`
+          : `+ ${f(t.montant)} pour le 1er client au-delà de ${t.seuil} dans la journée, puis + ${f(suivant)} par client en plus`);
+      }
       if ((t.grille || []).length) regle.push(`× le coefficient des avis clients du mois (dès ${t.avis_min} réponses)`);
       if (t.jours_retour > 0) regle.push(`une réparation chez le même client dans les ${t.jours_retour} jours retire la prime de l’intervention`);
       regle.push("une intervention non payée attend son paiement");

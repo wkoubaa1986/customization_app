@@ -1466,3 +1466,35 @@ class TestStockDansLaPrime(unittest.TestCase):
                  "fin_mois": "2026-12", "surplus": 10.0, "manque": 43.7, "net": -33.7, "verifications": [{}, {}], "en_cours": True}
         m = RP.interventions_par_mois([ligne])[0]
         self.assertEqual((m["total"], m["stock"]["net"], m["commandes"]), (-33.7, -33.7, 0))
+
+
+class TestTechnicienVentesEtCadence(unittest.TestCase):
+    """Ses décisions du 08/12/2026 : cadence 2 DT puis 1 DT au-delà de 4 ; ventes du technicien à 3,5 % sur les seuls
+    entretiens complets."""
+
+    def test_bonus_du_jour(self):
+        self.assertEqual([RP.bonus_du_jour(n, 4, 2, 1) for n in (3, 4, 5, 6, 7, 9)], [0, 0, 2, 3, 4, 6])
+        self.assertEqual([RP.bonus_du_jour(n, 4, 3) for n in (4, 5, 6)], [0, 3, 6])          # règle d'origine
+        mois = RP.bonus_cadence({"2026-12-01": set("abcdef"), "2026-12-02": set("abcde"), "2026-12-03": set("abc")}, 4, 2, 1)
+        self.assertEqual((mois["2026-12"]["prime"], mois["2026-12"]["au_dela"]), (5.0, 3))  # 3 + 2
+
+    def test_mode_technicien(self):
+        self.assertTrue(RP.compte_ventes("Technicien") and RP.compte_main_oeuvre("Technicien"))
+        self.assertTrue(RP.a_une_prime("E1", {"E1": "Technicien"}))
+
+    def test_seuls_les_entretiens_complets(self):
+        lignes = [
+            {"commande": "SO-1", "taux": 0.02, "prime": 3.6, "ht_e": 180.0},                       # complet
+            {"commande": "SO-1", "retour": "RET-1", "taux": 0.02, "prime": -0.6, "ht_e": -30.0},   # son retour
+            {"commande": "SO-2", "taux": 0.015, "prime": 1.5, "ht_e": 100.0,                       # complet, partagé
+             "partage": {"role": "traite", "avec": "Wassim"}, "attente": {"prime": 0.75, "part": 0.5}},
+            {"commande": "SO-3", "taux": 0.02, "prime": 2.0, "ht_e": 100.0},                       # pas complet
+        ]
+        out = RP.ventes_technicien(lignes, {"SO-1": ["pp", "t33"], "SO-2": ["udf"]}, 0.035)
+        self.assertEqual([l["commande"] for l in out], ["SO-1", "SO-1", "SO-2"])
+        self.assertEqual([l["prime"] for l in out], [6.3, -1.05, 3.5])
+        self.assertEqual([l["taux"] for l in out], [0.035, 0.035, 0.035])
+        self.assertEqual(out[2]["attente"]["prime"], 1.75)
+        self.assertEqual(out[0]["entretien_complet"], ["pp", "t33"])
+        self.assertEqual(lignes[0]["prime"], 3.6)                                              # l'entrée n'est pas touchée
+        self.assertEqual(RP.ventes_technicien(lignes, {}, 0.035), [])
