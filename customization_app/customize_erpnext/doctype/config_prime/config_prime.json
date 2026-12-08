@@ -58,6 +58,34 @@
   "section_construction_employes",
   "construction_employes",
   "defauts_construction_poses",
+  "onglet_stock_achats",
+  "note_stock_achats",
+  "date_stock_achats",
+  "section_bloc_stock",
+  "bloc_stock_mois",
+  "ecart_inventaire_max",
+  "column_break_stock_achats",
+  "verifications_min",
+  "section_bloc_achats",
+  "bloc_achats_mois",
+  "ruptures_max",
+  "jours_suivi_rupture",
+  "column_break_achats",
+  "delai_saisie_achat",
+  "saisies_min",
+  "hausse_prix_max",
+  "section_conteneurs",
+  "conteneur_montant",
+  "column_break_conteneurs",
+  "conteneur_jours_100",
+  "conteneur_jours_50",
+  "conteneur_jours_20",
+  "section_conteneurs_liste",
+  "conteneurs",
+  "section_mouvement",
+  "mouvement_hall",
+  "column_break_mouvement",
+  "mouvement_aramex",
   "onglet_techniciens",
   "note_techniciens",
   "date_techniciens",
@@ -400,6 +428,162 @@
    "label": "Valeurs de départ de la construction posées"
   },
   {
+   "fieldname": "onglet_stock_achats",
+   "fieldtype": "Tab Break",
+   "label": "Stock & achats"
+  },
+  {
+   "fieldname": "note_stock_achats",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">Pour un employé réglé en mode « Stock &amp; achats » (onglet « Ventes, main-d’œuvre », Mode par employé). Chaque trimestre : un <b>bloc stock</b> et un <b>bloc achats locaux</b>, payés par tiers — chaque condition tenue sur le trimestre en vaut un tiers. Les <b>conteneurs</b> reçus sont payés selon le délai entre leur arrivée et le jour où tout est compté et rangé. La <b>prime de fin d’année</b> se lit sur le mouvement géré (ventes HT sorties du Hall et commandes Aramex) avec le barème choisi dans « Prime annuelle par tranches ». Pas de retenue : au pire, un bloc tombe à zéro. Sa part de la construction de machines se règle dans l’onglet « Construction de machines » (rôle « En renfort »).</p>"
+  },
+  {
+   "fieldname": "date_stock_achats",
+   "fieldtype": "Date",
+   "label": "Les blocs comptent à partir du"
+  },
+  {
+   "fieldname": "section_bloc_stock",
+   "fieldtype": "Section Break",
+   "label": "Bloc stock"
+  },
+  {
+   "fieldname": "bloc_stock_mois",
+   "fieldtype": "Currency",
+   "label": "Bloc stock, par mois (DT)",
+   "default": "60"
+  },
+  {
+   "fieldname": "ecart_inventaire_max",
+   "fieldtype": "Percent",
+   "label": "Perte nette des comptages du Magasin, au plus (% de la valeur comptée)",
+   "default": "1",
+   "description": "Manques moins surplus des inventaires clôturés dans le trimestre, au prix de revient."
+  },
+  {
+   "fieldname": "column_break_stock_achats",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "verifications_min",
+   "fieldtype": "Percent",
+   "label": "Vérifications de stock des véhicules faites, au moins (%)",
+   "default": "90",
+   "description": "Celles dont il est le responsable. Une vérification annulée ne compte ni pour ni contre. La troisième condition : toutes les zones du Magasin comptées au moins une fois dans le trimestre."
+  },
+  {
+   "fieldname": "section_bloc_achats",
+   "fieldtype": "Section Break",
+   "label": "Bloc achats locaux"
+  },
+  {
+   "fieldname": "bloc_achats_mois",
+   "fieldtype": "Currency",
+   "label": "Bloc achats locaux, par mois (DT)",
+   "default": "40"
+  },
+  {
+   "fieldname": "ruptures_max",
+   "fieldtype": "Float",
+   "label": "Articles achetés localement en rupture, en moyenne au plus",
+   "default": "3",
+   "description": "Magasin et Hall réunis à zéro, le soir, alors que l’article est sorti dans la période ci-dessous. Article local : son dernier achat vient d’un fournisseur ni « Importation » ni étranger."
+  },
+  {
+   "fieldname": "jours_suivi_rupture",
+   "fieldtype": "Int",
+   "label": "Un article compte s’il est sorti dans les (jours)",
+   "default": "90"
+  },
+  {
+   "fieldname": "column_break_achats",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "delai_saisie_achat",
+   "fieldtype": "Int",
+   "label": "Facture locale saisie, avec sa pièce, dans les (jours)",
+   "default": "2",
+   "description": "Après la date de la facture du fournisseur."
+  },
+  {
+   "fieldname": "saisies_min",
+   "fieldtype": "Percent",
+   "label": "Factures locales saisies à temps, au moins (%)",
+   "default": "90"
+  },
+  {
+   "fieldname": "hausse_prix_max",
+   "fieldtype": "Percent",
+   "label": "Hausse sur le dernier prix local sans commentaire sur la facture, au plus (%)",
+   "default": "5"
+  },
+  {
+   "fieldname": "section_conteneurs",
+   "fieldtype": "Section Break",
+   "label": "Réception des conteneurs"
+  },
+  {
+   "fieldname": "conteneur_montant",
+   "fieldtype": "Currency",
+   "label": "Prime d’un conteneur (DT)",
+   "default": "300"
+  },
+  {
+   "fieldname": "column_break_conteneurs",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "conteneur_jours_100",
+   "fieldtype": "Int",
+   "label": "Prime entière si compté et rangé en (jours)",
+   "default": "7"
+  },
+  {
+   "fieldname": "conteneur_jours_50",
+   "fieldtype": "Int",
+   "label": "50 % jusqu’à (jours)",
+   "default": "10"
+  },
+  {
+   "fieldname": "conteneur_jours_20",
+   "fieldtype": "Int",
+   "label": "20 % jusqu’à (jours) — au-delà, rien",
+   "default": "14"
+  },
+  {
+   "fieldname": "section_conteneurs_liste",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "conteneurs",
+   "fieldtype": "Table",
+   "label": "Conteneurs reçus",
+   "options": "Config Prime Conteneur"
+  },
+  {
+   "fieldname": "section_mouvement",
+   "fieldtype": "Section Break",
+   "label": "Prime de fin d’année : le mouvement géré"
+  },
+  {
+   "fieldname": "mouvement_hall",
+   "fieldtype": "Check",
+   "label": "Ventes sorties du Hall",
+   "default": "1"
+  },
+  {
+   "fieldname": "column_break_mouvement",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "mouvement_aramex",
+   "fieldtype": "Check",
+   "label": "Commandes envoyées par Aramex",
+   "default": "1",
+   "description": "Termes « Livraison Aramex » ou un bordereau. Une ligne sortie du Hall pour Aramex n’est comptée qu’une fois."
+  },
+  {
    "fieldname": "onglet_techniciens",
    "fieldtype": "Tab Break",
    "label": "Techniciens"
@@ -606,7 +790,7 @@
   {
    "fieldname": "note_politique",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Le délai laissé à chaque groupe de clients pour payer, compté depuis la <b>livraison</b>. Une vente encore en dette après ce délai, ou dont le chèque / la traite est revenu impayé, est marquée <b>« Hors règle »</b> sur la page des primes et sur « Relance paiements ». La prime n’est pas modifiée : on montre et on mesure. Pour un client <b>facturé au mois</b> (fiche client, « Generation facture mensuelle »), le délai part de la <b>date de sa facture</b>, pas de chaque livraison. Un groupe absent du tableau n’a pas de règle ; une ligne <b>sans groupe</b> vaut pour tous les autres groupes.</p>"
+   "options": "<p class=\"text-muted\">Le délai laissé à chaque groupe de clients pour payer, compté depuis la <b>livraison</b>. Une vente encore en dette après ce délai, ou dont le chèque / la traite est revenu impayé, est marquée <b>« Hors règle »</b> sur la page des primes et sur « Relance paiements ». La prime n’est pas modifiée : on montre et on mesure. Les délais partent de la <b>date de livraison</b>, y compris pour un client <b>facturé au mois</b>. Les <b>espèces reçues</b> comptent comme encaissées à leur réception, sans attendre un dépôt bancaire. Un groupe absent du tableau n’a pas de règle ; une ligne <b>sans groupe</b> vaut pour tous les autres groupes.</p>"
   },
   {
    "fieldname": "politique_paiement",
@@ -643,7 +827,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 19:00:00.000000",
+ "modified": "2026-12-08 22:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

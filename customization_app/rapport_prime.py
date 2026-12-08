@@ -83,6 +83,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
+from customization_app import prime_stock_achats as PSA
+
 COMMISSION = 0.02  # taux historique des ventes ; la valeur vivante est dans « Config Prime »
 GROUPES_MAIN_OEUVRE = ("Main d’œuvre",)                 # nom exact en base (U+2019, œ)
 GROUPES_NON_ELIGIBLES = GROUPES_MAIN_OEUVRE + ("Livraison",)
@@ -97,12 +99,18 @@ MODE_EXCLU = "Exclu"
 # commandes d'entretien où il a mis au moins tout ce qui lui était proposé — à TAUX_VENTE_TECHNICIEN, toute la commande
 # hors main-d'œuvre ; ses autres ventes ne comptent pas.
 MODE_TECHNICIEN = "Technicien"
-MODES = (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_EXCLU, MODE_TECHNICIEN)
+# Stock & achats (08/12/2026, Hedi) : ni ventes ni main-d'œuvre — un bloc stock et un bloc achats locaux par trimestre,
+# les conteneurs reçus, et une prime annuelle sur le mouvement du Hall et d'Aramex (prime_stock_achats).
+MODE_STOCK_ACHATS = PSA.MODE
+MODES = (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_EXCLU, MODE_TECHNICIEN, MODE_STOCK_ACHATS)
 TAUX_VENTE_TECHNICIEN_DEFAUT = 3.5          # %
 CADENCE_PREMIER_DEFAUT, CADENCE_SUIVANT_DEFAUT = 2.0, 1.0   # DT : le 1er client au-delà, puis chaque client en plus
 # Employé absent de « Mode par employé » mais payé sur la construction de machines : cette prime
 # seule, ni ventes ni main-d'œuvre (Hedi, pour son aide aux achats locaux).
 MODE_CONSTRUCTION = "Construction seule"
+# Rôle « En renfort » (08/12/2026, sa décision) : payé sur une machine seulement s'il était en renfort de celui qui la
+# construit (Sadok) sur une tâche de la commande — Hedi 3 %, Sadok garde ses 5 %.
+ROLE_RENFORT = "En renfort"
 ROLES = ("System Manager", "Banque")
 PREMIERE_ANNEE = 2023
 TRIMESTRES = ("Q1", "Q2", "Q3", "Q4")
@@ -701,6 +709,8 @@ def interventions_par_mois(taches: list[dict]) -> list[dict]:
     contents, coefficient, ajustement) et le total du mois."""
     mois = {}
     for t in taches or []:
+        if t.get("type") in PSA.TYPES:
+            continue                    # blocs « Stock & achats » et conteneurs : leur propre carte
         m = t.get("mois") or str(t.get("date_tache") or "")[:7]
         if not m:
             continue
@@ -792,10 +802,11 @@ def cout_employe(lignes: list[dict], taches: list[dict], synthese: dict, mode: s
     cout_machines = flt(sum(flt(c["part"]) for c in machines or [] if c["trimestre"]), PRECISION)
     sur_ventes = compte_ventes(mode)
     base, libelle = (ventes, "ventes") if sur_ventes else (ht_mo, "main-d’œuvre") if compte_main_oeuvre(mode) \
-        else (cout_machines, "machines construites")
+        else (0.0, "objectifs stock & achats") if mode == MODE_STOCK_ACHATS else (cout_machines, "machines construites")
     return {"ventes_ht": ventes, "ht_mo": ht_mo, "cout_machines": cout_machines,
             "prime_ventes": synthese["total_vente"], "prime_mo": synthese["total_mo"],
             "prime_construction": synthese.get("total_construction", 0.0),
+            "prime_objectifs": synthese.get("total_objectifs", 0.0),
             "annuelle": synthese["total_annuelle"], "brut": synthese["total_brut"],
             # La prime de fin d'année se calcule à part des trimestres : le coût de l'année les additionne.
             "total": flt(synthese["total_calcule"] + synthese["total_annuelle"], PRECISION),
@@ -841,7 +852,7 @@ def _config() -> dict:
                 "paiement_annuelle": dict(PAIEMENT_ANNUELLE_DEFAUT),
                 "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}},
                                  "degression_depuis": None, "prix_public": PRIX_PUBLIC_SANS_COUT_DEFAUT / 100.0, "retirees": {}},
-                "techniciens": {"depuis": None}}
+                "techniciens": {"depuis": None}, "stock_achats": PSA.config(None)}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
     paliers, baremes = defaultdict(dict), defaultdict(dict)
@@ -870,7 +881,8 @@ def _config() -> dict:
                 "mois_moyen": cint(cfg.get("annuelle_mois_moyen")) or PAIEMENT_ANNUELLE_DEFAUT["mois_moyen"],
                 "mois_haut": cint(cfg.get("annuelle_mois_haut")) or PAIEMENT_ANNUELLE_DEFAUT["mois_haut"]},
             "construction": _config_construction(cfg),
-            "techniciens": _config_techniciens(cfg)}
+            "techniciens": _config_techniciens(cfg),
+            "stock_achats": PSA.config(cfg)}
 
 
 def _config_techniciens(cfg) -> dict:
@@ -901,8 +913,10 @@ def _config_construction(cfg) -> dict:
     for l in cfg.get("construction_employes") or []:
         if l.employee and flt(l.taux) > 0:
             ancien = parts.get(l.employee)
+            # « En renfort » : payé seulement sur les machines où il a aidé (deux lignes : en renfort si les deux le sont)
+            renfort = l.role == ROLE_RENFORT and (not ancien or ancien["renfort"])
             parts[l.employee] = {"taux": flt(l.taux) / 100.0 + (ancien["taux"] if ancien else 0.0),
-                                 "role": l.role if not ancien else f"{ancien['role']} + {l.role}"}
+                                 "role": l.role if not ancien else f"{ancien['role']} + {l.role}", "renfort": renfort}
     machines = {"groupes": {}, "articles": {}}
     for l in cfg.get("machines_construites") or []:
         regle = {"transformee": bool(cint(l.seulement_transformee)),
@@ -954,7 +968,7 @@ def poser_defauts():
                           ("construction_prix_public", PRIX_PUBLIC_SANS_COUT_DEFAUT),
                           ("date_techniciens", DATE_TECHNICIENS_DEFAUT), ("cadence_seuil", CADENCE_SEUIL_DEFAUT),
                           ("cadence_montant", CADENCE_MONTANT_DEFAUT), ("jours_retour", JOURS_RETOUR_DEFAUT),
-                          ("avis_min_reponses", AVIS_MIN_DEFAUT)):
+                          ("avis_min_reponses", AVIS_MIN_DEFAUT)) + tuple(PSA.DEFAUTS.items()):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
     if meta.has_field("defauts_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_poses")):
@@ -1036,7 +1050,7 @@ def a_une_prime(employee: str | None, modes: dict, construction: dict | None = N
     s'il est payé sur la construction de machines (`construction` : {employé: …}) sans être exclu."""
     if not employee:
         return False
-    if modes.get(employee, MODE_EXCLU) in (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_TECHNICIEN):
+    if modes.get(employee, MODE_EXCLU) in (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_TECHNICIEN, MODE_STOCK_ACHATS):
         return True
     return employee in (construction or {}) and modes.get(employee) != MODE_EXCLU
 
@@ -1641,6 +1655,14 @@ def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> di
     if not tranches:
         return None
     total = base_annuelle(lignes)
+    base = None
+    if (config.get("modes") or {}).get(employee) == MODE_STOCK_ACHATS:
+        # Sa décision du 08/12/2026 : la prime annuelle du responsable du stock se lit sur le mouvement qu'il gère.
+        mouvement = PSA.mouvement_gere(f"{annee}-01-01", f"{annee}-12-31", config.get("stock_achats"))
+        total = mouvement["total"]
+        cotes = [n for n, k in (("Hall", "hall"), ("Aramex", "aramex")) if mouvement["regles"][k]]
+        base = {"libelle": f"mouvement géré ({' + '.join(cotes) or 'rien'})", "hall": mouvement["hall"],
+                "aramex": mouvement["aramex"], "note": "ventes HT sorties du Hall et commandes Aramex, retours en moins"}
     mode = config.get("mode_paliers") or MODE_TRANCHE
     suivante = prochaine_tranche(total, tranches)
     montant = prime_annuelle(total, tranches, mode)
@@ -1651,6 +1673,7 @@ def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> di
         "regle_paiement": dict(regle),
         "bareme": bareme_de(config, employee, annee),
         "total_ht": total,
+        "base": base,
         "mode": mode,
         "sur_tout_le_total": mode == MODE_TOTAL,
         "tranches": detail_tranches(total, tranches, mode),
@@ -2092,7 +2115,13 @@ def _constructions_employe(emp: dict, annee: int, debut: str, fin: str, config: 
         return []
     if machines is None:
         machines = _machines_livrees(annee, debut, fin, config)
-    return [{**m, "taux": part["taux"], "prime": prime_de(m["part"], part["taux"])} for m in machines]
+    if part.get("renfort"):
+        # En renfort de ceux qui construisent (les autres lignes du tableau) sur une tâche de la commande de la machine.
+        chefs = [e for e, p in _parts_construction(config).items() if not p.get("renfort")]
+        aides = PSA.renforts_par_commande({m.get("commande") for m in machines}, chefs)
+        machines = PSA.machines_en_renfort(machines, aides, emp.name)
+    return [{**m, "taux": part["taux"], "prime": prime_de(m["part"], part["taux"]), "renfort": bool(part.get("renfort"))}
+            for m in machines]
 
 
 def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: list[dict] | None = None,
@@ -2110,6 +2139,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
     calc_vente = defaultdict(float)
     calc_mo = defaultdict(float)
     calc_cons = defaultdict(float)
+    calc_obj = defaultdict(float)       # « Stock & achats » : blocs du trimestre et conteneurs
     nb = defaultdict(int)
     nb_taches = defaultdict(int)
     nb_machines = defaultdict(float)
@@ -2128,6 +2158,9 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
     for t in taches:
         if t["trimestre"]:
             calc[t["trimestre"]] += t["prime"]
+            if t.get("type") in PSA.TYPES:
+                calc_obj[t["trimestre"]] += t["prime"]
+                continue
             calc_mo[t["trimestre"]] += t["prime"]
             if (t.get("type") or LIGNE_INTERVENTION) == LIGNE_INTERVENTION:
                 nb_taches[t["trimestre"]] += 1
@@ -2155,6 +2188,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
             "appreciation": coef_info.get("appreciation") or "",
             "calcule": c, "calcule_vente": applique_coefficient(calc_vente[t], coef),
             "calcule_mo": applique_coefficient(calc_mo[t], coef),
+            "calcule_objectifs": applique_coefficient(calc_obj[t], coef),
             "verse": v, "reste": reste(c, v),
             "cumul_calcule": flt(cumul_calc, PRECISION), "cumul_verse": flt(cumul_verse, PRECISION),
             "cumul_reste": reste(cumul_calc, cumul_verse),
@@ -2173,6 +2207,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
         "total_vente": flt(sum(t["calcule_vente"] for t in ouverts), PRECISION),
         "total_mo": flt(sum(t["calcule_mo"] for t in ouverts), PRECISION),
         "total_construction": flt(sum(t["calcule_construction"] for t in ouverts), PRECISION),
+        "total_objectifs": flt(sum(t["calcule_objectifs"] for t in ouverts), PRECISION),
         "total_annuelle": flt(prime_an, PRECISION),
         "annuelle": annuelle,
         "annuelle_verse": annuelle_verse,
@@ -2195,7 +2230,19 @@ def _calcul_employe(emp: dict, annee: int, debut: str, fin: str, config: dict) -
         lignes = ventes_technicien(lignes, _entretiens_complets({l["commande"] for l in lignes if l.get("commande")}),
                                    (config.get("techniciens") or {}).get("taux_vente", TAUX_VENTE_TECHNICIEN_DEFAUT / 100.0))
     taches = _taches_employe(emp, annee, debut, fin, config["taux_mo"], config.get("techniciens")) if compte_main_oeuvre(mode) else []
+    if mode == MODE_STOCK_ACHATS:
+        # ses blocs du trimestre et ses conteneurs (08/12/2026), additionnés à part par la synthèse
+        taches = PSA.lignes(emp, annee, debut, fin, config.get("stock_achats") or PSA.config(None))
     return lignes, taches, mode
+
+
+def _stock_achats(config: dict, employee: str, mode: str, annee: int) -> dict | None:
+    """Pour la carte « Stock & achats » : ses réglages et le mouvement géré de l'année (Hall + Aramex) — que la direction
+    voie ce mouvement même avant d'avoir choisi un barème. None pour un autre mode."""
+    if mode != MODE_STOCK_ACHATS:
+        return None
+    sa = config.get("stock_achats") or PSA.config(None)
+    return {"regles": PSA.regles(sa), "mouvement": PSA.mouvement_gere(f"{annee}-01-01", f"{annee}-12-31", sa)}
 
 
 # --------------------------------------------------------------------------- API
@@ -2233,7 +2280,7 @@ def get_data(annee=None, employee=None):
         if employee and emp.name == employee:
             detail = {
                 "employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name),
+                "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name), "stock_achats": _stock_achats(config, emp.name, mode, annee),
                 "versements": par_emp.get(emp.name, []), **s,
             }
     if employee and detail is None:
@@ -2246,7 +2293,7 @@ def get_data(annee=None, employee=None):
         s = _synthese(lignes, par_emp.get(emp.name, []), dernier, taches, coefs_de(emp.name),
                       _annuelle(emp.name, annee, lignes, config), machines)
         detail = {"employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                  "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name),
+                  "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name), "stock_achats": _stock_achats(config, emp.name, mode, annee),
                   "versements": par_emp.get(emp.name, []), **s}
 
     annee_courante = getdate(nowdate()).year
@@ -2291,7 +2338,7 @@ def _ma_construction(config: dict, employee: str) -> dict | None:
     if not part:
         return None
     construction = config.get("construction") or {}
-    return {"taux": part["taux"], "role": part["role"], "depuis": construction.get("depuis"),
+    return {"taux": part["taux"], "role": part["role"], "renfort": bool(part.get("renfort")), "depuis": construction.get("depuis"),
             "degression_depuis": construction.get("degression_depuis"), "prix_public": construction.get("prix_public"),
             "machines": _regles_machines(construction)}
 
@@ -2312,7 +2359,8 @@ def _regle_construction(config: dict) -> dict | None:
     noms = dict(frappe.get_all("Employee", filters={"name": ["in", list(parts)]}, fields=["name", "employee_name"], as_list=True))
     return {"depuis": construction.get("depuis"), "degression_depuis": construction.get("degression_depuis"),
             "prix_public": construction.get("prix_public"),
-            "parts": [{"employee": e, "employee_name": noms.get(e, e), "taux": p["taux"], "role": p["role"]} for e, p in parts.items()],
+            "parts": [{"employee": e, "employee_name": noms.get(e, e), "taux": p["taux"], "role": p["role"],
+                       "renfort": bool(p.get("renfort"))} for e, p in parts.items()],
             "machines": _regles_machines(construction)}
 
 
@@ -2320,7 +2368,7 @@ def _ma_prime(annee: int, employee: str) -> dict:
     """Ce que l'employé voit : SA prime, rien des autres, rien à modifier, pas d'écriture de caisse."""
     d = _detail_employe(annee, employee)
     annee_courante = getdate(nowdate()).year
-    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "interventions_mois", "machines", "construction", "versements", "annee",
+    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "interventions_mois", "machines", "construction", "stock_achats", "versements", "annee",
                                                       "periode", "taux_vente", "taux_mo", "regles")}
     return {
         "annee": annee,
@@ -2740,7 +2788,7 @@ def _detail_employe(annee: int, employee: str) -> dict:
     return {"employee": emp.name, "employee_name": emp.employee_name, "annee": annee, "mode": mode,
             "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"], "regles": _regles(config),
             "periode": {"debut": debut, "fin": fin, "libelle": LIBELLES[dernier]},
-            "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name),
+            "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name), "stock_achats": _stock_achats(config, emp.name, mode, annee),
             "versements": versements,
             **_synthese(lignes, versements, dernier, taches, coefs, _annuelle(emp.name, annee, lignes, config), machines)}
 
@@ -2778,8 +2826,9 @@ def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
                   if construction.get("degression_depuis") else "")
     prix = (f" ; sans achat ni fabrication saisis, coût = {flt(flt(construction.get('prix_public')) * 100, 0):g} % du prix "
             f"public HT" if flt(construction.get("prix_public")) else "")
+    renfort = " sur lesquelles il était en renfort (une tâche de la commande)" if construction.get("renfort") else ""
     return (f" · construction de machines ({construction.get('role') or 'Construction'}) : "
-            f"{flt(flt(construction.get('taux')) * 100, 2):g} % du coût des machines construites chez nous et livrées, "
+            f"{flt(flt(construction.get('taux')) * 100, 2):g} % du coût des machines construites chez nous et livrées{renfort}, "
             f"dégressif selon le délai entre la commande et la livraison{degression}{depuis}{prix}")
 
 
@@ -2867,7 +2916,8 @@ def _annuelle_pdf(a: dict | None, m, esc) -> str:
         f"de {m(x['de'])} à {m(x['a']) if x.get('a') else 'plus'} : {flt(x['taux'], 3):g} % de {m(x['base'])} = {m(x['montant'])}"
         for x in a.get("tranches") or [] if flt(x.get("montant")))
     h = [f"<h2>Prime de fin d'année {a.get('annee') or ''} — calculée à part des trimestres, hors coefficient</h2>",
-         f"<div class='muted'>{m(a.get('montant'))} sur {m(a.get('total_ht'))} de ventes HT de l'année"
+         f"<div class='muted'>{m(a.get('montant'))} sur {m(a.get('total_ht'))} de "
+         f"{esc((a.get('base') or {}).get('libelle') or 'ventes HT')} de l'année"
          f"{(' (barème « ' + esc(a['bareme']) + ' »' + (' : ' + tranches if tranches else '') + ')') if a.get('bareme') else (' (' + tranches + ')' if tranches else '')}."
          f" Montant à ce jour : il est arrêté au 31 décembre.</div>"]
     echeances = a.get("echeancier") or []
@@ -2883,6 +2933,63 @@ def _annuelle_pdf(a: dict | None, m, esc) -> str:
     return "".join(h)
 
 
+def _stock_achats_pdf(d: dict, m, esc, format_date) -> str:
+    """La partie « Stock & achats » du PDF : les blocs de chaque trimestre et leurs conditions, les conteneurs reçus,
+    le mouvement géré (Hall + Aramex) mois par mois."""
+    sa = d.get("stock_achats") or {}
+    r = sa.get("regles") or {}
+    taches = d.get("taches") or []
+    blocs = [t for t in taches if t.get("type") in (PSA.LIGNE_BLOC_STOCK, PSA.LIGNE_BLOC_ACHATS)]
+    noms = {PSA.LIGNE_BLOC_STOCK: "Stock", PSA.LIGNE_BLOC_ACHATS: "Achats locaux"}
+    h = [f"<h2>Stock &amp; achats — blocs du trimestre (chaque condition tenue vaut un tiers du bloc)</h2>"]
+    if r.get("depuis"):
+        h.append(f"<div class='muted'>À partir du {format_date(r['depuis'])} : bloc stock {m(r.get('bloc_stock'))} par mois, "
+                 f"bloc achats locaux {m(r.get('bloc_achats'))} par mois. Pas de retenue : au pire, un bloc tombe à zéro.</div>")
+    if not blocs:
+        h.append("<div class='muted'>Aucun trimestre compté sur la période.</div>")
+    else:
+        h.append("<table><thead><tr><th>Trimestre</th><th>Bloc</th><th>Condition</th><th>Mesure</th><th></th>"
+                 "<th class='num'>Bloc plein</th><th class='num'>Prime</th></tr></thead><tbody>")
+        for b in blocs:
+            conds = b.get("conditions") or []
+            for i, c in enumerate(conds):
+                tete = (f"<td rowspan='{len(conds)}'>{LIBELLES.get(b['trimestre'], '')}{' (en cours)' if b.get('en_cours') else ''}</td>"
+                        f"<td rowspan='{len(conds)}'><b>{noms.get(b['type'])}</b></td>") if i == 0 else ""
+                fin = (f"<td rowspan='{len(conds)}' class='num'>{m(b.get('plein'))}</td>"
+                       f"<td rowspan='{len(conds)}' class='num'><b>{m(b.get('prime'))}</b></td>") if i == 0 else ""
+                h.append(f"<tr>{tete}<td>{esc(c.get('libelle') or '')}</td><td>{esc(c.get('mesure') or '')}</td>"
+                         f"<td>{'✔' if c.get('ok') else '✘'}</td>{fin}</tr>")
+        h.append("</tbody></table>")
+    conteneurs = [t for t in taches if t.get("type") == PSA.LIGNE_CONTENEUR]
+    if conteneurs or r.get("conteneur_montant"):
+        delais = r.get("delais_conteneur") or []
+        h.append(f"<h2>Réception des conteneurs — {m(r.get('conteneur_montant'))} si tout est compté et rangé en "
+                 f"{delais[0] if delais else 7} jours ; 50 % jusqu'à {delais[1] if len(delais) > 1 else 10} jours ; "
+                 f"20 % jusqu'à {delais[2] if len(delais) > 2 else 14} jours ; au-delà rien</h2>")
+        if not conteneurs:
+            h.append("<div class='muted'>Aucun conteneur sur la période.</div>")
+        else:
+            h.append("<table><thead><tr><th>Arrivé le</th><th>Compté et rangé le</th><th>Facture</th><th class='num'>Jours</th>"
+                     "<th class='num'>Part</th><th class='num'>Montant</th><th class='num'>Prime</th></tr></thead><tbody>")
+            for c in conteneurs:
+                h.append(f"<tr><td>{format_date(c['arrivee'])}</td><td>{format_date(c['range_le']) if c.get('range_le') else 'pas encore'}</td>"
+                         f"<td>{esc(c.get('facture') or '')}</td><td class='num'>{c['jours']}</td>"
+                         f"<td class='num'>{flt(c['part_delai'] * 100, 0):g} %{'' if c.get('termine') else ' (si fini aujourd&#39;hui)'}</td>"
+                         f"<td class='num'>{m(c['montant'])}</td><td class='num'><b>{m(c['prime'])}</b></td></tr>")
+            h.append("</tbody></table>")
+    mv = sa.get("mouvement") or {}
+    if mv.get("mois"):
+        h.append(f"<h2>Mouvement géré {d.get('annee') or ''} — ventes HT sorties du Hall et commandes Aramex, retours en moins "
+                 f"(base de la prime de fin d'année)</h2>")
+        h.append("<table><thead><tr><th>Mois</th><th class='num'>Hall</th><th class='num'>Aramex</th><th class='num'>Total</th></tr></thead><tbody>")
+        for x in mv["mois"]:
+            h.append(f"<tr><td>{libelle_mois(x['mois'])}</td><td class='num'>{m(x['hall'])}</td><td class='num'>{m(x['aramex'])}</td>"
+                     f"<td class='num'><b>{m(x['total'])}</b></td></tr>")
+        h.append(f"<tr class='tot'><td>Total</td><td class='num'>{m(mv.get('hall'))}</td><td class='num'>{m(mv.get('aramex'))}</td>"
+                 f"<td class='num'>{m(mv.get('total'))}</td></tr></tbody></table>")
+    return "".join(h)
+
+
 def _html_pdf(d: dict, devise: str) -> str:
     """Rapport imprimable d'un vendeur : trimestres, versements, commandes prises en compte.
     Rien d'autre (pas la synthèse des autres vendeurs, pas les écritures à rattacher)."""
@@ -2893,6 +3000,11 @@ def _html_pdf(d: dict, devise: str) -> str:
 
     def cls(v):
         return "pos" if flt(v) > 0.0005 else "neg" if flt(v) < -0.0005 else "zero"
+
+    # « Stock & achats » : la colonne de la main-d'œuvre porte ses blocs et ses conteneurs
+    stock_achats = d.get("mode") == MODE_STOCK_ACHATS
+    mo_lbl, mo_cle, mo_total = (("Prime stock &amp; achats", "calcule_objectifs", "total_objectifs") if stock_achats
+                                else ("Prime main-d'œuvre", "calcule_mo", "total_mo"))
 
     h = [f"""<!doctype html><html><head><meta charset="utf-8"><style>
       body {{ font-family: 'Helvetica', 'Arial', sans-serif; font-size: 10.5px; color: #222; margin: 0; }}
@@ -2915,13 +3027,13 @@ def _html_pdf(d: dict, devise: str) -> str:
       · édité le {format_date(nowdate())}{_phrase_regles_pdf(d.get('regles') or {}, esc, format_date)}</div>
 
     <h2>Prime par trimestre</h2>
-    <table><thead><tr><th>Trimestre</th><th class="num">Commandes</th><th class="num">Tâches</th><th class="num">Prime ventes</th><th class="num">Prime main-d'œuvre</th><th class="num">Prime construction</th><th class="num">Brut</th><th class="num">Coef.</th><th class="num">Prime retenue</th><th class="num">Versé</th>
+    <table><thead><tr><th>Trimestre</th><th class="num">Commandes</th><th class="num">Tâches</th><th class="num">Prime ventes</th><th class="num">{mo_lbl}</th><th class="num">Prime construction</th><th class="num">Brut</th><th class="num">Coef.</th><th class="num">Prime retenue</th><th class="num">Versé</th>
       <th class="num">Reste</th><th class="num">Cumul calculé</th><th class="num">Cumul versé</th><th class="num">Cumul reste</th></tr></thead><tbody>"""]
     for t in d["trimestres"]:
         if t["ouvert"]:
             appr = (t.get("appreciation") or "").strip()
             h.append(f"<tr><td>{t['libelle']}</td><td class='num'>{t['commandes']}</td><td class='num'>{t['taches']}</td>"
-                     f"<td class='num'>{m(t['calcule_vente'])}</td><td class='num'>{m(t['calcule_mo'])}</td><td class='num'>{m(t.get('calcule_construction'))}</td>"
+                     f"<td class='num'>{m(t['calcule_vente'])}</td><td class='num'>{m(t.get(mo_cle))}</td><td class='num'>{m(t.get('calcule_construction'))}</td>"
                      f"<td class='num'>{m(t['brut'])}</td><td class='num'>{flt(t['coefficient'], 2):g} %</td><td class='num'><b>{m(t['calcule'])}</b></td>"
                      f"<td class='num'>{m(t['verse'])}</td><td class='num {cls(t['reste'])}'>{m(t['reste'])}</td>"
                      f"<td class='num'>{m(t['cumul_calcule'])}</td><td class='num'>{m(t['cumul_verse'])}</td>"
@@ -2934,7 +3046,7 @@ def _html_pdf(d: dict, devise: str) -> str:
             h.append(f"<tr class='ferme'><td>{t['libelle']} (à venir)</td>" + "<td class='num'>—</td>" * 13 + "</tr>")
     h.append(f"<tr class='tot'><td>Total à ce jour</td><td class='num'>{sum(t['commandes'] for t in d['trimestres'] if t['ouvert'])}</td>"
              f"<td class='num'>{sum(t['taches'] for t in d['trimestres'] if t['ouvert'])}</td>"
-             f"<td class='num'>{m(d['total_vente'])}</td><td class='num'>{m(d['total_mo'])}</td><td class='num'>{m(d.get('total_construction'))}</td>"
+             f"<td class='num'>{m(d['total_vente'])}</td><td class='num'>{m(d.get(mo_total))}</td><td class='num'>{m(d.get('total_construction'))}</td>"
              f"<td class='num'>{m(d['total_brut'])}</td><td></td>"
              f"<td class='num'>{m(d['total_calcule'])}</td><td class='num'>{m(d['total_verse'])}</td>"
              f"<td class='num {cls(d['reste'])}'>{m(d['reste'])}</td><td colspan='3' class='muted'>reste à verser = calculé − versé</td></tr>")
@@ -3039,6 +3151,9 @@ def _html_pdf(d: dict, devise: str) -> str:
                              f"<td class='num'>{m(c['cout'])}</td><td class='num'>{delai}</td><td class='num'>{m(c['part'])}</td>"
                              f"<td class='num'>{flt(c['taux'] * 100, 2):g} %</td><td class='num'><b>{m(c['prime'])}</b></td></tr>")
             h.append("</tbody></table>")
+
+    if stock_achats:
+        h.append(_stock_achats_pdf(d, m, esc, format_date))
 
     if d["lignes"] or compte_ventes(d.get("mode", MODE_VENTES)):
         h.append(f"<h2>Ventes — commandes prises en compte ({len([l for l in d['lignes'] if not l.get('retour') and not l.get('complement')])})</h2>")

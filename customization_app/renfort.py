@@ -204,6 +204,9 @@ def disponibles(starts_on, ends_on=None, tache=None, chef=None) -> list:
         SELECT DISTINCT r.employe FROM `tab{ENFANT}` r
         WHERE r.parenttype = %(dt)s AND r.parentfield = %(champ)s AND r.creation >= DATE_SUB(CURDATE(), INTERVAL %(jours)s DAY)
     """, {"types": TYPES_TERRAIN, "jours": JOURS_TERRAIN, "dt": DOCTYPE_TACHE, "champ": CHAMP}))
+    # … et ceux payés sur la construction de machines (Config Prime) : Hedi aide Sadok en renfort (08/12/2026)
+    if frappe.db.exists("DocType", "Config Prime Construction"):
+        terrain |= set(frappe.get_all("Config Prime Construction", filters={"parenttype": "Config Prime"}, pluck="employee"))
     out = []
     for e in employes:
         if e.name == chef or e.name not in terrain or not taches_groupe.employe_permis(e.name, liste):

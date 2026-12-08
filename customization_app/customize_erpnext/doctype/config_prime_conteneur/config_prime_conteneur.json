@@ -1,0 +1,83 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 22:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "employee",
+  "employee_name",
+  "arrivee",
+  "range_le",
+  "montant",
+  "facture",
+  "remarque"
+ ],
+ "fields": [
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Employé",
+   "options": "Employee",
+   "reqd": 1,
+   "columns": 2
+  },
+  {
+   "fetch_from": "employee.employee_name",
+   "fieldname": "employee_name",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "read_only": 1
+  },
+  {
+   "fieldname": "arrivee",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Arrivé le",
+   "reqd": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "range_le",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "label": "Tout compté et rangé le",
+   "description": "Vide tant que ce n’est pas fini : rien n’est payé.",
+   "columns": 2
+  },
+  {
+   "fieldname": "montant",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "label": "Prime (DT)",
+   "default": "300",
+   "columns": 1
+  },
+  {
+   "fieldname": "facture",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Facture d’import",
+   "options": "Purchase Invoice",
+   "columns": 2
+  },
+  {
+   "fieldname": "remarque",
+   "fieldtype": "Data",
+   "label": "Remarque",
+   "columns": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-08 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Config Prime Conteneur",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

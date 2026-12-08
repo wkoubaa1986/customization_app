@@ -273,7 +273,7 @@ class RapportPrime {
         <div class="k-lbl">${t.libelle}${t.ouvert ? "" : " · à venir"}</div>
         <div class="k-val">${this._fmt(t.calcule)}</div>
         ${this._coef_line(det, t, d)}
-        ${this._ventilation(det, t.calcule_vente, t.calcule_mo, t.commandes, t.taches, t.calcule_construction, t.machines)}
+        ${this._ventilation(det, t.calcule_vente, t.calcule_mo, t.commandes, t.taches, t.calcule_construction, t.machines, t.calcule_objectifs)}
         <div class="k-line"><span>Versé</span><b>${this._fmt(t.verse)}</b></div>
         <div class="k-line"><span>Reste</span>${t.ouvert ? this._reste(t.reste) : "—"}</div>
         <div class="k-line rp-muted"><span>Cumul reste</span><span>${t.ouvert ? this._fmt(t.cumul_reste) : "—"}</span></div>
@@ -285,7 +285,7 @@ class RapportPrime {
         <div class="k-val">${this._reste(det.reste)}</div>
         <div class="k-line"><span>Calculé</span><b>${this._fmt(det.total_calcule)}</b></div>
         ${flt(det.total_brut, 3) !== flt(det.total_calcule, 3) ? `<div class="k-line rp-muted"><span>brut avant coefficient</span><span>${this._fmt(det.total_brut)}</span></div>` : ""}
-        ${this._ventilation(det, det.total_vente, det.total_mo, undefined, undefined, det.total_construction)}
+        ${this._ventilation(det, det.total_vente, det.total_mo, undefined, undefined, det.total_construction, undefined, det.total_objectifs)}
         <div class="k-line"><span>Versé</span><b>${this._fmt(det.total_verse)}</b></div>
         <div class="k-line rp-muted"><span>reste à verser${det.annuelle ? " — la prime de fin d’année est comptée à part" : ""}</span></div>
       </div>`;
@@ -336,6 +336,7 @@ class RapportPrime {
 
     // Interventions mois par mois (prime d'intervention des techniciens), puis main-d'œuvre réalisée (tâches)
     this._render_interventions(det, d);
+    this._render_stock_achats(det, d);
     this._render_taches(det, d);
     // Machines construites chez nous et livrées
     this._render_machines(det, d);
@@ -598,8 +599,9 @@ class RapportPrime {
         <div class="k-val">${this._fmt(a.montant)}</div>
         <div class="k-line rp-muted"><span>à ce jour — arrêtée au 31 décembre · à part des trimestres · hors coefficient</span></div>
         ${a.bareme ? `<div class="k-line rp-muted"><span>Barème « ${frappe.utils.escape_html(a.bareme)} »</span></div>` : ""}
-        <div class="k-line"><span>Ventes HT de l’année</span><b>${this._fmt(a.total_ht)}</b></div>
-        <div class="k-line rp-muted"><span>hors main-d’œuvre et livraison · ${a.sur_tout_le_total ? "% sur tout le total" : "% sur la part dans la tranche"}</span></div>
+        <div class="k-line"><span>${a.base ? frappe.utils.escape_html(a.base.libelle.charAt(0).toUpperCase() + a.base.libelle.slice(1)) : "Ventes HT de l’année"}</span><b>${this._fmt(a.total_ht)}</b></div>
+        ${a.base ? `<div class="k-line rp-muted"><span>Hall ${this._fmt(a.base.hall)} · Aramex ${this._fmt(a.base.aramex)}</span></div>` : ""}
+        <div class="k-line rp-muted"><span>${a.base ? frappe.utils.escape_html(a.base.note) : "hors main-d’œuvre et livraison"} · ${a.sur_tout_le_total ? "% sur tout le total" : "% sur la part dans la tranche"}</span></div>
         ${tranches}
         ${suite}
         ${paiement}
@@ -791,17 +793,19 @@ class RapportPrime {
 
   // Sous-lignes « ventes / main-d'œuvre / construction » d'une carte, seulement si l'employé a
   // plusieurs sortes de prime.
-  _ventilation(det, vente, mo, commandes, taches, construction, machines) {
+  _ventilation(det, vente, mo, commandes, taches, construction, machines, objectifs) {
     const a_ventes = this._compte_ventes(det.mode), a_mo = this._compte_mo(det.mode);
     const a_cons = !!det.construction || !!flt(construction);
+    const a_obj = det.mode === "Stock & achats" || !!flt(objectifs);
     const nb = [];
     if (a_ventes && commandes !== undefined) nb.push(`${commandes} commande${commandes > 1 ? "s" : ""}`);
     if (a_mo && taches !== undefined) nb.push(`${taches} tâche${taches > 1 ? "s" : ""}`);
     if (a_cons && machines !== undefined) nb.push(`${flt(machines, 2)} machine${machines > 1 ? "s" : ""}`);
     let h = nb.length ? `<div class="k-line"><span>${nb.join(" · ")}</span></div>` : "";
-    if ([a_ventes, a_mo, a_cons].filter(Boolean).length > 1) {
+    if ([a_ventes, a_mo, a_cons, a_obj].filter(Boolean).length > 1) {
       if (a_ventes) h += `<div class="k-line rp-muted"><span>dont ventes</span><span>${this._fmt(vente)}</span></div>`;
       if (a_mo) h += `<div class="k-line rp-muted"><span>dont main-d'œuvre</span><span>${this._fmt(mo)}</span></div>`;
+      if (a_obj) h += `<div class="k-line rp-muted"><span>dont stock &amp; achats</span><span>${this._fmt(flt(objectifs))}</span></div>`;
       if (a_cons) h += `<div class="k-line rp-muted"><span>dont construction</span><span>${this._fmt(flt(construction))}</span></div>`;
     }
     return h;
@@ -819,7 +823,8 @@ class RapportPrime {
     const courbes = this._courbes_delais((c && c.machines) || (d.construction && d.construction.machines) || [],
       (c || d.construction || {}).degression_depuis);
     const nb = machines.filter((m) => !m.retour).length;
-    this.$root.find("#rp-machines-sub").text(`${nb} ligne${nb > 1 ? "s" : ""}` + (c ? ` · ${flt(c.taux * 100, 2)} % du coût de la machine (${c.role || "Construction"}), selon le délai` : ""));
+    this.$root.find("#rp-machines-sub").text(`${nb} ligne${nb > 1 ? "s" : ""}` + (c ? ` · ${flt(c.taux * 100, 2)} % du coût de la machine (${c.role || "Construction"}), selon le délai` : "")
+      + (c && c.renfort ? " — seulement les machines où il était en renfort sur une tâche de la commande" : ""));
     if (!machines.length) {
       const avant = c && c.depuis && d.periode.fin < c.depuis;
       this.$root.find("#rp-machines").html(courbes + `<div class="rp-empty">${avant
@@ -999,12 +1004,95 @@ class RapportPrime {
     }).join(""));
   }
 
+  // ── Stock & achats (08/12/2026, Hedi) : un bloc par trimestre, le plus récent d'abord, avec ses conditions ✅ / ❌ ;
+  // les conteneurs reçus ; le mouvement géré (Hall + Aramex), base de sa prime de fin d'année. Lisible sur un téléphone.
+  _render_stock_achats(det, d) {
+    const $card = this.$root.find("#rp-card-stock-achats");
+    if (!$card.length) return;                               // ancien gabarit encore en cache : pas de carte
+    const sa = det.stock_achats;
+    if (!sa) { $card.hide(); return; }
+    $card.show();
+    const esc = frappe.utils.escape_html, f = (v) => this._fmt(v), jour = (v) => frappe.datetime.str_to_user(v);
+    const r = sa.regles || {}, delais = r.delais_conteneur || [];
+    const taches = det.taches || [];
+    const blocs = taches.filter((t) => t.type === "bloc_stock" || t.type === "bloc_achats");
+    const conteneurs = taches.filter((t) => t.type === "conteneur");
+    const total = taches.reduce((a, t) => a + (t.trimestre && (t.type === "bloc_stock" || t.type === "bloc_achats" || t.type === "conteneur") ? flt(t.prime) : 0), 0);
+    this.$root.find("#rp-sa-sub").text(`${f(total)} sur l’année · avant coefficient`);
+    const regle = [`bloc stock ${f(r.bloc_stock)} par mois`, `bloc achats locaux ${f(r.bloc_achats)} par mois`,
+      "chaque condition tenue sur le trimestre vaut un tiers de son bloc",
+      `conteneur ${f(r.conteneur_montant)} s’il est compté et rangé en ${delais[0]} jours, 50 % jusqu’à ${delais[1]} jours, 20 % jusqu’à ${delais[2]} jours, ensuite rien`,
+      "pas de retenue"];
+    this.$root.find("#rp-sa-regle").html(esc(regle.join(" · ")) + (r.depuis
+      ? ` <span class="rp-muted">(blocs à partir du ${jour(r.depuis)})</span>`
+      : ' <span class="rp-muted">(pas de date de départ dans les réglages : aucun bloc compté)</span>'));
+    const l = (cls, gauche, droite) => `<div class="rp-mois-l ${cls}"><span>${gauche}</span><span>${droite}</span></div>`;
+    const noms = { bloc_stock: "Stock", bloc_achats: "Achats locaux" };
+    // Pour une condition manquée : ce qu'il faut regarder.
+    const pourquoi = (c) => {
+      const x = c.detail || {};
+      if (c.cle === "verifications") return (x.non_faites || []).slice(0, 6).map((v) => `${jour(v.date)} (${esc(v.statut)})`).join(", ");
+      if (c.cle === "ruptures") return (x.pires || []).slice(0, 6).map((a) => `${esc(a.item_name || a.item_code)} (${a.jours} j)`).join(", ");
+      if (c.cle === "saisies") return (x.en_retard || []).slice(0, 6).map((e) => `${esc(e.name)} (${e.fichiers ? `${e.jours} j` : "sans pièce"})`).join(", ");
+      if (c.cle === "prix") return ((x.hausses || []).filter((y) => !y.explique)).slice(0, 6).map((y) => `${esc(y.item_name || y.item_code)} +${String(y.hausse).replace(".", ",")} % (${esc(y.facture)})`).join(", ");
+      return "";
+    };
+    const par_q = {};
+    blocs.forEach((b) => { (par_q[b.trimestre] = par_q[b.trimestre] || []).push(b); });
+    let h = "";
+    Object.keys(par_q).sort().reverse().forEach((q) => {
+      const bs = par_q[q], trim = det.trimestres.find((x) => x.code === q);
+      const en_cours = bs.some((b) => b.en_cours);
+      h += `<div class="rp-mois${en_cours ? " courant" : ""}">
+        <div class="rp-mois-tete"><span>${esc(trim ? trim.libelle : q)}</span><span class="rp-mois-total">${f(bs.reduce((a, b) => a + flt(b.prime), 0))}</span></div>
+        <div class="rp-mois-sous">${bs.map((b) => `${noms[b.type]} ${b.conditions.filter((c) => c.ok).length}/${b.conditions.length}`).join(" · ")}${en_cours ? " · à ce jour, arrêté à la fin du trimestre" : ""}</div>`;
+      bs.forEach((b) => {
+        h += l("", `<b>${noms[b.type]}</b>`, `<b>${f(b.prime)}</b> <span class="rp-muted">/ ${f(b.plein)}</span>`);
+        b.conditions.forEach((c) => {
+          const p = c.ok ? "" : pourquoi(c);
+          h += l(c.ok ? "plus" : "moins", `${c.ok ? "✅" : "❌"} ${esc(c.libelle)}<br><span class="rp-muted">${esc(c.mesure)}${p ? ` — ${p}` : ""}</span>`, "");
+        });
+      });
+      h += "</div>";
+    });
+    if (!blocs.length) {
+      h += `<div class="rp-mois"><div class="rp-mois-sous">${r.depuis && d.periode.fin < r.depuis
+        ? `Les blocs commencent le ${jour(r.depuis)} : rien à compter avant.` : "Aucun trimestre compté sur la période."}</div></div>`;
+    }
+    // Conteneurs : payés au trimestre où tout est rangé ; pas encore rangé = rien de payé.
+    const p_cont = conteneurs.reduce((a, c) => a + (c.trimestre ? flt(c.prime) : 0), 0);
+    h += `<div class="rp-mois"><div class="rp-mois-tete"><span>🚢 Conteneurs</span><span class="rp-mois-total">${f(p_cont)}</span></div>`;
+    if (!conteneurs.length) h += `<div class="rp-mois-sous">Aucun conteneur saisi pour ${d.annee} (Réglages de la prime, onglet « Stock &amp; achats »).</div>`;
+    conteneurs.forEach((c) => {
+      const pct = Math.round(flt(c.part_delai) * 100);
+      h += c.termine
+        ? l(pct >= 100 ? "plus" : pct > 0 ? "attente" : "moins", `Arrivé le ${jour(c.arrivee)}, rangé le ${jour(c.range_le)} : ${c.jours} j → ${pct} %${c.facture ? ` <span class="rp-muted">${esc(c.facture)}</span>` : ""}`, f(c.prime))
+        : l("attente", `Arrivé le ${jour(c.arrivee)} — pas encore rangé (${c.jours} j : ${pct} % s’il finit aujourd’hui)`, f(0));
+    });
+    h += "</div>";
+    // Mouvement géré de l'année, mois par mois.
+    const mv = sa.mouvement || {};
+    const a = det.annuelle;
+    h += `<div class="rp-mois"><div class="rp-mois-tete"><span>🏬 Mouvement géré ${d.annee}</span><span class="rp-mois-total">${f(mv.total)}</span></div>
+      <div class="rp-mois-sous">ventes HT${(mv.regles || {}).hall ? " sorties du Hall" : ""}${(mv.regles || {}).hall && (mv.regles || {}).aramex ? " et" : ""}${(mv.regles || {}).aramex ? " des commandes Aramex" : ""}, retours en moins, hors main-d’œuvre et livraison</div>`;
+    h += l("", `Hall · ${mv.bl_hall || 0} bon${mv.bl_hall > 1 ? "s" : ""} de livraison`, f(mv.hall));
+    h += l("", `Aramex · ${mv.bl_aramex || 0} bon${mv.bl_aramex > 1 ? "s" : ""} de livraison`, f(mv.aramex));
+    (mv.mois || []).slice().reverse().forEach((m) => {
+      h += l("", `<span class="rp-muted">${esc(this._mois(m.mois))}</span>`, `<span class="rp-muted">${f(m.total)}</span>`);
+    });
+    h += a ? l("plus", `Prime de fin d’année${a.bareme ? ` (barème « ${esc(a.bareme)} »)` : ""}`, f(a.montant))
+      : l("attente", "Aucun barème de fin d’année affecté pour cette année (Réglages, « Prime annuelle par tranches »)", "");
+    h += "</div>";
+    this.$root.find("#rp-stock-achats").html(h);
+  }
+
   _render_taches(det, d) {
     const $card = this.$root.find("#rp-card-taches");
-    if (!this._compte_mo(det.mode) && !(det.taches || []).length) { $card.hide(); return; }
-    $card.show();
-    // Les lignes de cadence et d'avis vivent dans la carte « Interventions » : ici, les commandes.
+    // Les lignes de cadence et d'avis vivent dans la carte « Interventions », les blocs « Stock & achats » dans la leur :
+    // ici, les commandes.
     const taches = (det.taches || []).filter((t) => !t.type || t.type === "intervention");
+    if (!this._compte_mo(det.mode) && !taches.length) { $card.hide(); return; }
+    $card.show();
     this.$root.find("#rp-taches-sub").text(`${taches.length} commande${taches.length > 1 ? "s" : ""} · ${flt(d.taux_mo * 100, 2)} % du HT de main-d'œuvre`);
     if (!taches.length) {
       this.$root.find("#rp-taches").html('<div class="rp-empty">Aucune tâche terminée sur la période.</div>');
