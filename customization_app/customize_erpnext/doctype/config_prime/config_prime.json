@@ -72,6 +72,9 @@
   "note_avis",
   "avis_min_reponses",
   "coefficients_avis",
+  "section_stock_technicien",
+  "stock_dans_prime",
+  "defauts_stock_poses",
   "defauts_techniciens_poses",
   "onglet_paiements",
   "note_paiements",
@@ -475,6 +478,25 @@
    "description": "Vide : pas de coefficient d’avis."
   },
   {
+   "fieldname": "section_stock_technicien",
+   "fieldtype": "Section Break",
+   "label": "Écarts de stock du véhicule"
+  },
+  {
+   "default": "1",
+   "fieldname": "stock_dans_prime",
+   "fieldtype": "Check",
+   "label": "Les écarts de stock du véhicule entrent dans la prime",
+   "description": "Toutes les vérifications de stock terminées de son véhicule, au prix de vente, soldées trimestre par trimestre : un surplus s'ajoute à la prime, un manque se retire, quelle que soit l'explication. Hors coefficient des avis."
+  },
+  {
+   "default": "0",
+   "fieldname": "defauts_stock_poses",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Réglage du stock posé"
+  },
+  {
    "default": "0",
    "fieldname": "defauts_techniciens_poses",
    "fieldtype": "Check",
@@ -591,7 +613,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-08 18:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

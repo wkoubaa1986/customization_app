@@ -958,6 +958,7 @@ class RapportPrime {
       if ((t.grille || []).length) regle.push(`× le coefficient des avis clients du mois (dès ${t.avis_min} réponses)`);
       if (t.jours_retour > 0) regle.push(`une réparation chez le même client dans les ${t.jours_retour} jours retire la prime de l’intervention`);
       regle.push("une intervention non payée attend son paiement");
+      if (t.stock) regle.push("les écarts de stock du véhicule, au prix de vente et soldés par trimestre, s’ajoutent (surplus) ou se retirent (manque)");
     }
     this.$root.find("#rp-int-regle").html(esc(regle.join(" · ")) + (t.depuis ? ` <span class="rp-muted">(règles à partir du ${frappe.datetime.str_to_user(t.depuis)})</span>` : ""));
     const courant = frappe.datetime.get_today().slice(0, 7);
@@ -977,6 +978,15 @@ class RapportPrime {
       }
       if (m.retours) h += l("moins", `Retour chez le client : ${m.retours} (prime retirée)`, `− ${f(m.retire)}`);
       if (m.attente_n) h += l("attente", `En attente du paiement : ${m.attente_n}`, f(m.attente));
+      const s = m.stock;
+      if (s) {
+        // 📦 08/12/2026 : le solde du trimestre (surplus − manque, prix de vente), dans le dernier mois du trimestre
+        const trimestre = `${this._mois(s.debut.slice(0, 7)).split(" ")[0]}–${this._mois(s.fin_mois)}`;
+        const nb = (s.verifications || []).length;
+        h += l(s.net < 0 ? "moins" : s.net > 0 ? "plus" : "",
+          `📦 Stock du véhicule, ${esc(trimestre)}${s.en_cours ? " (en cours)" : ""} : surplus ${f(s.surplus)}, manque ${f(s.manque)} · ${nb} vérification${nb > 1 ? "s" : ""}`,
+          `${s.net < 0 ? "−" : "+"} ${f(Math.abs(s.net))}`);
+      }
       return h + "</div>";
     }).join(""));
   }

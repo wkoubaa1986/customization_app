@@ -164,6 +164,7 @@ JOURS_RETOUR_DEFAUT = 30
 AVIS_MIN_DEFAUT = 10                       # réponses dans le mois avant d'appliquer le coefficient
 COEFFICIENTS_AVIS_DEFAUT = ((95.0, 1.10), (90.0, 1.00), (80.0, 0.85), (0.0, 0.70))
 LIGNE_INTERVENTION, LIGNE_CADENCE, LIGNE_AVIS = "intervention", "cadence", "avis"
+LIGNE_STOCK = "stock"           # écarts de stock du véhicule, soldés par trimestre (08/12/2026)
 
 
 # --------------------------------------------------------------------------- règles pures
@@ -644,6 +645,36 @@ def retour_apres(jour, suivantes, jours: int) -> dict | None:
     return min(dans, key=lambda s: (str(s["jour"]), str(s.get("tache") or ""))) if dans else None
 
 
+def ecarts_stock_par_trimestre(verifs: list[dict], aujourd_hui: str) -> list[dict]:
+    """PURE. Les écarts de stock du véhicule d'un technicien, soldés trimestre par trimestre (sa décision du 08/12/2026) :
+    AU PRIX DE VENTE, un surplus s'ajoute, un manque se retire, quelle que soit l'explication. Chaque vérification
+    terminée remet le stock du véhicule au compté : ses écarts sont ceux depuis la précédente, ils s'additionnent.
+    `verifs` : [{name, date, valeur_ecarts_vente (net), valeur_manquants_vente}]. → une entrée par trimestre, rangée
+    dans le mois de sa fin (ou le mois en cours tant que le trimestre n'est pas fini)."""
+    par = {}
+    for v in sorted(verifs or [], key=lambda v: (str(v.get("date")), str(v.get("name") or ""))):
+        d = getdate(v["date"])
+        q = (d.month - 1) // 3
+        net, manque = flt(v.get("valeur_ecarts_vente")), flt(v.get("valeur_manquants_vente"))
+        e = par.setdefault((d.year, q), {"debut": "%04d-%02d-01" % (d.year, 3 * q + 1), "fin_mois": "%04d-%02d" % (d.year, 3 * q + 3),
+                                         "surplus": 0.0, "manque": 0.0, "net": 0.0, "verifications": []})
+        e["surplus"] += net + manque
+        e["manque"] += manque
+        e["net"] += net
+        e["verifications"].append({"name": v.get("name"), "date": str(d), "net": flt(net, PRECISION)})
+    out = []
+    courant = str(aujourd_hui)[:7]
+    for cle in sorted(par):
+        e = par[cle]
+        for k in ("surplus", "manque", "net"):
+            e[k] = flt(e[k], PRECISION)
+        e["en_cours"] = courant <= e["fin_mois"]
+        e["mois"] = min(e["fin_mois"], courant)
+        e["derniere"] = e["verifications"][-1]["date"]
+        out.append(e)
+    return out
+
+
 def interventions_par_mois(taches: list[dict]) -> list[dict]:
     """PURE. La carte « Interventions » de la prime d'un technicien, mois par mois : commandes, main-d'œuvre, prime,
     retours (prime retirée), attente de paiement, cadence (jours, clients au-delà, bonus), avis (réponses, part de
@@ -656,7 +687,7 @@ def interventions_par_mois(taches: list[dict]) -> list[dict]:
         e = mois.setdefault(m, {"mois": m, "trimestre": t.get("trimestre"), "commandes": 0, "ht_mo": 0.0, "prime_mo": 0.0,
                                 "retours": 0, "retire": 0.0, "attente_n": 0, "attente": 0.0, "interventions": 0,
                                 "jours_travailles": 0, "au_dela": 0, "bonus": 0.0, "avis": None, "ajustement": 0.0,
-                                "total": 0.0})
+                                "stock": None, "total": 0.0})
         typ = t.get("type") or LIGNE_INTERVENTION
         if typ == LIGNE_INTERVENTION:
             e["commandes"] += 1
@@ -676,6 +707,8 @@ def interventions_par_mois(taches: list[dict]) -> list[dict]:
         elif typ == LIGNE_AVIS:
             e["avis"] = {k: t.get(k) for k in ("reponses", "contents", "pct", "coefficient", "base")}
             e["ajustement"] += flt(t.get("prime"))
+        elif typ == LIGNE_STOCK:
+            e["stock"] = {k: t.get(k) for k in ("debut", "fin_mois", "surplus", "manque", "net", "verifications", "en_cours")}
         e["total"] += flt(t.get("prime"))
     out = []
     for m in sorted(mois):
@@ -833,7 +866,8 @@ def _config_techniciens(cfg) -> dict:
                         for l in cfg.get("retours_comptes") or [] if l.get("commande")},
             "avis_min": entier("avis_min_reponses", AVIS_MIN_DEFAUT),
             "grille": sorted(((flt(l.contents_min), flt(l.coefficient)) for l in cfg.get("coefficients_avis") or []), reverse=True),
-            "tolerance": PERTE_TOLEREE_DEFAUT if cfg.get("perte_toleree") is None else flt(cfg.get("perte_toleree"))}
+            "tolerance": PERTE_TOLEREE_DEFAUT if cfg.get("perte_toleree") is None else flt(cfg.get("perte_toleree")),
+            "stock": entier("stock_dans_prime", 1)}
 
 
 def _config_construction(cfg) -> dict:
@@ -942,6 +976,9 @@ def poser_defauts():
         cfg.defauts_techniciens_poses = 1
         cfg.flags.ignore_permissions = True
         cfg.save()
+    if meta.has_field("defauts_stock_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_stock_poses")):
+        # Sa décision du 08/12/2026 : les écarts de stock du véhicule entrent dans la prime ; il peut décocher ensuite.
+        frappe.db.set_single_value("Config Prime", {"stock_dans_prime": 1, "defauts_stock_poses": 1})
     frappe.clear_cache(doctype="Config Prime")
 
 
@@ -1614,7 +1651,12 @@ def _taches_employe(emp: dict, annee: int, debut: str, fin: str, taux: float, te
         GROUP BY t.commande_client
     """, {"types": TYPES_TRAVAIL, "debut": debut, "fin": fin}, as_dict=True)
     if not rows:
-        return []
+        if not (techniciens or {}).get("depuis"):
+            return []
+        # aucune intervention terminée : les règles des techniciens gardent ce qui ne dépend pas d'elles (stock, avis)
+        lignes = _regles_techniciens(emp, annee, debut, fin, [], techniciens)
+        lignes.sort(key=lambda l: (l["date_tache"], l.get("commande") or "", l.get("type") or ""))
+        return lignes
     noms = tuple(r.commande for r in rows)
     mo = {r.parent: flt(r.ht) for r in frappe.db.sql("""
         SELECT parent, SUM(net_amount) AS ht FROM `tabSales Order Item`
@@ -1776,6 +1818,17 @@ def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: lis
                            "reponses": cint(r.n), "contents": cint(r.contents), "pct": pourcentage(cint(r.contents), cint(r.n)),
                            "coefficient": coef, "minimum": cint(tech.get("avis_min")), "base": b,
                            "prime": flt(b * (coef - 1.0), PRECISION) if coef is not None else 0.0})
+
+    # 5. STOCK DU VÉHICULE (08/12/2026, sa décision) : les écarts de ses vérifications terminées, au prix de vente,
+    # soldés par trimestre — un surplus s'ajoute, un manque se retire, explication ou pas. Hors coefficient des avis.
+    if cint(tech.get("stock", 1)) and frappe.db.exists("DocType", "Verification Stock"):
+        verifs = frappe.get_all("Verification Stock", filters={"employe": emp.name, "statut": "Terminée",
+                                                                "date": ["between", [debut_regles, str(fin)[:10]]]},
+                                fields=["name", "date", "valeur_ecarts_vente", "valeur_manquants_vente"], order_by="date asc")
+        for e in ecarts_stock_par_trimestre(verifs, nowdate()):
+            lignes.append({"type": LIGNE_STOCK, "mois": e["mois"], "date_tache": e["derniere"], "commande": None, "client": None,
+                           "client_nom": None, "trimestre": _trimestre_du_mois(e["mois"], annee), "part": 0.0, "ht_mo": 0.0,
+                           **e, "prime": e["net"]})
     return lignes
 
 
@@ -2689,6 +2742,16 @@ def _type_pdf(l: dict, esc) -> str:
 MOIS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre")
 
 
+def _texte_stock(s: dict | None, m) -> str:
+    """La case « stock du trimestre » du PDF : surplus, manque, solde (et « en cours » tant que le trimestre court)."""
+    if not s:
+        return ""
+    trimestre = "%s–%s" % (libelle_mois(s["debut"][:7]).split(" ")[0], libelle_mois(s["fin_mois"]))
+    return "%s%s, %d vérif. : + %s / − %s = <b>%s</b>" % (
+        trimestre, " (en cours)" if s.get("en_cours") else "", len(s.get("verifications") or []),
+        m(s["surplus"]), m(s["manque"]), m(s["net"]))
+
+
 def libelle_mois(mois: str) -> str:
     """PURE. « 2027-01 » → « janvier 2027 »."""
     annee, numero = str(mois).split("-")[:2]
@@ -2821,19 +2884,21 @@ def _html_pdf(d: dict, devise: str) -> str:
                              f"<td class='num'>{m(t['ht_mo'])}</td><td class='num'>{t['nb_techniciens']}</td><td class='num'>{m(t['part'])}</td>"
                              f"<td class='num'><b>{m(t['prime'])}</b></td></tr>")
             h.append("</tbody></table>")
-        mois_mo = [x for x in interventions_par_mois(tout_mo) if x["bonus"] or x["avis"] or x["retours"] or x["attente_n"]]
+        mois_mo = [x for x in interventions_par_mois(tout_mo) if x["bonus"] or x["avis"] or x["retours"] or x["attente_n"] or x["stock"]]
         if mois_mo:
-            h.append("<h2>Interventions — cadence, retours et avis clients, mois par mois</h2>")
+            h.append("<h2>Interventions — cadence, retours, avis clients et stock du véhicule, mois par mois</h2>")
             h.append("<table><thead><tr><th>Mois</th><th class='num'>Interventions</th><th class='num'>Jours</th>"
                      "<th class='num'>Au-delà</th><th class='num'>Bonus cadence</th><th class='num'>Retours</th>"
-                     "<th>Avis clients</th><th class='num'>Ajustement avis</th><th class='num'>Total du mois</th></tr></thead><tbody>")
+                     "<th>Avis clients</th><th class='num'>Ajustement avis</th><th>Stock du trimestre (prix de vente)</th>"
+                     "<th class='num'>Total du mois</th></tr></thead><tbody>")
             for x in mois_mo:
                 a = x["avis"] or {}
                 avis = (f"{a.get('contents')}/{a.get('reponses')} contents ({_pourcent(flt(a.get('pct')) / 100)})"
                         + (f" × {flt(a.get('coefficient'), 2)}" if a.get("coefficient") is not None else " — trop peu de réponses")) if a else ""
                 h.append(f"<tr><td>{libelle_mois(x['mois'])}</td><td class='num'>{x['interventions']}</td><td class='num'>{x['jours_travailles'] or ''}</td>"
                          f"<td class='num'>{x['au_dela'] or ''}</td><td class='num'>{m(x['bonus'])}</td><td class='num'>{x['retours'] or ''}</td>"
-                         f"<td>{esc(avis)}</td><td class='num'>{m(x['ajustement'])}</td><td class='num'><b>{m(x['total'])}</b></td></tr>")
+                         f"<td>{esc(avis)}</td><td class='num'>{m(x['ajustement'])}</td><td>{_texte_stock(x['stock'], m)}</td>"
+                         f"<td class='num'><b>{m(x['total'])}</b></td></tr>")
             h.append("</tbody></table>")
 
     machines = d.get("machines") or []

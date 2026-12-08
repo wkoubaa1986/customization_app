@@ -1442,3 +1442,27 @@ class TestPrimeIntervention(unittest.TestCase):
         self.assertEqual(list(g), ["Individuel"])                            # cadence et avis n'ont pas de groupe
         self.assertEqual(g["Individuel"]["prime_mo"], 2.0)
 
+
+class TestStockDansLaPrime(unittest.TestCase):
+    """Écarts de stock du véhicule : prix de vente, solde par trimestre, surplus + / manque − (08/12/2026)."""
+
+    def v(self, name, date, net, manque):
+        return {"name": name, "date": date, "valeur_ecarts_vente": net, "valeur_manquants_vente": manque}
+
+    def test_solde_par_trimestre(self):
+        verifs = [self.v("V3", "2026-11-16", -390, 390), self.v("V1", "2026-10-05", 0, 0),
+                  self.v("V2", "2026-11-09", 435, 60), self.v("V4", "2027-01-11", -19, 53)]
+        t = RP.ecarts_stock_par_trimestre(verifs, "2027-02-10")
+        self.assertEqual(len(t), 2)
+        q4, q1 = t
+        self.assertEqual((q4["debut"], q4["fin_mois"], q4["mois"], q4["en_cours"]), ("2026-10-01", "2026-12", "2026-12", False))
+        self.assertEqual((q4["surplus"], q4["manque"], q4["net"]), (495.0, 450.0, 45.0))     # +495 − 450 = +45
+        self.assertEqual([x["name"] for x in q4["verifications"]], ["V1", "V2", "V3"])
+        self.assertEqual((q1["mois"], q1["en_cours"], q1["net"]), ("2027-02", True, -19.0))   # en cours : mois courant
+        self.assertEqual(RP.ecarts_stock_par_trimestre([], "2027-02-10"), [])
+
+    def test_dans_la_carte_du_mois(self):
+        ligne = {"type": RP.LIGNE_STOCK, "mois": "2026-12", "trimestre": "Q4", "prime": -33.7, "debut": "2026-10-01",
+                 "fin_mois": "2026-12", "surplus": 10.0, "manque": 43.7, "net": -33.7, "verifications": [{}, {}], "en_cours": True}
+        m = RP.interventions_par_mois([ligne])[0]
+        self.assertEqual((m["total"], m["stock"]["net"], m["commandes"]), (-33.7, -33.7, 0))
