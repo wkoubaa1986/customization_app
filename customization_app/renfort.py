@@ -153,7 +153,8 @@ def tracer(doc):
     frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": DOCTYPE_TACHE,
                     "reference_name": doc.name,
                     "content": _("🤝 Renfort : {0}").format(" ; ".join(frappe.utils.escape_html(m) for m in morceaux))
-                    }).insert(ignore_permissions=True)
+                    # avant l'enregistrement : à la création, la tâche n'est pas encore en base (lien refusé sinon)
+                    }).insert(ignore_permissions=True, ignore_links=True)
 
 
 # --------------------------------------------------------------------------- disponibilités (fiche de la tâche)

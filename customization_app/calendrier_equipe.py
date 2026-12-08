@@ -112,18 +112,24 @@ def vers_calendrier(e: dict, participants: list | None = None) -> dict | None:
     return out
 
 
-def tuiles_renfort(ev: dict, renforts: list, noms: dict) -> list:
+def tuiles_renfort(ev: dict, renforts: list, noms: dict, couleurs: dict | None = None) -> list:
     """🤝 Renfort (08/12/2026) : la tâche du chef annonce son équipe, et chaque technicien en renfort reçoit une tuile
-    dans SA colonne (même créneau, même fiche). `ev` est modifié (liste `renforts`) ; rend les tuiles. PURE."""
+    dans SA colonne (même créneau, même fiche). `ev` est modifié (liste `renforts`) ; rend les tuiles. PURE.
+    `couleurs` : {employé: sa couleur} — la tuile d'un renfort prend SA couleur quand la tâche porte celle du chef ;
+    terminée (vert), annulée (gris) ou prise par le partenaire (cyan), elle garde la couleur commune."""
     if ev.get("genre") != "tache" or not renforts:
         return []
     chef = (ev.get("employes") or [None])[0]
     ev["renforts"] = [noms.get(e) or e for e in renforts]
+    couleurs = couleurs or {}
+    du_chef = str(ev.get("couleur") or "").lower() == str(couleurs.get(chef) or "").lower() and couleurs.get(chef)
     out = []
     for e in renforts:
         if not e or e == chef:
             continue
         t = dict(ev)
+        if du_chef and couleurs.get(e):
+            t["couleur"] = couleurs[e]
         t.update({"id": "%s|renfort|%s" % (ev["id"], e), "employes": [e],
                   "renfort": {"employe": e, "nom": noms.get(e) or e, "chef": chef,
                               "chef_nom": ev.get("custom_employé") or noms.get(chef) or chef or ""}})
@@ -284,12 +290,15 @@ def evenements(start, end) -> dict:
                                       and not e.get("ferie")])
     noms_equipe = RF.noms([x for l in equipes.values() for x in l] +
                           [e.get("custom_choix_du_staff") for e in bruts if e.get("name") in equipes])
+    # la couleur de chacun (celle de sa colonne), pour la tuile de chaque renfort
+    couleurs = {emp: api.compute_tache_color({"custom_choix_du_staff": emp, "status": "Open", "owner": ""})
+                for emp in noms_equipe}
     out = []
     for e in bruts:
         ev = vers_calendrier(e, participants.get(e.get("name")))
         if ev:
             out.append(ev)
-            out.extend(tuiles_renfort(ev, equipes.get(ev["name"]) or [], noms_equipe))
+            out.extend(tuiles_renfort(ev, equipes.get(ev["name"]) or [], noms_equipe, couleurs))
     annoter(out)
     actifs = _actifs()
     if _exterieur():

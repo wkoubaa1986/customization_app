@@ -86,9 +86,20 @@ def journee(jour, employes: list[str] | None = None) -> dict:
     """L'itinéraire planifié de chaque employé (tous ceux qui ont des tâches ce jour-là, ou ceux demandés)."""
     jour = getdate(jour)
     cfg = T.config()
-    filtres = {"starts_on": ["between", ["%s 00:00:00" % jour, "%s 23:59:59" % jour]], "status": ["!=", "Cancelled"],
-               "custom_choix_du_staff": ["in", employes] if employes else ["is", "set"]}
-    taches = frappe.get_all(T.TACHE, filters=filtres, order_by="starts_on asc", limit_page_length=0,
+    from customization_app import renfort as RF
+
+    filtres = {"starts_on": ["between", ["%s 00:00:00" % jour, "%s 23:59:59" % jour]], "status": ["!=", "Cancelled"]}
+    # 🤝 ses tâches de chef ET celles où il est en renfort (08/12/2026) : le renfort a aussi cet arrêt dans sa journée
+    ou = [["custom_choix_du_staff", "in", employes] if employes else ["custom_choix_du_staff", "is", "set"]]
+    if employes and RF.actif():
+        renforcees = frappe.db.sql_list("""
+            SELECT DISTINCT r.parent FROM `tabTache Renfort` r JOIN `tabTache de travail` t ON t.name = r.parent
+            WHERE r.parenttype = 'Tache de travail' AND r.parentfield = 'renfort' AND r.employe IN %(e)s
+              AND t.starts_on BETWEEN %(d)s AND %(f)s
+        """, {"e": tuple(employes), "d": "%s 00:00:00" % jour, "f": "%s 23:59:59" % jour})
+        if renforcees:
+            ou.append(["name", "in", renforcees])
+    taches = frappe.get_all(T.TACHE, filters=filtres, or_filters=ou, order_by="starts_on asc", limit_page_length=0,
                             fields=["name", "custom_choix_du_staff", "custom_type_dintervention", "starts_on", "ends_on", "temps",
                                     "status", "custom_client", "nom_client", "select_address", "google_map", "secteur", "details_adresse",
                                     "commande_client", "dans_local", "titre"])
@@ -101,12 +112,16 @@ def journee(jour, employes: list[str] | None = None) -> dict:
     via_magasin = cfg.get("via_magasin") or set()
     controle_position = T.controle_localisation_actif()
     positions_a_verifier = []
+    equipes = RF.renforts_des_taches([t.name for t in taches])
     for t in taches:
         if t.custom_type_dintervention in T.TYPES_HORS_JOURNEE:
             continue
+        # le chef, puis ses renforts (ceux demandés seulement)
+        equipe = [e for e in [t.custom_choix_du_staff] + (equipes.get(t.name) or []) if e and (not employes or e in employes)]
         nom_client = t.nom_client or t.custom_client or ""
         if t.custom_type_dintervention == "Livraison" and t.commande_client in aramex:
-            hors.setdefault(t.custom_choix_du_staff, []).append({"tache": t.name, "client": nom_client, "motif": _("livraison Aramex")})
+            for emp in equipe:
+                hors.setdefault(emp, []).append({"tache": t.name, "client": nom_client, "motif": _("livraison Aramex")})
             continue
         d = get_datetime(t.starts_on)
         debut = d.hour * 60 + d.minute
@@ -116,23 +131,26 @@ def journee(jour, employes: list[str] | None = None) -> dict:
         if controle_position and T.intervention_terrain(t, cfg) and not pos:
             positions_a_verifier.append({"tache": t.name, "client": nom_client, "adresse": t.select_address,
                                         "motif": T.motif_position_a_verifier(t, pos)})
-            hors.setdefault(t.custom_choix_du_staff, []).append({"tache": t.name, "client": nom_client,
-                                                                "motif": _("position à vérifier sur la fiche Adresse")})
+            for emp in equipe:
+                hors.setdefault(emp, []).append({"tache": t.name, "client": nom_client,
+                                                 "motif": _("position à vérifier sur la fiche Adresse")})
             continue
         if not pos:
             if not (cfg["debut"] - 60 <= debut <= cfg["fin"] + 60):
                 continue                     # une tâche sans lieu hors journée (« Autre » à minuit) : pas une étape
             pos = (cfg["depot"][0], cfg["depot"][1], "dépôt")
-        depart = cfg["depot"] if t.custom_choix_du_staff in via_magasin else cfg["departs"].get(t.custom_choix_du_staff, cfg["depot"])
-        loin = T.haversine_km(depart, pos[:2])
-        if loin > LOIN_KM:
-            hors.setdefault(t.custom_choix_du_staff, []).append({"tache": t.name, "client": nom_client,
-                                                                 "motif": _("à {0} km du départ").format(int(loin))})
-            continue
-        par_employe.setdefault(t.custom_choix_du_staff, []).append({
-            "tache": t.name, "client": nom_client, "libelle": "" if nom_client else libelle_sans_client(t.titre),
-            "type": t.custom_type_dintervention or "", "statut": t.status, "debut_min": debut, "original_min": debut, "service": service, "mobile": False, "fenetre": None,
-            "debut": T._hm(debut), "fin": T._hm(debut + service), "lat": pos[0], "lng": pos[1], "position": pos[2]})
+        for emp in equipe:
+            depart = cfg["depot"] if emp in via_magasin else cfg["departs"].get(emp, cfg["depot"])
+            loin = T.haversine_km(depart, pos[:2])
+            if loin > LOIN_KM:
+                hors.setdefault(emp, []).append({"tache": t.name, "client": nom_client,
+                                                 "motif": _("à {0} km du départ").format(int(loin))})
+                continue
+            par_employe.setdefault(emp, []).append({
+                "tache": t.name, "client": nom_client, "libelle": "" if nom_client else libelle_sans_client(t.titre),
+                "type": t.custom_type_dintervention or "", "statut": t.status, "debut_min": debut, "original_min": debut, "service": service, "mobile": False, "fenetre": None,
+                "debut": T._hm(debut), "fin": T._hm(debut + service), "lat": pos[0], "lng": pos[1], "position": pos[2],
+                "renfort": emp != t.custom_choix_du_staff})
     if positions_a_verifier:
         return {"date": str(jour), "employes": [], "depot": cfg["depot"], "hors_itineraire": hors,
                 "positions_a_verifier": positions_a_verifier,

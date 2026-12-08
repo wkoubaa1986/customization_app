@@ -99,6 +99,15 @@ class TestRenfort(unittest.TestCase):
         self.assertEqual(tuiles[0]["renfort"]["chef_nom"], "Sadok")
         self.assertEqual(tuiles_renfort({"genre": "reunion", "employes": ["A"]}, ["B"], {}), [])
 
+    def test_la_tuile_du_renfort_a_sa_couleur(self):
+        couleurs = {"CHEF": "#FF0000", "J": "#0000FF"}
+        ev = {"id": "Tache de travail|T1", "name": "T1", "genre": "tache", "employes": ["CHEF"], "couleur": "#ff0000"}
+        tuile = tuiles_renfort(ev, ["J"], {}, couleurs)[0]
+        self.assertEqual((ev["couleur"], tuile["couleur"]), ("#ff0000", "#0000FF"))   # chacun la sienne
+        for commune in ("#32CD32", "#DCDCDC", "#29def2"):                             # terminée, annulée, partenaire
+            ev = {"id": "Tache de travail|T1", "name": "T1", "genre": "tache", "employes": ["CHEF"], "couleur": commune}
+            self.assertEqual(tuiles_renfort(ev, ["J"], {}, couleurs)[0]["couleur"], commune)
+
 
 class TestEquipeCommande(unittest.TestCase):
     """Qui partage la main-d'œuvre d'une commande ; le retour sur la même commande (08/12/2026)."""
@@ -160,3 +169,23 @@ class TestDroitsEtBranchements(unittest.TestCase):
         # le portail impose la durée qu'il vient de réserver
         source = inspect.getsource(portail_rdv.reserver)
         self.assertLess(source.index("tache.flags.duree_fixee = True"), source.index("tache.insert()"))
+
+
+class TestOptimisationTournees(unittest.TestCase):
+    """L'optimisation des tournées garde le créneau des renforts (08/12/2026)."""
+
+    def test_arret_fixe_dans_la_tournee_du_renfort(self):
+        from customization_app.tournee_optimisation import arrets_renfort
+        a = {"noeud": 1, "tache": "T1", "employe": "SADOK", "mobile": False, "heure_fixe": False, "employe_fixe": False,
+             "lat": 36.8, "lng": 10.2, "debut": 540, "service": 120}
+        b = {"noeud": 2, "tache": "T2", "employe": "HEDI", "mobile": True, "lat": 36.7, "lng": 10.1, "debut": 600, "service": 30}
+        points = [(0, 0), (36.8, 10.2), (36.7, 10.1)]
+        ajout = arrets_renfort([a, b], {"T1": ["HEDI", "JAMEL"]}, points)     # Jamel n'est pas dans le calcul
+        self.assertEqual(len(ajout), 1)
+        c = ajout[0]
+        self.assertEqual((c["tache"], c["employe"], c["renfort_de"], c["noeud"], c["debut"], c["service"]),
+                         ("T1", "HEDI", "SADOK", 3, 540, 120))
+        self.assertEqual((c["mobile"], c["heure_fixe"], c["employe_fixe"]), (False, True, True))
+        self.assertEqual(points[3], (36.8, 10.2))
+        self.assertEqual(a["employe"], "SADOK")                                 # l'arrêt du chef n'est pas touché
+        self.assertEqual(arrets_renfort([a, b], {}, points), [])

@@ -777,6 +777,23 @@ def resoudre(minutes: list, arrets: list, nb_vehicules: int, debut: int, fin: in
 HEURE_FIXE, EMPLOYE_FIXE = "custom_tournee_fixe", "custom_employe_fixe"
 
 
+def arrets_renfort(arrets: list, equipes: dict, points: list) -> list:
+    """🤝 Les arrêts des renforts (08/12/2026) : pour chaque tâche d'équipe, un arrêt FIXE (même lieu, même heure, même
+    durée) dans la tournée de chaque renfort qui a déjà ses propres arrêts ce jour-là — un renfort hors du calcul ne
+    devient pas un véhicule. `points` reçoit le lieu de chaque arrêt ajouté. Jamais réécrit : ni déplacé, ni décalé,
+    il ne part pas dans le plan appliqué. PURE (hors `points`)."""
+    presents = {a["employe"] for a in arrets}
+    out = []
+    for a in [a for a in arrets if equipes.get(a["tache"])]:
+        for emp in equipes[a["tache"]]:
+            if not emp or emp == a["employe"] or emp not in presents:
+                continue
+            points.append((a["lat"], a["lng"]))
+            out.append(dict(a, noeud=len(points) - 1, employe=emp, mobile=False, heure_fixe=True, employe_fixe=True,
+                            renfort_de=a["employe"]))
+    return out
+
+
 def _champs_epingles() -> list[str]:
     return [c for c in (HEURE_FIXE, EMPLOYE_FIXE) if frappe.db.has_column(TACHE, c)]
 
@@ -953,6 +970,9 @@ def _taches_par_employe(jour, cfg) -> dict:
                                     *_champs_epingles()],
                             order_by="starts_on asc", limit_page_length=0)
     centres = _centres_secteurs()
+    from customization_app import renfort as RF
+    equipes = RF.renforts_des_taches([t.name for t in taches])
+    noms_renfort = RF.noms([t.custom_choix_du_staff for t in taches if equipes.get(t.name)])
     out = {}
     for t in taches:
         if t.custom_type_dintervention in TYPES_HORS_JOURNEE:
@@ -970,6 +990,8 @@ def _taches_par_employe(jour, cfg) -> dict:
             motif = "réparation au local"
         elif not pos:
             motif = "sans position"
+        elif equipes.get(t.name):
+            motif = "🤝 avec renfort"
         else:
             motif = ""
         adresse = re.sub(r"^Secteur\s*:\s*[^,]*,\s*", "", t.details_adresse or "")     # le secteur est affiché à part
@@ -982,6 +1004,12 @@ def _taches_par_employe(jour, cfg) -> dict:
             # Déplaçable, mais à moitié : ce qui reste imposé.
             "contrainte": "🕘 heure fixe" if heure_fixe and not employe_fixe else "👤 employé fixe" if employe_fixe and not heure_fixe else "",
             "position": pos[2] if pos else ""})
+        for emp in equipes.get(t.name) or []:
+            if emp != t.custom_choix_du_staff:
+                out.setdefault(emp, []).append(dict(out[t.custom_choix_du_staff][-1], mobile=False, contrainte="",
+                    motif="🤝 en renfort de %s" % (noms_renfort.get(t.custom_choix_du_staff) or t.custom_choix_du_staff)))
+    for liste in out.values():
+        liste.sort(key=lambda x: x["debut"])
     return out
 
 
@@ -1058,6 +1086,10 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     if conservees:
         avert.append(_("{0} tâche(s) conservées aux heures et employés actuels : une position est introuvable dans leur tournée. Les autres tournées sont optimisées.").format(len(conservees)))
     estimees = []
+    # 🤝 Renfort (08/12/2026) : une tâche d'équipe ne bouge pas (ses renforts la suivent à CETTE heure), et chaque renfort
+    # présent dans le calcul y a un arrêt fixe dans SA tournée — aucune autre tâche ne se pose sur ce créneau.
+    from customization_app import renfort as RF
+    equipes = RF.renforts_des_taches([t.name for t in candidates])
     for t in taches:
         if t.custom_type_dintervention in TYPES_HORS_JOURNEE or t.custom_choix_du_staff in cfg["exclus"] or t.custom_choix_du_staff in sans_position:
             continue
@@ -1066,7 +1098,8 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
         service = _duree(t)
         heure_fixe, employe_fixe = bool(cint(t.get(HEURE_FIXE))), bool(cint(t.get(EMPLOYE_FIXE)))
         mobile = (t.custom_type_dintervention in cfg["types"] and t.status == "Open" and not (heure_fixe and employe_fixe)
-                  and not (t.custom_type_dintervention == "Réparation" and (t.dans_local or "") == "Oui"))
+                  and not (t.custom_type_dintervention == "Réparation" and (t.dans_local or "") == "Oui")
+                  and not equipes.get(t.name))
         pos = positions[t.name]
         if pos and position_estimee(pos[2]):
             estimees.append({"tache": t.name, "client": t.nom_client or t.custom_client or "", "source": pos[2]})
@@ -1089,6 +1122,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                        "service": service, "mobile": mobile, "statut": t.status,
                        "heure_fixe": heure_fixe, "employe_fixe": employe_fixe,
                        "position": pos[2], "lat": pos[0], "lng": pos[1], "adresse": t.details_adresse or "", "secteur": t.secteur or ""})
+    arrets.extend(arrets_renfort(arrets, equipes, points))
     employes = sorted({a["employe"] for a in arrets})
     if not employes:
         return {"date": str(jour), "employes": [], "deplacees": 0, "decalees": 0, "conservees_sans_position": conservees,
@@ -1331,6 +1365,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                               "non_place": n in sol["non_places"], "heure_fixe": a["heure_fixe"], "employe_fixe": a["employe_fixe"],
                               "position": a["position"], "lat": a["lat"], "lng": a["lng"], "adresse": a["adresse"],
                               "noeud": n, "mobile": a["mobile"], "service": a["service"], "debut_min": deb, "original_min": a["debut"],
+                              "renfort_de": noms.get(a["renfort_de"], a["renfort_de"]) if a.get("renfort_de") else None,
                               "fenetre": a.get("fenetre") if a["mobile"] else None})
             out.append({"employe": e, "nom": noms.get(e, e), "technicien": e in techniciens,
                         "equilibrage_charge": e in techniciens and len(techniciens) > 1 and cfg["equilibre"] > 0, "depart": "domicile" if dep else "Magasin", "depart_point": points[dep],
