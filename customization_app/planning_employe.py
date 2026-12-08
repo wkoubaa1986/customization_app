@@ -286,16 +286,20 @@ def ma_journee(date=None, employe=None):
     """Les interventions de la journée, avec tout ce qu'il faut pour les mener."""
     from customization_app import cloture_tache as C
 
+    from customization_app import renfort as RF
+
     cible = _employe_demande(employe)
     jour = getdate(date or nowdate())
+    # 08/12/2026 : aussi les tâches où il est EN RENFORT d'un autre technicien.
+    en_renfort = RF.taches_en_renfort(cible, "%s 00:00:00" % jour, "%s 23:59:59" % jour) if cible else []
     taches = [] if not cible else frappe.get_all(
         DOCTYPE_TACHE,
         # Les tâches ANNULÉES ne remontent pas (demande 02/09/2026) : elles
         # n'appellent aucune action et allongent une liste qu'on parcourt au
         # pouce, entre deux interventions.
-        filters={"custom_choix_du_staff": cible,
-                 "starts_on": ["between", ["%s 00:00:00" % jour, "%s 23:59:59" % jour]]},
-        fields=["name", "status", "raison_annulation", "machine_reparation",
+        filters={"starts_on": ["between", ["%s 00:00:00" % jour, "%s 23:59:59" % jour]]},
+        or_filters=[["custom_choix_du_staff", "=", cible], ["name", "in", en_renfort or [""]]],
+        fields=["name", "status", "raison_annulation", "machine_reparation", "custom_choix_du_staff",
                 "custom_type_dintervention", "starts_on", "ends_on", "creation",
                 "custom_client", "nom_client", "tel", "details_adresse", "google_map",
                 "secteur", "commande_client", "subject", "rapport_visite",
@@ -307,6 +311,9 @@ def ma_journee(date=None, employe=None):
     # Une annulée ne remonte pas — sauf celle pendant laquelle le technicien est reparti avec la machine (23/11/2026) :
     # ce n'est pas une annulation ordinaire, la carte dit où en est le dossier de réparation.
     reprises, etapes = _reprises_et_etapes(taches)
+    # 🤝 L'équipe de chaque tâche (08/12/2026) : « en renfort avec Sadok » / « avec Jamel en renfort ».
+    equipes = RF.renforts_des_taches([t.name for t in taches])
+    noms_equipe = RF.noms([e for l in equipes.values() for e in l] + [t.custom_choix_du_staff for t in taches if t.name in equipes])
     taches = [t for t in taches if t.status != "Cancelled" or t.name in reprises]
     sous_traitant = _est_sous_traitant(cible)
 
@@ -362,6 +369,9 @@ def ma_journee(date=None, employe=None):
             "debut_min": minutes_du_jour(t.starts_on),
             "client": t.nom_client or t.custom_client,
             "client_id": t.custom_client,
+            "equipe": ({"chef": noms_equipe.get(t.custom_choix_du_staff) or t.custom_choix_du_staff, "moi_chef": t.custom_choix_du_staff == cible,
+                        "renforts": [noms_equipe.get(e) or e for e in equipes[t.name] if e != cible]}
+                       if t.name in equipes else None),
             "bon": BR.pastille_carte(t.status, MAIN_OEUVRE.get(t.custom_type_dintervention or ""), t.custom_client,
                                      t.commande_client, bons) if BR else None,
             "paiement": paiements.get(t.custom_client),
@@ -573,8 +583,11 @@ def _reprise_possible(t, sous_traitant) -> bool:
 
 def _ma_tache(tache):
     """La tâche doit être la sienne — ou l'utilisateur doit superviser."""
+    from customization_app import renfort
+
     doc = frappe.get_doc(DOCTYPE_TACHE, tache)
-    if doc.custom_choix_du_staff != _employe_de_l_utilisateur() and not _supervise():
+    # le chef ou un technicien en renfort (08/12/2026)
+    if not renfort.est_de_l_equipe(doc, _employe_de_l_utilisateur()) and not _supervise():
         frappe.throw(_("Cette intervention ne vous est pas affectée."),
                      frappe.PermissionError)
     return doc

@@ -17,6 +17,9 @@
   "combinaisons",
   "section_entretien_reparation",
   "groupes_consommables",
+  "section_durees",
+  "part_machine_en_plus",
+  "durees",
   "section_site",
   "publier_tarifs",
   "conditions_site",
@@ -89,6 +92,24 @@
    "description": "Le technicien qui change autre chose (robinet, pompe, réservoir, raccord, adaptateur…) fait une RÉPARATION : la main-d’œuvre d’entretien de sa commande passe en main-d’œuvre de réparation de la même machine. Les cartouches, filtres T33, membranes, lampes UV, résines et packs d’entretien sont reconnus d’office. Une machine vendue, la main-d’œuvre et la livraison ne changent rien."
   },
   {
+   "fieldname": "section_durees",
+   "fieldtype": "Section Break",
+   "label": "Durées des interventions",
+   "description": "Le temps chez le client, sans le trajet (les 30 min de battement s'ajoutent). Posé sur la tâche à sa création, et quand sa commande change tant que la durée n'a pas été retouchée. Installation : la machine la plus longue entière, chaque autre machine en plus pour la part ci-dessous. Entretien / réparation : la machine du client (celle qui donne la main d'œuvre). 420 min et plus = la journée entière."
+  },
+  {
+   "fieldname": "part_machine_en_plus",
+   "fieldtype": "Percent",
+   "label": "Chaque machine en plus ajoute (% de son temps)",
+   "default": "25"
+  },
+  {
+   "fieldname": "durees",
+   "fieldtype": "Table",
+   "options": "Regles Installation Duree",
+   "label": "Durée par machine"
+  },
+  {
    "fieldname": "section_site",
    "fieldtype": "Section Break",
    "label": "Site"
@@ -123,7 +144,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 12:00:00.000000",
+ "modified": "2026-12-08 15:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Installation",

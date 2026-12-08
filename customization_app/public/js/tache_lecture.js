@@ -20,3 +20,39 @@
         },
     });
 })();
+
+/**
+ * « En renfort » (08/12/2026) : sous le champ, qui est libre à ce créneau et qui est déjà pris.
+ * Ici, et non dans le dossier du DocType : « Tache de travail » est un DocType personnalisé, Frappe n'en charge
+ * pas le fichier .js — seuls les scripts de app_include_js atteignent la fiche.
+ */
+(function () {
+    const TDT_RENFORT_AIDE = "Les techniciens qui accompagnent le chef : la tâche apparaît aussi dans leur journée, "
+      + "la prime de main-d'œuvre se partage à parts égales.";
+
+    function tdt_renfort_dispo(frm) {
+      if (!frm.fields_dict.renfort) return;
+      const absence = ["Congé", "Jour de récupération"].includes(frm.doc.custom_type_dintervention);
+      if (!frm.doc.starts_on || absence || frm.doc.status !== "Open") {
+        frm.set_df_property("renfort", "description", TDT_RENFORT_AIDE);
+        return;
+      }
+      frappe.xcall("customization_app.renfort.disponibles", {
+        starts_on: frm.doc.starts_on, ends_on: frm.doc.ends_on || null,
+        tache: frm.is_new() ? null : frm.doc.name, chef: frm.doc.custom_choix_du_staff || null,
+      }).then((liste) => {
+        const esc = frappe.utils.escape_html;
+        const libres = (liste || []).filter((e) => !e.taches).map((e) => esc(e.nom));
+        const occupes = (liste || []).filter((e) => e.taches).map((e) => `${esc(e.nom)} (${e.taches})`);
+        frm.set_df_property("renfort", "description", `${TDT_RENFORT_AIDE}<br>🟢 Libres à cette heure : ${libres.join(", ") || "personne"}`
+          + (occupes.length ? `<br>🔴 Déjà pris à cette heure : ${occupes.join(", ")}` : ""));
+      }).catch(() => frm.set_df_property("renfort", "description", TDT_RENFORT_AIDE));
+    }
+
+    frappe.ui.form.on("Tache de travail", {
+      refresh: tdt_renfort_dispo,
+      starts_on: tdt_renfort_dispo,
+      ends_on: tdt_renfort_dispo,
+      custom_choix_du_staff: tdt_renfort_dispo,
+    });
+})();

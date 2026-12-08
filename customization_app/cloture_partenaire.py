@@ -42,7 +42,9 @@ def _ma_tache(nom):
     """
     doc = frappe.get_doc(DOCTYPE_TACHE, nom)
     employe = _employe_de_l_utilisateur()
-    mienne = bool(employe) and doc.custom_choix_du_staff == employe
+    # le chef, ou un technicien en renfort : n'importe qui de l'équipe peut clôturer (08/12/2026)
+    from customization_app import renfort
+    mienne = bool(employe) and renfort.est_de_l_equipe(doc, employe)
     # Le magasin, lui, a le droit de valider une commande : il doit pouvoir
     # utiliser le même bouton sur la tâche d'un technicien, sans quoi l'écran
     # aurait deux comportements selon qui regarde.
@@ -186,7 +188,9 @@ def peut_cloturer(tache) -> dict:
     doc = frappe.get_doc(DOCTYPE_TACHE, tache)
     frappe.has_permission(DOCTYPE_TACHE, "read", doc=doc, throw=True)
     employe = _employe_de_l_utilisateur()
-    mienne = bool(employe) and doc.custom_choix_du_staff == employe
+    # le chef, ou un technicien en renfort : n'importe qui de l'équipe peut clôturer (08/12/2026)
+    from customization_app import renfort
+    mienne = bool(employe) and renfort.est_de_l_equipe(doc, employe)
     commande = doc.commande_client
     return {
         "mienne": mienne,

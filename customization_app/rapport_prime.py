@@ -214,6 +214,45 @@ def part_main_oeuvre(ht_mo: float, nb_techniciens: int) -> float:
     return flt(flt(ht_mo) / max(cint(nb_techniciens), 1))
 
 
+def equipe_commande(taches: list, jours_retour: int = 0, compte: bool = False) -> dict:
+    """PURE. Qui partage la main-d'œuvre d'UNE commande (08/12/2026). `taches` : ses tâches terminées
+    [{tache, jour "AAAA-MM-JJ", type, equipe: [chef, renforts…]}].
+
+    Sans retour : tous ceux qui y ont travaillé — chef ou renfort, quel que soit le jour — à parts égales (`origine`).
+    RETOUR SUR LA MÊME COMMANDE : une tâche « Réparation » un AUTRE jour, au plus `jours_retour` jours après la première
+    intervention → l'équipe d'origine perd sa prime, ceux qui sont revenus réparer (`reparateurs`, hors équipe
+    d'origine) se partagent la prime. `compte` (la direction a fait compter le retour) : partage normal.
+    → {origine, reparateurs, retour: {tache, jour, type} | None}."""
+    import datetime as _d
+
+    taches = sorted([t for t in taches or [] if t.get("jour")], key=lambda t: (str(t["jour"]), str(t.get("tache") or "")))
+    if not taches:
+        return {"origine": [], "reparateurs": [], "retour": None}
+    d0 = _d.date.fromisoformat(str(taches[0]["jour"])[:10])
+
+    def est_retour(t):
+        if compte or cint(jours_retour) <= 0 or t.get("type") != "Réparation":
+            return False
+        ecart = (_d.date.fromisoformat(str(t["jour"])[:10]) - d0).days
+        return 0 < ecart <= cint(jours_retour)
+
+    def membres(liste):
+        out = []
+        for t in liste:
+            for e in t.get("equipe") or []:
+                if e and e not in out:
+                    out.append(e)
+        return out
+
+    retours = [t for t in taches if est_retour(t)]
+    origine = membres([t for t in taches if t not in retours])
+    reparateurs = [e for e in membres(retours) if e not in origine]
+    premier = retours[0] if retours else None
+    return {"origine": origine, "reparateurs": reparateurs,
+            "retour": {"tache": premier.get("tache"), "jour": str(premier["jour"])[:10], "type": premier.get("type"),
+                       "commande": premier.get("commande")} if premier else None}
+
+
 def compte_ventes(mode: str) -> bool:
     return mode in (MODE_VENTES, MODE_LES_DEUX)
 
@@ -1560,17 +1599,20 @@ def _taches_employe(emp: dict, annee: int, debut: str, fin: str, taux: float, te
     techniciens ont travaillé sur la même commande. Avec les règles des techniciens
     (`techniciens`, à partir de leur date) : retours, attente de paiement, lignes de
     cadence et d'avis — voir `_regles_techniciens`."""
-    rows = frappe.db.sql("""
+    from customization_app import renfort as RF
+
+    # 08/12/2026 : ses tâches comme CHEF ou EN RENFORT.
+    rows = frappe.db.sql(f"""
         SELECT t.commande_client AS commande, MIN(t.starts_on) AS premiere, COUNT(*) AS nb_taches,
                GROUP_CONCAT(DISTINCT t.custom_type_dintervention ORDER BY t.custom_type_dintervention SEPARATOR ', ') AS types,
                so.customer, so.customer_name, so.transaction_date
         FROM `tabTache de travail` t
         JOIN `tabSales Order` so ON so.name = t.commande_client AND so.docstatus = 1
-        WHERE t.status = 'Completed' AND t.custom_choix_du_staff = %(emp)s
+        WHERE t.status = 'Completed' AND {RF.condition_sql(emp.name, "t")}
           AND t.custom_type_dintervention IN %(types)s
           AND t.starts_on >= %(debut)s AND t.starts_on < DATE_ADD(%(fin)s, INTERVAL 1 DAY)
         GROUP BY t.commande_client
-    """, {"emp": emp.name, "types": TYPES_TRAVAIL, "debut": debut, "fin": fin}, as_dict=True)
+    """, {"types": TYPES_TRAVAIL, "debut": debut, "fin": fin}, as_dict=True)
     if not rows:
         return []
     noms = tuple(r.commande for r in rows)
@@ -1578,28 +1620,53 @@ def _taches_employe(emp: dict, annee: int, debut: str, fin: str, taux: float, te
         SELECT parent, SUM(net_amount) AS ht FROM `tabSales Order Item`
         WHERE parent IN %s AND item_group IN %s GROUP BY parent
     """, (noms, GROUPES_MAIN_OEUVRE), as_dict=True)}
-    techniciens_par_commande = {r.commande: cint(r.n) for r in frappe.db.sql("""
-        SELECT commande_client AS commande, COUNT(DISTINCT custom_choix_du_staff) AS n
+    # Toutes les tâches terminées de ces commandes, avec leur équipe (chef + renforts) : qui partage, qui a dû revenir.
+    toutes = frappe.db.sql("""
+        SELECT name AS tache, commande_client AS commande, DATE(starts_on) AS jour, custom_type_dintervention AS type,
+               custom_choix_du_staff AS chef
         FROM `tabTache de travail`
         WHERE status = 'Completed' AND custom_type_dintervention IN %s AND commande_client IN %s
           AND IFNULL(custom_choix_du_staff, '') != ''
-        GROUP BY commande_client
-    """, (TYPES_TRAVAIL, noms), as_dict=True)}
+    """, (TYPES_TRAVAIL, noms), as_dict=True)
+    renforts = RF.renforts_des_taches([t.tache for t in toutes])
+    par_commande = defaultdict(list)
+    for t in toutes:
+        par_commande[t.commande].append({"tache": t.tache, "jour": str(t.jour), "type": t.type, "commande": t.commande,
+                                         "equipe": RF.equipe_de(t.chef, renforts.get(t.tache, []))})
+    tech = techniciens or {}
+    depuis = str(tech.get("depuis") or "")[:10]
+    comptes = tech.get("comptes") or {}
+    noms_emp = RF.noms([e for l in par_commande.values() for t in l for e in t["equipe"]])
     lignes = []
-    par_commande = techniciens_par_commande
     for r in rows:
         ht_mo = flt(mo.get(r.commande))
-        nb = par_commande.get(r.commande, 1)
+        taches_c = par_commande.get(r.commande) or []
+        premier_jour = min((t["jour"] for t in taches_c), default="")
+        # Le retour sur la même commande ne joue qu'avec les règles des techniciens, pour une commande commencée après.
+        jours = cint(tech.get("jours_retour")) if depuis and premier_jour >= depuis else 0
+        eq = equipe_commande(taches_c, jours, compte=r.commande in comptes)
+        reparateur = emp.name in eq["reparateurs"]
+        partage = eq["reparateurs"] if reparateur else (eq["origine"] if eq["retour"] else eq["origine"] + eq["reparateurs"])
+        nb = max(len(partage), 1)
         part = part_main_oeuvre(ht_mo, nb)
         date_t = getdate(r.premiere)
-        lignes.append({
+        ligne = {
             "type": LIGNE_INTERVENTION, "mois": str(date_t)[:7],
             "commande": r.commande, "date_commande": str(r.transaction_date), "date_tache": str(date_t),
             "trimestre": trimestre_de(date_t) if date_t.year == annee else None,
             "client": r.customer, "client_nom": r.customer_name, "types": r.types, "nb_taches": cint(r.nb_taches),
             "ht_mo": flt(ht_mo, PRECISION), "nb_techniciens": nb, "part": flt(part, PRECISION),
             "prime": prime_de(part, taux),
-        })
+        }
+        if len(eq["origine"] + eq["reparateurs"]) > 1:
+            ligne["equipe"] = [noms_emp.get(e) or e for e in eq["origine"] + eq["reparateurs"]]
+        if eq["retour"] and reparateur:
+            # il est revenu réparer le travail d'un autre : la prime de l'intervention est pour lui
+            ligne["reprise"] = {"jour": eq["retour"]["jour"], "de": [noms_emp.get(e) or e for e in eq["origine"]]}
+        elif eq["retour"]:
+            ligne["retour"] = dict(eq["retour"], meme_commande=1)
+            ligne["prime_retiree"], ligne["prime"] = ligne["prime"], 0.0
+        lignes.append(ligne)
     if (techniciens or {}).get("depuis"):
         lignes = _regles_techniciens(emp, annee, debut, fin, lignes, techniciens)
     lignes.sort(key=lambda l: (l["date_tache"], l.get("commande") or "", l.get("type") or ""))
@@ -1642,6 +1709,8 @@ def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: lis
             if x.type == "Réparation" or x.commande in en_reparation:
                 par_client[x.client].append({"tache": x.tache, "jour": str(x.jour), "type": x.type, "commande": x.commande})
         for l in concernees:
+            if l.get("retour"):
+                continue                       # déjà un retour sur sa propre commande (equipe_commande)
             r = retour_apres(l["date_tache"], [x for x in par_client.get(l.get("client"), []) if x["commande"] != l["commande"]], jours)
             if not r:
                 continue
@@ -1662,12 +1731,15 @@ def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: lis
 
     # 3. CADENCE : les clients servis chaque jour (une intervention ratée ne compte pas).
     ratees = {l["commande"] for l in concernees if l.get("retour") and not l.get("retour_compte")}
+    from customization_app import renfort as RF
+
     par_jour = defaultdict(set)
-    for r in frappe.db.sql("""
+    # le client compte pour CHACUN de l'équipe, chef ou renfort (08/12/2026)
+    for r in frappe.db.sql(f"""
         SELECT DATE(t.starts_on) AS jour, so.customer AS client, t.commande_client AS commande
         FROM `tabTache de travail` t
         JOIN `tabSales Order` so ON so.name = t.commande_client AND so.docstatus = 1
-        WHERE t.status = 'Completed' AND t.custom_choix_du_staff = %(emp)s
+        WHERE t.status = 'Completed' AND {RF.condition_sql(emp.name, "t")}
           AND t.custom_type_dintervention IN %(types)s
           AND t.starts_on >= %(debut)s AND t.starts_on < DATE_ADD(%(fin)s, INTERVAL 1 DAY)
     """, {"emp": emp.name, "types": TYPES_TRAVAIL, "debut": debut_regles, "fin": fin}, as_dict=True):
@@ -1682,10 +1754,13 @@ def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: lis
     grille = tech.get("grille") or []
     if grille and frappe.db.exists("DocType", "Avis Entretien"):
         hors = "AND IFNULL(hors_technicien, 0) = 0" if frappe.db.has_column("Avis Entretien", "hors_technicien") else ""
+        # l'avis compte pour chacun de l'équipe : le technicien de l'avis, ou un renfort sur sa tâche (08/12/2026)
+        qui = ("(technicien = %(emp)s OR tache IN (SELECT parent FROM `tabTache Renfort` WHERE parenttype = 'Tache de travail' "
+               "AND parentfield = 'renfort' AND employe = %(emp)s))") if RF.actif() else "technicien = %(emp)s"
         reponses = frappe.db.sql(f"""
             SELECT DATE_FORMAT(entretien_le, '%%Y-%%m') AS mois, COUNT(*) AS n, SUM(reponse = 'Content') AS contents
             FROM `tabAvis Entretien`
-            WHERE technicien = %(emp)s AND reponse IN ('Content', 'Pas content')
+            WHERE {qui} AND reponse IN ('Content', 'Pas content')
               AND entretien_le >= %(debut)s AND entretien_le <= %(fin)s {hors}
             GROUP BY mois
         """, {"emp": emp.name, "debut": debut_regles, "fin": fin}, as_dict=True)
@@ -2737,6 +2812,8 @@ def _html_pdf(d: dict, devise: str) -> str:
                     note = ""
                     if t.get("retour") and not t.get("retour_compte"):
                         note = f"<div class='muted'>Retour : réparation le {format_date(t['retour']['jour'])} — prime retirée ({m(t.get('prime_retiree'))})</div>"
+                    elif t.get("reprise"):
+                        note = f"<div class='muted'>Réparé le {format_date(t['reprise']['jour'])} après {esc(', '.join(t['reprise'].get('de') or []))} : prime pour lui</div>"
                     elif t.get("attente"):
                         note = f"<div class='muted'>En attente du paiement ({m(t.get('dette'))} dû) : {m(t['attente'])}</div>"
                     h.append(f"<tr><td>{esc(t['commande'])}</td><td>{format_date(t['date_commande'])}</td><td>{format_date(t['date_tache'])}</td>"

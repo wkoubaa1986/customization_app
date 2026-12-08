@@ -83,7 +83,7 @@ class TestBranchements(unittest.TestCase):
 
     def test_le_sous_traitant_passe_avant(self):
         source = inspect.getsource(ST.has_permission_tache)
-        self.assertLess(source.index('doc.get("custom_choix_du_staff") == emp.name'), source.index("tache_lecture.autorise"))
+        self.assertLess(source.index("renfort.est_de_l_equipe(doc, emp.name)"), source.index("tache_lecture.autorise"))
 
     def test_la_fiche_se_fige_en_consultation_seule(self):
         with open(os.path.join(BASE, "public", "js", "tache_lecture.js"), encoding="utf-8") as f:

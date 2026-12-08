@@ -112,6 +112,25 @@ def vers_calendrier(e: dict, participants: list | None = None) -> dict | None:
     return out
 
 
+def tuiles_renfort(ev: dict, renforts: list, noms: dict) -> list:
+    """🤝 Renfort (08/12/2026) : la tâche du chef annonce son équipe, et chaque technicien en renfort reçoit une tuile
+    dans SA colonne (même créneau, même fiche). `ev` est modifié (liste `renforts`) ; rend les tuiles. PURE."""
+    if ev.get("genre") != "tache" or not renforts:
+        return []
+    chef = (ev.get("employes") or [None])[0]
+    ev["renforts"] = [noms.get(e) or e for e in renforts]
+    out = []
+    for e in renforts:
+        if not e or e == chef:
+            continue
+        t = dict(ev)
+        t.update({"id": "%s|renfort|%s" % (ev["id"], e), "employes": [e],
+                  "renfort": {"employe": e, "nom": noms.get(e) or e, "chef": chef,
+                              "chef_nom": ev.get("custom_employé") or noms.get(chef) or chef or ""}})
+        out.append(t)
+    return out
+
+
 def colonnes(actifs: list, evenements: list, noms: dict | None = None) -> list:
     """Les colonnes de la vue « Équipe » : tous les employés actifs, puis ceux qui ne le sont plus mais gardent une
     tâche dans la période (marqués « parti »), puis « Non affecté » s'il y en a. PURE.
@@ -259,11 +278,18 @@ def evenements(start, end) -> dict:
         for p in frappe.get_all("Reunion Participant", filters={"parent": ["in", reunions], "parenttype": REUNION},
                                 fields=["parent", "employe"], order_by="idx"):
             participants.setdefault(p.parent, []).append(p.employe)
+    from customization_app import renfort as RF
+
+    equipes = RF.renforts_des_taches([e.get("name") for e in bruts if (e.get("doctype") or DOCTYPE) == DOCTYPE
+                                      and not e.get("ferie")])
+    noms_equipe = RF.noms([x for l in equipes.values() for x in l] +
+                          [e.get("custom_choix_du_staff") for e in bruts if e.get("name") in equipes])
     out = []
     for e in bruts:
         ev = vers_calendrier(e, participants.get(e.get("name")))
         if ev:
             out.append(ev)
+            out.extend(tuiles_renfort(ev, equipes.get(ev["name"]) or [], noms_equipe))
     annoter(out)
     actifs = _actifs()
     if _exterieur():
@@ -284,6 +310,35 @@ def evenements(start, end) -> dict:
 
 
 # ── Écriture ─────────────────────────────────────────────────────────────────
+
+@frappe.whitelist(methods=["POST"])
+def changer_renfort(name, ancien, nouveau) -> dict:
+    """La tuile d'un technicien EN RENFORT glissée dans la colonne d'un autre : il prend sa place (08/12/2026)."""
+    from customization_app import renfort as RF
+    from customization_app import taches_groupe
+
+    doc = frappe.get_doc(DOCTYPE, name)
+    doc.check_permission("write")
+    if doc.status != "Open":
+        frappe.throw(_("Une tâche terminée ou annulée ne change plus d'équipe."))
+    if not nouveau or nouveau == SANS_EMPLOYE:
+        frappe.throw(_("Déposez la tuile dans la colonne d'un employé."))
+    if nouveau == doc.get("custom_choix_du_staff"):
+        frappe.throw(_("C'est déjà le chef de cette intervention."))
+    cible = frappe.db.get_value("Employee", nouveau, ["name", "employee_name", "status"], as_dict=True)
+    if not cible or cible.status != "Active":
+        frappe.throw(_("Pas de renfort avec un employé qui n'est plus actif."))
+    if not taches_groupe.employe_permis(cible.name, taches_groupe._liste_du_compte()):
+        frappe.throw(_("{0} n'est pas dans la liste des employés de votre compte.").format(cible.employee_name),
+                     frappe.PermissionError)
+    lignes = [r.employe for r in (doc.get(RF.CHAMP) or [])]
+    if ancien not in lignes:
+        frappe.throw(_("Ce technicien n'est plus en renfort sur cette tâche."))
+    nouvelles = RF.nettoyer(doc.get("custom_choix_du_staff"), [nouveau if e == ancien else e for e in lignes])
+    doc.set(RF.CHAMP, [{"employe": e} for e in nouvelles])
+    doc.save()
+    return {"name": doc.name, "renforts": nouvelles}
+
 
 @frappe.whitelist(methods=["POST"])
 def deplacer(name, debut=None, fin=None, jours=None, employe=None) -> dict:

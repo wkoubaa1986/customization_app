@@ -227,7 +227,8 @@ class TestModesEtMainOeuvre(unittest.TestCase):
             self.assertEqual(mode, "Main d'œuvre")
             self.assertEqual(lignes, [])
             self.assertTrue(taches)
-            t = taches[0]
+            # la première ligne d'intervention (les lignes de cadence / d'avis n'ont pas de partage)
+            t = next(t for t in taches if t["type"] == RP.LIGNE_INTERVENTION)
             self.assertAlmostEqual(t["prime"], 0.05 * t["part"], places=3)
             self.assertAlmostEqual(t["part"], t["ht_mo"] / t["nb_techniciens"], places=2)
         finally:

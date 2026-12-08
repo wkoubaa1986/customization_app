@@ -136,7 +136,9 @@ def _contexte(tache: str):
     if not emp:
         frappe.throw(_("Réservé aux techniciens à écran simplifié."), frappe.PermissionError)
     doc = frappe.get_doc(ST.DOCTYPE_TACHE, tache)
-    if doc.get("custom_choix_du_staff") != emp.name and not ST._est_supervision():
+    from customization_app import renfort
+    # le chef ou un technicien en renfort : n'importe qui de l'équipe mène l'intervention (08/12/2026)
+    if not renfort.est_de_l_equipe(doc, emp.name) and not ST._est_supervision():
         frappe.throw(_("Cette intervention ne vous est pas affectée."), frappe.PermissionError)
     if not doc.get("custom_client"):
         frappe.throw(_("Cette intervention n'a pas de client : demandez au bureau de le renseigner."))

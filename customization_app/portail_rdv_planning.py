@@ -236,16 +236,28 @@ def _taches_periode(employes, debut, fin, exclure=None):
     déplacer ne doit pas compter contre son propre nouveau créneau."""
     if not employes:
         return {}
-    lignes = frappe.db.sql(
-        """SELECT t.name, t.custom_choix_du_staff AS employe, t.starts_on, t.ends_on,
-                  t.custom_type_dintervention AS type_i, t.secteur,
+    from customization_app import renfort
+
+    colonnes = """t.starts_on, t.ends_on, t.custom_type_dintervention AS type_i, t.secteur,
                   t.`toute_la_journée` AS jour_entier,
-                  COALESCE(NULLIF(a.custom_state_s, ''), a.state) AS gouvernorat
+                  COALESCE(NULLIF(a.custom_state_s, ''), a.state) AS gouvernorat"""
+    # 08/12/2026 : un technicien EN RENFORT sur une tâche est pris comme le chef — même créneau, même secteur.
+    en_renfort = f"""
+           UNION ALL
+           SELECT t.name, r.employe AS employe, {colonnes}
+           FROM `tabTache Renfort` r
+           JOIN `tabTache de travail` t ON t.name = r.parent
+           LEFT JOIN `tabAddress` a ON a.name = t.select_address
+           WHERE r.parenttype = 'Tache de travail' AND r.parentfield = 'renfort'
+             AND t.status != 'Cancelled' AND r.employe IN %(qui)s
+             AND t.starts_on >= %(debut)s AND t.starts_on < %(fin)s""" if renfort.actif() else ""
+    lignes = frappe.db.sql(
+        f"""SELECT t.name, t.custom_choix_du_staff AS employe, {colonnes}
            FROM `tabTache de travail` t
            LEFT JOIN `tabAddress` a ON a.name = t.select_address
            WHERE t.status != 'Cancelled'
              AND t.custom_choix_du_staff IN %(qui)s
-             AND t.starts_on >= %(debut)s AND t.starts_on < %(fin)s""",
+             AND t.starts_on >= %(debut)s AND t.starts_on < %(fin)s{en_renfort}""",
         {"qui": tuple(employes), "debut": str(debut),
          "fin": str(add_days(fin, 1))}, as_dict=True)
     out = {}
@@ -700,14 +712,15 @@ def _quota_lointain_ok(lointains, jour, secteur):
 
 
 def disponibilites(config, secteur, type_intervention, horizon=HORIZON_PLANNING,
-                   exclure=None, contexte=None, gouvernorat=None, employe=None):
+                   exclure=None, contexte=None, gouvernorat=None, employe=None, duree=None):
     """La grille des demi-journées faisables. -> [{date, matin, apres_midi}].
 
     `contexte` : zone partenaire (employé dédié, délai propre, dimanche) — la
-    zone est « Hors Secteur » pour Tunis, mais couverte par le partenaire."""
-    duree = DUREES.get(type_intervention)
-    if not duree:
+    zone est « Hors Secteur » pour Tunis, mais couverte par le partenaire.
+    `duree` : celle de la machine du client (duree_tache.pour_rdv, 08/12/2026), sinon celle du type."""
+    if not DUREES.get(type_intervention):
         return []
+    duree = cint(duree) or DUREES.get(type_intervention)
     if not contexte and (not secteur or secteur == HORS_SECTEUR):
         return []
 
@@ -793,10 +806,10 @@ def heures_possibles(entree, jour, demi, secteur, duree, config=None, gouvernora
 
 
 def heures_du_creneau(config, jour, demi, secteur, type_intervention, exclure=None,
-                      contexte=None, gouvernorat=None, employe=None):
+                      contexte=None, gouvernorat=None, employe=None, duree=None):
     """Les heures que le magasin peut fixer sur cette demi-journée, chacune avec le technicien qui la prendrait
     (le premier de l'ordre d'affectation qui peut). -> [(datetime, employe)], triées."""
-    duree = DUREES.get(type_intervention)
+    duree = (cint(duree) or DUREES.get(type_intervention)) if DUREES.get(type_intervention) else None
     if not duree or demi not in DEMIS:
         return []
     if not contexte and (not secteur or secteur == HORS_SECTEUR):
@@ -811,16 +824,16 @@ def heures_du_creneau(config, jour, demi, secteur, type_intervention, exclure=No
 
 
 def placer(config, jour, demi, secteur, type_intervention, exclure=None,
-           contexte=None, gouvernorat=None, employe=None, heure=None):
+           contexte=None, gouvernorat=None, employe=None, heure=None, duree=None):
     """Choisit l'employé (ordre de la liste = priorité) et l'heure de début.
     -> (employe, starts_on, duree_minutes) ou lève.
 
     `employe` et `heure` viennent du MAGASIN seulement (« Employé fixe », « Heure fixe ») : le technicien imposé est
     le seul essayé, l'heure imposée est prise telle quelle si elle respecte les règles — sinon refus, jamais un
     créneau « à peu près »."""
-    duree = DUREES.get(type_intervention)
-    if not duree:
+    if not DUREES.get(type_intervention):
         frappe.throw(_("Type de rendez-vous inconnu."))
+    duree = cint(duree) or DUREES.get(type_intervention)
     if not contexte and (not secteur or secteur == HORS_SECTEUR):
         frappe.throw(_("Cette adresse est hors secteur — appelez-nous pour "
                        "organiser l'intervention."))

@@ -1,0 +1,76 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 15:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "categorie",
+  "groupes",
+  "motifs",
+  "column_break_duree",
+  "installation",
+  "entretien",
+  "reparation"
+ ],
+ "fields": [
+  {
+   "fieldname": "categorie",
+   "fieldtype": "Data",
+   "label": "Machine",
+   "reqd": 1,
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "groupes",
+   "fieldtype": "Small Text",
+   "label": "Groupes d'articles (un par ligne)",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "motifs",
+   "fieldtype": "Small Text",
+   "label": "Codes d'articles (un motif par ligne, * = n'importe quoi ; vide = tout le groupe)",
+   "in_list_view": 1,
+   "columns": 2
+  },
+  {
+   "fieldname": "column_break_duree",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "installation",
+   "fieldtype": "Int",
+   "label": "Installation (min)",
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "entretien",
+   "fieldtype": "Int",
+   "label": "Entretien (min)",
+   "in_list_view": 1,
+   "columns": 1
+  },
+  {
+   "fieldname": "reparation",
+   "fieldtype": "Int",
+   "label": "Réparation (min)",
+   "in_list_view": 1,
+   "columns": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-08 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Regles Installation Duree",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

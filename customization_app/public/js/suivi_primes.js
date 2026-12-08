@@ -1027,10 +1027,13 @@ class RapportPrime {
           <span class="rp-muted">${esc(t.retour_compte.remarque || "")}</span>
           ${direction ? ` <a href="#" class="rp-retirer-compte" data-commande="${esc(t.commande)}">retirer la prime</a>` : ""}</div>`;
       }
-      return `<div><span class="rp-badge retour">Retour : ${esc(r.type || "réparation")} le ${quand} → prime retirée (${this._fmt(t.prime_retiree)})</span>
+      return `<div><span class="rp-badge retour">Retour : ${esc(r.type || "réparation")} le ${quand}${r.meme_commande ? " sur la même commande" : ""} → prime retirée (${this._fmt(t.prime_retiree)})</span>
         ${direction ? ` <a href="#" class="rp-compter-retour" data-commande="${esc(t.commande)}">compter quand même</a>` : ""}</div>`;
     }
     if (t.attente) return `<div><span class="rp-badge dette">En attente du paiement · ${this._fmt(t.dette)} dû</span></div>`;
+    // 08/12/2026 : revenu réparer le travail d'un autre sous 30 jours — la prime de l'intervention est pour lui
+    if (t.reprise) return `<div><span class="rp-badge partage">🔧 Réparé le ${frappe.datetime.str_to_user(t.reprise.jour)} après ${esc((t.reprise.de || []).join(", "))} : prime pour lui</span></div>`;
+    if (t.equipe && t.equipe.length > 1) return `<div class="rp-muted">🤝 ${esc(t.equipe.join(", "))}</div>`;
     return "";
   }
 

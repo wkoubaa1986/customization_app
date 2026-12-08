@@ -161,6 +161,8 @@ function ce_fiche(p, debut, fin, journee) {
     rubrique("📞", "Téléphone", p.tel, true);
     rubrique("🛠️", "Type", p.custom_type_dintervention);
     rubrique("👷", p.genre === "reunion" ? "Participants" : "Employé", p["custom_employé"]);
+    if (p.renfort) rubrique("🤝", "Renfort", `${p.renfort.nom}, en renfort de ${p.renfort.chef_nom}`, true);
+    else if (p.renforts && p.renforts.length) rubrique("🤝", "En renfort", p.renforts.join(", "), true);
     rubrique("📍", "Adresse", p.details_adresse);
     rubrique("🧭", "Secteur", [p.secteur, p.info_secteur].filter(Boolean).join(" — "));
     rubrique("📝", "Sujet", p.subject);
@@ -211,6 +213,11 @@ function ce_evenement(e, colonnes, ecrire) {
     styles.push("background-image:repeating-linear-gradient(45deg, rgba(0,0,0,.075) 0, rgba(0,0,0,.075) 1px, transparent 1px, transparent 8px)");
   }
   const classes = ["ce-e"];
+  if (e.renfort) {
+    // 🤝 tuile d'un technicien EN RENFORT (08/12/2026) : la même tâche, en pointillés et plus pâle, dans sa colonne
+    styles.splice(1, 2, `border:1px dashed ${ce_rgba(plein, 0.7)}`, `border-left:5px dashed ${plein}`);
+    classes.push("ce-renfort");
+  }
   if (annulee) classes.push("ce-annulee");
   if (terminee) classes.push("ce-terminee");
   if (reprise) classes.push("ce-reprise");
@@ -222,7 +229,7 @@ function ce_evenement(e, colonnes, ecrire) {
   } else {
     // une intervention fermée par une reprise de machine ne se déplace pas : elle dit ce qui s'est passé ce jour-là
     out.startEditable = !!ecrire && !reprise;
-    out.durationEditable = !!ecrire && !e.journee && !reprise;
+    out.durationEditable = !!ecrire && !e.journee && !reprise && !e.renfort;
   }
   return out;
 }
@@ -703,7 +710,8 @@ class CalendrierEquipe {
       const type = p.custom_type_dintervention || "", icone = (this.ctx.icones || {})[type] || "";
       const genre = ce_esc((icone + " " + type).trim());
       const reprise = ce_reprise(p);
-      const etat = p.statut === "Completed" ? "✓ " : reprise ? "🔧 " : p.statut === "Cancelled" ? "✕ " : "";
+      const etat = (p.renfort ? "🤝 " : "") + (p.statut === "Completed" ? "✓ " : reprise ? "🔧 " : p.statut === "Cancelled" ? "✕ " : "");
+      const equipe = p.renfort ? `🤝 avec ${ce_esc(p.renfort.chef_nom)}` : p.renforts && p.renforts.length ? `🤝 + ${ce_esc(p.renforts.join(", "))}` : "";
       if (mois) {
         return { html: `<div class="ce-ev ce-ev-mois">${debut ? `<b>${debut}</b> ` : ""}${epingle}${etat}${genre}${genre ? ": " : ""}<b>${ce_esc(p.client)}</b>${reprise ? " · " + ce_esc(reprise.dossier) : ""}</div>` };
       }
@@ -711,7 +719,7 @@ class CalendrierEquipe {
       const employe = info.view.type !== "resourceTimeGridDay" && p["custom_employé"] ? ce_esc(p["custom_employé"]) : "";
       return { html: `<div class="ce-ev">${coin}<div class="ce-ev-2"${place}>${heure}${epingle}<b class="ce-ev-s">${etat}${ce_esc(p.secteur || "")}</b></div>
         <div class="ce-ev-2">${genre}${genre ? ": " : ""}<b class="ce-ev-c">${ce_esc(p.client)}</b></div>
-        ${reprise ? `<div class="ce-ev-2 ce-ev-r">${ce_reprise_texte(reprise)}</div>` : ""}${aramex.length ? `<div class="ce-ev-2">${aramex.join("<br>")}</div>` : ""}${employe ? `<div class="ce-ev-2">${employe}</div>` : ""}</div>` };
+        ${reprise ? `<div class="ce-ev-2 ce-ev-r">${ce_reprise_texte(reprise)}</div>` : ""}${aramex.length ? `<div class="ce-ev-2">${aramex.join("<br>")}</div>` : ""}${employe ? `<div class="ce-ev-2">${employe}</div>` : ""}${equipe ? `<div class="ce-ev-2">${equipe}</div>` : ""}</div>` };
     }
     // Vérification de stock encore ouverte : l'étape, et qui doit faire le geste suivant (verte à l'accord des deux).
     const etape = p.genre === "tache" && p.verification && p.verification.etape ? "⏳ " + ce_esc(p.verification.etape) : "";
@@ -881,6 +889,22 @@ class CalendrierEquipe {
       return;
     }
     if (p.genre !== "tache") return annuler();
+    if (p.renfort && info.newResource) {
+      // 🤝 la tuile d'un renfort déposée chez un autre : il prend sa place, même créneau
+      if (etiree || +ev.start !== +info.oldEvent.start) {
+        dire("Un renfort change de technicien OU d’heure : déplacez d’abord la tâche dans la même colonne.");
+        return annuler();
+      }
+      const vers = info.newResource;
+      if (vers.id === this.ctx.sans_employe) { dire("Déposez la tuile dans la colonne d’un employé."); return annuler(); }
+      const nom = (vers.extendedProps || {}).nom || vers.id;
+      frappe.confirm(`Mettre <b>${ce_esc(nom)}</b> en renfort à la place de <b>${ce_esc(p.renfort.nom)}</b> ?`, () => {
+        frappe.xcall(CE_API + ".changer_renfort", { name: p.name, ancien: p.renfort.employe, nouveau: vers.id })
+          .then(() => { frappe.show_alert({ message: "Renfort changé", indicator: "green" }, 4); this.recharger(); })
+          .catch(annuler);
+      }, annuler);
+      return;
+    }
     if (ev.allDay !== info.oldEvent.allDay) {
       dire("Pour passer une tâche en « toute la journée » (ou l’inverse), ouvrez sa fiche.");
       return annuler();

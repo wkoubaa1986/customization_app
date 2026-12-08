@@ -229,7 +229,7 @@ class TestCablage(unittest.TestCase):
                         # restent lisibles en entier (historique des clients).
                         '"Verification Stock": "customization_app.sous_traitant.has_permission_verification"',
                         '"Cloture Caisse": "customization_app.sous_traitant.has_permission_cloture_caisse"',
-                        'boot_session = "customization_app.sous_traitant.boot_session"',
+                        '"customization_app.sous_traitant.boot_session",',   # boot_session est une liste depuis le 30/11/2026
                         '_js("cloture_sous_traitant.js")', '_js("sous_traitant_admin.js")', '_js("sous_traitant.js")'):
             self.assertIn(attendu, hooks)
         for interdit in ("has_permission_commande", "permission_query_conditions_bl"):

@@ -944,6 +944,24 @@ def assistant(jeton, question, historique=None):
     return demander(jeton, question, historique)
 
 
+def _duree_machine(client, type_intervention, commande=None):
+    """08/12/2026 : la durée de la MACHINE du client (adoucisseur, osmoseur commercial…) quand elle tient dans une
+    demi-journée ; None = celle du type (duree_tache.pour_rdv, ne lève jamais)."""
+    from customization_app import duree_tache
+    return duree_tache.pour_rdv(client, type_intervention, commande)
+
+
+def _placer(planning, *args, duree=None, **kwargs):
+    """Le placement avec la durée de la machine, sinon — si elle ne tient plus — avec celle du type : la grille montrée
+    au client a pu être calculée sans la commande (installation)."""
+    if duree:
+        try:
+            return planning.placer(*args, duree=duree, **kwargs)
+        except frappe.ValidationError:
+            pass
+    return planning.placer(*args, **kwargs)
+
+
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, employe=None):
     """La grille des demi-journées faisables — pour une NOUVELLE réservation
@@ -998,7 +1016,8 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
         "ouvert_le": _ouverture_a_annoncer(config, contexte, type_intervention),
         "jours": [] if hors else planning.disponibilites(
             config, secteur, type_intervention, exclure=exclure, contexte=contexte, gouvernorat=gouvernorat,
-            employe=employe),
+            employe=employe, duree=_duree_machine(doc.get("custom_client") if doc else session["client"], type_intervention,
+                                                  doc.get("commande_client") if doc else None)),
     }
 
 
@@ -1022,7 +1041,8 @@ def heures(jeton, adresse, type_intervention, date, demi_journee, employe=None):
         return {"heures": []}
     possibles = planning.heures_du_creneau(
         config, jour, demi_journee, doc_adresse.get("custom_secteur"), type_intervention,
-        contexte=contexte, gouvernorat=gouvernorat, employe=employe)
+        contexte=contexte, gouvernorat=gouvernorat, employe=employe,
+        duree=_duree_machine(session["client"], type_intervention))
     noms = dict(frappe.get_all("Employee", filters={"name": ["in", list({e for _h, e in possibles}) or [""]]},
                                fields=["name", "employee_name"], as_list=True))
     return {"heures": [{"heure": h.strftime("%H:%M"), "employe": noms.get(e) or e} for h, e in possibles]}
@@ -1061,10 +1081,11 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
     # créneau au même instant (l'un en réservant, l'autre en déplaçant).
     with _verrou_placement():
         employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_i, exclure=doc.name) if hors_zone \
-            else planning.placer(
-            config, jour, demi_journee, doc.get("secteur"), type_i,
+            else _placer(
+            planning, config, jour, demi_journee, doc.get("secteur"), type_i,
             exclure=doc.name, contexte=contexte, gouvernorat=_gouvernorat_adresse(doc.get("select_address")),
-            employe=_employe_fixe_de(doc))
+            employe=_employe_fixe_de(doc),
+            duree=_duree_machine(doc.get("custom_client"), type_i, doc.get("commande_client")))
         # L'heure promise ne vaut plus : le rendez-vous change de jour, l'app en pose une nouvelle — qui redevient
         # un simple ancrage. « Employé fixe », lui, est respecté ci-dessus.
         if cint(doc.get(CHAMP_HEURE_FIXE)):
@@ -1076,6 +1097,8 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
         doc.custom_choix_du_staff = employe
         doc.starts_on = starts_on
         doc.ends_on = starts_on + _dt.timedelta(minutes=duree)
+        if frappe.get_meta(DOCTYPE_TACHE).has_field("duree_auto"):
+            doc.duree_auto = cint(duree)       # la durée réservée reste « posée » (08/12/2026)
         doc.temps = planning.TEMPS_LIBELLE.get(type_i) or doc.temps
         doc.titre = "%s\n%s%s: Client: %s\n%s" % (
             doc.get("secteur") or "", icones.get(type_i, "☕ "), type_i,
@@ -1436,11 +1459,12 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
     # la même place — deux techniciens promis à la même minute. Le verrou
     # sérialise les placements du portail ; ils durent quelques millisecondes.
     with _verrou_placement():
-        employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_intervention) if hors_zone else planning.placer(
-            config, jour, demi_journee,
+        employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_intervention) if hors_zone else _placer(
+            planning, config, jour, demi_journee,
             doc_adresse.get("custom_secteur"), type_intervention, contexte=contexte,
             gouvernorat=doc_adresse.get("custom_state_s") or doc_adresse.get("state"),
-            employe=employe_fixe, heure=heure_fixe)
+            employe=employe_fixe, heure=heure_fixe,
+            duree=_duree_machine(session["client"], type_intervention, commande or None))
 
         libelle_demi = _("journée réservée") if hors_zone else _("matin") if demi_journee == "matin" else _("après-midi")
         # Le TITRE du calendrier est composé côté FICHE par le Client Script
@@ -1499,12 +1523,21 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
             if pose and frappe.db.has_column(DOCTYPE_TACHE, champ):
                 tache.set(champ, 1)
         tache.flags.ignore_permissions = True
-        tache.insert()
-        # Le hook de création fixe ends_on par SA table de durées (Réparation 120') —
-        # le portail impose LES SIENNES (décision 27/08 : Réparation 60').
+        # La durée est celle que le moteur vient de réserver (posée juste après) : le hook de création ne la refait
+        # pas — sinon une machine longue passerait la tâche en journée entière, avec un message au client (08/12/2026).
+        tache.flags.duree_fixee = True
         import datetime as _dt
-        tache.db_set("ends_on", starts_on + _dt.timedelta(minutes=duree),
-                     update_modified=False)
+        tache.ends_on = starts_on + _dt.timedelta(minutes=duree)
+        tache.insert()
+        # Le portail impose SES durées (décision 27/08 : Réparation 60'), reposées ici après les hooks de création.
+        maj = {"ends_on": starts_on + _dt.timedelta(minutes=duree)}
+        # 08/12/2026 : la durée réservée devient la « durée posée » — une commande liée plus tard pourra la refaire ; le
+        # détail du hook ne vaut que s'il décrit cette même durée.
+        if frappe.get_meta(DOCTYPE_TACHE).has_field("duree_auto"):
+            if cint(tache.get("duree_auto")) != cint(duree):
+                maj["duree_detail"] = None
+            maj["duree_auto"] = cint(duree)
+        tache.db_set(maj, update_modified=False)
         frappe.db.commit()
 
     # Heure fixée par le magasin : le client la lit dans son message — lui écrire « nous vous confirmerons

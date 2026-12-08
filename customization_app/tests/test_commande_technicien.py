@@ -145,7 +145,7 @@ class TestService(unittest.TestCase):
     def test_reserve_au_technicien_sur_ses_interventions(self):
         source = inspect.getsource(K._contexte)
         self.assertIn("ST.employe_courant()", source)
-        self.assertIn('doc.get("custom_choix_du_staff") != emp.name', source)
+        self.assertIn("not renfort.est_de_l_equipe(doc, emp.name)", source)   # chef ou renfort (08/12/2026)
         for fn in (K.preparer, K.articles, K.apercu, K.creer):
             self.assertIn("_contexte(tache)", inspect.getsource(fn))
 

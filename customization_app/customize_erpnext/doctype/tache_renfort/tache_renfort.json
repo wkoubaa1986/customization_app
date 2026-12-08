@@ -1,0 +1,42 @@
+{
+ "actions": [],
+ "creation": "2026-12-08 15:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "employe",
+  "nom"
+ ],
+ "fields": [
+  {
+   "fieldname": "employe",
+   "fieldtype": "Link",
+   "options": "Employee",
+   "label": "Technicien",
+   "reqd": 1,
+   "in_list_view": 1,
+   "ignore_user_permissions": 1,
+   "link_filters": "[[\"Employee\",\"status\",\"=\",\"Active\"]]"
+  },
+  {
+   "fieldname": "nom",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "fetch_from": "employe.employee_name",
+   "read_only": 1,
+   "in_list_view": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-08 15:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Tache Renfort",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

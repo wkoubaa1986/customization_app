@@ -432,6 +432,9 @@ frappe.provide("frappe.views");
                     : `<span class="mj-heure">${esc(l.debut)}</span>`}
                 <span class="mj-badge inf">${ICONES[l.type] || "📌"} ${esc(l.type || "?")}</span>
                 <span class="mj-client">${esc(l.client || "")}</span>
+                ${l.equipe ? `<span class="mj-badge inf" title="${esc(__("Plusieurs techniciens sur cette intervention : n'importe qui de l'équipe peut la clôturer."))}">🤝 ${
+                    l.equipe.moi_chef ? esc(__("avec {0} en renfort", [l.equipe.renforts.join(", ")]))
+                                      : esc(__("en renfort avec {0}", [[l.equipe.chef].concat(l.equipe.renforts).join(", ")]))}</span>` : ""}
                 ${l.bon && l.bon.attente && !l.bon.deduit ? `<span class="mj-badge mj-bon mj-bon-attente" title="${esc(l.bon.attente)}">🎁 ${esc(__("Bon en attente : dette à régler"))}</span>` : ""}
                 ${l.bon && !(l.bon.attente && !l.bon.deduit) ? `<span class="mj-badge mj-bon" title="${esc(__("Bon de réduction {0} : il se déduit tout seul de la main d’œuvre d’entretien, sur la commande.", [l.bon.code]))}">🎁 ${
                     l.bon.deduit ? esc(__("Bon déduit : − {0}", [Number(l.bon.montant || 0).toFixed(3).replace(".", ",")]))

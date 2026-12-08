@@ -1350,6 +1350,11 @@ def _fixer_duree_a_la_creation(doc):
     ⚠️ SEULEMENT À LA CRÉATION. Redimensionner un rendez-vous au calendrier, ou corriger sa fin
     à la main, sont des gestes délibérés : ils passent par une mise à jour, et on n'y touche pas.
     """
+    # 08/12/2026 : d'abord la durée de la MACHINE (osmoseur domestique, commercial 20", adoucisseur…) — à la création,
+    # et de nouveau quand la commande, le client ou le type change tant que la durée n'a pas été retouchée.
+    from customization_app import duree_tache
+    if duree_tache.poser(doc):
+        return
     if not doc.get("__islocal") or not doc.get("starts_on"):
         return
     # Une tâche créée par le code avec une durée VOULUE (vérification de stock : la durée du réglage)
@@ -1359,6 +1364,9 @@ def _fixer_duree_a_la_creation(doc):
     minutes = DUREE_INTERVENTION.get(doc.get("custom_type_dintervention"), DUREE_DEFAUT)
     doc.ends_on = frappe.utils.add_to_date(frappe.utils.get_datetime(doc.starts_on),
                                            minutes=minutes)
+    # Durée du type, posée ici aussi : la commande liée plus tard pourra la remplacer par celle de sa machine.
+    if frappe.get_meta(doc.doctype).has_field(duree_tache.CHAMP_AUTO) and doc.get("custom_type_dintervention") in duree_tache.SERVICES:
+        doc.set(duree_tache.CHAMP_AUTO, minutes)
 
 
 def before_save_tache_de_travail(doc, method=None):
@@ -1374,6 +1382,13 @@ def before_save_tache_de_travail(doc, method=None):
     verifier_photos_cloture(doc)
 
     _fixer_duree_a_la_creation(doc)
+
+    # « En renfort » (08/12/2026) : ni congé, ni le chef, ni doublon, ni employé parti ; l'équipe changée est notée
+    # sur la tâche. ⚠️ Ici et non dans le contrôleur : « Tache de travail » est un DocType personnalisé
+    # (custom = 1), Frappe n'en charge jamais le fichier Python.
+    from customization_app import renfort
+    renfort.valider(doc)
+    renfort.tracer(doc)
 
     # Jour férié : on prévient, on ne bloque pas (19/10/2026).
     from customization_app.jours_feries import avertir_ferie

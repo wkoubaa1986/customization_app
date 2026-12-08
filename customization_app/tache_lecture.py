@@ -37,27 +37,35 @@ def est_une_lecture(ptype) -> bool:
     return ptype in LECTURE
 
 
-def peut(ptype, employe_de_la_tache, permis, strict: bool = False, lecture_ouverte: bool = True) -> bool:
+def peut(ptype, employe_de_la_tache, permis, strict: bool = False, lecture_ouverte: bool = True,
+         renforts=()) -> bool:
     """Ce compte peut-il faire `ptype` sur une tâche confiée à `employe_de_la_tache` ? PURE.
 
     `permis` : les employés de sa liste, ou None s'il n'a aucune limite. Lire est toujours permis au personnel
     (`lecture_ouverte`) ; le reste seulement sur les tâches des employés de sa liste. Une tâche sans employé suit
-    le réglage « permissions strictes » de Frappe (non strict : permise), comme le faisait Frappe."""
+    le réglage « permissions strictes » de Frappe (non strict : permise), comme le faisait Frappe.
+    `renforts` (08/12/2026) : les techniciens en renfort de la tâche — l'un d'eux dans sa liste suffit, comme
+    le chef : n'importe qui de l'équipe peut clôturer."""
     if permis is None or (lecture_ouverte and est_une_lecture(ptype)):
         return True
     if not employe_de_la_tache:
         return not strict
-    return employe_de_la_tache in set(permis)
+    permis = set(permis)
+    return employe_de_la_tache in permis or bool(permis.intersection(renforts or ()))
 
 
-def condition_liste(permis, strict: bool = False, echapper=None) -> str:
+def condition_liste(permis, strict: bool = False, echapper=None, avec_renfort: bool = False) -> str:
     """Le filtre des listes et du calendrier : les tâches des employés de sa liste (et, hors mode strict, celles
-    sans employé). « » s'il n'a aucune limite. PURE (`echapper` : la fonction d'échappement SQL)."""
+    sans employé). « » s'il n'a aucune limite. PURE (`echapper` : la fonction d'échappement SQL).
+    `avec_renfort` (08/12/2026) : aussi les tâches où un employé de sa liste est en renfort."""
     if permis is None:
         return ""
     echapper = echapper or (lambda v: "'%s'" % str(v).replace("\\", "\\\\").replace("'", "''"))
     noms = ", ".join(echapper(e) for e in permis) or "''"
     dans = "`tab%s`.`%s` in (%s)" % (DOCTYPE, CHAMP, noms)
+    if avec_renfort:
+        dans = ("(%s or `tab%s`.`name` in (select `parent` from `tabTache Renfort` where `parenttype` = '%s' "
+                "and `parentfield` = 'renfort' and `employe` in (%s)))") % (dans, DOCTYPE, DOCTYPE, noms)
     if strict:
         return dans
     return "(ifnull(`tab%s`.`%s`, '') = '' or %s)" % (DOCTYPE, CHAMP, dans)
@@ -89,12 +97,16 @@ def _strict() -> bool:
 
 def autorise(doc, user=None, ptype=None) -> bool:
     """Pour le hook has_permission (appelé par sous_traitant.has_permission_tache)."""
-    return peut(ptype, doc.get(CHAMP), employes_permis(user), _strict(), lecture_ouverte(user))
+    from customization_app import renfort
+
+    return peut(ptype, doc.get(CHAMP), employes_permis(user), _strict(), lecture_ouverte(user), renfort.renforts(doc))
 
 
 def condition_liste_pour(user=None) -> str:
     """Pour le hook permission_query_conditions (appelé par sous_traitant.permission_query_conditions_tache)."""
-    return condition_liste(employes_permis(user), _strict(), frappe.db.escape)
+    from customization_app import renfort
+
+    return condition_liste(employes_permis(user), _strict(), frappe.db.escape, avec_renfort=renfort.actif())
 
 
 @frappe.whitelist()

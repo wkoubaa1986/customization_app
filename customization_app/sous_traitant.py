@@ -244,7 +244,9 @@ def permission_query_conditions_tache(user=None):
     utilisateur depuis le 18/11/2026 pour que la LECTURE d'une tâche soit ouverte à tous)."""
     emp = sous_traitant_courant(user)
     if emp and not _est_supervision():
-        return "`tabTache de travail`.`custom_choix_du_staff` = %s" % frappe.db.escape(emp.name)
+        # ses tâches : celles dont il est le chef, et celles où il est en renfort (08/12/2026)
+        from customization_app import renfort
+        return renfort.condition_sql(emp.name)
     from customization_app import tache_lecture
     return tache_lecture.condition_liste_pour(user)
 
@@ -254,7 +256,8 @@ def has_permission_tache(doc, user=None, ptype=None, permission_type=None):
     celles des employés de leur liste (tache_lecture). `ptype` est le nom que Frappe transmet."""
     emp = sous_traitant_courant(user)
     if emp and not _est_supervision():
-        return doc.get("custom_choix_du_staff") == emp.name
+        from customization_app import renfort
+        return renfort.est_de_l_equipe(doc, emp.name)
     from customization_app import tache_lecture
     return tache_lecture.autorise(doc, user, ptype if ptype is not None else permission_type)
 
@@ -408,6 +411,12 @@ def mon_stock():
 
 
 # --------------------------------------------------------------------------- clôture
+
+def _de_l_equipe(doc, emp) -> bool:
+    """Le chef ou un technicien en renfort : n'importe qui de l'équipe mène l'intervention (08/12/2026)."""
+    from customization_app import renfort
+    return renfort.est_de_l_equipe(doc, emp.name if emp else None)
+
 
 def _tache_a_moi(nom):
     from customization_app.cloture_partenaire import _ma_tache
@@ -600,7 +609,7 @@ def cloturer_intervention(tache, articles=None, paiements=None, rapport_visite=N
 
     emp = _mien_ou_supervision()
     doc = _tache_a_moi(tache)
-    if doc.custom_choix_du_staff != emp.name and not _est_supervision():
+    if not _de_l_equipe(doc, emp) and not _est_supervision():
         frappe.throw(_("Cette intervention ne vous est pas affectée."), frappe.PermissionError)
     articles = json.loads(articles) if isinstance(articles, str) else (articles or [])
     paiements = json.loads(paiements) if isinstance(paiements, str) else (paiements or [])
@@ -639,7 +648,7 @@ def commande_liee(tache):
     articles (photo, quantité), règlement prévu (échéancier), total, état. Demande utilisateur 31/10/2026."""
     emp = _mien_ou_supervision()
     doc = _tache_a_moi(tache)
-    if doc.custom_choix_du_staff != emp.name and not _est_supervision():
+    if not _de_l_equipe(doc, emp) and not _est_supervision():
         frappe.throw(_("Cette intervention ne vous est pas affectée."), frappe.PermissionError)
     base = {"commande": None, "main_oeuvre": main_oeuvre_par_defaut(doc.get("custom_type_dintervention")),
             "motifs_dette": list(MOTIFS_DETTE), "motifs_remise": list(MOTIFS_REMISE), "commentaire_min": COMMENTAIRE_MIN}
@@ -676,7 +685,7 @@ def annuler_intervention(tache, raison, commentaire=None):
     from customization_app import taches_groupe as G
     emp = _mien_ou_supervision()
     doc = _tache_a_moi(tache)
-    if doc.custom_choix_du_staff != emp.name and not _est_supervision():
+    if not _de_l_equipe(doc, emp) and not _est_supervision():
         frappe.throw(_("Cette intervention ne vous est pas affectée."), frappe.PermissionError)
     if doc.status != "Open":
         frappe.throw(_("Cette intervention est déjà {0}.").format(_("terminée") if doc.status == "Completed" else _("annulée")))
@@ -786,9 +795,13 @@ def agenda(debut, fin):
     if fin < debut:
         debut, fin = fin, debut
     fin = min(fin, add_days(debut, 62))
+    from customization_app import renfort
+    en_renfort = renfort.taches_en_renfort(emp.name, str(debut) + " 00:00:00", str(fin) + " 23:59:59")
     lignes = frappe.get_all(DOCTYPE_TACHE,
-                            filters={"custom_choix_du_staff": emp.name, "docstatus": ["<", 2],
+                            filters={"docstatus": ["<", 2],
                                      "starts_on": ["between", [str(debut) + " 00:00:00", str(fin) + " 23:59:59"]]},
+                            # les siennes, et celles où il est en renfort (08/12/2026)
+                            or_filters=[["custom_choix_du_staff", "=", emp.name], ["name", "in", en_renfort or [""]]],
                             fields=["name", "starts_on", "ends_on", "custom_type_dintervention", "custom_client",
                                     "nom_client", "details_adresse", "google_map", "status", "commande_client",
                                     "temps", "raison_annulation"],
