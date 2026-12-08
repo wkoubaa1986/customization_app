@@ -5,7 +5,7 @@
  "engine": "InnoDB",
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-06 23:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Avis Entretien",
@@ -41,6 +41,7 @@
   "traite_le",
   "col_3",
   "suite",
+  "hors_technicien",
   "sec_envoi",
   "envoye_le",
   "sms_etat",
@@ -185,6 +186,13 @@
    "fieldtype": "Small Text",
    "label": "Ce qui a été fait",
    "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "hors_technicien",
+   "fieldtype": "Check",
+   "label": "Pas de la faute du technicien",
+   "description": "Coché : cet avis ne compte pas dans le coefficient de sa prime (prix, délai de rendez-vous…)."
   },
   {
    "fieldname": "sec_envoi",

@@ -40,6 +40,7 @@ class ConfigPrime(Document):
             if modes.get(p.employee, "Ventes") not in ("Ventes", "Ventes + Main d'œuvre"):
                 sans_ventes.add(nom)
         self._valider_construction()
+        self._valider_techniciens()
         self._valider_suivi_des_paiements()
         if sans_ventes:
             # La prime annuelle se calcule sur les ventes : sans ventes comptées, ce barème ne donnera rien.
@@ -88,6 +89,35 @@ class ConfigPrime(Document):
                 l.retire_par = frappe.utils.get_fullname(frappe.session.user)
             if not l.retire_le:
                 l.retire_le = frappe.utils.nowdate()
+
+    def _valider_techniciens(self):
+        """Prime d'intervention (08/12/2026) : des nombres positifs, une grille d'avis lisible, une raison écrite pour
+        chaque intervention qui garde sa prime malgré une réparation."""
+        for champ in ("cadence_seuil", "jours_retour", "avis_min_reponses"):
+            if cint(self.get(champ)) < 0:
+                frappe.throw(_("Techniciens : « {0} » ne peut pas être négatif.").format(_(self.meta.get_label(champ))))
+        if flt(self.get("cadence_montant")) < 0:
+            frappe.throw(_("Techniciens : le bonus par intervention ne peut pas être négatif."))
+        seuils = set()
+        for l in self.get("coefficients_avis") or []:
+            if flt(l.contents_min) < 0 or flt(l.contents_min) > 100:
+                frappe.throw(_("Coefficient des avis, ligne {0} : la part de clients contents va de 0 à 100 %.").format(l.idx))
+            if flt(l.contents_min) in seuils:
+                frappe.throw(_("Coefficient des avis : {0} % apparaît deux fois.").format(flt(l.contents_min)))
+            seuils.add(flt(l.contents_min))
+            if flt(l.coefficient) < 0 or flt(l.coefficient) > 3:
+                frappe.throw(_("Coefficient des avis, ligne {0} : un coefficient va de 0 à 3 (1 = prime inchangée).").format(l.idx))
+        vues = set()
+        for l in self.get("retours_comptes") or []:
+            if l.commande in vues:
+                frappe.throw(_("Interventions comptées quand même : {0} apparaît deux fois.").format(l.commande))
+            vues.add(l.commande)
+            if not (l.remarque or "").strip():
+                frappe.throw(_("Interventions comptées quand même, ligne {0} : écrivez pourquoi.").format(l.idx))
+            if not l.compte_par:
+                l.compte_par = frappe.utils.get_fullname(frappe.session.user)
+            if not l.compte_le:
+                l.compte_le = frappe.utils.nowdate()
 
     def _valider_suivi_des_paiements(self):
         """Qui relance les dettes : un vendeur ne peut être confié qu'à une personne."""

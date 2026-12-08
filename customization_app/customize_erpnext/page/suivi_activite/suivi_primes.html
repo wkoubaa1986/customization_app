@@ -88,6 +88,15 @@
     table.rp-tbl tr.rp-hors > td { background: #ffedd5; }
     .rp-badge.hors { background: #f97316; color: #fff; }
     .rp-badge.tard { background: #ffedd5; color: #9a3412; }
+    .rp-int-regle { font-size: 12px; color: var(--text-muted,#6b7280); margin: -4px 0 10px; }
+    .rp-int-grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+    .rp-mois { border: 1px solid var(--border-color,#e4e8ee); border-radius: 10px; padding: 10px 12px; }
+    .rp-mois.courant { border-color: #93c5fd; background: #f5f9ff; }
+    .rp-mois-tete { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-weight: 700; }
+    .rp-mois-tete .rp-mois-total { font-size: 16px; }
+    .rp-mois-sous { font-size: 12px; color: var(--text-muted,#6b7280); margin: 2px 0 6px; }
+    .rp-mois-l { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; padding: 2px 0; }
+    .rp-mois-l.moins { color: #b02a37; } .rp-mois-l.attente { color: #92400e; } .rp-mois-l.plus { color: #166534; }
     .rp-badge.accord { background: #dbeafe; color: #1e40af; }
     .rp-badge.attente { background: #e5e7eb; color: #374151; }
     .rp-badge.paye { background: #dcfce7; color: #166534; }
@@ -183,6 +192,12 @@
         </div>
         <div class="rp-table-wrap" id="rp-versements"></div>
         <div id="rp-candidates" style="margin-top:12px"></div>
+      </div>
+
+      <div class="rp-card" id="rp-card-interventions" style="display:none">
+        <div class="rp-title">🛠️ Interventions, mois par mois <span class="rp-sub" id="rp-int-sub"></span></div>
+        <div class="rp-int-regle" id="rp-int-regle"></div>
+        <div class="rp-int-grille" id="rp-interventions"></div>
       </div>
 
       <div class="rp-card" id="rp-card-taches" style="display:none">

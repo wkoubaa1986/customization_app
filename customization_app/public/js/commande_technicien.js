@@ -44,6 +44,8 @@
         .ct-x { width:36px; height:36px; border:none; background:none; color:#b02a37; font-size:18px; }
         .ct-badge { display:inline-block; font-size:11px; font-weight:700; padding:1px 8px; border-radius:999px; background:#ffedd5; color:#9a3412; }
         .ct-badge.mo { background:#e0e7ff; color:#3730a3; }
+        .ct-badge.rep { background:#fee2e2; color:#7f1d1d; }
+        .ct-rep { background:#fef2f2; border:1px solid #fecaca; color:#7f1d1d; border-radius:10px; padding:8px 12px; margin:0 0 8px; font-size:13px; }
         .ct-remise { display:grid; grid-template-columns:1fr 130px; gap:6px; align-items:center; padding:9px 0 4px; }
         .ct-remise label { margin:0; font-weight:600; font-size:13.5px; }
         .ct-remise input, .ct-remise select { height:42px; font-size:15px; border-radius:8px; border:1px solid var(--border-color,#d1d8dd); padding:0 10px; width:100%; }
@@ -234,7 +236,8 @@
             const deja = this.panier.find((l) => l.item_code === a.item_code && !!l.hors_stock === !!a.hors_stock);
             if (deja) deja.qty += 1;
             else this.panier.push({ item_code: a.item_code, item_name: a.item_name, image: a.image, qty: 1, prix: a.prix,
-                                    hors_stock: !!a.hors_stock && !a.service, service: !!a.service, stock: a.stock });
+                                    hors_stock: !!a.hors_stock && !a.service, service: !!a.service, stock: a.stock,
+                                    repare: !!a.repare, machine: a.machine || "" });
             if (silencieux) return;
             frappe.show_alert({ message: __("{0} ajouté", [a.item_name]), indicator: "green" }, 2);
             // La recherche se vide tout de suite (demande du 18/11/2026) : prête pour l'article suivant. Le panier,
@@ -260,23 +263,43 @@
         }
 
         // Le panier (ou la remise) a changé : le total affiché est périmé jusqu'à la réponse du serveur.
-        change() { this.perime = true; this.peindre_panier(); this.peindre_propose(); this.peindre_reglement(); this.calculer(); }
+        change() { this.regle_reparation(); this.perime = true; this.peindre_panier(); this.peindre_propose(); this.peindre_reglement(); this.calculer(); }
+
+        /** 08/12/2026, sa règle : « ça devient une réparation s'il change autre chose que les pièces consommables ».
+         *  Un entretien dont le panier porte une pièce non consommable (robinet, pompe, réservoir…) prend la main d'œuvre
+         *  de RÉPARATION de la même machine ; la pièce retirée, l'entretien revient. La validation refait la même règle. */
+        regle_reparation() {
+            const b = this.ctx.bascule || {};
+            if (!Object.keys(b).length) return;
+            const piece = this.panier.find((l) => l.repare);
+            this.panier = this.panier.map((l) => {
+                if (piece && b[l.item_code]) {
+                    return Object.assign({}, b[l.item_code], { qty: l.qty, avant: l, machine: l.machine || "" });
+                }
+                if (!piece && l.avant) return Object.assign({}, l.avant, { qty: l.qty });
+                return l;
+            });
+            this.piece_reparation = piece ? piece.item_name : "";
+        }
 
         peindre_panier() {
             const exact = {};
             ((this.resume || {}).lignes || []).forEach((x) => { exact[x.item_code + "|" + (x.hors_stock ? 1 : 0)] = x; });
-            this.$c.find(".ct-panier").html(this.panier.length ? this.panier.map((l, i) => {
+            const bandeau = this.panier.some((l) => l.avant)
+                ? `<div class="ct-rep">🔧 <b>${__("Réparation")}</b> — ${__("{0} n’est pas une pièce d’entretien : la main d’œuvre passe en réparation.", [esc(this.piece_reparation || "")])}</div>` : "";
+            this.$c.find(".ct-panier").html(bandeau + (this.panier.length ? this.panier.map((l, i) => {
                 const x = exact[l.item_code + "|" + (l.hors_stock ? 1 : 0)];
                 const montant = x ? x.montant : (l.prix || 0) * l.qty;
                 return `<div class="ct-ligne" data-l="${i}">
                   ${l.image ? `<img class="ct-img" src="${esc(l.image)}" alt="">` : `<span class="ct-img">${l.service ? "🛠" : "📦"}</span>`}
                   <div class="txt"><div class="ct-nom">${esc(l.item_name)}</div>
                     <div class="ct-sub">${esc(l.item_code)} · ${n3(x ? x.prix : l.prix)}
-                      ${l.hors_stock ? `<span class="ct-badge">${__("hors de mon stock")}</span>` : ""}${l.service ? `<span class="ct-badge mo">${__("main d’œuvre")}</span>` : ""}</div></div>
+                      ${l.hors_stock ? `<span class="ct-badge">${__("hors de mon stock")}</span>` : ""}${l.service ? `<span class="ct-badge mo">${__("main d’œuvre")}</span>` : ""}${l.repare ? ` <span class="ct-badge rep">${__("réparation")}</span>` : ""}</div>
+                    ${l.service && l.machine ? `<div class="ct-sub">${__("selon la machine du client : {0}", [esc(l.machine)])}</div>` : ""}</div>
                   <div class="ct-qte"><button type="button" data-q="-1">−</button><input type="number" inputmode="decimal" value="${l.qty}"><button type="button" data-q="1">+</button></div>
                   <div class="ct-prix">${n3(montant)}</div>
                   <button type="button" class="ct-x" data-retirer="${i}" title="${esc(__("Retirer"))}">✕</button></div>`;
-            }).join("") : `<div class="ct-vide">${__("Aucun article : ajoutez-en ci-dessous.")}</div>`);
+            }).join("") : `<div class="ct-vide">${__("Aucun article : ajoutez-en ci-dessous.")}</div>`));
             const r = this.perime ? null : this.resume, c = this.ctx, rm = this.remise;
             const maj = this.majoration_affichee();
             const case_remise = `<div class="ct-remise">
@@ -321,6 +344,16 @@
                     if (n !== this.calcul || !r || !r.message) return;
                     const base_avant = (this.resume || {}).base;
                     this.resume = r.message;
+                    const b = this.ctx.bascule || {}, pieces = this.resume.pieces_reparation || [];
+                    this.panier.forEach((l) => { if (pieces.includes(l.item_code)) l.repare = true; });
+                    if (pieces.length && !this.piece_reparation) {
+                        const l = this.panier.find((x) => pieces.includes(x.item_code));
+                        this.piece_reparation = l ? l.item_name : "";
+                    }
+                    (this.resume.reparation || []).forEach((x) => {
+                        this.panier = this.panier.map((l) => (l.item_code === x.entretien && b[l.item_code]
+                            ? Object.assign({}, b[l.item_code], { qty: l.qty, avant: l, machine: l.machine || "" }) : l));
+                    });
                     this.perime = false;
                     this.resume.pour = envoyes;           // le règlement pour lequel la majoration a été calculée
                     if (base_avant !== this.resume.base) this.equilibrer();      // le total a changé : le règlement suit

@@ -1375,3 +1375,69 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         RP.poser_defauts()                                                # … un nouveau migrate n'y touche pas
         cfg = frappe.get_doc("Config Prime")
         self.assertEqual((cfg.date_nouvelles_regles, cfg.taux_nouveau_client, cfg.part_traite), (None, 4, 0))
+
+
+class TestPrimeIntervention(unittest.TestCase):
+    """Prime d'intervention des techniciens (08/12/2026) : cadence, avis clients, retour, mois par mois."""
+
+    def test_cadence_au_dela_de_quatre_clients(self):
+        par_jour = {"2026-12-01": {"A", "B", "C", "D", "E", "F"}, "2026-12-02": {"A", "B", "C"},
+                    "2026-12-03": {"A", "B", "C", "D", "E"}, "2027-01-04": {"A", "B", "C", "D", "E", "F", "G"}}
+        c = RP.bonus_cadence(par_jour, 4, 3.0)
+        self.assertEqual(c["2026-12"]["au_dela"], 3)                 # 2 le 1er + 1 le 3
+        self.assertEqual(c["2026-12"]["prime"], 9.0)
+        self.assertEqual(c["2026-12"]["interventions"], 14)
+        self.assertEqual(c["2026-12"]["jours_travailles"], 3)
+        self.assertEqual([j["jour"] for j in c["2026-12"]["jours"]], ["2026-12-01", "2026-12-03"])
+        self.assertEqual(c["2027-01"]["prime"], 9.0)
+        self.assertEqual(RP.bonus_cadence(par_jour, 4, 0)["2026-12"]["prime"], 0.0)       # bonus à 0 : rien
+        self.assertEqual(RP.bonus_cadence({"2026-12-01": set()}, 4, 3.0), {})
+
+    def test_coefficient_des_avis(self):
+        grille = sorted(RP.COEFFICIENTS_AVIS_DEFAUT, reverse=True)
+        self.assertEqual(RP.coefficient_avis(20, 19, grille, 10), 1.10)      # 95 %
+        self.assertEqual(RP.coefficient_avis(20, 18, grille, 10), 1.00)      # 90 %
+        self.assertEqual(RP.coefficient_avis(20, 17, grille, 10), 0.85)      # 85 %
+        self.assertEqual(RP.coefficient_avis(20, 10, grille, 10), 0.70)
+        self.assertIsNone(RP.coefficient_avis(9, 9, grille, 10))             # trop peu de réponses : inchangée
+        self.assertIsNone(RP.coefficient_avis(0, 0, grille, 0))
+        self.assertIsNone(RP.coefficient_avis(20, 20, [], 10))               # pas de grille
+        self.assertIsNone(RP.coefficient_avis(20, 10, [(80.0, 0.9)], 10))     # aucune ligne atteinte
+
+    def test_retour_chez_le_client(self):
+        suivantes = [{"tache": "T2", "jour": "2026-12-20", "type": "Réparation", "commande": "SO-2"},
+                     {"tache": "T3", "jour": "2027-02-01", "type": "Réparation", "commande": "SO-3"}]
+        self.assertEqual(RP.retour_apres("2026-12-01", suivantes, 30)["tache"], "T2")
+        self.assertIsNone(RP.retour_apres("2026-11-01", suivantes, 30))       # 49 jours plus tard : hors délai
+        self.assertIsNone(RP.retour_apres("2026-12-20", suivantes[:1], 30))   # le même jour ne compte pas
+        self.assertIsNone(RP.retour_apres("2026-12-01", suivantes, 0))        # règle arrêtée
+
+    def test_le_mois_d_un_technicien(self):
+        taches = [
+            {"type": "intervention", "mois": "2026-12", "trimestre": "Q4", "part": 25.0, "prime": 1.5},
+            {"type": "intervention", "mois": "2026-12", "trimestre": "Q4", "part": 25.0, "prime": 0.0,
+             "retour": {"jour": "2026-12-20"}, "prime_retiree": 1.5},
+            {"type": "intervention", "mois": "2026-12", "trimestre": "Q4", "part": 50.0, "prime": 0.0, "attente": 3.0},
+            {"type": "cadence", "mois": "2026-12", "trimestre": "Q4", "interventions": 88, "jours_travailles": 20, "au_dela": 9, "prime": 27.0},
+            {"type": "avis", "mois": "2026-12", "trimestre": "Q4", "reponses": 20, "contents": 19, "pct": 95.0, "coefficient": 1.1,
+             "base": 28.5, "prime": 2.85},
+            {"type": "intervention", "mois": "2026-11", "trimestre": "Q4", "part": 30.0, "prime": 1.8},
+        ]
+        nov, dec = RP.interventions_par_mois(taches)
+        self.assertEqual((nov["mois"], nov["commandes"], nov["interventions"], nov["total"]), ("2026-11", 1, 1, 1.8))
+        self.assertEqual((dec["commandes"], dec["interventions"], dec["jours_travailles"], dec["par_jour"]), (3, 88, 20, 4.4))
+        self.assertEqual((dec["retours"], dec["retire"], dec["attente_n"], dec["attente"]), (1, 1.5, 1, 3.0))
+        self.assertEqual((dec["bonus"], dec["ajustement"], dec["avis"]["coefficient"]), (27.0, 2.85, 1.1))
+        self.assertEqual(dec["total"], 31.35)                                # 1,5 + 27 + 2,85
+
+    def test_la_synthese_ne_compte_que_les_interventions(self):
+        taches = [{"type": "intervention", "trimestre": "Q4", "prime": 2.0, "part": 30.0, "client": "C1"},
+                  {"type": "cadence", "trimestre": "Q4", "prime": 6.0, "part": 0.0, "client": None},
+                  {"type": "avis", "trimestre": "Q4", "prime": -1.0, "part": 0.0, "client": None}]
+        s = RP._synthese([], [], "Q4", taches)
+        q4 = s["trimestres"][3]
+        self.assertEqual((q4["taches"], q4["calcule_mo"]), (1, 7.0))
+        g = RP.cout_par_groupe([], taches, {"C1": "Individuel"})
+        self.assertEqual(list(g), ["Individuel"])                            # cadence et avis n'ont pas de groupe
+        self.assertEqual(g["Individuel"]["prime_mo"], 2.0)
+

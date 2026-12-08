@@ -58,6 +58,21 @@
   "section_construction_employes",
   "construction_employes",
   "defauts_construction_poses",
+  "onglet_techniciens",
+  "note_techniciens",
+  "date_techniciens",
+  "section_cadence",
+  "cadence_seuil",
+  "column_break_cadence",
+  "cadence_montant",
+  "section_retour",
+  "jours_retour",
+  "retours_comptes",
+  "section_avis",
+  "note_avis",
+  "avis_min_reponses",
+  "coefficients_avis",
+  "defauts_techniciens_poses",
   "onglet_paiements",
   "note_paiements",
   "paiements_defaut",
@@ -378,6 +393,95 @@
    "label": "Valeurs de départ de la construction posées"
   },
   {
+   "fieldname": "onglet_techniciens",
+   "fieldtype": "Tab Break",
+   "label": "Techniciens"
+  },
+  {
+   "fieldname": "note_techniciens",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">Prime d’intervention (techniciens, et tout employé en mode « Main d’œuvre » ou « Ventes + Main d’œuvre ») : le taux de main-d’œuvre de l’onglet « Ventes, main-d’œuvre » sur la main-d’œuvre des interventions terminées, <b>+</b> un bonus pour chaque intervention au-delà du nombre prévu dans la journée, le tout <b>×</b> le coefficient des avis clients du mois. Une intervention suivie d’une réparation chez le même client dans le délai ne rapporte rien ; une intervention dont le client n’a pas fini de payer attend son paiement.</p>"
+  },
+  {
+   "fieldname": "date_techniciens",
+   "fieldtype": "Date",
+   "label": "Ces règles comptent à partir du",
+   "description": "Interventions à partir de ce jour. Vide : seule la main-d’œuvre compte (comme avant)."
+  },
+  {
+   "fieldname": "section_cadence",
+   "fieldtype": "Section Break",
+   "label": "Rendez-vous par jour"
+  },
+  {
+   "default": "4",
+   "fieldname": "cadence_seuil",
+   "fieldtype": "Int",
+   "label": "Interventions par jour comprises dans la prime de base",
+   "description": "Clients différents, intervention terminée avec sa commande. Au-delà, chaque intervention rapporte le bonus."
+  },
+  {
+   "fieldname": "column_break_cadence",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "3",
+   "fieldname": "cadence_montant",
+   "fieldtype": "Currency",
+   "label": "Bonus pour chaque intervention au-delà (DT)",
+   "description": "0 : pas de bonus de cadence."
+  },
+  {
+   "fieldname": "section_retour",
+   "fieldtype": "Section Break",
+   "label": "Intervention ratée (retour chez le client)"
+  },
+  {
+   "default": "30",
+   "fieldname": "jours_retour",
+   "fieldtype": "Int",
+   "label": "Réparation chez le même client dans les (jours) : la prime de l’intervention est retirée",
+   "description": "Une réparation = une tâche « Réparation », ou une main-d’œuvre de réparation (M-R-…) sur la commande. 0 : règle arrêtée."
+  },
+  {
+   "fieldname": "retours_comptes",
+   "fieldtype": "Table",
+   "label": "Interventions comptées quand même",
+   "options": "Config Prime Retour Compte",
+   "description": "La réparation qui a suivi portait sur autre chose : l’intervention garde sa prime. Se pose depuis la carte « Interventions » de la prime du technicien."
+  },
+  {
+   "fieldname": "section_avis",
+   "fieldtype": "Section Break",
+   "label": "Avis des clients (SMS après entretien)"
+  },
+  {
+   "fieldname": "note_avis",
+   "fieldtype": "HTML",
+   "options": "<p class=\"text-muted\">Chaque mois : la part des clients « Content » parmi les réponses aux SMS d’avis des interventions du technicien. La ligne la plus haute atteinte donne le coefficient de sa prime d’intervention du mois (main-d’œuvre et bonus de cadence). Un « Pas content » marqué « Pas de la faute du technicien » sur la fiche de l’avis ne compte pas. Les SMS d’avis se règlent dans « Config Bons Reduction ».</p>"
+  },
+  {
+   "default": "10",
+   "fieldname": "avis_min_reponses",
+   "fieldtype": "Int",
+   "label": "Réponses minimum dans le mois",
+   "description": "En dessous, le coefficient reste à 1."
+  },
+  {
+   "fieldname": "coefficients_avis",
+   "fieldtype": "Table",
+   "label": "Coefficient selon les clients contents",
+   "options": "Config Prime Coefficient Avis",
+   "description": "Vide : pas de coefficient d’avis."
+  },
+  {
+   "default": "0",
+   "fieldname": "defauts_techniciens_poses",
+   "fieldtype": "Check",
+   "hidden": 1,
+   "label": "Valeurs de départ des techniciens posées"
+  },
+  {
    "fieldname": "onglet_paiements",
    "fieldtype": "Tab Break",
    "label": "Suivi des paiements"
@@ -487,7 +591,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 09:00:00.000000",
+ "modified": "2026-12-08 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

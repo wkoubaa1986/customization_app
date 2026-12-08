@@ -7,7 +7,8 @@ table `shortcuts` et bloc du champ `content`, au cas où un ancien banque.json l
 Idempotent ; le nom du module est gardé pour ne pas toucher à hooks.py.
 
 Même passage (after_migrate) : les valeurs de départ des nouvelles règles de « Config Prime »
-(taux nouveau client pro, groupes, date de départ), posées une seule fois — rapport_prime.poser_defauts.
+(taux nouveau client pro, groupes, date de départ), posées une seule fois — rapport_prime.poser_defauts ; et
+la liste de départ des pièces d'entretien consommables de « Regles Installation » — entretien_propose.poser_defauts.
 """
 
 import json
@@ -26,9 +27,11 @@ def sans_le_raccourci(blocs: list[dict]) -> list[dict]:
 
 
 def execute():
-    from customization_app import rapport_prime
+    from customization_app import entretien_propose, rapport_prime
 
     rapport_prime.poser_defauts()
+    # 08/12/2026 : les groupes consommables (« Regles Installation ») — un entretien reste un entretien avec eux.
+    entretien_propose.poser_defauts()
     frappe.db.commit()
     if not frappe.db.exists("Workspace", ESPACE):
         return

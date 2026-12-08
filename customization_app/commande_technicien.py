@@ -173,6 +173,44 @@ def _prix(codes: list, liste: str) -> dict:
     return {c: prix_du_jour(par_code.get(c), unites.get(c), jour) for c in codes}
 
 
+def _fiche_service(code: str) -> dict:
+    i = frappe.db.get_value("Item", code, ["item_name", "image", "stock_uom"], as_dict=True) or frappe._dict()
+    return {"item_code": code, "item_name": i.item_name or code, "image": i.image, "uom": i.stock_uom, "stock": None,
+            "service": True, "repare": False}
+
+
+def _bascule(liste: str) -> dict:
+    """{main d'œuvre d'entretien: fiche de la main d'œuvre de réparation de la même machine, avec son prix}."""
+    from customization_app import entretien_propose as EP
+    from customization_app import installation_commande as IC
+
+    paires = {e: r for e, r in EP.correspondance_reparation(IC.regles()["machines"]).items()
+              if frappe.db.exists("Item", {"name": r, "disabled": 0})}
+    prix = _prix(list(paires.values()), liste)
+    return {e: dict(_fiche_service(r), prix=prix.get(r) or 0) for e, r in paires.items()}
+
+
+def _codes_declencheurs(lignes: list) -> set:
+    from customization_app import entretien_propose as EP
+
+    return EP.declencheurs([l["item_code"] for l in lignes if not l.get("service")])
+
+
+def _en_reparation(doc, lignes: list) -> tuple[list, list, set]:
+    """La règle du 08/12/2026, rejouée à la validation : un ENTRETIEN où une pièce non consommable est changée prend la
+    main d'œuvre de réparation de sa machine. → (lignes, remplacements, pièces qui l'ont déclenchée)."""
+    from customization_app import entretien_propose as EP
+    from customization_app import installation_commande as IC
+
+    if doc.get("custom_type_dintervention") != "Entretien":
+        return lignes, [], set()
+    pieces = _codes_declencheurs(lignes)
+    if not pieces:
+        return lignes, [], set()
+    lignes, faits = EP.basculer_en_reparation(lignes, pieces, EP.correspondance_reparation(IC.regles()["machines"]))
+    return lignes, faits, pieces
+
+
 @frappe.whitelist()
 def preparer(tache):
     """Ce que l'écran affiche d'emblée : le client, la date, les moyens de paiement, la main d'œuvre du type."""
@@ -185,15 +223,18 @@ def preparer(tache):
     liste = _liste_de_prix(doc.custom_client)
     type_intervention = doc.get("custom_type_dintervention")
     mo = ST.main_oeuvre_par_defaut(type_intervention)
-    # 06/12/2026 : la main d'œuvre selon la MACHINE du client (adoucisseur, filtre UV, porte-filtre), pas toujours
-    # « osmoseur domestique ». Sans machine connue, le défaut du type reste.
-    selon_machine = EP.main_oeuvre(doc.custom_client, type_intervention)
+    # 06/12/2026 : la main d'œuvre selon la MACHINE du client, pas toujours « osmoseur domestique ». 08/12/2026 : sa
+    # CLASSE comme pour l'installation (osmoseur industriel → M-E-OI, commercial → M-E-OC…). Sans machine connue, le
+    # défaut du type reste.
+    machine = EP.main_oeuvre_du_client(doc.custom_client)
+    selon_machine = EP.main_oeuvre(doc.custom_client, type_intervention) if machine else None
     if selon_machine and (not mo or mo["item_code"] != selon_machine):
-        i = frappe.db.get_value("Item", selon_machine, ["item_name", "image", "stock_uom"], as_dict=True)
-        mo = {"item_code": selon_machine, "item_name": i.item_name, "image": i.image, "uom": i.stock_uom, "stock": None,
-              "service": True, "selon_machine": True}
+        mo = _fiche_service(selon_machine)
+        mo["selon_machine"] = True
     if mo:
         mo["prix"] = _prix([mo["item_code"]], liste).get(mo["item_code"]) or mo.get("prix") or 0
+        if machine and mo["item_code"] in (machine.get("entretien"), machine.get("reparation")):
+            mo["machine"] = machine.get("libelle")
     # « Entretien proposé » : les filtres dus chez ce client, avec l'article et ce qu'il en a dans son stock.
     propose = (EP.proposer(doc.custom_client, ST._mon_stock(emp), lambda codes: _prix(codes, liste), _magasin())
                if type_intervention in ("Entretien", "Réparation") else None)
@@ -202,6 +243,10 @@ def preparer(tache):
             "date": nowdate(), "type": doc.get("custom_type_dintervention") or "", "entrepot": emp.custom_warehouse or "",
             "liste_prix": liste, "modes": list(MODES), "regles": REGLES, "mode_carte": MODE_CARTE,
             "carte": MC.taux_pour_ecran(), "main_oeuvre": mo, "propose": propose,
+            # 08/12/2026 : « ça devient une réparation s'il change autre chose que les pièces consommables » — la main
+            # d'œuvre d'entretien de chaque machine et celle de réparation qui la remplace (l'écran bascule en direct,
+            # la validation refait la même règle).
+            "bascule": _bascule(liste) if type_intervention == "Entretien" else {},
             # 🎁 le bon de réduction du client, annoncé dès l'ouverture : il sera déduit de la main d’œuvre d’entretien
             "bon": _bon_a_venir(doc.custom_client),
             # une remise se justifie, comme sur la clôture mobile du sous-traitant (mêmes motifs, même règle)
@@ -242,13 +287,15 @@ def articles(tache, txt=None, hors_stock=0, debut=0):
     suite, lignes = len(lignes) > PAR_PAGE, lignes[:PAR_PAGE]
     codes = [l.name for l in lignes]
     prix = _prix(codes, _liste_de_prix(doc.custom_client))
+    from customization_app import entretien_propose as EP
+    repare = EP.declencheurs([c for c in codes if c not in services])
     au_magasin = {}
     if hors and codes:
         au_magasin = dict(frappe.get_all("Bin", filters={"warehouse": _magasin(), "item_code": ["in", codes]},
                                          fields=["item_code", "actual_qty"], as_list=True))
     return {"suite": suite, "articles": [{
         "item_code": l.name, "item_name": l.item_name or l.name, "image": l.image or "", "uom": l.stock_uom or "",
-        "service": l.name in services, "hors_stock": hors,
+        "service": l.name in services, "repare": l.name in repare, "hors_stock": hors,
         "stock": None if l.name in services else flt(au_magasin.get(l.name) if hors else stock.get(l.name)),
         "prix": prix.get(l.name)} for l in lignes]}
 
@@ -378,7 +425,7 @@ def apercu(tache, articles=None, remise=None, paiements=None):
     Si le règlement saisi couvre déjà la commande, il est posé aussi : la majoration carte s'applique alors à la
     commande comme dans le formulaire (prix relevés, total augmenté) et l'écran montre le vrai montant."""
     doc, emp = _contexte(tache)
-    lignes = _lignes_valides(doc, emp, articles)
+    lignes, rep, pieces = _en_reparation(doc, _lignes_valides(doc, emp, articles))
     remise = _lire_dict(remise)
     frappe.db.savepoint("apercu_commande_technicien")
     try:
@@ -392,6 +439,8 @@ def apercu(tache, articles=None, remise=None, paiements=None):
     finally:
         frappe.db.rollback(save_point="apercu_commande_technicien")
     resume["notes"] = _messages()
+    resume["reparation"] = [{"entretien": e, "reparation": r} for e, r in rep]
+    resume["pieces_reparation"] = sorted(pieces) if rep else []
     return resume
 
 
@@ -402,7 +451,7 @@ def creer(tache, articles=None, paiements=None, remise=None):
     doc, emp = _contexte(tache)
     if doc.get("commande_client") and frappe.db.get_value("Sales Order", doc.commande_client, "docstatus") != 2:
         frappe.throw(_("Cette intervention a déjà une commande : {0}.").format(doc.commande_client))
-    lignes = _lignes_valides(doc, emp, articles)
+    lignes, rep, pieces = _en_reparation(doc, _lignes_valides(doc, emp, articles))
     so = _commande(doc, emp, lignes, _lire_dict(remise))
     echeances, erreurs = echeances_demandees(_lire(paiements), so.grand_total)
     if erreurs:
@@ -419,6 +468,14 @@ def creer(tache, articles=None, paiements=None, remise=None):
                         "content": _("📦 Articles pris HORS du stock de {0} (à sortir du magasin) : {1}").format(
                             frappe.utils.escape_html(emp.employee_name),
                             ", ".join("%s × %s" % (frappe.utils.escape_html(l["item_code"]), _nombre(l["qty"])) for l in hors))
+                        }).insert(ignore_permissions=True)
+    if rep:
+        frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Sales Order",
+                        "reference_name": so.name,
+                        "content": _("🔧 Entretien devenu RÉPARATION (pièce changée qui n'est pas un consommable : {0}) : "
+                                     "main d'œuvre {1}.").format(
+                            ", ".join(frappe.utils.escape_html(p) for p in sorted(pieces)),
+                            ", ".join("%s → %s" % (frappe.utils.escape_html(e), frappe.utils.escape_html(r)) for e, r in rep))
                         }).insert(ignore_permissions=True)
     from customization_app import sous_traitant as ST
     ST._tracer_remise(so)

@@ -144,6 +144,26 @@ PARTS_DELAI = (1.0, 0.5, 0.2)              # la part de prime de chacun de ces d
 MACHINES_DEFAUT = (("Bi-osmose", 0), ("Osmoseurs Industriels", 0), ("Appareils commerciaux", 1))  # (groupe, seulement transformée)
 MODE_TRANCHE = "À la part des ventes située dans la tranche"
 MODE_TOTAL = "À tout le total de l’année"
+# Prime d'INTERVENTION des techniciens (ses demandes du 08/12/2026 : « je veux maximiser mes rendez-vous par jour »,
+# « un coefficient de modulation par rapport au retour client », la proposition « très bien » à affûter) — pour tout
+# employé dont la main-d'œuvre compte (modes « Main d'œuvre » / « Ventes + Main d'œuvre ») :
+#   - la main-d'œuvre des interventions terminées × le taux de main-d'œuvre (comme avant) ;
+#   - RETOUR : une réparation chez le même client dans les `jours_retour` jours → la prime de l'intervention est
+#     retirée (la direction peut la faire compter quand même : table « retours_comptes ») ;
+#   - PAIEMENT : une intervention dont la commande doit encore de l'argent attend son paiement (« la prime suit
+#     l'argent », comme les ventes) ; payée, elle compte à la date de l'intervention ;
+#   - CADENCE : au-delà de `cadence_seuil` clients servis dans la journée, chaque client en plus rapporte
+#     `cadence_montant` ;
+#   - AVIS : la part de clients « Content » du mois (SMS d'avis après entretien) donne un coefficient (grille réglable),
+#     appliqué à la prime d'intervention du mois (main-d'œuvre + cadence) ; moins de `avis_min_reponses` : inchangée.
+# Tout vaut pour les interventions à partir de `date_techniciens` ; avant, seule la main-d'œuvre compte.
+DATE_TECHNICIENS_DEFAUT = "2026-01-01"     # mon choix, à confirmer : seuls les employés réglés en main-d'œuvre sont touchés
+CADENCE_SEUIL_DEFAUT = 4                   # clients par jour compris dans la prime de base
+CADENCE_MONTANT_DEFAUT = 3.0               # DT par client au-delà (variante B proposée le 08/12/2026)
+JOURS_RETOUR_DEFAUT = 30
+AVIS_MIN_DEFAUT = 10                       # réponses dans le mois avant d'appliquer le coefficient
+COEFFICIENTS_AVIS_DEFAUT = ((95.0, 1.10), (90.0, 1.00), (80.0, 0.85), (0.0, 0.70))
+LIGNE_INTERVENTION, LIGNE_CADENCE, LIGNE_AVIS = "intervention", "cadence", "avis"
 
 
 # --------------------------------------------------------------------------- règles pures
@@ -541,6 +561,95 @@ def pourcentage(part: float, total: float) -> float:
     return flt(flt(part) / flt(total) * 100.0, 2) if flt(total) else 0.0
 
 
+def bonus_cadence(par_jour: dict, seuil: int, montant: float) -> dict[str, dict]:
+    """PURE. Le bonus de cadence, mois par mois. `par_jour` : {jour: ensemble des clients servis ce jour-là
+    (interventions terminées)} ; au-delà de `seuil` clients dans la journée, chaque client en plus rapporte `montant`.
+    → {« AAAA-MM »: {"jours": [{jour, clients, au_dela}], "au_dela", "prime", "interventions", "jours_travailles"}}."""
+    out = {}
+    seuil = max(0, cint(seuil))
+    for jour in sorted(par_jour, key=str):
+        n = len(par_jour[jour] or ())
+        if not n:
+            continue
+        e = out.setdefault(str(jour)[:7], {"jours": [], "au_dela": 0, "prime": 0.0, "interventions": 0, "jours_travailles": 0})
+        e["interventions"] += n
+        e["jours_travailles"] += 1
+        en_plus = max(0, n - seuil)
+        if en_plus:
+            e["jours"].append({"jour": str(jour)[:10], "clients": n, "au_dela": en_plus})
+            e["au_dela"] += en_plus
+    for e in out.values():
+        e["prime"] = flt(e["au_dela"] * flt(montant), PRECISION)
+    return out
+
+
+def coefficient_avis(reponses: int, contents: int, grille, minimum: int = AVIS_MIN_DEFAUT) -> float | None:
+    """PURE. Le coefficient « avis clients » d'un mois : None (prime inchangée) tant qu'il y a moins de `minimum`
+    réponses, que la grille est vide ou qu'aucune ligne n'est atteinte ; sinon celui de la ligne la plus haute atteinte
+    par la part de « Content » (en %). `grille` : [(à partir de %, coefficient)]."""
+    reponses, contents = cint(reponses), cint(contents)
+    if reponses <= 0 or reponses < cint(minimum) or not grille:
+        return None
+    part = 100.0 * contents / reponses
+    atteintes = [(flt(seuil), flt(coef)) for seuil, coef in grille if part + 1e-9 >= flt(seuil)]
+    return max(atteintes)[1] if atteintes else None
+
+
+def retour_apres(jour, suivantes, jours: int) -> dict | None:
+    """PURE. La première réparation chez le même client APRÈS le jour de l'intervention et au plus `jours` jours plus
+    tard. `suivantes` : [{tache, jour, type, commande}] du client, hors la commande de l'intervention."""
+    if cint(jours) <= 0:
+        return None
+    d = getdate(jour)
+    dans = [s for s in suivantes or [] if 0 < (getdate(s["jour"]) - d).days <= cint(jours)]
+    return min(dans, key=lambda s: (str(s["jour"]), str(s.get("tache") or ""))) if dans else None
+
+
+def interventions_par_mois(taches: list[dict]) -> list[dict]:
+    """PURE. La carte « Interventions » de la prime d'un technicien, mois par mois : commandes, main-d'œuvre, prime,
+    retours (prime retirée), attente de paiement, cadence (jours, clients au-delà, bonus), avis (réponses, part de
+    contents, coefficient, ajustement) et le total du mois."""
+    mois = {}
+    for t in taches or []:
+        m = t.get("mois") or str(t.get("date_tache") or "")[:7]
+        if not m:
+            continue
+        e = mois.setdefault(m, {"mois": m, "trimestre": t.get("trimestre"), "commandes": 0, "ht_mo": 0.0, "prime_mo": 0.0,
+                                "retours": 0, "retire": 0.0, "attente_n": 0, "attente": 0.0, "interventions": 0,
+                                "jours_travailles": 0, "au_dela": 0, "bonus": 0.0, "avis": None, "ajustement": 0.0,
+                                "total": 0.0})
+        typ = t.get("type") or LIGNE_INTERVENTION
+        if typ == LIGNE_INTERVENTION:
+            e["commandes"] += 1
+            e["ht_mo"] += flt(t.get("part"))
+            e["prime_mo"] += flt(t.get("prime"))
+            if t.get("retour") and not t.get("retour_compte"):
+                e["retours"] += 1
+                e["retire"] += flt(t.get("prime_retiree"))
+            if t.get("attente"):
+                e["attente_n"] += 1
+                e["attente"] += flt(t.get("attente"))
+        elif typ == LIGNE_CADENCE:
+            e["interventions"] += cint(t.get("interventions"))
+            e["jours_travailles"] += cint(t.get("jours_travailles"))
+            e["au_dela"] += cint(t.get("au_dela"))
+            e["bonus"] += flt(t.get("prime"))
+        elif typ == LIGNE_AVIS:
+            e["avis"] = {k: t.get(k) for k in ("reponses", "contents", "pct", "coefficient", "base")}
+            e["ajustement"] += flt(t.get("prime"))
+        e["total"] += flt(t.get("prime"))
+    out = []
+    for m in sorted(mois):
+        e = mois[m]
+        for k in ("ht_mo", "prime_mo", "retire", "attente", "bonus", "ajustement", "total"):
+            e[k] = flt(e[k], PRECISION)
+        if not e["interventions"]:
+            e["interventions"] = e["commandes"]       # avant les règles des techniciens : une commande = une intervention
+        e["par_jour"] = flt(e["interventions"] / e["jours_travailles"], 1) if e["jours_travailles"] else None
+        out.append(e)
+    return out
+
+
 def cout_par_groupe(lignes: list[dict], taches: list[dict], groupe_de: dict, machines: list[dict] | None = None) -> dict[str, dict]:
     """PURE. Ce que les ventes à chaque groupe de clients ont rapporté en prime, AVANT coefficient :
     {groupe: {ventes_primees, prime_ventes, ht_mo, prime_mo, cout_machines, prime_construction}}.
@@ -554,7 +663,8 @@ def cout_par_groupe(lignes: list[dict], taches: list[dict], groupe_de: dict, mac
             g["ventes_primees"] += flt(l["ht_e"]) * flt(l.get("part", 1.0))
             g["prime_ventes"] += flt(l["prime"])
     for t in taches:
-        if t["trimestre"]:
+        # Bonus de cadence et ajustement des avis : sans client, ils se répartissent avec la prime retenue.
+        if t["trimestre"] and (t.get("type") or LIGNE_INTERVENTION) == LIGNE_INTERVENTION:
             g = out[groupe_de.get(t["client"]) or SANS_GROUPE]
             g["ht_mo"] += flt(t["part"])
             g["prime_mo"] += flt(t["prime"])
@@ -638,7 +748,8 @@ def _config() -> dict:
                 "pertes": {"depuis": None, "tolerance": PERTE_TOLEREE_DEFAUT}, "au_paiement": None,
                 "paiement_annuelle": dict(PAIEMENT_ANNUELLE_DEFAUT),
                 "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}},
-                                 "degression_depuis": None, "prix_public": PRIX_PUBLIC_SANS_COUT_DEFAUT / 100.0, "retirees": {}}}
+                                 "degression_depuis": None, "prix_public": PRIX_PUBLIC_SANS_COUT_DEFAUT / 100.0, "retirees": {}},
+                "techniciens": {"depuis": None}}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
     paliers, baremes = defaultdict(dict), defaultdict(dict)
@@ -666,7 +777,24 @@ def _config() -> dict:
                 "seuil_haut": flt(cfg.get("annuelle_seuil_haut")) or PAIEMENT_ANNUELLE_DEFAUT["seuil_haut"],
                 "mois_moyen": cint(cfg.get("annuelle_mois_moyen")) or PAIEMENT_ANNUELLE_DEFAUT["mois_moyen"],
                 "mois_haut": cint(cfg.get("annuelle_mois_haut")) or PAIEMENT_ANNUELLE_DEFAUT["mois_haut"]},
-            "construction": _config_construction(cfg)}
+            "construction": _config_construction(cfg),
+            "techniciens": _config_techniciens(cfg)}
+
+
+def _config_techniciens(cfg) -> dict:
+    """La prime d'intervention telle que réglée (onglet « Techniciens » de Config Prime)."""
+    def entier(champ, defaut):
+        return defaut if cfg.get(champ) is None else cint(cfg.get(champ))
+
+    return {"depuis": str(cfg.get("date_techniciens")) if cfg.get("date_techniciens") else None,
+            "seuil": entier("cadence_seuil", CADENCE_SEUIL_DEFAUT),
+            "montant": flt(cfg.get("cadence_montant")),
+            "jours_retour": entier("jours_retour", JOURS_RETOUR_DEFAUT),
+            "comptes": {l.commande: {"remarque": l.remarque, "par": l.compte_par, "le": str(l.compte_le) if l.compte_le else None}
+                        for l in cfg.get("retours_comptes") or [] if l.get("commande")},
+            "avis_min": entier("avis_min_reponses", AVIS_MIN_DEFAUT),
+            "grille": sorted(((flt(l.contents_min), flt(l.coefficient)) for l in cfg.get("coefficients_avis") or []), reverse=True),
+            "tolerance": PERTE_TOLEREE_DEFAUT if cfg.get("perte_toleree") is None else flt(cfg.get("perte_toleree"))}
 
 
 def _config_construction(cfg) -> dict:
@@ -726,7 +854,10 @@ def poser_defauts():
                           ("annuelle_mois_haut", PAIEMENT_ANNUELLE_DEFAUT["mois_haut"]),
                           ("date_construction", DATE_CONSTRUCTION_DEFAUT),
                           ("date_degression_construction", DATE_DEGRESSION_DEFAUT),
-                          ("construction_prix_public", PRIX_PUBLIC_SANS_COUT_DEFAUT)):
+                          ("construction_prix_public", PRIX_PUBLIC_SANS_COUT_DEFAUT),
+                          ("date_techniciens", DATE_TECHNICIENS_DEFAUT), ("cadence_seuil", CADENCE_SEUIL_DEFAUT),
+                          ("cadence_montant", CADENCE_MONTANT_DEFAUT), ("jours_retour", JOURS_RETOUR_DEFAUT),
+                          ("avis_min_reponses", AVIS_MIN_DEFAUT)):
         if meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
     if meta.has_field("defauts_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_poses")):
@@ -761,6 +892,15 @@ def poser_defauts():
                     cfg.append("politique_paiement", {"customer_group": groupe, "jours_dette": jours_dette,
                                                       "jours_echeance": jours_echeance})
         cfg.defauts_politique_poses = 1
+        cfg.flags.ignore_permissions = True
+        cfg.save()
+    if meta.has_field("defauts_techniciens_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_techniciens_poses")):
+        # La grille d'avis proposée le 08/12/2026 ; c'est lui qui la change.
+        cfg = frappe.get_doc("Config Prime")
+        if not cfg.get("coefficients_avis"):
+            for seuil, coef in COEFFICIENTS_AVIS_DEFAUT:
+                cfg.append("coefficients_avis", {"contents_min": seuil, "coefficient": coef})
+        cfg.defauts_techniciens_poses = 1
         cfg.flags.ignore_permissions = True
         cfg.save()
     frappe.clear_cache(doctype="Config Prime")
@@ -1413,11 +1553,13 @@ def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> di
     }
 
 
-def _taches_employe(emp: dict, annee: int, debut: str, fin: str, taux: float) -> list[dict]:
+def _taches_employe(emp: dict, annee: int, debut: str, fin: str, taux: float, techniciens: dict | None = None) -> list[dict]:
     """Main-d'œuvre RÉALISÉE : une ligne par commande où le technicien a terminé
     une tâche Installation / Entretien / Réparation, datée de sa première tâche.
     Montant = HT des lignes « Main d’œuvre » de la commande, partagé si plusieurs
-    techniciens ont travaillé sur la même commande."""
+    techniciens ont travaillé sur la même commande. Avec les règles des techniciens
+    (`techniciens`, à partir de leur date) : retours, attente de paiement, lignes de
+    cadence et d'avis — voir `_regles_techniciens`."""
     rows = frappe.db.sql("""
         SELECT t.commande_client AS commande, MIN(t.starts_on) AS premiere, COUNT(*) AS nb_taches,
                GROUP_CONCAT(DISTINCT t.custom_type_dintervention ORDER BY t.custom_type_dintervention SEPARATOR ', ') AS types,
@@ -1436,7 +1578,7 @@ def _taches_employe(emp: dict, annee: int, debut: str, fin: str, taux: float) ->
         SELECT parent, SUM(net_amount) AS ht FROM `tabSales Order Item`
         WHERE parent IN %s AND item_group IN %s GROUP BY parent
     """, (noms, GROUPES_MAIN_OEUVRE), as_dict=True)}
-    techniciens = {r.commande: cint(r.n) for r in frappe.db.sql("""
+    techniciens_par_commande = {r.commande: cint(r.n) for r in frappe.db.sql("""
         SELECT commande_client AS commande, COUNT(DISTINCT custom_choix_du_staff) AS n
         FROM `tabTache de travail`
         WHERE status = 'Completed' AND custom_type_dintervention IN %s AND commande_client IN %s
@@ -1444,19 +1586,121 @@ def _taches_employe(emp: dict, annee: int, debut: str, fin: str, taux: float) ->
         GROUP BY commande_client
     """, (TYPES_TRAVAIL, noms), as_dict=True)}
     lignes = []
+    par_commande = techniciens_par_commande
     for r in rows:
         ht_mo = flt(mo.get(r.commande))
-        nb = techniciens.get(r.commande, 1)
+        nb = par_commande.get(r.commande, 1)
         part = part_main_oeuvre(ht_mo, nb)
         date_t = getdate(r.premiere)
         lignes.append({
+            "type": LIGNE_INTERVENTION, "mois": str(date_t)[:7],
             "commande": r.commande, "date_commande": str(r.transaction_date), "date_tache": str(date_t),
             "trimestre": trimestre_de(date_t) if date_t.year == annee else None,
             "client": r.customer, "client_nom": r.customer_name, "types": r.types, "nb_taches": cint(r.nb_taches),
             "ht_mo": flt(ht_mo, PRECISION), "nb_techniciens": nb, "part": flt(part, PRECISION),
             "prime": prime_de(part, taux),
         })
-    lignes.sort(key=lambda l: (l["date_tache"], l["commande"]))
+    if (techniciens or {}).get("depuis"):
+        lignes = _regles_techniciens(emp, annee, debut, fin, lignes, techniciens)
+    lignes.sort(key=lambda l: (l["date_tache"], l.get("commande") or "", l.get("type") or ""))
+    return lignes
+
+
+def _trimestre_du_mois(mois: str, annee: int) -> str | None:
+    return trimestre_de(getdate(mois + "-01")) if cint(mois[:4]) == cint(annee) else None
+
+
+def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: list[dict], tech: dict) -> list[dict]:
+    """Les règles de la prime d'intervention (08/12/2026), pour les interventions à partir de `tech["depuis"]` :
+    retour (réparation chez le même client dans le délai → prime retirée, sauf si la direction la fait compter),
+    attente de paiement, bonus de cadence (une ligne par mois), coefficient des avis clients (une ligne par mois)."""
+    depuis = str(tech["depuis"])[:10]
+    debut_regles = max(str(debut)[:10], depuis)
+    if debut_regles > str(fin)[:10]:
+        return lignes
+    concernees = [l for l in lignes if l["date_tache"] >= depuis]
+
+    # 1. RETOUR : une réparation chez le même client dans les N jours.
+    jours = cint(tech.get("jours_retour"))
+    clients = tuple({l["client"] for l in concernees if l.get("client")})
+    if jours > 0 and clients:
+        suivantes = frappe.db.sql("""
+            SELECT t.name AS tache, DATE(t.starts_on) AS jour, t.custom_type_dintervention AS type,
+                   t.commande_client AS commande, t.custom_client AS client
+            FROM `tabTache de travail` t
+            WHERE t.custom_client IN %(clients)s AND t.status != 'Cancelled'
+              AND t.custom_type_dintervention IN %(types)s
+              AND t.starts_on >= %(debut)s AND t.starts_on < DATE_ADD(%(fin)s, INTERVAL %(jours)s DAY)
+        """, {"clients": clients, "types": TYPES_TRAVAIL, "debut": debut_regles, "fin": fin, "jours": jours + 1}, as_dict=True)
+        commandes = tuple({x.commande for x in suivantes if x.commande})
+        en_reparation = set(frappe.db.sql_list("""
+            SELECT DISTINCT parent FROM `tabSales Order Item`
+            WHERE parent IN %s AND item_group IN %s AND item_code LIKE 'M-R-%%'
+        """, (commandes, GROUPES_MAIN_OEUVRE))) if commandes else set()
+        par_client = defaultdict(list)
+        for x in suivantes:
+            if x.type == "Réparation" or x.commande in en_reparation:
+                par_client[x.client].append({"tache": x.tache, "jour": str(x.jour), "type": x.type, "commande": x.commande})
+        for l in concernees:
+            r = retour_apres(l["date_tache"], [x for x in par_client.get(l.get("client"), []) if x["commande"] != l["commande"]], jours)
+            if not r:
+                continue
+            l["retour"] = r
+            compte = (tech.get("comptes") or {}).get(l["commande"])
+            if compte:
+                l["retour_compte"] = compte
+            else:
+                l["prime_retiree"], l["prime"] = l["prime"], 0.0
+
+    # 2. PAIEMENT : la commande doit encore de l'argent → la prime attend.
+    dettes = _dettes_ouvertes()
+    tolerance = flt(tech.get("tolerance"))
+    for l in concernees:
+        reste_du = flt((dettes.get(l["commande"]) or {}).get("montant"))
+        if flt(l["prime"]) and reste_du > tolerance:
+            l["attente"], l["dette"], l["prime"] = l["prime"], flt(reste_du, PRECISION), 0.0
+
+    # 3. CADENCE : les clients servis chaque jour (une intervention ratée ne compte pas).
+    ratees = {l["commande"] for l in concernees if l.get("retour") and not l.get("retour_compte")}
+    par_jour = defaultdict(set)
+    for r in frappe.db.sql("""
+        SELECT DATE(t.starts_on) AS jour, so.customer AS client, t.commande_client AS commande
+        FROM `tabTache de travail` t
+        JOIN `tabSales Order` so ON so.name = t.commande_client AND so.docstatus = 1
+        WHERE t.status = 'Completed' AND t.custom_choix_du_staff = %(emp)s
+          AND t.custom_type_dintervention IN %(types)s
+          AND t.starts_on >= %(debut)s AND t.starts_on < DATE_ADD(%(fin)s, INTERVAL 1 DAY)
+    """, {"emp": emp.name, "types": TYPES_TRAVAIL, "debut": debut_regles, "fin": fin}, as_dict=True):
+        if r.commande not in ratees:
+            par_jour[str(r.jour)].add(r.client)
+    for mois, e in bonus_cadence(par_jour, tech.get("seuil"), tech.get("montant")).items():
+        lignes.append({"type": LIGNE_CADENCE, "mois": mois, "date_tache": mois + "-01", "commande": None, "client": None,
+                       "client_nom": None, "trimestre": _trimestre_du_mois(mois, annee), "part": 0.0, "ht_mo": 0.0,
+                       "seuil": cint(tech.get("seuil")), "montant": flt(tech.get("montant")), **e})
+
+    # 4. AVIS : la part de « Content » du mois → coefficient de la prime d'intervention du mois.
+    grille = tech.get("grille") or []
+    if grille and frappe.db.exists("DocType", "Avis Entretien"):
+        hors = "AND IFNULL(hors_technicien, 0) = 0" if frappe.db.has_column("Avis Entretien", "hors_technicien") else ""
+        reponses = frappe.db.sql(f"""
+            SELECT DATE_FORMAT(entretien_le, '%%Y-%%m') AS mois, COUNT(*) AS n, SUM(reponse = 'Content') AS contents
+            FROM `tabAvis Entretien`
+            WHERE technicien = %(emp)s AND reponse IN ('Content', 'Pas content')
+              AND entretien_le >= %(debut)s AND entretien_le <= %(fin)s {hors}
+            GROUP BY mois
+        """, {"emp": emp.name, "debut": debut_regles, "fin": fin}, as_dict=True)
+        base = defaultdict(float)
+        for l in lignes:
+            if l.get("type") in (LIGNE_INTERVENTION, LIGNE_CADENCE) and l["date_tache"] >= depuis:
+                base[l["mois"]] += flt(l["prime"])
+        for r in reponses:
+            coef = coefficient_avis(r.n, r.contents, grille, tech.get("avis_min"))
+            b = flt(base.get(r.mois), PRECISION)
+            lignes.append({"type": LIGNE_AVIS, "mois": r.mois, "date_tache": r.mois + "-01", "commande": None, "client": None,
+                           "client_nom": None, "trimestre": _trimestre_du_mois(r.mois, annee), "part": 0.0, "ht_mo": 0.0,
+                           "reponses": cint(r.n), "contents": cint(r.contents), "pct": pourcentage(cint(r.contents), cint(r.n)),
+                           "coefficient": coef, "minimum": cint(tech.get("avis_min")), "base": b,
+                           "prime": flt(b * (coef - 1.0), PRECISION) if coef is not None else 0.0})
     return lignes
 
 
@@ -1660,7 +1904,8 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
         if t["trimestre"]:
             calc[t["trimestre"]] += t["prime"]
             calc_mo[t["trimestre"]] += t["prime"]
-            nb_taches[t["trimestre"]] += 1
+            if (t.get("type") or LIGNE_INTERVENTION) == LIGNE_INTERVENTION:
+                nb_taches[t["trimestre"]] += 1
     verse = defaultdict(float)
     for v in versements:
         verse[v["trimestre"]] += flt(v["montant"])
@@ -1720,7 +1965,7 @@ def _calcul_employe(emp: dict, annee: int, debut: str, fin: str, config: dict) -
     """Lignes ventes et lignes main-d'œuvre selon le mode de l'employé."""
     mode = _mode_de(config, emp.name)
     lignes = _lignes_employe(emp, annee, debut, fin, config["taux_vente"], config) if compte_ventes(mode) else []
-    taches = _taches_employe(emp, annee, debut, fin, config["taux_mo"]) if compte_main_oeuvre(mode) else []
+    taches = _taches_employe(emp, annee, debut, fin, config["taux_mo"], config.get("techniciens")) if compte_main_oeuvre(mode) else []
     return lignes, taches, mode
 
 
@@ -1759,7 +2004,7 @@ def get_data(annee=None, employee=None):
         if employee and emp.name == employee:
             detail = {
                 "employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                "lignes": lignes, "taches": taches, "machines": machines, "construction": _ma_construction(config, emp.name),
+                "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name),
                 "versements": par_emp.get(emp.name, []), **s,
             }
     if employee and detail is None:
@@ -1772,7 +2017,7 @@ def get_data(annee=None, employee=None):
         s = _synthese(lignes, par_emp.get(emp.name, []), dernier, taches, coefs_de(emp.name),
                       _annuelle(emp.name, annee, lignes, config), machines)
         detail = {"employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                  "lignes": lignes, "taches": taches, "machines": machines, "construction": _ma_construction(config, emp.name),
+                  "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name),
                   "versements": par_emp.get(emp.name, []), **s}
 
     annee_courante = getdate(nowdate()).year
@@ -1806,7 +2051,9 @@ def _regles(config: dict) -> dict:
             # Ventes non payées : à partir de quand, et la perte tolérée par commande.
             "au_paiement_depuis": config.get("au_paiement"),
             "pertes_depuis": (config.get("pertes") or {}).get("depuis"),
-            "perte_toleree": flt((config.get("pertes") or {}).get("tolerance"))}
+            "perte_toleree": flt((config.get("pertes") or {}).get("tolerance")),
+            # Prime d'intervention des techniciens (08/12/2026).
+            "techniciens": {k: v for k, v in (config.get("techniciens") or {}).items() if k != "comptes"}}
 
 
 def _ma_construction(config: dict, employee: str) -> dict | None:
@@ -1844,7 +2091,7 @@ def _ma_prime(annee: int, employee: str) -> dict:
     """Ce que l'employé voit : SA prime, rien des autres, rien à modifier, pas d'écriture de caisse."""
     d = _detail_employe(annee, employee)
     annee_courante = getdate(nowdate()).year
-    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "machines", "construction", "versements", "annee",
+    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "interventions_mois", "machines", "construction", "versements", "annee",
                                                       "periode", "taux_vente", "taux_mo", "regles")}
     return {
         "annee": annee,
@@ -2107,6 +2354,36 @@ def retirer_machine(bl, item_code, remarque=None):
 
 
 @frappe.whitelist()
+def compter_retour(commande, remarque=None):
+    """Une intervention suivie d'une réparation chez le même client garde QUAND MÊME sa prime (la réparation portait sur
+    autre chose…) : ligne de « Interventions comptées quand même » de Config Prime. La direction, avec la raison."""
+    _verifier_acces()
+    if not (remarque or "").strip():
+        frappe.throw(_("Écrivez pourquoi cette intervention garde sa prime."))
+    if not frappe.db.exists("Sales Order", commande):
+        frappe.throw(_("Commande introuvable : {0}").format(commande))
+    cfg = frappe.get_doc("Config Prime")
+    ligne = next((l for l in cfg.get("retours_comptes") or [] if l.commande == commande), None) \
+        or cfg.append("retours_comptes", {"commande": commande})
+    ligne.remarque = remarque.strip()
+    ligne.compte_par, ligne.compte_le = None, None              # reposés par la validation : qui, aujourd'hui
+    cfg.save()
+    return True
+
+
+@frappe.whitelist()
+def ne_plus_compter_retour(commande):
+    """L'intervention suivie d'une réparation reperd sa prime (règle du retour)."""
+    _verifier_acces()
+    cfg = frappe.get_doc("Config Prime")
+    reste = [l for l in cfg.get("retours_comptes") or [] if l.commande != commande]
+    if len(reste) != len(cfg.get("retours_comptes") or []):
+        cfg.set("retours_comptes", reste)
+        cfg.save()
+    return True
+
+
+@frappe.whitelist()
 def remettre_machine(bl, item_code):
     """La machine compte de nouveau dans la prime de construction."""
     _verifier_acces()
@@ -2234,7 +2511,7 @@ def _detail_employe(annee: int, employee: str) -> dict:
     return {"employee": emp.name, "employee_name": emp.employee_name, "annee": annee, "mode": mode,
             "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"], "regles": _regles(config),
             "periode": {"debut": debut, "fin": fin, "libelle": LIBELLES[dernier]},
-            "lignes": lignes, "taches": taches, "machines": machines, "construction": _ma_construction(config, emp.name),
+            "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name),
             "versements": versements,
             **_synthese(lignes, versements, dernier, taches, coefs, _annuelle(emp.name, annee, lignes, config), machines)}
 
@@ -2436,7 +2713,8 @@ def _html_pdf(d: dict, devise: str) -> str:
                      f"<td class='num'>{m(v['montant'])}</td><td>{je}</td><td class='muted'>{esc(v['remarque'] or '')}</td></tr>")
         h.append(f"<tr class='tot'><td colspan='2'>Total versé</td><td class='num'>{m(d.get('total_verse_tout', d['total_verse']))}</td><td colspan='2'></td></tr></tbody></table>")
 
-    taches = d.get("taches") or []
+    tout_mo = d.get("taches") or []
+    taches = [t for t in tout_mo if (t.get("type") or LIGNE_INTERVENTION) == LIGNE_INTERVENTION]
     if taches or compte_main_oeuvre(d.get("mode", MODE_VENTES)):
         h.append(f"<h2>Main-d'œuvre réalisée — tâches prises en compte ({len(taches)})</h2>")
         if not taches:
@@ -2456,10 +2734,29 @@ def _html_pdf(d: dict, devise: str) -> str:
                          f"<td class='num'>{m(sum(t['ht_mo'] for t in ls))}</td><td></td><td class='num'>{m(sum(t['part'] for t in ls))}</td>"
                          f"<td class='num'>{m(sum(t['prime'] for t in ls))}</td></tr>")
                 for t in ls:
+                    note = ""
+                    if t.get("retour") and not t.get("retour_compte"):
+                        note = f"<div class='muted'>Retour : réparation le {format_date(t['retour']['jour'])} — prime retirée ({m(t.get('prime_retiree'))})</div>"
+                    elif t.get("attente"):
+                        note = f"<div class='muted'>En attente du paiement ({m(t.get('dette'))} dû) : {m(t['attente'])}</div>"
                     h.append(f"<tr><td>{esc(t['commande'])}</td><td>{format_date(t['date_commande'])}</td><td>{format_date(t['date_tache'])}</td>"
-                             f"<td>{esc(t['client_nom'] or t['client'])}</td><td>{esc(t['types'])}</td><td class='num'>{t['nb_taches']}</td>"
+                             f"<td>{esc(t['client_nom'] or t['client'])}{note}</td><td>{esc(t['types'])}</td><td class='num'>{t['nb_taches']}</td>"
                              f"<td class='num'>{m(t['ht_mo'])}</td><td class='num'>{t['nb_techniciens']}</td><td class='num'>{m(t['part'])}</td>"
                              f"<td class='num'><b>{m(t['prime'])}</b></td></tr>")
+            h.append("</tbody></table>")
+        mois_mo = [x for x in interventions_par_mois(tout_mo) if x["bonus"] or x["avis"] or x["retours"] or x["attente_n"]]
+        if mois_mo:
+            h.append("<h2>Interventions — cadence, retours et avis clients, mois par mois</h2>")
+            h.append("<table><thead><tr><th>Mois</th><th class='num'>Interventions</th><th class='num'>Jours</th>"
+                     "<th class='num'>Au-delà</th><th class='num'>Bonus cadence</th><th class='num'>Retours</th>"
+                     "<th>Avis clients</th><th class='num'>Ajustement avis</th><th class='num'>Total du mois</th></tr></thead><tbody>")
+            for x in mois_mo:
+                a = x["avis"] or {}
+                avis = (f"{a.get('contents')}/{a.get('reponses')} contents ({_pourcent(flt(a.get('pct')) / 100)})"
+                        + (f" × {flt(a.get('coefficient'), 2)}" if a.get("coefficient") is not None else " — trop peu de réponses")) if a else ""
+                h.append(f"<tr><td>{libelle_mois(x['mois'])}</td><td class='num'>{x['interventions']}</td><td class='num'>{x['jours_travailles'] or ''}</td>"
+                         f"<td class='num'>{x['au_dela'] or ''}</td><td class='num'>{m(x['bonus'])}</td><td class='num'>{x['retours'] or ''}</td>"
+                         f"<td>{esc(avis)}</td><td class='num'>{m(x['ajustement'])}</td><td class='num'><b>{m(x['total'])}</b></td></tr>")
             h.append("</tbody></table>")
 
     machines = d.get("machines") or []

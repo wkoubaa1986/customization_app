@@ -77,6 +77,23 @@ class RapportPrime {
       const $b = $(e.currentTarget).prop("disabled", true);
       try { await this._simuler(); $b.hide(); } finally { $b.prop("disabled", false); }
     });
+    // Intervention suivie d'une réparation : la direction peut lui laisser sa prime (raison écrite), ou la lui retirer.
+    this.$root.on("click", ".rp-compter-retour", (e) => {
+      e.preventDefault();
+      const commande = $(e.currentTarget).data("commande");
+      frappe.prompt({ fieldname: "remarque", fieldtype: "Small Text", reqd: 1, label: "Pourquoi cette intervention garde sa prime ?",
+                      description: "Par exemple : la réparation portait sur une autre machine." },
+        (v) => frappe.call({ method: "customization_app.rapport_prime.compter_retour", args: { commande, remarque: v.remarque } })
+          .then(() => { frappe.show_alert({ message: "L’intervention garde sa prime", indicator: "green" }); this._fetch(); }),
+        `Compter quand même — ${commande}`, "Enregistrer");
+    });
+    this.$root.on("click", ".rp-retirer-compte", (e) => {
+      e.preventDefault();
+      const commande = $(e.currentTarget).data("commande");
+      frappe.confirm(`${commande} : retirer de nouveau la prime de cette intervention ?`, () =>
+        frappe.call({ method: "customization_app.rapport_prime.ne_plus_compter_retour", args: { commande } })
+          .then(() => { frappe.show_alert({ message: "Prime retirée", indicator: "orange" }); this._fetch(); }));
+    });
     this.$root.on("click", ".rp-toggle", (e) => {
       const t = $(e.currentTarget).data("trimestre");
       this.$root.find(`tr[data-trim='${t}']`).toggle();
@@ -317,7 +334,8 @@ class RapportPrime {
     this._render_simulateur(det);
     this._render_toile(det, d);
 
-    // Main-d'œuvre réalisée (tâches)
+    // Interventions mois par mois (prime d'intervention des techniciens), puis main-d'œuvre réalisée (tâches)
+    this._render_interventions(det, d);
     this._render_taches(det, d);
     // Machines construites chez nous et livrées
     this._render_machines(det, d);
@@ -922,11 +940,53 @@ class RapportPrime {
     });
   }
 
+  // ── Prime d'intervention (08/12/2026) : un bloc par mois, le mois en cours d'abord — interventions, jours, cadence,
+  // retours, attente de paiement, avis clients et le total. Lisible sur un téléphone (« Ma prime » du technicien).
+  _render_interventions(det, d) {
+    const $card = this.$root.find("#rp-card-interventions");
+    if (!$card.length) return;                               // ancien gabarit encore en cache : pas de carte
+    const mois = (det.interventions_mois || []).slice().reverse();
+    if (!this._compte_mo(det.mode) || !mois.length) { $card.hide(); return; }
+    $card.show();
+    const esc = frappe.utils.escape_html, f = (v) => this._fmt(v);
+    const t = ((d.regles || {}).techniciens) || {};
+    const total = mois.reduce((a, m) => a + (m.total || 0), 0);
+    this.$root.find("#rp-int-sub").text(`${mois.length} mois · ${f(total)} au total`);
+    const regle = [`${flt(d.taux_mo * 100, 2)} % de la main-d’œuvre des interventions terminées`];
+    if (t.depuis) {
+      if (t.montant > 0) regle.push(`+ ${f(t.montant)} par client au-delà de ${t.seuil} dans la journée`);
+      if ((t.grille || []).length) regle.push(`× le coefficient des avis clients du mois (dès ${t.avis_min} réponses)`);
+      if (t.jours_retour > 0) regle.push(`une réparation chez le même client dans les ${t.jours_retour} jours retire la prime de l’intervention`);
+      regle.push("une intervention non payée attend son paiement");
+    }
+    this.$root.find("#rp-int-regle").html(esc(regle.join(" · ")) + (t.depuis ? ` <span class="rp-muted">(règles à partir du ${frappe.datetime.str_to_user(t.depuis)})</span>` : ""));
+    const courant = frappe.datetime.get_today().slice(0, 7);
+    const l = (cls, gauche, droite) => `<div class="rp-mois-l ${cls}"><span>${gauche}</span><span>${droite}</span></div>`;
+    this.$root.find("#rp-interventions").html(mois.map((m) => {
+      const a = m.avis;
+      let h = `<div class="rp-mois${m.mois === courant ? " courant" : ""}">
+        <div class="rp-mois-tete"><span>${esc(this._mois(m.mois))}</span><span class="rp-mois-total">${f(m.total)}</span></div>
+        <div class="rp-mois-sous">${m.interventions} intervention${m.interventions > 1 ? "s" : ""}${m.jours_travailles ? ` · ${m.jours_travailles} jour${m.jours_travailles > 1 ? "s" : ""} · ${String(m.par_jour).replace(".", ",")} par jour` : ""}</div>`;
+      h += l("", `Main-d’œuvre ${f(m.ht_mo)}`, f(m.prime_mo));
+      if (m.au_dela) h += l("plus", `Au-delà de ${t.seuil} par jour : ${m.au_dela} client${m.au_dela > 1 ? "s" : ""}`, `+ ${f(m.bonus)}`);
+      if (a) {
+        const txt = `Avis : ${a.contents}/${a.reponses} contents (${String(a.pct).replace(".", ",")} %)`;
+        h += a.coefficient == null ? l("", `${esc(txt)} — trop peu de réponses`, "× 1")
+          : l(m.ajustement < 0 ? "moins" : m.ajustement > 0 ? "plus" : "", `${esc(txt)} × ${String(a.coefficient).replace(".", ",")}`,
+              `${m.ajustement < 0 ? "−" : "+"} ${f(Math.abs(m.ajustement))}`);
+      }
+      if (m.retours) h += l("moins", `Retour chez le client : ${m.retours} (prime retirée)`, `− ${f(m.retire)}`);
+      if (m.attente_n) h += l("attente", `En attente du paiement : ${m.attente_n}`, f(m.attente));
+      return h + "</div>";
+    }).join(""));
+  }
+
   _render_taches(det, d) {
     const $card = this.$root.find("#rp-card-taches");
     if (!this._compte_mo(det.mode) && !(det.taches || []).length) { $card.hide(); return; }
     $card.show();
-    const taches = det.taches || [];
+    // Les lignes de cadence et d'avis vivent dans la carte « Interventions » : ici, les commandes.
+    const taches = (det.taches || []).filter((t) => !t.type || t.type === "intervention");
     this.$root.find("#rp-taches-sub").text(`${taches.length} commande${taches.length > 1 ? "s" : ""} · ${flt(d.taux_mo * 100, 2)} % du HT de main-d'œuvre`);
     if (!taches.length) {
       this.$root.find("#rp-taches").html('<div class="rp-empty">Aucune tâche terminée sur la période.</div>');
@@ -947,7 +1007,7 @@ class RapportPrime {
       ls.forEach((t) => {
         h += `<tr data-trim="t${q}"><td><a href="/app/sales-order/${t.commande}" target="_blank">${t.commande}</a></td>
           <td>${frappe.datetime.str_to_user(t.date_commande)}</td><td>${frappe.datetime.str_to_user(t.date_tache)}</td>
-          <td><a href="/app/customer/${encodeURIComponent(t.client)}" target="_blank">${frappe.utils.escape_html(t.client_nom || t.client)}</a></td>
+          <td><a href="/app/customer/${encodeURIComponent(t.client)}" target="_blank">${frappe.utils.escape_html(t.client_nom || t.client)}</a>${this._note_tache(t, d)}</td>
           <td class="rp-muted">${frappe.utils.escape_html(t.types || "")}</td><td class="num">${t.nb_taches}</td>
           <td class="num">${this._fmt(t.ht_mo)}</td><td class="num">${t.nb_techniciens}${t.nb_techniciens > 1 ? ' <span class="rp-muted" title="Main-d\'œuvre partagée">÷</span>' : ""}</td>
           <td class="num">${this._fmt(t.part)}</td><td class="num"><b>${this._fmt(t.prime)}</b></td></tr>`;
@@ -955,6 +1015,23 @@ class RapportPrime {
     });
     h += "</tbody></table>";
     this.$root.find("#rp-taches").html(h);
+  }
+
+  // Sous le client d'une intervention : retour chez le client (prime retirée, ou comptée quand même) ou attente du paiement.
+  _note_tache(t, d) {
+    const esc = frappe.utils.escape_html, direction = d.global && d.peut_modifier;
+    if (t.retour) {
+      const r = t.retour, quand = frappe.datetime.str_to_user(r.jour);
+      if (t.retour_compte) {
+        return `<div><span class="rp-badge partage">Retour le ${quand} — compté quand même</span>
+          <span class="rp-muted">${esc(t.retour_compte.remarque || "")}</span>
+          ${direction ? ` <a href="#" class="rp-retirer-compte" data-commande="${esc(t.commande)}">retirer la prime</a>` : ""}</div>`;
+      }
+      return `<div><span class="rp-badge retour">Retour : ${esc(r.type || "réparation")} le ${quand} → prime retirée (${this._fmt(t.prime_retiree)})</span>
+        ${direction ? ` <a href="#" class="rp-compter-retour" data-commande="${esc(t.commande)}">compter quand même</a>` : ""}</div>`;
+    }
+    if (t.attente) return `<div><span class="rp-badge dette">En attente du paiement · ${this._fmt(t.dette)} dû</span></div>`;
+    return "";
   }
 
   _dialog_versement(pre) {

@@ -36,8 +36,96 @@ class TestMainOeuvre(unittest.TestCase):
         frappe.set_user("Administrator")
         with patch.object(EP, "_lecture", side_effect=RuntimeError("panne")), patch("frappe.log_error"):
             self.assertIsNone(EP.main_oeuvre("CLIENT-X", "Entretien"))
-        with patch.object(EP, "_lecture", return_value={"machines": {"osmoseur"}}), patch("frappe.db.exists", return_value=None):
-            self.assertIsNone(EP.main_oeuvre("CLIENT-X", "Entretien"))
+        with patch.object(EP, "_mo_du_client", return_value={"code": "OD", "entretien": "M-E-OD", "reparation": "M-R-OD"}), \
+                patch("frappe.db.exists", return_value=None):
+            self.assertIsNone(EP.main_oeuvre("CLIENT-X", "Entretien"))      # article désactivé : le défaut reste
+        with patch.object(EP, "_mo_du_client", return_value={"code": "OI", "entretien": "M-E-OI", "reparation": "M-R-OI"}), \
+                patch("frappe.db.exists", return_value=True):
+            self.assertEqual(EP.main_oeuvre("CLIENT-X", "Entretien"), "M-E-OI")
+            self.assertEqual(EP.main_oeuvre("CLIENT-X", "Réparation"), "M-R-OI")
+            self.assertIsNone(EP.main_oeuvre("CLIENT-X", "Installation"))
+
+
+# La table des machines telle que « Regles Installation » la pose (installation_commande.DEFAUT_MACHINES).
+MACHINES = {
+    "OD": {"article_entretien": "M-E-OD", "article_reparation": "M-R-OD"},
+    "OC": {"article_entretien": "M-E-OC", "article_reparation": "M-R-OC"},
+    "OI": {"article_entretien": "M-E-OI", "article_reparation": "M-R-OI"},
+    "AD": {"article_entretien": "M-E-Ad", "article_reparation": "M-R-Ad"},
+    "AD_IND": {"article_entretien": "M-E-AdI", "article_reparation": "M-R-AdI"},
+    "UV": {"article_entretien": "M-E-UV", "article_reparation": "M-R-UV"},
+    "UV_G": {"article_installation": "M-I-UV-G"},
+    "PF": {"article_entretien": "M-E-PF", "article_reparation": "M-R-PF"},
+    "BIO": {},
+}
+
+
+class TestMachineDuClient(unittest.TestCase):
+    """08/12/2026 : « osmoseur industriel → le prix osmoseur industriel ; le commercial comme la logique de
+    l'installation »."""
+
+    def test_le_plus_lourd_des_osmoseurs_d_abord(self):
+        self.assertEqual(EP.machine_pour(["OD", "OI"], MACHINES), "OI")
+        self.assertEqual(EP.machine_pour(["OD", "OC", "PF"], MACHINES), "OC")
+        self.assertEqual(EP.machine_pour(["AD", "OD"], MACHINES), "OD")          # l'osmoseur l'emporte, comme avant
+        self.assertEqual(EP.machine_pour(["AD", "AD_IND"], MACHINES), "AD_IND")
+
+    def test_une_machine_sans_main_d_oeuvre_d_entretien_laisse_passer_la_suivante(self):
+        self.assertEqual(EP.machine_pour(["UV_G", "PF"], MACHINES), "PF")
+        self.assertIsNone(EP.machine_pour(["UV_G", "BIO"], MACHINES))
+        self.assertIsNone(EP.machine_pour([], MACHINES))
+
+    def test_l_ancienne_detection_complete_l_historique(self):
+        # un osmoseur acheté ailleurs (il rachète des post-filtres) : OD, sauf si l'historique a déjà un osmoseur
+        self.assertEqual(EP.codes_avec_anciens([], {"osmoseur"}), ["OD"])
+        self.assertEqual(EP.codes_avec_anciens(["OI"], {"osmoseur", "adoucisseur"}), ["OI", "AD"])
+        self.assertEqual(EP.codes_avec_anciens(["PF", "OC"], set()), ["OC", "PF"])
+
+    def test_correspondance_entretien_reparation(self):
+        c = EP.correspondance_reparation(MACHINES)
+        self.assertEqual(c["M-E-OI"], "M-R-OI")
+        self.assertEqual(c["M-E-OD"], "M-R-OD")
+        self.assertNotIn("M-I-UV-G", c)
+
+
+class TestEntretienDevientReparation(unittest.TestCase):
+    """08/12/2026 : « ça devient une réparation s'il change autre chose que les pièces consommables »."""
+
+    def test_les_consommables_gardent_l_entretien(self):
+        for code, groupe in (("C-10'-PP-5m", "Cartouches anti-sédiment"), ("F-T33-C", "Filtres T33"), ("M-75-Pu", "Membranes RO domestiques (≤100 GPD)"),
+                             ("P-E-1an-7", "RO Consommables & Kits d’entretien"), ("PF-10'-PP-UDF-CTO", "RO Consommables & Kits d’entretien"),
+                             ("L-UV-6w", "Accessoires UV"), ("M-4040-LP-V", "Membranes RO industrielles (4040/8040)"),
+                             ("S-S25", "Consommables & Accessoires"), ("C-20'-UDF", "Cartouches à charbon")):
+            self.assertFalse(EP.declenche_reparation(code, groupe, False), code)
+
+    def test_une_autre_piece_fait_une_reparation(self):
+        for code, groupe in (("Rob-LC", "Robinets"), ("PO-75", "Pompes booster pour osmoseurs"), ("C-3.2", "Réservoirs pressurisés verticaux"),
+                             ("Acc017-A", "Presscontrol & pressostats"), ("Ad-24-1.3A", "Adaptateurs pour booster osmoseurs"),
+                             ("Acc007-A", "Coudes"), ("P-F-10'-O", "Porte-filtres")):
+            self.assertTrue(EP.declenche_reparation(code, groupe, False), code)
+
+    def test_machine_main_d_oeuvre_et_livraison_ne_changent_rien(self):
+        self.assertFalse(EP.declenche_reparation("AP-C-EP-5-SM", "RO domestique avec pompe", True))
+        self.assertFalse(EP.declenche_reparation("M-E-OD", "Main d’œuvre", False))
+        self.assertFalse(EP.declenche_reparation("Liv", "Livraison", False))
+        self.assertFalse(EP.declenche_reparation("", "Robinets", False))
+
+    def test_le_reglage_des_groupes(self):
+        self.assertEqual(EP.groupes_consommables(""), EP.GROUPES_CONSOMMABLES_DEFAUT)
+        self.assertEqual(EP.groupes_consommables("Robinets\n Filtres T33 "), ("Robinets", "Filtres T33"))
+        self.assertFalse(EP.declenche_reparation("Rob-LC", "Robinets", False, EP.groupes_consommables("Robinets")))
+
+    def test_bascule_de_la_main_d_oeuvre(self):
+        corr = EP.correspondance_reparation(MACHINES)
+        lignes = [{"item_code": "M-E-OI", "qty": 1, "service": True}, {"item_code": "Rob-LC", "qty": 1}, {"item_code": "F-T33-C", "qty": 2}]
+        out, faits = EP.basculer_en_reparation(lignes, {"Rob-LC"}, corr)
+        self.assertEqual([l["item_code"] for l in out], ["M-R-OI", "Rob-LC", "F-T33-C"])
+        self.assertEqual(faits, [("M-E-OI", "M-R-OI")])
+        self.assertEqual(lignes[0]["item_code"], "M-E-OI")                       # l'entrée n'est pas modifiée
+        out, faits = EP.basculer_en_reparation(lignes, set(), corr)              # que des consommables : rien ne change
+        self.assertEqual((out, faits), (lignes, []))
+        out, faits = EP.basculer_en_reparation([{"item_code": "M-R-OD", "qty": 1}, {"item_code": "PO-75", "qty": 1}], {"PO-75"}, corr)
+        self.assertEqual(faits, [])                                              # déjà une réparation
 
 
 class TestQuand(unittest.TestCase):
