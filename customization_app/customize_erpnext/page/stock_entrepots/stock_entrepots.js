@@ -26,6 +26,9 @@ frappe.pages["stock-entrepots"].on_page_show = function (wrapper) {
   // Page déjà ouverte : un lien « ?verif=… » (Ma journée) mène quand même à la vérification.
   const verif = frappe.route_options && frappe.route_options.verif;
   if (verif) { frappe.route_options = null; wrapper.se.comptage = verif; wrapper.se.montrer("verif"); return; }
+  // « ?verif_conteneur=VCONT-… » (fenêtre des commandes d'achat de la Liste Commande Import) : la feuille du conteneur.
+  const vc = frappe.route_options && frappe.route_options.verif_conteneur;
+  if (vc) { frappe.route_options = null; wrapper.se.conteneur = vc; wrapper.se.montrer("verif"); return; }
   // Idem pour « ?valider=… » (transfert à valider, bandeau de Ma journée) : seule l'ouverture initiale le lisait,
   // le bouton « Vérifier les quantités et valider » ne faisait rien si la page avait déjà été ouverte (24/11/2026).
   const valider = frappe.route_options && frappe.route_options.valider;
@@ -153,6 +156,7 @@ class StockEntrepots {
     if (ctx.responsable) this.initTransfert();
     r.find("#se-s-attente").on("click", "[data-valider]", (e) => this.ouvrirValidation($(e.currentTarget).attr("data-valider")));
     r.find("#se-s-attente").on("click", "[data-verif]", (e) => { this.comptage = $(e.currentTarget).attr("data-verif"); this.montrer("verif"); });
+    r.find("#se-s-attente").on("click", "[data-vc]", (e) => { this.conteneur = $(e.currentTarget).attr("data-vc"); this.montrer("verif"); });
     frappe.realtime.on("se_transferts_a_valider", () => { this.chargerAttente(); if (this.onglet === "transfert") this.chargerHistorique(); });
     frappe.realtime.on("sm_bl_magasin", () => { if (this.onglet === "bl") this.chargerBL(); else this.majBadgeBL(); });
     // Analyse de famille terminée en tâche de fond : message clair avec le lien, et la liste de l'inventaire rafraîchie.
@@ -178,6 +182,8 @@ class StockEntrepots {
     // Ouverture directe sur une vérification (Ma journée : la tâche du calendrier ne se clôture pas à la main).
     const verif = frappe.route_options && frappe.route_options.verif;
     if (verif) { frappe.route_options = null; this.comptage = verif; this.montrer("verif"); }
+    const vc = frappe.route_options && frappe.route_options.verif_conteneur;
+    if (vc && this.ctx.verification) { frappe.route_options = null; this.conteneur = vc; this.montrer("verif"); }
   }
 
   /** Depuis Pilotage stock & achats, à l'ouverture comme au retour sur une page déjà chargée.
@@ -263,9 +269,10 @@ class StockEntrepots {
     const liste = (await frappe.call({ method: SE_API + "transferts_a_valider" })).message || [];
     this.attente = liste;
     const verifs = this.ctx.verification ? ((await frappe.call({ method: SE_API + "verifications_a_traiter" })).message || []) : [];
-    this.$r.find("#se-v-badge").toggle(!!verifs.length).text(verifs.length);
+    const conts = this.ctx.verification ? await this.conteneursATraiter() : [];
+    this.$r.find("#se-v-badge").toggle(!!(verifs.length + conts.length)).text(verifs.length + conts.length);
     const miens = liste.filter((t) => t.a_moi);
-    this.$r.find("#se-s-attente").html(verifs.map((v) => `<div class="se-bandeau">
+    this.$r.find("#se-s-attente").html(conts.map((c) => this.bandeauConteneur(c)).join("") + verifs.map((v) => `<div class="se-bandeau">
         <div class="t">🧾 Vérification ${se_esc(v.libelle)} — ${v.geste === "valider" ? "à valider" : v.geste === "accepter_pour" ? "employé parti : à accepter ou annuler" : v.geste === "recompter" ? "à recompter" : "à accepter"}</div>
         <div class="d">${se_esc(v.texte)}</div>
         <button type="button" class="btn btn-primary btn-sm" data-verif="${se_esc(v.name)}">${v.geste === "valider" ? "🔍 Vérifier et valider" : v.geste === "accepter_pour" ? "🔍 Voir, accepter à sa place ou annuler" : v.geste === "recompter" ? "🔁 Recompter" : "🔍 Voir et accepter"}</button>
@@ -392,7 +399,7 @@ class StockEntrepots {
 
   montrer(onglet) {
     this.onglet = onglet;
-    if (onglet !== "verif") this.comptage = null;
+    if (onglet !== "verif") { this.comptage = null; this.conteneur = null; }
     if (onglet !== "inventaire") this.feuilleInv = null;
     const r = this.$r;
     r.find(".se-onglet").each((_, el) => $(el).toggleClass("on", $(el).attr("data-onglet") === onglet));
@@ -405,7 +412,7 @@ class StockEntrepots {
     ({ solde: () => this.chargerSolde(), sorties: () => this.chargerSorties(),
        transfert: () => { this.chargerHistorique(); this.majQuantitesPanier(); this.majRegle(); },
        zero: () => (this.zeroEntrepot ? this.ouvrirZero(this.zeroEntrepot) : this.chargerZero()),
-       verif: () => (this.comptage ? this.ouvrirComptage(this.comptage) : this.chargerVerif()),
+       verif: () => (this.conteneur ? this.ouvrirConteneur(this.conteneur) : this.comptage ? this.ouvrirComptage(this.comptage) : this.chargerVerif()),
        bl: () => this.chargerBL(),
        inventaire: () => (this.feuilleInv ? this.ouvrirInventaire(this.feuilleInv) : this.chargerInventaire()) })[this.onglet]();
     this.majBarreSolde();
@@ -1170,6 +1177,9 @@ class StockEntrepots {
   // ── Vérification des stocks des employés ─────────────────────────────────
   async chargerVerif() {
     this.comptage = null;
+    this.conteneur = null;
+    this.$r.find("#se-v-contenu").show();
+    this.chargerConteneurs();
     const res = await this.appel("verif", "verifications_etat", {});
     if (!res) return;
     const $c = this.$r.find("#se-v-contenu");
@@ -1257,6 +1267,8 @@ class StockEntrepots {
   /** Feuille d'une vérification : comptage (employé), validation / ajustement (responsable), confirmation (employé). */
   async ouvrirComptage(name) {
     this.comptage = name;
+    this.$r.find("#se-vc-contenu").empty();
+    this.$r.find("#se-v-contenu").show();
     const d = (await frappe.call({ method: SE_API + "detail_verification", args: { name } })).message;
     const $c = this.$r.find("#se-v-contenu"), statut = d.fiche.statut, a = d.fiche.actions || [];
     const mode = statut === "En cours" ? "comptage" : statut === "À valider" && a.includes("valider") ? "validation"
@@ -2079,3 +2091,225 @@ class StockEntrepots {
     window.scrollTo({ top: 0 });
   }
 }
+
+// ── 🚢 Conteneurs : réception d'un conteneur d'import (09/12/2026, reception_conteneur.py) ─────────────────────────
+// La direction pose la date d'entrée en magasin d'une commande d'achat d'import validée ; celui qui range (Hedi) compte
+// PAR CARTON : cartons pleins reçus × pièces trouvées dans un carton ouvert + pièces en plus, puis la zone où c'est
+// rangé ; « Tout est compté et rangé » ; la direction valide (réception d'achat en brouillon) ou renvoie.
+const SE_VC = "customization_app.reception_conteneur.";
+const se_jour = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "");
+
+Object.assign(StockEntrepots.prototype, {
+  /** Fiches qui attendent MON geste : la direction valide ; les autres comptent (à partir du jour d'entrée). */
+  async conteneursATraiter() {
+    try {
+      const e = (await frappe.call({ method: SE_VC + "etat" })).message || {};
+      this.etatVC = e;
+      if (!e.autorise) return [];
+      return (e.ouvertes || []).filter((v) => (e.direction ? v.statut === "À valider" : v.statut === "En cours" && !v.pas_commence));
+    } catch (err) { return []; }
+  },
+
+  bandeauConteneur(v) {
+    const pleine = (v.echeances || [])[0];
+    return `<div class="se-bandeau"><div class="t">🚢 Conteneur ${se_esc(v.fournisseur || v.purchase_order)} — ${v.statut === "À valider" ? "terminé, à valider" : "à compter et ranger"}</div>
+      <div class="d">Entré le ${se_jour(v.entree_magasin)} · ${v.nb_comptees}/${v.nb_lignes} lignes comptées${pleine && v.statut === "En cours" ? ` · prime pleine jusqu’au ${se_jour(pleine.jusqu_au)}` : ""}</div>
+      <button type="button" class="btn btn-primary btn-sm" data-vc="${se_esc(v.name)}">${v.statut === "À valider" ? "🔍 Vérifier et valider" : "📦 Compter"}</button></div>`;
+  },
+
+  /** Les échéances de la prime : 100 % jusqu'au…, 50 %…, 20 %… ; celle qui court en vert. */
+  echeancesVC(v) {
+    const ref = v.termine_le && v.statut !== "En cours" ? String(v.termine_le).slice(0, 10) : frappe.datetime.get_today();
+    let courante = false;
+    return `<div class="se-vc-ech">${(v.echeances || []).map((e) => {
+      const passe = ref > e.jusqu_au, on = !passe && !courante;
+      if (on) courante = true;
+      return `<span class="${on ? "on" : passe ? "passe" : ""}">${Math.round(e.part * 100)} % (${se_argent(e.prime)}) jusqu’au ${se_jour(e.jusqu_au)}</span>`;
+    }).join("")}${!courante && (v.echeances || []).length ? `<span class="passe">au-delà : rien</span>` : ""}</div>`;
+  },
+
+  async chargerConteneurs() {
+    const $c = this.$r.find("#se-vc-contenu");
+    const e = (await frappe.call({ method: SE_VC + "etat" })).message || {};
+    if (this.conteneur || this.comptage || this.onglet !== "verif") return;
+    if (!e.autorise) { $c.empty(); return; }
+    const carte = (v) => `<div class="se-card"><div class="t">🚢 ${se_esc(v.fournisseur || "")} · ${se_lien("Purchase Order", v.purchase_order)}${v.conteneur_no ? ` · conteneur ${v.conteneur_no}` : ""}</div>
+        <div class="plan">Entré en magasin le <b>${se_jour(v.entree_magasin)}</b>${v.pas_commence ? " (à venir)" : ""} · 👤 ${se_esc(v.responsable_nom || "personne")} · ${v.nb_comptees}/${v.nb_lignes} lignes comptées${v.nb_ecarts ? ` · <b class="neg">${v.nb_ecarts} écart(s)</b>` : ""}${v.renvois ? ` · renvoyé ${v.renvois}×` : ""}</div>
+        ${v.motif_renvoi && v.statut === "En cours" ? `<div class="se-alerte">↩️ ${se_esc(v.motif_renvoi)}</div>` : ""}
+        ${this.echeancesVC(v)}
+        ${v.statut === "À valider" ? `<div class="plan">✅ Tout compté et rangé le ${se_jour(v.termine_le)} : ${v.jours} j → ${Math.round((v.part_delai || 0) * 100)} %${e.direction ? "" : ` — <span class="se-attente">à valider par la direction</span>`}</div>` : ""}
+        <button type="button" class="btn btn-primary" data-vc="${se_esc(v.name)}">${v.statut === "À valider" ? (e.direction ? "🔍 Vérifier et valider" : "Voir") : v.nb_comptees ? "📦 Reprendre le comptage" : "📦 Compter"}</button></div>`;
+    const fermee = (v) => `<div class="se-v-h" data-vc="${se_esc(v.name)}"><span class="d">${se_jour(v.valide_le || v.entree_magasin)}</span>
+        <span class="n">${v.statut === "Validée" ? `✅ ${se_esc(v.fournisseur || "")} · ${v.jours} j → ${Math.round((v.part_delai || 0) * 100)} % · prime ${se_argent(v.prime)}${v.purchase_receipt ? ` · réception ${se_esc(v.purchase_receipt)}` : ""}` : `✖️ ${se_esc(v.fournisseur || "")} annulée${v.motif_annulation ? ` · ${se_esc(v.motif_annulation)}` : ""}`}</span><span class="v"></span><span class="fleche">▶</span></div>`;
+    const ouvertes = e.ouvertes || [];
+    $c.html(`<div class="se-titre">🚢 Conteneurs</div>
+      ${e.direction ? `<div class="se-note" style="margin:0 2px 8px">Posez la date d’entrée en magasin d’une commande d’achat d’import validée : la fiche s’ouvre pour ${se_esc((e.responsable_defaut || {}).nom || "le responsable du stock")}, le compte à rebours de sa prime part de ce jour.
+        <div style="margin-top:6px"><button type="button" class="btn btn-default btn-sm" data-vc-lancer>🚢 Conteneur entré en magasin${e.a_lancer ? ` (${e.a_lancer} commande${e.a_lancer > 1 ? "s" : ""})` : ""}</button></div></div>` : ""}
+      ${ouvertes.map(carte).join("") || `<div class="se-note" style="margin:0 2px 10px">Aucun conteneur en cours.</div>`}
+      ${(e.fermees || []).length ? `<div class="se-v-hist" style="margin-bottom:12px">${e.fermees.map(fermee).join("")}</div>` : ""}
+      <div class="se-titre">🚐 Stocks des employés</div>`);
+    $c.find("[data-vc]").on("click", (ev) => { this.conteneur = $(ev.currentTarget).attr("data-vc"); this.ouvrirConteneur(this.conteneur); });
+    $c.find("[data-vc-lancer]").on("click", () => this.lancerConteneur(e));
+  },
+
+  async lancerConteneur(e) {
+    const cdes = (await frappe.call({ method: SE_VC + "commandes_a_recevoir" })).message || [];
+    if (!cdes.length) {
+      frappe.msgprint("Aucune commande d’achat d’import validée à recevoir. Créez-la depuis la Liste Commande Import (🧾 Commandes d’achat), puis validez-la.");
+      return;
+    }
+    const libelle = (c) => `${c.name} · ${c.supplier}${c.custom_lci_conteneur ? ` · conteneur ${c.custom_lci_conteneur}` : ""} · ${c.nb_lignes} lignes`;
+    const d = new frappe.ui.Dialog({
+      title: "🚢 Conteneur entré en magasin",
+      fields: [
+        { fieldtype: "Select", fieldname: "commande", label: "Commande d’achat", reqd: 1, options: cdes.map((c) => ({ value: c.name, label: libelle(c) })), default: cdes[0].name },
+        { fieldtype: "Date", fieldname: "entree", label: "Entrée en magasin", reqd: 1, default: frappe.datetime.get_today(),
+          description: "Le jour où le conteneur est déchargé chez nous : le compte à rebours de la prime part de ce jour." },
+        { fieldtype: "Link", fieldname: "responsable", label: "Compte et range", options: "Employee", default: (e.responsable_defaut || {}).name,
+          description: "Il reçoit la tâche et la prime du conteneur." },
+      ],
+      primary_action_label: "Ouvrir la vérification",
+      primary_action: async (v) => {
+        const name = (await frappe.call({ method: SE_VC + "lancer", args: v, freeze: true, freeze_message: "Ouverture de la vérification…" })).message;
+        d.hide();
+        frappe.show_alert({ message: `${name} ouverte`, indicator: "green" }, 5);
+        this.conteneur = name;
+        this.ouvrirConteneur(name);
+        this.chargerAttente();
+      },
+    });
+    d.show();
+  },
+
+  /** La feuille du conteneur : une carte par ligne, regroupées par marque d'expédition (ce qui est écrit sur les cartons). */
+  async ouvrirConteneur(name, filtre) {
+    this.conteneur = name;
+    this.filtreVC = filtre || this.filtreVC || "a_faire";
+    const d = (await frappe.call({ method: SE_VC + "detail", args: { name } })).message;
+    if (this.conteneur !== name || this.onglet !== "verif") return;
+    this.$r.find("#se-v-contenu").hide();
+    const $c = this.$r.find("#se-vc-contenu");
+    const f = d.fiche, peutCompter = f.actions.includes("compter"), dir = d.direction;
+    const zonesOpt = (l) => {
+      const siennes = l.zones_article || [];
+      const autres = d.zones.filter((z) => !siennes.includes(z.name));
+      const code = (n) => (d.zones.find((z) => z.name === n) || {}).code || n;
+      return `<option value="">— zone —</option>` + siennes.map((z) => `<option value="${se_esc(z)}">★ ${se_esc(code(z))}</option>`).join("")
+        + autres.map((z) => `<option value="${se_esc(z.name)}">${se_esc(z.code)}</option>`).join("");
+    };
+    const visibles = d.lignes.filter((l) => this.filtreVC === "tout" || (this.filtreVC === "ecarts" ? l.compte && (l.ecart || l.abimees) : !l.compte));
+    const carte = (l) => {
+      const ec = l.compte && ((l.ecart != null && Math.abs(l.ecart) > 1e-6) || l.abimees > 0);
+      const attendu = l.cartons_attendus
+        ? `📦 <b>${l.cartons_attendus} carton${l.cartons_attendus > 1 ? "s" : ""}</b> attendu${l.cartons_attendus > 1 ? "s" : ""} · ouvrez-en <b>${l.a_ouvrir}</b> au hasard et comptez leurs pièces`
+        : "📦 Nombre de cartons inconnu : comptez les cartons, ouvrez-en un sur dix";
+      const res = l.compte ? `<div class="se-vc-res">Compté <b>${se_q(l.qte_comptee)}</b>${l.qte_attendue != null ? ` · attendu ${se_q(l.qte_attendue)}${l.qte_par_carton ? ` (${se_q(l.qte_par_carton)} par carton)` : ""} · <b class="${l.ecart < 0 ? "neg" : l.ecart > 0 ? "pos" : ""}">${l.ecart ? `écart ${se_signe(l.ecart)}` : "✓ conforme"}</b>` : ""}${l.abimees ? ` · <b class="neg">${se_q(l.abimees)} abîmée(s)</b>` : ""}${l.zone ? ` · rangé en ${se_esc((d.zones.find((z) => z.name === l.zone) || {}).code || l.zone)}` : ""}${l.compte_par ? ` <span class="se-note">— ${se_esc(l.compte_par)}</span>` : ""}</div>` : "";
+      const saisie = peutCompter ? `<div class="se-vc-grille">
+          <div><label>Cartons pleins reçus</label><input type="number" min="0" step="1" inputmode="numeric" data-k="cartons_recus" value="${l.compte || l.cartons_recus ? l.cartons_recus : ""}"></div>
+          <div><label>Pièces dans un carton ouvert</label><input type="number" min="0" step="any" inputmode="decimal" data-k="pieces_par_carton" value="${l.compte || l.pieces_par_carton ? l.pieces_par_carton : ""}"></div>
+          <div><label>Pièces en plus (carton entamé, vrac)</label><input type="number" min="0" step="any" inputmode="decimal" data-k="pieces_en_plus" value="${l.pieces_en_plus || ""}"></div>
+          <div><label>Dont abîmées</label><input type="number" min="0" step="any" inputmode="decimal" data-k="abimees" value="${l.abimees || ""}"></div>
+          <div><label>Rangé en</label><select data-k="zone">${zonesOpt(l)}</select></div>
+          <div><label>Commentaire</label><input type="text" data-k="commentaire" value="${se_esc(l.commentaire || "")}"></div>
+        </div>
+        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">
+          ${l.cartons_attendus ? `<button type="button" class="btn btn-default btn-sm" data-tous="${se_esc(l.name)}">📦 Les ${l.cartons_attendus} cartons sont là</button>` : ""}
+          <button type="button" class="btn btn-default btn-sm" data-photo="${se_esc(l.name)}">📷 Photo${l.photo ? " ✓" : ""}</button>
+          <button type="button" class="btn btn-primary btn-sm" data-enr="${se_esc(l.name)}">💾 Enregistrer</button>
+        </div>` : (l.commentaire ? `<div class="se-note">💬 ${se_esc(l.commentaire)}</div>` : "");
+      return `<div class="se-vc-carte ${l.compte ? (ec ? "ecart" : "fait") : ""}" data-l="${se_esc(l.name)}">
+        <div class="se-vc-marque">🏷️ ${se_esc(l.marque || l.item_code)}${l.compte ? " ✅" : ""}${l.hors_commande ? ` <span class="se-badge">hors commande</span>` : ""}</div>
+        <div class="se-vc-art">${se_esc(l.item_code)} · ${se_esc(l.item_name || "")}</div>
+        ${l.hors_commande ? "" : `<div class="se-vc-attendu">${attendu}</div>`}
+        ${res}${saisie}${l.photo ? `<div style="margin-top:6px"><a href="${se_esc(l.photo)}" target="_blank">📷 photo</a></div>` : ""}</div>`;
+    };
+    const b = d.bilan, n = (k) => d.lignes.filter(k).length;
+    $c.html(`<div class="se-note" style="margin:0 2px 8px"><span class="se-lien" data-vc-retour>← Conteneurs</span></div>
+      <div class="se-card"><div class="t">🚢 ${se_esc(f.fournisseur || "")} · ${se_lien("Purchase Order", f.purchase_order)}${f.conteneur_no ? ` · conteneur ${f.conteneur_no}` : ""} · <span class="se-badge">${se_esc(f.statut)}</span></div>
+        <div class="plan">Entré en magasin le <b>${se_jour(f.entree_magasin)}</b> · 👤 ${se_esc(f.responsable_nom || "")} · <b>${b.nb_comptees}/${b.nb_lignes}</b> comptées · ${b.nb_rangees} rangées${dir && b.nb_ecarts ? ` · <b class="neg">${b.nb_ecarts} écart(s) : −${se_q(b.manquants)} / +${se_q(b.surplus)} pièces, ${se_q(b.abimees)} abîmée(s)</b>` : ""}</div>
+        ${this.echeancesVC(f)}
+        ${f.motif_renvoi && f.statut === "En cours" ? `<div class="se-alerte">↩️ Renvoyé : ${se_esc(f.motif_renvoi)}</div>` : ""}
+        ${f.statut === "À valider" ? `<div class="plan">✅ Tout compté et rangé le ${se_jour(f.termine_le)} par ${se_esc(f.termine_par || "")} : ${f.jours} j → ${Math.round((f.part_delai || 0) * 100)} %</div>` : ""}
+        ${f.purchase_receipt ? `<div class="plan">🧾 Réception ${se_lien("Purchase Receipt", f.purchase_receipt)} (brouillon : ajoutez TVA, douane et transport, puis validez)</div>` : ""}
+        ${peutCompter ? `<div class="se-note">Pour chaque marque : comptez les cartons pleins, ouvrez les cartons indiqués et comptez leurs pièces, ajoutez les pièces d’un carton entamé, choisissez la zone où vous rangez (★ = déjà rangé là), puis 💾.</div>` : ""}
+      </div>
+      <div class="se-sous-onglets">
+        <span class="se-chip ${this.filtreVC === "a_faire" ? "on" : ""}" data-vc-f="a_faire">À compter (${n((l) => !l.compte)})</span>
+        <span class="se-chip ${this.filtreVC === "tout" ? "on" : ""}" data-vc-f="tout">Tout (${d.lignes.length})</span>
+        ${dir || f.statut !== "En cours" ? `<span class="se-chip ${this.filtreVC === "ecarts" ? "on" : ""}" data-vc-f="ecarts">Écarts (${n((l) => l.compte && (l.ecart || l.abimees))})</span>` : ""}
+      </div>
+      ${visibles.map(carte).join("") || `<div class="se-vide">${this.filtreVC === "a_faire" ? "Tout est compté." : "Rien ici."}</div>`}
+      <div class="se-vc-barre">
+        ${peutCompter ? `<button type="button" class="btn btn-default btn-sm" data-vc-ajout>＋ Article trouvé hors commande</button>
+          <button type="button" class="btn btn-success" data-vc-fin>✅ Tout est compté et rangé</button>` : ""}
+        ${f.actions.includes("valider") ? `<button type="button" class="btn btn-success" data-vc-valider>✅ Valider (réception en brouillon)</button>
+          <button type="button" class="btn btn-default" data-vc-renvoyer>↩️ Renvoyer</button>` : ""}
+        ${f.actions.includes("annuler") ? `<button type="button" class="btn btn-default btn-sm" data-vc-annuler>✖️ Annuler la fiche</button>` : ""}
+      </div>`);
+    d.lignes.forEach((l) => $c.find(`[data-l="${CSS.escape(l.name)}"] select[data-k="zone"]`).val(l.zone || (l.zones_article || [])[0] || ""));
+    const lire = (nom) => {
+      const $l = $c.find(`[data-l="${CSS.escape(nom)}"]`), v = (k) => $l.find(`[data-k="${k}"]`).val();
+      return { name: nom, cartons_recus: v("cartons_recus") || 0, pieces_par_carton: v("pieces_par_carton") || 0,
+               pieces_en_plus: v("pieces_en_plus") || 0, abimees: v("abimees") || 0, zone: v("zone") || null, commentaire: v("commentaire") || null };
+    };
+    const enregistrer = async (lignes) => {
+      await frappe.call({ method: SE_VC + "enregistrer", args: { name, lignes: JSON.stringify(lignes) }, freeze: true });
+      frappe.show_alert({ message: "Enregistré", indicator: "green" }, 2);
+      this.ouvrirConteneur(name);
+    };
+    $c.find("[data-vc-retour]").on("click", () => { this.conteneur = null; this.chargerVerif(); });
+    $c.find("[data-vc-f]").on("click", (ev) => this.ouvrirConteneur(name, $(ev.currentTarget).attr("data-vc-f")));
+    $c.find("[data-tous]").on("click", (ev) => {
+      const nom = $(ev.currentTarget).attr("data-tous"), l = d.lignes.find((x) => x.name === nom);
+      $c.find(`[data-l="${CSS.escape(nom)}"] [data-k="cartons_recus"]`).val(l.cartons_attendus);
+      $c.find(`[data-l="${CSS.escape(nom)}"] [data-k="pieces_par_carton"]`).focus();
+    });
+    $c.find("[data-enr]").on("click", (ev) => {
+      const s = lire($(ev.currentTarget).attr("data-enr"));
+      if (+s.cartons_recus > 0 && !(+s.pieces_par_carton > 0)) { frappe.msgprint("Ouvrez un carton et comptez ses pièces."); return; }
+      enregistrer([s]);
+    });
+    $c.find("[data-photo]").on("click", (ev) => {
+      const nom = $(ev.currentTarget).attr("data-photo");
+      new frappe.ui.FileUploader({ doctype: "Verification Conteneur", docname: name, folder: "Home/Attachments", restrictions: { allowed_file_types: ["image/*"] },
+        on_success: (file) => enregistrer([{ ...lire(nom), photo: file.file_url }]) });
+    });
+    $c.find("[data-vc-ajout]").on("click", () => {
+      frappe.prompt({ fieldtype: "Link", fieldname: "item_code", options: "Item", label: "Article trouvé", reqd: 1 }, async (v) => {
+        await frappe.call({ method: SE_VC + "ajouter_article", args: { name, item_code: v.item_code }, freeze: true });
+        this.ouvrirConteneur(name, "a_faire");
+      }, "＋ Article trouvé hors commande", "Ajouter");
+    });
+    $c.find("[data-vc-fin]").on("click", () => {
+      frappe.confirm("Tout est compté et rangé ? La direction est prévenue, et c’est cette date qui compte pour la prime.", async () => {
+        await frappe.call({ method: SE_VC + "terminer", args: { name }, freeze: true });
+        frappe.show_alert({ message: "Terminé : à valider par la direction", indicator: "green" }, 5);
+        this.ouvrirConteneur(name, "tout");
+        this.chargerAttente();
+      });
+    });
+    $c.find("[data-vc-valider]").on("click", () => {
+      frappe.confirm(`Valider ? Une réception d’achat en brouillon est créée aux quantités comptées${b.abimees ? " (abîmées déduites)" : ""}, les zones sont posées sur les articles. Rien ne bouge dans le stock avant que vous validiez la réception.`, async () => {
+        const r = (await frappe.call({ method: SE_VC + "valider", args: { name }, freeze: true, freeze_message: "Création de la réception…" })).message;
+        frappe.show_alert({ message: r.purchase_receipt ? `Réception ${r.purchase_receipt} créée (brouillon)` : "Validée (rien reçu)", indicator: "green" }, 6);
+        this.ouvrirConteneur(name, "tout");
+        this.chargerAttente();
+      });
+    });
+    $c.find("[data-vc-renvoyer]").on("click", () => {
+      frappe.prompt({ fieldtype: "Small Text", fieldname: "motif", label: "Ce qui manque (zone pas rangée, ligne à recompter…)", reqd: 1 }, async (v) => {
+        await frappe.call({ method: SE_VC + "renvoyer", args: { name, motif: v.motif }, freeze: true });
+        this.ouvrirConteneur(name, "tout");
+        this.chargerAttente();
+      }, "↩️ Renvoyer", "Renvoyer");
+    });
+    $c.find("[data-vc-annuler]").on("click", () => {
+      frappe.prompt({ fieldtype: "Small Text", fieldname: "motif", label: "Motif", reqd: 1 }, async (v) => {
+        await frappe.call({ method: SE_VC + "annuler", args: { name, motif: v.motif }, freeze: true });
+        this.conteneur = null;
+        this.chargerVerif();
+        this.chargerAttente();
+      }, "✖️ Annuler la fiche", "Annuler la fiche");
+    });
+  },
+});

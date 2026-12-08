@@ -1062,12 +1062,14 @@ class RapportPrime {
     // Conteneurs : payés au trimestre où tout est rangé ; pas encore rangé = rien de payé.
     const p_cont = conteneurs.reduce((a, c) => a + (c.trimestre ? flt(c.prime) : 0), 0);
     h += `<div class="rp-mois"><div class="rp-mois-tete"><span>🚢 Conteneurs</span><span class="rp-mois-total">${f(p_cont)}</span></div>`;
-    if (!conteneurs.length) h += `<div class="rp-mois-sous">Aucun conteneur saisi pour ${d.annee} (Réglages de la prime, onglet « Stock &amp; achats »).</div>`;
+    if (!conteneurs.length) h += `<div class="rp-mois-sous">Aucun conteneur pour ${d.annee} (lancés depuis Stock › Vérif. › 🚢).</div>`;
     conteneurs.forEach((c) => {
       const pct = Math.round(flt(c.part_delai) * 100);
       h += c.termine
-        ? l(pct >= 100 ? "plus" : pct > 0 ? "attente" : "moins", `Arrivé le ${jour(c.arrivee)}, rangé le ${jour(c.range_le)} : ${c.jours} j → ${pct} %${c.facture ? ` <span class="rp-muted">${esc(c.facture)}</span>` : ""}`, f(c.prime))
-        : l("attente", `Arrivé le ${jour(c.arrivee)} — pas encore rangé (${c.jours} j : ${pct} % s’il finit aujourd’hui)`, f(0));
+        ? l(pct >= 100 ? "plus" : pct > 0 ? "attente" : "moins", `Entré le ${jour(c.arrivee)}, rangé le ${jour(c.range_le)} : ${c.jours} j → ${pct} %${c.facture ? ` <span class="rp-muted">${esc(c.facture)}</span>` : ""}`, f(c.prime))
+        : c.a_valider
+          ? l("attente", `Entré le ${jour(c.arrivee)}, terminé le ${jour(c.range_le)} : ${c.jours} j → ${pct} % — à valider par la direction`, f(0))
+          : l("attente", `Entré le ${jour(c.arrivee)} — pas encore rangé (${c.jours} j : ${pct} % s’il finit aujourd’hui)`, f(0));
     });
     h += "</div>";
     // Mouvement géré de l'année, mois par mois.

@@ -69,6 +69,11 @@ def config(cfg) -> dict:
                                "range_le": str(l.range_le) if l.get("range_le") else None,
                                "montant": flt(l.get("montant")) if l.get("montant") is not None else flt(v("conteneur_montant")),
                                "facture": l.get("facture"), "remarque": l.get("remarque")})
+    # Les conteneurs lancés depuis Stock › Vérif. › 🚢 (reception_conteneur) : entrée en magasin et « Terminé » accepté.
+    # Saisie manuelle ci-dessus seulement pour un conteneur reçu sans fiche (sinon il compterait deux fois).
+    from customization_app.reception_conteneur import pour_la_prime
+
+    conteneurs.extend(pour_la_prime(flt(v("conteneur_montant"))))
     return {"depuis": str(cfg.get("date_stock_achats")) if cfg and cfg.get("date_stock_achats") else None,
             "bloc_stock": flt(v("bloc_stock_mois")), "ecart_max": flt(v("ecart_inventaire_max")) / 100.0,
             "verifications_min": flt(v("verifications_min")) / 100.0,
@@ -543,7 +548,10 @@ def lignes(emp, annee: int, debut: str, fin: str, sa: dict, aujourd_hui=None) ->
         p = prime_conteneur(c["montant"], c["arrivee"], c["range_le"], sa["delais_conteneur"], aujourd_hui)
         if not p:
             continue
-        jour = getdate(c["range_le"]) if c["range_le"] else None
+        if c.get("a_valider"):
+            # Terminé mais pas encore validé par la direction : le délai est connu, rien n'est payé.
+            p = {**p, "prime": 0.0, "termine": False, "a_valider": True}
+        jour = getdate(c["range_le"]) if c["range_le"] and not c.get("a_valider") else None
         if jour and jour.year != cint(annee):
             continue
         if not jour and (getdate(c["arrivee"]).year > cint(annee) or aujourd_hui.year != cint(annee)):

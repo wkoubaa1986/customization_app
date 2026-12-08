@@ -1,0 +1,285 @@
+{
+ "actions": [],
+ "creation": "2026-12-09 08:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "purchase_order",
+  "fournisseur",
+  "liste_commande",
+  "conteneur_no",
+  "statut",
+  "entree_magasin",
+  "column_break_1",
+  "responsable",
+  "responsable_nom",
+  "montant_prime",
+  "tache",
+  "section_suivi",
+  "lance_par",
+  "lance_le",
+  "termine_par",
+  "termine_le",
+  "renvois",
+  "motif_renvoi",
+  "column_break_2",
+  "valide_par",
+  "valide_le",
+  "purchase_receipt",
+  "annule_par",
+  "motif_annulation",
+  "nb_lignes",
+  "nb_comptees",
+  "nb_ecarts",
+  "section_lignes",
+  "lignes",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "purchase_order",
+   "fieldtype": "Link",
+   "label": "Commande d’achat",
+   "options": "Purchase Order",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "fournisseur",
+   "fieldtype": "Link",
+   "label": "Fournisseur",
+   "options": "Supplier",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "liste_commande",
+   "fieldtype": "Link",
+   "label": "Liste commande import",
+   "options": "Liste Commande Import",
+   "read_only": 1
+  },
+  {
+   "fieldname": "conteneur_no",
+   "fieldtype": "Int",
+   "label": "Conteneur n°",
+   "read_only": 1
+  },
+  {
+   "fieldname": "statut",
+   "fieldtype": "Select",
+   "label": "Statut",
+   "options": "En cours\nÀ valider\nValidée\nAnnulée",
+   "default": "En cours",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "entree_magasin",
+   "fieldtype": "Date",
+   "label": "Entrée en magasin",
+   "reqd": 1,
+   "in_list_view": 1,
+   "description": "Posée par la direction : le compte à rebours de la prime du conteneur part de ce jour."
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "responsable",
+   "fieldtype": "Link",
+   "label": "Compte et range",
+   "options": "Employee"
+  },
+  {
+   "fieldname": "responsable_nom",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "fetch_from": "responsable.employee_name",
+   "read_only": 1
+  },
+  {
+   "fieldname": "montant_prime",
+   "fieldtype": "Currency",
+   "label": "Prime du conteneur",
+   "read_only": 1,
+   "description": "Montant plein (réglage « Stock & achats » au lancement) : 100 / 50 / 20 % selon le délai."
+  },
+  {
+   "fieldname": "tache",
+   "fieldtype": "Link",
+   "label": "Tâche",
+   "options": "Tache de travail",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_suivi",
+   "fieldtype": "Section Break",
+   "label": "Suivi"
+  },
+  {
+   "fieldname": "lance_par",
+   "fieldtype": "Link",
+   "label": "Lancée par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "lance_le",
+   "fieldtype": "Datetime",
+   "label": "Lancée le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "termine_par",
+   "fieldtype": "Link",
+   "label": "Terminée par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "termine_le",
+   "fieldtype": "Datetime",
+   "label": "Tout compté et rangé le",
+   "read_only": 1,
+   "description": "Le dernier « Terminé » accepté : c’est cette date qui compte pour la prime."
+  },
+  {
+   "fieldname": "renvois",
+   "fieldtype": "Int",
+   "label": "Renvois",
+   "read_only": 1
+  },
+  {
+   "fieldname": "motif_renvoi",
+   "fieldtype": "Small Text",
+   "label": "Dernier motif de renvoi",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "valide_par",
+   "fieldtype": "Link",
+   "label": "Validée par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "valide_le",
+   "fieldtype": "Datetime",
+   "label": "Validée le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "purchase_receipt",
+   "fieldtype": "Link",
+   "label": "Réception d’achat",
+   "options": "Purchase Receipt",
+   "read_only": 1
+  },
+  {
+   "fieldname": "annule_par",
+   "fieldtype": "Link",
+   "label": "Annulée par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "motif_annulation",
+   "fieldtype": "Small Text",
+   "label": "Motif d’annulation",
+   "read_only": 1
+  },
+  {
+   "fieldname": "nb_lignes",
+   "fieldtype": "Int",
+   "label": "Lignes",
+   "read_only": 1
+  },
+  {
+   "fieldname": "nb_comptees",
+   "fieldtype": "Int",
+   "label": "Comptées",
+   "read_only": 1
+  },
+  {
+   "fieldname": "nb_ecarts",
+   "fieldtype": "Int",
+   "label": "Écarts",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_lignes",
+   "fieldtype": "Section Break",
+   "label": "Articles"
+  },
+  {
+   "fieldname": "lignes",
+   "fieldtype": "Table",
+   "label": "Lignes",
+   "options": "Verification Conteneur Ligne"
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-09 08:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Verification Conteneur",
+ "owner": "Administrator",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "VCONT-.YYYY.-.#####",
+ "naming_rule": "Expression (old style)",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Responsable magasin",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "print": 1,
+   "report": 1,
+   "export": 1
+  },
+  {
+   "role": "Inventaire Magasin",
+   "read": 1,
+   "write": 1,
+   "print": 1,
+   "report": 1
+  },
+  {
+   "role": "Stock Manager",
+   "read": 1,
+   "report": 1,
+   "export": 1
+  }
+ ],
+ "track_changes": 1,
+ "title_field": "purchase_order",
+ "description": "Réception d’un conteneur d’import : comptée par carton et rangée par le responsable du stock, lancée et validée par la direction (Stock › Vérif. › 🚢)."
+}

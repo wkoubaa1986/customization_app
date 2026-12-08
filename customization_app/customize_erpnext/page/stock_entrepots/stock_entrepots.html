@@ -93,6 +93,19 @@
     .se-valide { font-size: 12px; color: #15803d; margin-top: 3px; }
     .se-valide .ecart { color: #b91c1c; font-weight: 600; }
     .se-badge-n { display: inline-block; min-width: 18px; font-size: 11px; border-radius: 9px; padding: 0 5px; background: #f59e0b; color: #fff; margin-left: 4px; font-weight: 700; }
+    .se-vc-carte { border: 1px solid var(--border-color, #e4e8ee); border-radius: 12px; padding: 10px 12px; margin: 0 0 10px; background: var(--card-bg, #fff); }
+    .se-vc-carte.fait { border-color: #86efac; background: #f0fdf4; } .se-vc-carte.ecart { border-color: #fca5a5; background: #fff7f7; }
+    .se-vc-marque { font-size: 17px; font-weight: 800; letter-spacing: .3px; }
+    .se-vc-art { font-size: 12.5px; color: #475569; margin: 2px 0 6px; }
+    .se-vc-attendu { font-size: 14px; margin: 4px 0 8px; }
+    .se-vc-grille { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; }
+    .se-vc-grille label { font-size: 11.5px; color: #64748b; margin: 0; display: block; }
+    .se-vc-grille input, .se-vc-grille select { width: 100%; height: 40px; font-size: 16px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 0 8px; }
+    .se-vc-res { font-size: 13px; margin-top: 6px; }
+    .se-vc-ech { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+    .se-vc-ech span { font-size: 12px; border-radius: 8px; padding: 2px 8px; background: #f1f5f9; color: #475569; }
+    .se-vc-ech span.on { background: #dcfce7; color: #166534; font-weight: 700; } .se-vc-ech span.passe { text-decoration: line-through; opacity: .6; }
+    .se-vc-barre { padding: 10px 0 80px; border-top: 1px solid #e2e8f0; display: flex; gap: 8px; flex-wrap: wrap; }
     .se-bandeau { border: 1px solid #f59e0b; background: #fffbeb; border-radius: 12px; padding: 10px 12px; margin: 6px 0 10px; }
     .se-bandeau .t { font-weight: 700; font-size: 14px; color: #92400e; }
     .se-bandeau .d { font-size: 12.5px; color: #78350f; margin-top: 2px; }
@@ -349,6 +362,7 @@
   </div>
 
   <div class="se-vue" data-vue="verif" style="display:none">
+    <div id="se-vc-contenu"></div>
     <div id="se-v-contenu"></div>
   </div>
 

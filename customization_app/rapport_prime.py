@@ -2969,12 +2969,12 @@ def _stock_achats_pdf(d: dict, m, esc, format_date) -> str:
         if not conteneurs:
             h.append("<div class='muted'>Aucun conteneur sur la période.</div>")
         else:
-            h.append("<table><thead><tr><th>Arrivé le</th><th>Compté et rangé le</th><th>Facture</th><th class='num'>Jours</th>"
+            h.append("<table><thead><tr><th>Entré en magasin le</th><th>Compté et rangé le</th><th>Commande / facture</th><th class='num'>Jours</th>"
                      "<th class='num'>Part</th><th class='num'>Montant</th><th class='num'>Prime</th></tr></thead><tbody>")
             for c in conteneurs:
                 h.append(f"<tr><td>{format_date(c['arrivee'])}</td><td>{format_date(c['range_le']) if c.get('range_le') else 'pas encore'}</td>"
                          f"<td>{esc(c.get('facture') or '')}</td><td class='num'>{c['jours']}</td>"
-                         f"<td class='num'>{flt(c['part_delai'] * 100, 0):g} %{'' if c.get('termine') else ' (si fini aujourd&#39;hui)'}</td>"
+                         f"<td class='num'>{flt(c['part_delai'] * 100, 0):g} %{'' if c.get('termine') else ' (à valider)' if c.get('a_valider') else ' (si fini aujourd&#39;hui)'}</td>"
                          f"<td class='num'>{m(c['montant'])}</td><td class='num'><b>{m(c['prime'])}</b></td></tr>")
             h.append("</tbody></table>")
     mv = sa.get("mouvement") or {}

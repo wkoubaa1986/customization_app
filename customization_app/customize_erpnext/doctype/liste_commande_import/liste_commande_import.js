@@ -119,6 +119,7 @@ frappe.ui.form.on("Liste Commande Import", {
 
     frm.add_custom_button(__("🏭 Produits assemblables"), () => lci_estimation_dialog(frm));
     frm.add_custom_button(__("🚢 Répartir en conteneurs"), () => lci_conteneurs_dialog(frm));
+    frm.add_custom_button(__("🧾 Commandes d'achat"), () => lci_commandes_achat(frm));
 
     frm.add_custom_button(__("📩 Importer la réponse du fournisseur"),
       () => lci_reponse_import(frm), __("💰 Prix"));
@@ -4316,4 +4317,72 @@ function lci_pl_paiements(frm, c) {
         : flt(p.montant) && flt(c.montant) ? ` · ${format_number(100 * flt(p.montant) / flt(c.montant), null, 1)} %` : ""} · <b>${format_currency(flt(p.montant), dev)}</b>`).join(" &nbsp;|&nbsp; ")}
     ${Math.abs(reste) < 0.01 ? `<span style="color:#237804"> · ✓ 100 %</span>`
       : `<span style="color:#a8071a"> · ${__("reste")} ${format_currency(reste, dev)}</span>`}</div>`;
+}
+
+
+// ── Commandes d'achat par conteneur (09/12/2026, reception_conteneur.py) ─────────────────────────────────────────
+// « À partir d'une commande, je crée facilement une commande d'achat » : une commande d'achat (brouillon) par conteneur
+// du plan de chargement, aux quantités et prix retenus, avec la marque d'expédition et la quantité par carton de chaque
+// ligne. La date d'entrée en magasin se pose ensuite dans Stock › Vérif. › 🚢, sur la commande validée.
+function lci_commandes_achat(frm) {
+  const API = "customization_app.reception_conteneur.";
+  const esc = frappe.utils.escape_html;
+  const d = new frappe.ui.Dialog({
+    title: __("🧾 Commandes d'achat par conteneur"), size: "extra-large",
+    fields: [
+      { fieldtype: "Float", fieldname: "taux", label: __("Taux"), precision: 4 },
+      { fieldtype: "HTML", fieldname: "corps" },
+    ],
+  });
+  const peindre = (r) => {
+    const etrangere = r.devise !== r.devise_societe;
+    d.fields_dict.taux.df.label = `1 ${r.devise} = … ${r.devise_societe} (taux de la commande, modifiable ensuite)`;
+    d.fields_dict.taux.df.hidden = !etrangere;
+    d.fields_dict.taux.refresh();
+    if (etrangere && !d.get_value("taux") && r.taux_propose) d.set_value("taux", r.taux_propose);
+    const fmt = (v) => format_currency(v, r.devise);
+    const ligne = (c) => {
+      const cde = c.commande;
+      let etat;
+      if (!cde) {
+        const bloque = (c.sans_article || []).length || (c.problemes || []).length;
+        etat = bloque ? `<span class="text-danger">${__("à régler d’abord")}</span>`
+          : `<button class="btn btn-primary btn-xs" data-creer="${c.no}">${__("Créer la commande d’achat")}</button>`;
+      } else {
+        const v = cde.custom_verification_conteneur;
+        etat = `<a href="/app/purchase-order/${encodeURIComponent(cde.name)}">${esc(cde.name)}</a> · `
+          + (cde.docstatus === 0 ? `<b class="text-warning">${__("brouillon : à relire et valider")}</b>`
+            : cde.custom_entree_magasin
+              ? `${__("entrée en magasin le")} ${frappe.datetime.str_to_user(cde.custom_entree_magasin)}${v ? ` · <a href="/app/stock-entrepots?verif_conteneur=${encodeURIComponent(v)}">${esc(cde.verification_statut || "")}</a>` : ""}`
+              : `${__("validée — entrée en magasin à poser dans")} <a href="/app/stock-entrepots">Stock › Vérif. › 🚢</a>`);
+      }
+      const alertes = [];
+      if ((c.sans_article || []).length) alertes.push(`<div class="text-danger">${__("Sans article du catalogue")} : ${c.sans_article.map(esc).join(", ")}</div>`);
+      (c.problemes || []).forEach((p) => alertes.push(`<div class="text-danger">${esc(p)}</div>`));
+      if ((c.ensembles || []).length) alertes.push(`<div class="text-muted small">${__("Ensembles commandés en")} : ${c.ensembles.map(esc).join(" · ")}</div>`);
+      if (c.sans_prix) alertes.push(`<div class="text-warning small">${c.sans_prix} ${__("ligne(s) sans prix (à 0 sur la commande)")}</div>`);
+      if (c.sans_carton) alertes.push(`<div class="text-muted small">${c.sans_carton} ${__("ligne(s) sans quantité par carton : comptées sans le nombre de cartons attendu")}</div>`);
+      return `<tr><td><b>${c.sans_plan ? __("Toute la liste") : `${__("Conteneur")} ${c.no}`}</b>${c.type ? `<div class="text-muted small">${esc(c.type)}</div>` : ""}</td>
+        <td>${c.date ? frappe.datetime.str_to_user(c.date) : ""}</td><td class="text-right">${c.nb_lignes}</td>
+        <td class="text-right">${fmt(c.montant)}</td><td class="text-right">${c.cartons || ""}</td>
+        <td>${etat}${alertes.join("")}</td></tr>`;
+    };
+    d.fields_dict.corps.$wrapper.html(`
+      <div class="text-muted small" style="margin-bottom:8px">${__("Une commande d’achat par conteneur du plan, aux quantités et prix retenus, dans le Magasin. Chaque ligne garde sa marque d’expédition et sa quantité par carton : Hedi comptera par carton. Un osmoseur (ensemble) est commandé comme sa machine, un pack en ses cartouches. Pas de TVA sur la commande : elle se paie en douane.")}</div>
+      ${(r.hors_plan || []).length ? `<div class="alert alert-warning small">${__("Dans aucun conteneur (refaire « 🚢 Répartir en conteneurs »)")} : ${r.hors_plan.map(esc).join(", ")}</div>` : ""}
+      <table class="table table-bordered table-condensed small"><thead><tr><th>${__("Conteneur")}</th><th>${__("Départ prévu")}</th>
+        <th class="text-right">${__("Lignes")}</th><th class="text-right">${__("Montant")}</th><th class="text-right">${__("Cartons")}</th><th>${__("Commande d’achat")}</th></tr></thead>
+        <tbody>${r.conteneurs.map(ligne).join("")}</tbody></table>`);
+    d.fields_dict.corps.$wrapper.find("[data-creer]").on("click", async (e) => {
+      const no = $(e.currentTarget).attr("data-creer");
+      if (etrangere && !(d.get_value("taux") > 0)) { frappe.msgprint(__("Indiquez le taux de change.")); return; }
+      const name = (await frappe.call({ method: API + "creer_commande_achat", args: { liste: frm.doc.name, conteneur: no, taux: d.get_value("taux") },
+        freeze: true, freeze_message: __("Création de la commande d’achat…") })).message;
+      frappe.show_alert({ message: `${name} ${__("créée (brouillon)")}`, indicator: "green" }, 5);
+      charger();
+    });
+  };
+  const charger = () => frappe.call({ method: API + "commandes_de_la_liste", args: { liste: frm.doc.name }, freeze: true })
+    .then((r) => { peindre(r.message); d.show(); });
+  charger();
 }

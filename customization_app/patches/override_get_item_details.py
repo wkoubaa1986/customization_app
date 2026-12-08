@@ -33,4 +33,14 @@ def execute():
         if hasattr(mod, "get_item_details") and getattr(mod, "get_item_details") is old:
             setattr(mod, "get_item_details", my_get_item_details)
 
+    # ERPNext v15.123 : la validation d'un document (set_missing_item_details) appelle `_get_item_details`, qui lit
+    # `validate_item_details` du module d'ERPNext — le remplacement ci-dessus ne la couvrait plus et une commande
+    # d'achat d'un modèle stocké (AP-C, AP-P…) était refusée (« is a template », constaté le 09/12/2026). Notre
+    # version ne bloque pas les modèles, comme voulu (« patch to allow purchasing template »).
+    from customization_app.get_item_details import validate_item_details as my_validate_item_details
+
+    if not hasattr(target, "_orig_validate_item_details"):
+        setattr(target, "_orig_validate_item_details", getattr(target, "validate_item_details", None))
+    setattr(target, "validate_item_details", my_validate_item_details)
+
     print("✅ get_item_details override applied.")
