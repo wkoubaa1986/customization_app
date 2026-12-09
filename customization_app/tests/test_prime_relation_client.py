@@ -155,13 +155,17 @@ class TestNouvellesMesuresPur(unittest.TestCase):
                {"encaissement": "E2", "jour": "2026-11-10", "client": "C2", "valeur": 500, "bl": "BL2", "bl_date": "2026-11-01"},
                {"encaissement": "E3", "jour": "2026-11-10", "client": "C3", "valeur": 200, "bl": "BL3", "bl_date": "2026-08-01"},
                {"encaissement": "E4", "jour": "2026-11-10", "client": "C4", "valeur": 300, "bl": None, "bl_date": None},
-               {"encaissement": "E5", "jour": "2026-11-10", "client": "C5", "valeur": 400, "bl": "BL5", "bl_date": "2026-06-01"}]
-        rel = {"C1": [date(2026, 10, 1), date(2026, 11, 5)],    # dernière relance 5 jours avant : 3 %
+               {"encaissement": "E5", "jour": "2026-11-10", "client": "C5", "valeur": 400, "bl": "BL5", "bl_date": "2026-06-01"},
+               {"encaissement": "E6", "jour": "2026-11-10", "client": "C6", "valeur": 600, "bl": "BL6", "bl_date": "2026-10-01"}]
+        rel = {"C1": [date(2026, 11, 5), date(2026, 10, 1)],    # PREMIÈRE relance (01/10), 40 jours avant : 0,5 %
                "C2": [date(2026, 11, 8)],                        # dette de 7 jours à la relance : rien
                "C4": [date(2026, 11, 9)],                        # BL inconnu : rien
-               "C5": [date(2026, 9, 1), date(2026, 11, 20)]}     # relance après l'encaissement ignorée : 70 j → rien
+               "C5": [date(2026, 9, 1), date(2026, 11, 20)],     # relance après l'encaissement ignorée : 70 j → rien
+               "C6": [date(2026, 10, 20), date(2026, 11, 5)]}    # 20/10 : dette de 19 j, ne compte pas ; 05/11 : 3 %
         r = {x["encaissement"]: x for x in P.dettes_apres_relance(enc, rel, 30, (0.03, 0.01, 0.005))}
-        self.assertEqual((r["E1"]["jours"], r["E1"]["taux"], r["E1"]["prime"]), (5, 0.03, 30.0))
+        self.assertEqual((r["E1"]["relance"], r["E1"]["jours"], r["E1"]["taux"], r["E1"]["prime"]),
+                         ("2026-10-01", 40, 0.005, 5.0))       # rappeler la veille ne remet pas le compteur à zéro
+        self.assertEqual((r["E6"]["relance"], r["E6"]["jours"], r["E6"]["prime"]), ("2026-11-05", 5, 18.0))
         self.assertEqual(r["E2"]["prime"], 0.0)
         self.assertIn("moins de 30 jours", r["E2"]["raison"])
         self.assertIn("pas de relance", r["E3"]["raison"])

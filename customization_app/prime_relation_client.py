@@ -383,16 +383,19 @@ def taux_apres_relance(jours: int, taux_paliers) -> float:
 
 
 def dettes_apres_relance(encaissements, relances: dict, age_min: int, taux_paliers) -> list[dict]:
-    """PURE. Pour chaque encaissement d'une dette qui lui est confiée : sa dernière relance par téléphone avant
-    l'encaissement ; la dette compte si son bon de livraison avait au moins `age_min` jours le jour de la relance ;
-    le taux suit le délai entre la relance et l'encaissement.
+    """PURE. Pour chaque encaissement d'une dette qui lui est confiée : sa PREMIÈRE relance par téléphone une fois la
+    dette âgée d'au moins `age_min` jours (sa décision du 09/12/2026 — rappeler chaque semaine ne remet pas le
+    compteur à zéro) ; une relance faite avant ces `age_min` jours ne compte pas. Le taux suit le délai entre cette
+    première relance et l'encaissement.
     `encaissements` : [{"encaissement", "jour", "client", "valeur", "bl", "bl_date"}] ;
     `relances` : {client: [jours de ses relances par téléphone]}."""
     out = []
     for e in encaissements or []:
         jour = getdate(e["jour"])
-        avant = [getdate(r) for r in relances.get(e["client"], []) if getdate(r) <= jour]
-        relance = max(avant) if avant else None
+        avant = sorted(getdate(r) for r in relances.get(e["client"], []) if getdate(r) <= jour)
+        bl_date = getdate(e["bl_date"]) if e.get("bl_date") else None
+        assez_vieille = [r for r in avant if bl_date and (r - bl_date).days >= cint(age_min)]
+        relance = assez_vieille[0] if assez_vieille else (avant[-1] if avant else None)
         ligne = {"encaissement": e.get("encaissement"), "jour": str(jour), "client": e["client"],
                  "valeur": flt(e["valeur"], PRECISION), "bl": e.get("bl"),
                  "bl_date": str(getdate(e["bl_date"])) if e.get("bl_date") else None,
@@ -401,7 +404,7 @@ def dettes_apres_relance(encaissements, relances: dict, age_min: int, taux_palie
             ligne["raison"] = "pas de relance par téléphone avant l'encaissement"
         elif not e.get("bl_date"):
             ligne["raison"] = "bon de livraison inconnu"
-        elif (relance - getdate(e["bl_date"])).days < cint(age_min):
+        elif not assez_vieille:
             ligne["raison"] = f"dette de moins de {cint(age_min)} jours le jour de la relance"
         else:
             j = (jour - relance).days
