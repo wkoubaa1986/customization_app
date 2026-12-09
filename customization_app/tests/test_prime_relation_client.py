@@ -37,6 +37,33 @@ class TestReglagesPur(unittest.TestCase):
         self.assertNotIn("entretiens_mois_min", P.DEFAUTS)     # remplacé par le remplissage des techniciens
         self.assertEqual(P.regles(rc)["dette_taux"], [0.03, 0.01, 0.005])
 
+    def test_resume_de_sa_prime(self):
+        self.assertEqual(P.resume(P.config(None)), ("règles proposées, date de départ à définir.", []))
+        rc = P.config(frappe._dict(date_relation_client="2027-01-01"))
+        for regles in (rc, P.regles(rc)):                    # l'onglet reçoit regles() : listes au lieu de tuples
+            texte, conditions = P.resume(regles)
+            self.assertIn("jusqu’à 100 DT par mois", texte)
+            self.assertIn("Planning 60 DT, Clients & caisse 40 DT", texte)
+            self.assertEqual(len(conditions), 6)
+            planning, suivi, volume, dette, design, annuelle = conditions
+            self.assertIn("≥ 85 % (5 interventions par jour de présence)", planning)
+            self.assertIn("≥ 75 %", planning)
+            self.assertIn("au plus 2 rendez-vous annulé(s) « Retard Aqua World »", planning)
+            self.assertIn("au plus tard le lendemain ≥ 85 %", suivi)
+            self.assertIn("sous 24 h ≥ 90 % (le dimanche ne compte pas)", suivi)
+            self.assertIn("sous 3 jours ≥ 80 %", suivi)
+            self.assertIn("sous 48 h ≥ 90 %", suivi)
+            self.assertIn("1,5 DT par intervention", volume)
+            self.assertIn("3 % sous 7 jours / 1 % sous 30 jours / 0,5 % sous 60 jours", dette)
+            self.assertIn("200 DT au plus par mois", dette)
+            self.assertIn("50 DT par design validé", design)
+            self.assertIn("100 % remis dans les 3 jours, 50 % jusqu’à 7 jours", design)
+            self.assertIn("jamais une commande déjà dans la prime d’un vendeur", annuelle)
+        _, conditions = P.resume(P.config(frappe._dict(date_relation_client="2027-01-01", dette_plafond_mois=0,
+                                                         appels_delai_jours=0)))
+        self.assertNotIn("au plus par mois", conditions[3])    # 0 = sans plafond
+        self.assertIn("appelés le jour même", conditions[1])
+
     def test_cases_de_sa_carte(self):
         c = P.cases()
         self.assertEqual([x["cle"] for x in c], ["bloc_rdv", "bloc_suivi", "volume", "dette", "design", "prospection"])

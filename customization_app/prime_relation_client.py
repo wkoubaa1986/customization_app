@@ -149,6 +149,46 @@ def regles(rc: dict) -> dict:
     return {k: (list(v) if isinstance(v, tuple) else v) for k, v in (rc or {}).items()}
 
 
+def resume(rc: dict) -> tuple[str, list[str]]:
+    """PURE. Sa prime en clair pour l'onglet « Primes » : une phrase (sans la date de départ, ajoutée par l'appelant)
+    et les conditions, chiffres tirés des réglages (`rc` : `config()` ou `regles()`)."""
+    if not (rc or {}).get("depuis"):
+        return "règles proposées, date de départ à définir.", []
+    bloc = flt(rc["bloc_rdv"]) + flt(rc["bloc_suivi"])
+    quand = ("le jour même" if not rc["appels_delai"] else "au plus tard le lendemain" if rc["appels_delai"] == 1
+             else f"sous {rc['appels_delai']} jours")
+    dette = " / ".join(f"{pourcent(t, 1).replace(',0 ', ' ')} sous {j} jours"
+                       for t, j in zip(rc["dette_taux"], DETTE_DELAIS))
+    plafond = f", {nombre(rc['dette_plafond'])} DT au plus par mois" if flt(rc["dette_plafond"]) > 0 else ""
+    j100, j50 = rc["design_delais"]
+    texte = (f"jusqu’à {nombre(bloc)} DT par mois en deux blocs ({NOMS[LIGNE_BLOC_RDV]} {nombre(rc['bloc_rdv'])} DT, "
+             f"{NOMS[LIGNE_BLOC_SUIVI]} {nombre(rc['bloc_suivi'])} DT) : chaque condition tenue rapporte sa part du bloc, "
+             "un mois sans rien à mesurer compte comme tenu. S’y ajoutent les interventions en plus, les dettes "
+             "encaissées après ses relances, les designs d’emballage et la prime de fin d’année.")
+    conditions = [
+        f"{NOMS[LIGNE_BLOC_RDV]} ({nombre(rc['bloc_rdv'])} DT, un tiers par condition) · planning des techniciens rempli "
+        f"≥ {pourcent(rc['remplissage_min'])} ({rc['par_jour']} interventions par jour de présence) · rendez-vous "
+        f"planifiés qui ont eu lieu ≥ {pourcent(rc['rdv_tenus_min'])} · au plus {rc['retards_max']} rendez-vous "
+        f"annulé(s) « {RETARD_AQUA_WORLD} ».",
+        f"{NOMS[LIGNE_BLOC_SUIVI]} ({nombre(rc['bloc_suivi'])} DT, un cinquième par condition) · clients des listes du "
+        f"jour appelés {quand} ≥ {pourcent(rc['appels_min'])} · commandes du site prises en main sous "
+        f"{rc['web_heures']} h ≥ {pourcent(rc['web_min'])} (le dimanche ne compte pas) · rendez-vous annulés rappelés "
+        f"sous {rc['recontact_jours']} jours ≥ {pourcent(rc['recontact_min'])} · au plus {rc['caisses_retard_max']} "
+        f"caisse(s) comptée(s) après son jour · « Pas content » pris en charge sous {rc['pas_content_heures']} h "
+        f"≥ {pourcent(rc['pas_content_min'])}.",
+        f"{NOMS[LIGNE_VOLUME]} · {nombre(rc['bonus_intervention'], 1)} DT par intervention des techniciens au-delà de "
+        f"{pourcent(rc['remplissage_min'])} de leur capacité du mois.",
+        f"{NOMS[LIGNE_DETTE]} · dettes de {rc['dette_age_min']} jours et plus payées après sa relance par téléphone : "
+        f"{dette} après la relance{plafond}.",
+        f"{NOMS[LIGNE_DESIGN]} · {nombre(rc['design_montant'])} DT par design validé par la direction : 100 % remis "
+        f"dans les {j100} jours, 50 % jusqu’à {j50} jours, rien au-delà.",
+        "Prime de fin d’année · barème par tranches sur le CA HT livré des commandes d’entretien et de réparation "
+        "faites (en entier) et de ses propres commandes (sans main-d’œuvre ni livraison) ; jamais une commande déjà "
+        "dans la prime d’un vendeur.",
+    ]
+    return texte, conditions
+
+
 def cases() -> list[dict]:
     """Les cases de sa carte de prime, celles « à définir » comprises (affichées vides)."""
     return [dict(c) for c in CASES]

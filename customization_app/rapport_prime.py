@@ -2993,11 +2993,8 @@ def _resume_regles_employe(detail, regles, periode, taux_vente, taux_mo):
     relation = detail.get("relation_client") or {}
     if relation:
         rc = relation["regles"]
-        conditions = [f"Rendez-vous · jusqu’à {nombre(rc['bloc_rdv'])} DT par mois pour les appels, les entretiens et les rendez-vous tenus.",
-                      f"Suivi et caisse · jusqu’à {nombre(rc['bloc_suivi'])} DT par mois pour la caisse et le rappel des rendez-vous annulés.",
-                      "La prime annuelle suit le barème affecté sur le CA HT livré des commandes d’entretien et de réparation."]
-        ajouter(PRC.MODE, ("Règles proposées, date de départ à définir." if not rc["depuis"]
-                           else depart(rc["depuis"]) + "chaque condition remplie rapporte sa part du bloc mensuel."), conditions)
+        texte, conditions = PRC.resume(rc)
+        ajouter(PRC.MODE, (depart(rc["depuis"]) if rc.get("depuis") else "") + texte, conditions)
     annuelle = detail.get("annuelle") or {}
     ecarts = annuelle.get("ecarts_stock")
     if ecarts:
