@@ -878,29 +878,53 @@ def lignes(emp, annee: int, debut: str, fin: str, rc: dict, aujourd_hui=None) ->
 
 # --------------------------------------------------------------------------- prime annuelle
 
-def base_annuelle(debut: str, fin: str) -> dict:
-    """La base de sa prime de fin d'année : le CA HT livré (BL validés, retours en moins) des commandes rattachées à
-    une tâche d'entretien ou de réparation faite — ce que l'agenda qu'elle remplit rapporte —, sans les machines
-    (déjà payées au vendeur) ni la livraison (sa décision du 09/12/2026). Par mois de BL."""
-    rows = frappe.db.sql(f"""
-        SELECT DATE_FORMAT(dn.posting_date, '%%Y-%%m') AS mois, SUM(i.base_net_amount) AS ht,
-               COUNT(DISTINCT i.against_sales_order) AS commandes
-        FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
-        WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %(d)s AND %(f)s
-          AND IFNULL(i.item_group, '') NOT IN %(hors)s
-          AND i.against_sales_order IN (
+def _ses_utilisateurs(employee=None) -> tuple:
+    """Les comptes dont les commandes comptent dans la base : l'employée donnée, sinon celle(s) dont la prime est en
+    mode « Relation client » dans Config Prime."""
+    if employee:
+        emps = [employee]
+    else:
+        emps = frappe.get_all("Config Prime Employe", filters={"parenttype": "Config Prime", "mode": MODE},
+                              pluck="employee") if frappe.db.exists("DocType", "Config Prime Employe") else []
+    users = [u for u in (frappe.db.get_value("Employee", e, "user_id") for e in emps) if u]
+    return tuple(users) or ("",)
+
+
+def base_annuelle(debut: str, fin: str, employee=None) -> dict:
+    """La base de sa prime de fin d'année : le CA HT livré (BL validés, retours en moins), sans les machines (déjà
+    payées au vendeur) ni la livraison (sa décision du 09/12/2026), par mois de BL, des commandes
+    - rattachées à une tâche d'entretien ou de réparation faite — ce que l'agenda qu'elle remplit rapporte ;
+    - ET de celles qu'elle a créées elle-même (sa décision du 09/12/2026), comptées une seule fois.
+    `employee` : la sienne ; sans, l'employée en mode « Relation client »."""
+    valeurs = {"d": debut, "f": fin, "types": TYPES_CA, "hors": GROUPES_HORS_BASE, "users": _ses_utilisateurs(employee)}
+    entretien = f"""i.against_sales_order IN (
               SELECT t.commande_client FROM `tab{TACHE}` t
               WHERE t.status = 'Completed' AND t.custom_type_dintervention IN %(types)s
-                AND IFNULL(t.commande_client, '') != '')
+                AND IFNULL(t.commande_client, '') != '')"""
+    rows = frappe.db.sql(f"""
+        SELECT DATE_FORMAT(dn.posting_date, '%%Y-%%m') AS mois, SUM(i.base_net_amount) AS ht,
+               SUM(CASE WHEN {entretien} THEN i.base_net_amount ELSE 0 END) AS ht_entretien,
+               COUNT(DISTINCT i.against_sales_order) AS commandes,
+               COUNT(DISTINCT CASE WHEN {entretien} THEN NULL ELSE i.against_sales_order END) AS ses_commandes
+        FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
+        JOIN `tabSales Order` so ON so.name = i.against_sales_order
+        WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %(d)s AND %(f)s
+          AND IFNULL(i.item_group, '') NOT IN %(hors)s
+          AND ({entretien} OR so.owner IN %(users)s)
         GROUP BY mois ORDER BY mois
-    """, {"d": debut, "f": fin, "types": TYPES_CA, "hors": GROUPES_HORS_BASE}, as_dict=True)
+    """, valeurs, as_dict=True)
     faites = dict(frappe.db.sql(f"""
         SELECT custom_type_dintervention, COUNT(*) FROM `tab{TACHE}`
         WHERE status = 'Completed' AND custom_type_dintervention IN %s AND DATE(starts_on) BETWEEN %s AND %s
         GROUP BY custom_type_dintervention
     """, (TYPES_CA, debut, fin)))
-    mois = [{"mois": r.mois, "ht": flt(r.ht, PRECISION), "commandes": cint(r.commandes)} for r in rows]
-    return {"total": flt(sum(m["ht"] for m in mois), PRECISION), "commandes": sum(m["commandes"] for m in mois),
+    mois = [{"mois": r.mois, "ht": flt(r.ht, PRECISION), "ht_entretien": flt(r.ht_entretien, PRECISION),
+             "ht_ses_commandes": flt(flt(r.ht) - flt(r.ht_entretien), PRECISION), "commandes": cint(r.commandes),
+             "ses_commandes": cint(r.ses_commandes)} for r in rows]
+    return {"total": flt(sum(m["ht"] for m in mois), PRECISION),
+            "entretien": flt(sum(m["ht_entretien"] for m in mois), PRECISION),
+            "ses_commandes_ht": flt(sum(m["ht_ses_commandes"] for m in mois), PRECISION),
+            "commandes": sum(m["commandes"] for m in mois), "ses_commandes": sum(m["ses_commandes"] for m in mois),
             "entretiens": cint(faites.get("Entretien")), "reparations": cint(faites.get("Réparation")),
             "mois": mois, "debut": str(debut), "fin": str(fin)}
 

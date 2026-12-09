@@ -285,6 +285,14 @@ class TestSurLeSite(unittest.TestCase):
         self.assertTrue({"total", "commandes", "entretiens", "reparations", "mois"} <= set(b))
         self.assertAlmostEqual(b["total"], sum(m["ht"] for m in b["mois"]), places=2)
         self.assertGreaterEqual(b["entretiens"], 0)
+        # ses commandes s'ajoutent aux entretiens, comptées une seule fois
+        self.assertAlmostEqual(b["total"], b["entretien"] + b["ses_commandes_ht"], places=2)
+        seul = P.base_annuelle("2026-01-01", "2026-12-31", employee="__personne__")
+        self.assertEqual(seul["ses_commandes_ht"], 0.0)
+        self.assertAlmostEqual(seul["total"], b["entretien"], places=2)
+        elle = P.base_annuelle("2026-01-01", "2026-12-31", employee=self.emp.name)
+        self.assertAlmostEqual(elle["entretien"], b["entretien"], places=2)
+        self.assertGreaterEqual(elle["total"] + 1e-6, elle["entretien"])
 
 
 if __name__ == "__main__":
