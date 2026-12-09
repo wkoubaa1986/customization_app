@@ -237,3 +237,5 @@ customization_app.patches.bareme_volume_bl_hedi
 customization_app.patches.precision_stock_hedi
 # Barème de la prime annuelle de Salma (Relation client), décidé le 09/12/2026, à partir de 2027.
 customization_app.patches.bareme_relation_client_salma
+# Réglages des primes du dev recopiés en prod (09/12/2026) : barèmes, modes, paliers ; tables de saisie intactes.
+customization_app.patches.reglages_primes_20261209

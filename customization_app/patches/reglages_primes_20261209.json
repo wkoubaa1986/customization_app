@@ -1,0 +1,493 @@
+{
+ "source": "mysite.localhost (dev), 09/12/2026",
+ "config": {
+  "taux_vente": 2.0,
+  "taux_main_oeuvre": 6.0,
+  "date_nouvelles_regles": "2027-01-01",
+  "taux_nouveau_client": 3.0,
+  "part_traite": 75.0,
+  "part_affecte": 25.0,
+  "date_pertes": "2026-01-01",
+  "perte_toleree": 10.0,
+  "date_prime_au_paiement": "2026-01-01",
+  "mode_paliers": "À la part des ventes située dans la tranche",
+  "annuelle_seuil_bas": 1000.0,
+  "annuelle_seuil_haut": 6000.0,
+  "annuelle_mois_moyen": 3,
+  "annuelle_mois_haut": 5,
+  "annee_comportements": 2027,
+  "cible_interventions": 4.0,
+  "heure_arrivee_magasin": "08:30:00",
+  "tolerance_arrivee": 15,
+  "defauts_poses": 1,
+  "date_construction": "2026-01-01",
+  "date_degression_construction": "2027-01-01",
+  "construction_prix_public": 50.0,
+  "defauts_construction_poses": 1,
+  "date_stock_achats": "2027-01-01",
+  "validateur_comptage": "HR-EMP-00003",
+  "bloc_stock_mois": 60.0,
+  "ecart_inventaire_max": 1.0,
+  "verifications_min": 90.0,
+  "bloc_achats_mois": 40.0,
+  "ruptures_max": 3.0,
+  "jours_suivi_rupture": 90,
+  "delai_saisie_achat": 2,
+  "saisies_min": 90.0,
+  "hausse_prix_max": 5.0,
+  "conteneur_montant": 300.0,
+  "conteneur_jours_100": 7,
+  "conteneur_jours_50": 10,
+  "conteneur_jours_20": 14,
+  "mouvement_hall": 1,
+  "mouvement_aramex": 1,
+  "date_relation_client": "2027-01-01",
+  "bloc_rdv_mois": 60.0,
+  "appels_delai_jours": 1,
+  "appels_min": 85.0,
+  "entretiens_mois_min": 130,
+  "rdv_tenus_min": 75.0,
+  "bloc_suivi_mois": 40.0,
+  "caisses_en_retard_max": 1,
+  "recontact_jours": 3,
+  "recontact_min": 80.0,
+  "date_techniciens": "2027-01-01",
+  "cadence_seuil": 4,
+  "cadence_montant": 2.0,
+  "cadence_montant_suivant": 1.0,
+  "jours_retour": 30,
+  "avis_min_reponses": 10,
+  "stock_dans_prime": 1,
+  "defauts_stock_poses": 1,
+  "taux_vente_technicien": 3.5,
+  "defauts_vente_technicien_poses": 1,
+  "defauts_techniciens_poses": 1,
+  "paiements_defaut": "HR-EMP-00011",
+  "paiements_defaut_nom": "Salma Ben Saïd",
+  "paiements_ras": "HR-EMP-00011",
+  "paiements_ras_nom": "Salma Ben Saïd",
+  "jours_relance": 7,
+  "defauts_politique_poses": 1
+ },
+ "tables": {
+  "paliers": [
+   {
+    "employee": "HR-EMP-00002",
+    "employee_name": "Jamel Aloui",
+    "annee": 2026,
+    "bareme": "Jamel 2026 (dès 75000)",
+    "bl_au_cout_sortie": 0
+   },
+   {
+    "employee": "HR-EMP-00001",
+    "employee_name": "Sadok Bouziri",
+    "annee": 2026,
+    "bareme": "Sadok 2026 (dès 60000)",
+    "bl_au_cout_sortie": 0
+   },
+   {
+    "employee": "HR-EMP-00012",
+    "employee_name": "Hedi ibidhii",
+    "annee": 2026,
+    "bareme": "Hedi 2026 - Volume des BL au coût de sortie",
+    "bl_au_cout_sortie": 1
+   },
+   {
+    "employee": "HR-EMP-00011",
+    "employee_name": "Salma Ben Saïd",
+    "annee": 2027,
+    "bareme": "Salma 2027 (dès 100000)",
+    "bl_au_cout_sortie": 0
+   }
+  ],
+  "employes": [
+   {
+    "employee": "HR-EMP-00001",
+    "employee_name": "Sadok Bouziri",
+    "mode": "Ventes"
+   },
+   {
+    "employee": "HR-EMP-00002",
+    "employee_name": "Jamel Aloui",
+    "mode": "Ventes"
+   },
+   {
+    "employee": "HR-EMP-00007",
+    "employee_name": "Economic Aqua Solution",
+    "mode": "Exclu"
+   },
+   {
+    "employee": "HR-EMP-00014",
+    "employee_name": "Badis Nasri",
+    "mode": "Ventes + Main d'œuvre"
+   },
+   {
+    "employee": "HR-EMP-00012",
+    "employee_name": "Hedi ibidhii",
+    "mode": "Stock & achats"
+   },
+   {
+    "employee": "HR-EMP-00011",
+    "employee_name": "Salma Ben Saïd",
+    "mode": "Relation client"
+   }
+  ],
+  "machines_construites": [
+   {
+    "item_group": "Bi-osmose",
+    "item_code": null,
+    "item_name": null,
+    "seulement_transformee": 0,
+    "jours_100": 4,
+    "jours_50": 7,
+    "jours_20": 14,
+    "au_dela": "14 j"
+   },
+   {
+    "item_group": "Osmoseurs Industriels",
+    "item_code": null,
+    "item_name": null,
+    "seulement_transformee": 0,
+    "jours_100": 4,
+    "jours_50": 7,
+    "jours_20": 14,
+    "au_dela": "14 j"
+   },
+   {
+    "item_group": "Appareils commerciaux",
+    "item_code": null,
+    "item_name": null,
+    "seulement_transformee": 1,
+    "jours_100": 2,
+    "jours_50": 4,
+    "jours_20": 6,
+    "au_dela": "6 j"
+   },
+   {
+    "item_group": "Armoires de commande",
+    "item_code": null,
+    "item_name": null,
+    "seulement_transformee": 0,
+    "jours_100": 2,
+    "jours_50": 3,
+    "jours_20": 4,
+    "au_dela": "4 j"
+   }
+  ],
+  "construction_employes": [
+   {
+    "employee": "HR-EMP-00001",
+    "employee_name": "Sadok Bouziri",
+    "role": "Construction",
+    "taux": 5.0
+   },
+   {
+    "employee": "HR-EMP-00012",
+    "employee_name": "Hedi ibidhii",
+    "role": "En renfort",
+    "taux": 3.0
+   }
+  ],
+  "paliers_ecarts_stock": [
+   {
+    "employee": "HR-EMP-00012",
+    "annee": 2026,
+    "indicateur": "Précision des inventaires",
+    "seuil": 1.0,
+    "montant": 300.0
+   },
+   {
+    "employee": "HR-EMP-00012",
+    "annee": 2026,
+    "indicateur": "Précision des inventaires",
+    "seuil": 2.0,
+    "montant": 200.0
+   },
+   {
+    "employee": "HR-EMP-00012",
+    "annee": 2026,
+    "indicateur": "Précision des inventaires",
+    "seuil": 4.0,
+    "montant": 100.0
+   }
+  ],
+  "coefficients_avis": [
+   {
+    "contents_min": 95.0,
+    "coefficient": 1.1
+   },
+   {
+    "contents_min": 90.0,
+    "coefficient": 1.0
+   },
+   {
+    "contents_min": 80.0,
+    "coefficient": 0.85
+   },
+   {
+    "contents_min": 0.0,
+    "coefficient": 0.7
+   }
+  ],
+  "paiements_renvois": [
+   {
+    "sales_person": "Nejib Koubaa",
+    "employee": "HR-EMP-00011",
+    "employee_name": "Salma Ben Saïd"
+   }
+  ],
+  "politique_paiement": [
+   {
+    "customer_group": "Compte Pro",
+    "profil_paiement": null,
+    "jours_dette": 30,
+    "jours_echeance": 100
+   },
+   {
+    "customer_group": "Quincaillerie",
+    "profil_paiement": null,
+    "jours_dette": 15,
+    "jours_echeance": 100
+   },
+   {
+    "customer_group": "Technicien",
+    "profil_paiement": null,
+    "jours_dette": 15,
+    "jours_echeance": 45
+   },
+   {
+    "customer_group": "Pro Grand Rayon",
+    "profil_paiement": null,
+    "jours_dette": 15,
+    "jours_echeance": 45
+   }
+  ]
+ },
+ "baremes": [
+  {
+   "name": "Hedi 2026 - Volume des BL au coût de sortie",
+   "titre": "Hedi 2026 - Volume des BL au coût de sortie",
+   "remarque": "Sorties sur BL validés du Magasin et du Hall, au prix de revient et retours déduits.",
+   "tranches": [
+    {
+     "seuil": 0.0,
+     "plafond": 175000.0,
+     "taux": 0.2
+    },
+    {
+     "seuil": 175000.0,
+     "plafond": 350000.0,
+     "taux": 0.25
+    },
+    {
+     "seuil": 350000.0,
+     "plafond": 0.0,
+     "taux": 0.3
+    }
+   ]
+  },
+  {
+   "name": "Jamel 2026 (dès 75000)",
+   "titre": "Jamel 2026 (dès 75000)",
+   "remarque": "Proposition du 07/12/2026, à ajuster.",
+   "tranches": [
+    {
+     "seuil": 0.0,
+     "plafond": 75000.0,
+     "taux": 0.0
+    },
+    {
+     "seuil": 75000.0,
+     "plafond": 100000.0,
+     "taux": 1.0
+    },
+    {
+     "seuil": 100000.0,
+     "plafond": 130000.0,
+     "taux": 2.0
+    },
+    {
+     "seuil": 130000.0,
+     "plafond": 160000.0,
+     "taux": 3.0
+    },
+    {
+     "seuil": 160000.0,
+     "plafond": 200000.0,
+     "taux": 4.0
+    },
+    {
+     "seuil": 200000.0,
+     "plafond": 250000.0,
+     "taux": 5.0
+    },
+    {
+     "seuil": 250000.0,
+     "plafond": 300000.0,
+     "taux": 6.0
+    },
+    {
+     "seuil": 300000.0,
+     "plafond": 400000.0,
+     "taux": 7.5
+    },
+    {
+     "seuil": 400000.0,
+     "plafond": 500000.0,
+     "taux": 9.0
+    },
+    {
+     "seuil": 500000.0,
+     "plafond": 1e+17,
+     "taux": 10.0
+    }
+   ]
+  },
+  {
+   "name": "Jamel 2027 (dès 100000)",
+   "titre": "Jamel 2027 (dès 100000)",
+   "remarque": "Proposition du 07/12/2026, à ajuster.",
+   "tranches": [
+    {
+     "seuil": 0.0,
+     "plafond": 100000.0,
+     "taux": 0.0
+    },
+    {
+     "seuil": 100000.0,
+     "plafond": 130000.0,
+     "taux": 1.0
+    },
+    {
+     "seuil": 130000.0,
+     "plafond": 160000.0,
+     "taux": 2.0
+    },
+    {
+     "seuil": 160000.0,
+     "plafond": 190000.0,
+     "taux": 3.0
+    },
+    {
+     "seuil": 190000.0,
+     "plafond": 220000.0,
+     "taux": 4.0
+    },
+    {
+     "seuil": 220000.0,
+     "plafond": 270000.0,
+     "taux": 5.0
+    },
+    {
+     "seuil": 270000.0,
+     "plafond": 350000.0,
+     "taux": 6.0
+    },
+    {
+     "seuil": 350000.0,
+     "plafond": 450000.0,
+     "taux": 7.0
+    },
+    {
+     "seuil": 450000.0,
+     "plafond": 600000.0,
+     "taux": 8.5
+    },
+    {
+     "seuil": 600000.0,
+     "plafond": 800000.0,
+     "taux": 10.0
+    },
+    {
+     "seuil": 800000.0,
+     "plafond": 100000000000.0,
+     "taux": 11.5
+    }
+   ]
+  },
+  {
+   "name": "Sadok 2026 (dès 60000)",
+   "titre": "Sadok 2026 (dès 60000)",
+   "remarque": "Proposition du 07/12/2026, à ajuster.",
+   "tranches": [
+    {
+     "seuil": 0.0,
+     "plafond": 60000.0,
+     "taux": 0.0
+    },
+    {
+     "seuil": 60000.0,
+     "plafond": 90000.0,
+     "taux": 1.0
+    },
+    {
+     "seuil": 90000.0,
+     "plafond": 120000.0,
+     "taux": 2.0
+    },
+    {
+     "seuil": 120000.0,
+     "plafond": 150000.0,
+     "taux": 3.0
+    },
+    {
+     "seuil": 150000.0,
+     "plafond": 180000.0,
+     "taux": 4.0
+    },
+    {
+     "seuil": 180000.0,
+     "plafond": 230000.0,
+     "taux": 5.0
+    },
+    {
+     "seuil": 230000.0,
+     "plafond": 280000.0,
+     "taux": 6.0
+    },
+    {
+     "seuil": 280000.0,
+     "plafond": 330000.0,
+     "taux": 7.5
+    },
+    {
+     "seuil": 330000.0,
+     "plafond": 500000.0,
+     "taux": 9.0
+    },
+    {
+     "seuil": 500000.0,
+     "plafond": 1e+17,
+     "taux": 10.0
+    }
+   ]
+  },
+  {
+   "name": "Salma 2027 (dès 100000)",
+   "titre": "Salma 2027 (dès 100000)",
+   "remarque": "Prime annuelle de Salma (Relation client), décidée le 09/12/2026. Base : entretiens / réparations en entier + ses commandes sans main-d'œuvre ni livraison, hors ventes des vendeurs. Chaque taux sur la part de la base dans sa tranche.",
+   "tranches": [
+    {
+     "seuil": 0.0,
+     "plafond": 100000.0,
+     "taux": 0.0
+    },
+    {
+     "seuil": 100000.0,
+     "plafond": 180000.0,
+     "taux": 1.0
+    },
+    {
+     "seuil": 180000.0,
+     "plafond": 250000.0,
+     "taux": 2.0
+    },
+    {
+     "seuil": 250000.0,
+     "plafond": 0.0,
+     "taux": 3.0
+    }
+   ]
+  }
+ ]
+}
