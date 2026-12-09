@@ -7,6 +7,8 @@
  * « Omettre » (en tout ou en partie, avec motif) ou « Rétablir ». Pensé pour le téléphone.
  * La carte « Main d’œuvre » (26/10/2026) est informative : notre main d’œuvre livrée, sans les BL
  * des ventes réalisées par le partenaire Economiq ; elle n'entre pas dans le bénéfice.
+ * « Factures TTC » et « % Facturation » (09/12/2026) : les cartes de l'onglet Comptabilité (rapport
+ * « Total Vente »), pour la période choisie ; informatives, elles n'entrent pas dans le bénéfice.
  */
 
 frappe.pages["situation-mensuelle"].on_page_load = function (wrapper) {
@@ -27,17 +29,24 @@ const SM_API = "customization_app.situation_mensuelle";
 const sm_esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
 const sm_dt = (v, dec = 0) => format_currency(v || 0, "TND", dec);
 const SM_IND = [
-  { cle: "ventes", titre: "Ventes" }, { cle: "mo", titre: "Main d’œuvre" }, { cle: "cout", titre: "Coût marchandise" },
-  { cle: "charges", titre: "Charges" }, { cle: "tva", titre: "TVA achat" }, { cle: "benefice", titre: "Bénéfice" },
-  { cle: "marge", titre: "Marge %", pct: true }, { cle: "marge_brute", titre: "Marge brute %", pct: true },
+  { cle: "ventes", titre: "Ventes" }, { cle: "factures", titre: "Factures" },
+  { cle: "taux_facturation", titre: "% Facturation", pct: true }, { cle: "mo", titre: "Main d’œuvre" },
+  { cle: "cout", titre: "Coût marchandise" }, { cle: "charges", titre: "Charges" }, { cle: "tva", titre: "TVA achat" },
+  { cle: "benefice", titre: "Bénéfice" }, { cle: "marge", titre: "Marge %", pct: true },
+  { cle: "marge_brute", titre: "Marge brute %", pct: true },
 ];
 const SM_COULEURS_ANNEES = ["#94a3b8", "#f59e0b", "#2563eb", "#16a34a", "#9333ea", "#dc2626"];
 const sm_pct = (v) => (v == null ? "—" : `${(Math.round(v * 10) / 10).toLocaleString("fr-FR")} %`);
 // « Main d’œuvre » : la part de main d’œuvre dans les ventes livrées, SANS les ventes réalisées par le
 // partenaire Economiq (leur BL est une seule ligne de main d’œuvre qui reprend toute la commande).
 const SM_RUB_MO = "Main d’œuvre";
+// « Factures TTC » et « % Facturation » (09/12/2026) : les cartes de l'onglet Comptabilité, ici pour la
+// période choisie (mois, année ou total). Informatives : le bénéfice part des ventes livrées.
+const SM_RUB_FACTURES = "Factures";
 const SM_CARTES = [
   { cle: "ventes", rubrique: "Ventes", titre: "Ventes livrées" },
+  { cle: "factures", rubrique: SM_RUB_FACTURES, titre: "Factures TTC" },
+  { cle: "taux_facturation", ratio: true },
   { cle: "mo", rubrique: SM_RUB_MO, titre: "Main d’œuvre" },
   { cle: "cout", rubrique: "Coût de la marchandise", titre: "Coût marchandise" },
   { cle: "charges", rubrique: "Charges", titre: "Charges" },
@@ -102,8 +111,13 @@ class SituationMensuelle {
     r.find("#sm-titre").text(`${frappe.datetime.str_to_user(d.periode.debut)} → ${frappe.datetime.str_to_user(d.periode.fin)}`);
 
     const carte = (k) => {
-      const v = k.cle === "ventes" ? c.ventes : c[k.cle].net;
-      const omis = k.cle === "ventes" || k.cle === "mo" ? 0 : c[k.cle].omis;
+      if (k.cle === "taux_facturation") {
+        return `<div class="sm-kpi ratio facturation">
+          <div class="l">% Facturation</div><div class="v">${sm_pct(c.taux_facturation)}</div>
+          <div class="s">factures TTC / ventes livrées TTC</div></div>`;
+      }
+      const v = k.cle === "ventes" || k.cle === "factures" ? c[k.cle] : c[k.cle].net;
+      const omis = k.cle === "ventes" || k.cle === "factures" || k.cle === "mo" ? 0 : c[k.cle].omis;
       let sous = omis ? `dont ${sm_dt(omis)} omis` : "voir le détail ›";
       if (k.cle === "mo") {
         const part = c.mo.partenaire || 0;
@@ -249,7 +263,7 @@ class SituationMensuelle {
     const o = p.omission;
     const classe = o ? (o.mode === "Totale" ? "omise" : "partielle") : "";
     const badge = o ? `<span class="sm-badge omis" title="${sm_esc(o.motif)}">${o.mode === "Totale" ? "omise" : "omis " + sm_dt(o.montant)}</span>` : "";
-    const actions = rubrique === "Ventes" || rubrique === SM_RUB_MO || !peut ? "" : `<div class="act">${o
+    const actions = rubrique === "Ventes" || rubrique === SM_RUB_FACTURES || rubrique === SM_RUB_MO || !peut ? "" : `<div class="act">${o
       ? `<button class="btn btn-xs btn-default" data-retablir="${sm_esc(o.name)}">↩️ Rétablir</button><span class="sub" style="font-size:11.5px;color:#64748b">${sm_esc(o.motif)}</span>`
       : `<button class="btn btn-xs btn-default" data-omettre data-vt="${sm_esc(p.voucher_type)}" data-vn="${sm_esc(p.voucher_no)}" data-contrib="${p.contribution}">🚫 Omettre</button>`}</div>`;
     const commande = p.commande ? ` <a href="/app/sales-order/${encodeURIComponent(p.commande)}" target="_blank" class="sub">${sm_esc(p.commande)}</a>` : "";

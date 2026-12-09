@@ -229,6 +229,58 @@ class TestMainDOeuvre(unittest.TestCase):
         self.assertAlmostEqual(SM._valeurs(c)["mo"], c["mo"]["net"], places=3)
 
 
+class TestFacturation(unittest.TestCase):
+    """Cartes « Factures TTC » et « % Facturation » (09/12/2026) : les chiffres des cartes de l'onglet
+    Comptabilité (rapport « Total Vente »), pour la période choisie."""
+
+    def test_taux_facturation(self):
+        self.assertAlmostEqual(SM.taux_facturation(3000, 2032.5), 67.75)
+        self.assertIsNone(SM.taux_facturation(0, 100))                    # pas de vente : pas de taux
+        self.assertAlmostEqual(SM.taux_facturation(1000, 1100), 110.0)     # plus facturé que livré : on le montre
+
+    def test_memes_chiffres_que_le_rapport_total_vente(self):
+        """Total, chaque année, et les mois de l'année en cours — SAUF septembre : le rapport range
+        « septembre » au mois 8 (coquille de son tableau des mois), il lit donc août."""
+        import frappe
+        from frappe.utils import getdate, nowdate
+        frappe.set_user("Administrator")
+        rep = frappe.get_doc("Report", "Total Vente")
+        an = getdate(nowdate()).year
+        cas = [({"Mensuel": 0, "annee": a}, ("annee", None, a)) for a in ["Total"] + [str(x) for x in range(2023, an + 1)]]
+        cas += [({"Mensuel": 1, "mois": m}, ("mois", m, None)) for m in SM.mois_disponibles()[:12]
+                if not m.startswith("septembre")]
+        for f, (mode, mois, annee) in cas:
+            lignes = rep.execute_script_report(frappe._dict(f))[1]
+            attendu = {"factures": lignes[0]["Total Facturee"], "ventes": lignes[1]["Total Vendu Delivree"],
+                       "taux": lignes[2]["[%] Facturation"]}
+            c = SM.calculer(SM.periode(mode, mois, annee))
+            self.assertAlmostEqual(c["factures"], attendu["factures"], places=2, msg=f"{mois or annee} — factures")
+            self.assertAlmostEqual(c["ventes"], attendu["ventes"], places=2, msg=f"{mois or annee} — ventes")
+            self.assertAlmostEqual(c["taux_facturation"], attendu["taux"], places=1, msg=f"{mois or annee} — %")
+
+    def test_detail_des_factures_concorde_avec_la_carte(self):
+        import frappe
+        frappe.set_user("Administrator")
+        for mode, mois, annee in [("mois", SM.mois_disponibles()[1], None), ("annee", None, "Total")]:
+            det = SM.get_detail(SM.RUBRIQUE_FACTURES, mode, mois, annee)
+            c = SM.calculer(SM.periode(mode, mois, annee))
+            somme = sum(l["montant"] for cp in det["comptes"] for l in cp["pieces"]) + sum(cp["reste"]["montant"] for cp in det["comptes"])
+            self.assertAlmostEqual(det["total"], c["factures"], places=2, msg=mois or annee)
+            self.assertAlmostEqual(somme, det["total"], places=2, msg=mois or annee)
+            self.assertFalse(det["peut_omettre"])                          # rien d'omissible : informatif
+
+    def test_serie_et_comparaison_portent_la_facturation(self):
+        import frappe
+        frappe.set_user("Administrator")
+        s = SM.serie(nb=2)
+        c = SM.calculer(SM.periode("mois", s[-1]["mois"]))
+        self.assertAlmostEqual(s[-1]["factures"], c["factures"], places=3)
+        self.assertEqual(s[-1]["taux_facturation"], c["taux_facturation"])
+        for cle in ("factures", "taux_facturation"):
+            self.assertIn(cle, SM.INDICATEURS)
+            self.assertEqual(SM._valeurs(c)[cle], c[cle])
+
+
 class TestRecherche(unittest.TestCase):
     def test_recherche_retrouve_une_petite_piece_hors_liste(self):
         import frappe

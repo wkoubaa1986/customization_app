@@ -173,6 +173,24 @@ def ventes(debut, fin) -> float:
                                 where docstatus = 1 and posting_date between %s and %s""", (debut, fin))[0][0])
 
 
+RUBRIQUE_FACTURES = "Factures"
+
+
+def factures(debut, fin) -> float:
+    """Factures de vente validées de la période, TTC, hors factures d'ouverture (avoirs déduits) — la
+    requête du rapport « Total Vente » qui nourrit les cartes « Total des factures TTC » et
+    « [%] Facturation » de l'onglet Comptabilité (ajoutées ici le 09/12/2026)."""
+    return flt(frappe.db.sql("""select sum(grand_total) from `tabSales Invoice`
+                                where docstatus = 1 and is_opening = 'No'
+                                  and posting_date between %s and %s""", (debut, fin))[0][0])
+
+
+def taux_facturation(ventes, facture) -> float | None:
+    """Part des ventes livrées qui est facturée, en % : factures TTC / ventes livrées TTC. Pure.
+    Même formule que la carte « [%] Facturation » ; None sans vente (pas de division par zéro)."""
+    return 100.0 * facture / ventes if ventes else None
+
+
 def ajustements(debut, fin) -> float:
     return flt(frappe.db.sql("""select sum(total_debit) from `tabJournal Entry` where posting_date between %s and %s
                                 and name in %s and is_opening = 'Yes'""", (debut, fin, AJUSTEMENTS_OUVERTURE))[0][0])
@@ -312,6 +330,9 @@ def calculer(p: dict) -> dict:
     r["ajustement"] = ajustements(p["debut"], p["fin"])
     r["benefice"] = r["ventes"] - r["cout"]["net"] - r["charges"]["net"] - r["tva"]["net"] + r["initial"] + r["ajustement"]
     r.update(ratios(r["ventes"], r["cout"]["net"], r["benefice"]))
+    # Facturation (09/12/2026) : informative, n'entre pas dans le bénéfice (qui part des ventes livrées).
+    r["factures"] = factures(p["debut"], p["fin"])
+    r["taux_facturation"] = taux_facturation(r["ventes"], r["factures"])
     return r
 
 
@@ -339,7 +360,8 @@ def serie(fin_mois: str | None = None, nb: int = 12) -> list[dict]:
         out.append({"mois": lib, "court": "%s %s" % (MOIS_COURTS[d.month - 1], str(d.year)[2:]),
                     "ventes": c["ventes"], "cout": c["cout"]["net"], "charges": c["charges"]["net"],
                     "tva": c["tva"]["net"], "benefice": c["benefice"], "marge": c["marge"], "marge_brute": c["marge_brute"],
-                    "mo": c["mo"]["net"], "omis": c["cout"]["omis"] + c["charges"]["omis"] + c["tva"]["omis"]})
+                    "mo": c["mo"]["net"], "omis": c["cout"]["omis"] + c["charges"]["omis"] + c["tva"]["omis"],
+                    "factures": c["factures"], "taux_facturation": c["taux_facturation"]})
         d = date(d.year - (d.month == 1), (d.month - 2) % 12 + 1, 1)
     return list(reversed(out))
 
@@ -423,6 +445,20 @@ def get_detail(rubrique, mode="mois", mois=None, annee=None, recherche=None):
         return {"rubrique": rubrique, "total": total, "omis": 0, "net": total, "peut_omettre": False,
                 "comptes": [{"compte": "Bons de livraison validés (TTC)", "total": total, "omis": 0, "nb": len(lignes),
                              "pieces": visibles, "reste": reste}]}
+    if rubrique == RUBRIQUE_FACTURES:
+        # `custom_numero_facture` : le n° imprimé (champ de cette app, cf. facturation_numbering).
+        fac = frappe.db.sql("""select name, custom_numero_facture, customer_name, posting_date, grand_total
+                               from `tabSales Invoice` where docstatus = 1 and is_opening = 'No'
+                                 and posting_date between %s and %s""", (p["debut"], p["fin"]), as_dict=True)
+        lignes = [{"voucher_type": "Sales Invoice", "voucher_no": f.name, "date": str(f.posting_date),
+                   "libelle": " · ".join(x for x in ("n° %s" % f.custom_numero_facture if f.custom_numero_facture else "",
+                                                     f.customer_name or "") if x),
+                   "montant": flt(f.grand_total), "contribution": flt(f.grand_total), "omission": None} for f in fac]
+        total = sum(l["montant"] for l in lignes)
+        visibles, reste = _tronquer(lignes, q)
+        return {"rubrique": rubrique, "total": total, "omis": 0, "net": total, "peut_omettre": False,
+                "comptes": [{"compte": "Factures de vente validées (TTC, hors ouverture)", "total": total, "omis": 0,
+                             "nb": len(lignes), "pieces": visibles, "reste": reste}]}
     if rubrique == RUBRIQUE_MAIN_D_OEUVRE:
         return _detail_main_d_oeuvre(p, q)
     if rubrique not in RUBRIQUES:
@@ -580,13 +616,15 @@ def periode_du_graphe():
     return {"mode": "mois"}
 
 
-INDICATEURS = ("ventes", "cout", "charges", "tva", "benefice", "marge", "marge_brute", "mo")
+INDICATEURS = ("ventes", "cout", "charges", "tva", "benefice", "marge", "marge_brute", "mo", "factures",
+               "taux_facturation")
 
 
 def _valeurs(c: dict) -> dict:
     return {"ventes": c["ventes"], "cout": c["cout"]["net"], "charges": c["charges"]["net"], "tva": c["tva"]["net"],
             "benefice": c["benefice"], "marge": c["marge"], "marge_brute": c["marge_brute"],
-            "cout_ventes": c["cout_ventes"], "mo": c["mo"]["net"]}
+            "cout_ventes": c["cout_ventes"], "mo": c["mo"]["net"], "factures": c["factures"],
+            "taux_facturation": c["taux_facturation"]}
 
 
 @frappe.whitelist()
