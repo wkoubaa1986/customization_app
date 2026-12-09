@@ -175,6 +175,7 @@ def _refuser_trajet(source: str, cible: str, regle: dict):
 
 @frappe.whitelist()
 def get_context():
+    from customization_app.comptage_mensuel import accessible
     _lecture()
     liste = entrepots()
     actifs = {w["name"] for w in liste}
@@ -200,6 +201,7 @@ def get_context():
             "seuils": {k: v for k, v in seuils().items() if not impose or k == impose},
             "verification": bool(est_responsable() or mien),
             "cibles": (frappe.get_all(CIBLE, pluck="entrepot") if frappe.db.exists("DocType", CIBLE) else []) if not impose else [],
+            "comptage_mensuel": accessible(),
             "inventaire": _inventaire_autorise() if not impose else False,
             "sous_traitant": bool(impose)}
 

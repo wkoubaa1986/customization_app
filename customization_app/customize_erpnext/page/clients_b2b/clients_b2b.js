@@ -11,7 +11,10 @@ frappe.pages["clients-b2b"].on_page_load = function (wrapper) {
   wrapper.b2b = new ClientsB2B(wrapper);
 };
 frappe.pages["clients-b2b"].on_page_show = function (wrapper) {
-  if (wrapper.b2b && wrapper.b2b.pret) wrapper.b2b.charger();
+  if (wrapper.b2b && frappe.route_options && frappe.route_options.onglet_b2b === "conditions") {
+    delete frappe.route_options.onglet_b2b; wrapper.b2b.ouvrir_onglet("conditions"); return;
+  }
+  if (wrapper.b2b && wrapper.b2b.pret) wrapper.b2b.actualiser();
 };
 
 const B2B_API = "customization_app.clients_b2b";
@@ -44,6 +47,18 @@ class ClientsB2B {
     this.tri = { cle: "score", asc: false };
     this.donnees = null;
     this.pret = true;
+    this.onglet = "activite";
+    this.plafonds = new PlafondsB2B(this.$root);
+    this.conditions = new ConditionsPaiementB2B(this.$root);
+    this.$root.on("click", ".b2b-onglet", (e) => this.ouvrir_onglet(e.currentTarget.dataset.onglet));
+    this.$root.on("keydown", ".b2b-onglet", (e) => {
+      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
+      e.preventDefault();
+      const noms = ["activite", "plafonds", "conditions"], index = noms.indexOf(this.onglet);
+      const nom = e.key === "Home" ? noms[0] : e.key === "End" ? noms[noms.length - 1] : noms[(index + (e.key === "ArrowRight" ? 1 : -1) + noms.length) % noms.length];
+      this.ouvrir_onglet(nom);
+      this.$root.find(`#b2b-tab-${nom}`).trigger("focus");
+    });
     this.$root.find("#b2b-rafraichir").on("click", () => this.charger());
     this.$root.find("#b2b-commercial, #b2b-periode").on("change", () => this.charger());
     this.$root.find("#b2b-recherche").on("input", () => this.rendre_liste());
@@ -117,6 +132,26 @@ class ClientsB2B {
     this.$root.on("click", ".b2b-regler", (e) => { e.preventDefault(); this.regler_relances(); });
     this.$root.on("click", ".b2b-demande-appelee", (e) => this.demande_appelee($(e.currentTarget).data("doctype"), $(e.currentTarget).data("nom")));
     this.charger();
+  }
+
+  ouvrir_onglet(nom) {
+    if (!["activite", "plafonds", "conditions"].includes(nom)) return;
+    this.onglet = nom;
+    this.$root.find(".b2b-onglet").each((_i, el) => {
+      const actif = el.dataset.onglet === nom;
+      $(el).toggleClass("actif", actif).attr("aria-selected", String(actif)).attr("tabindex", actif ? "0" : "-1");
+    });
+    this.$root.find("#b2b-panel-activite").prop("hidden", nom !== "activite");
+    this.$root.find("#b2b-panel-plafonds").prop("hidden", nom !== "plafonds");
+    this.$root.find("#b2b-panel-conditions").prop("hidden", nom !== "conditions");
+    if (nom === "conditions" && !this.conditions.donnees) this.conditions.charger();
+    if (nom === "plafonds" && !this.plafonds.donnees) this.plafonds.charger();
+  }
+
+  actualiser() {
+    if (this.onglet === "plafonds") return this.plafonds.charger();
+    if (this.onglet === "conditions") return this.conditions.charger();
+    return this.charger();
   }
 
   maj_selection() {
@@ -627,5 +662,257 @@ class ClientsB2B {
       },
     });
     d.show();
+  }
+}
+
+const PLAFONDS_API = "customization_app.plafonds_b2b";
+const plafond_m = (v) => format_currency(Number(v) || 0, "TND", 3);
+
+function plafond_ligne_html(l, modification) {
+  const d = modification || { actif: !!l.manuel_actif, montant: l.plafond_manuel, remarque: l.remarque || "" };
+  const e = b2b_esc;
+  const label = l.depasse ? "Dépassé" : l.atteint ? "Atteint" : l.a_rapprocher > 0.001 ? "À rapprocher" : !l.plafond_effectif ? "Paiement avant livraison" : "Disponible";
+  return `<tr class="b2b-plafond-ligne" data-client="${e(l.client)}">
+    <td><b>${e(l.nom)}</b><br><span class="b2b-muted">${e(l.groupe)}</span>
+      <details style="margin-top:7px"><summary>Détail du calcul</summary>
+      <div style="min-width:250px;font-size:12px;margin:6px 0">90 jours : ${e(plafond_m(l.encaissements_90))} ÷ 3 = ${e(plafond_m(l.mensuel_90))}<br>
+      180 jours : ${e(plafond_m(l.encaissements_180))} ÷ 6 = ${e(plafond_m(l.mensuel_180))}<br>
+      Base mensuelle retenue : <b>${e(plafond_m(l.base_mensuelle))}</b><br>
+      Plafond brut : ${e(plafond_m(l.base_mensuelle))} × ${e(l.jours_dette)} ÷ 30 = ${e(plafond_m(l.plafond_brut))}<br>
+      Arrondi au palier supérieur de ${e(l.palier)} DT : <b>${e(plafond_m(l.plafond_calcule))}</b></div></details>
+      ${(l.anomalies || []).length ? `<details><summary>Montants à vérifier</summary><div style="max-width:320px;white-space:normal">${l.anomalies.map(e).join("<br>")}</div></details>` : ""}</td>
+    <td class="num">${e(plafond_m(l.plafond_calcule))}</td>
+    <td style="min-width:210px"><label><input type="checkbox" class="bp-manuel" ${d.actif ? "checked" : ""}> Montant manuel</label>
+      <input type="number" class="form-control bp-montant" step="0.001" min="0" value="${e(d.montant == null ? "" : d.montant)}" ${d.actif ? "" : "disabled"} aria-label="Plafond manuel de ${e(l.nom)}">
+      <input class="form-control bp-remarque" value="${e(d.remarque || "")}" placeholder="Motif (facultatif)" aria-label="Motif pour ${e(l.nom)}" style="margin-top:4px">
+      <button class="btn btn-xs btn-primary bp-enregistrer" style="margin-top:5px">Enregistrer</button>
+      <button class="btn btn-xs btn-default bp-auto" style="margin-top:5px">Revenir au calcul</button>
+      <div class="bp-message b2b-muted" role="status" style="margin-top:4px">${modification ? "Modification non enregistrée" : ""}</div>
+      ${l.manuel_modifie_par ? `<div class="b2b-muted" style="font-size:11px">Réglage par ${e(l.manuel_modifie_par)} · ${e(l.manuel_modifie_le)}</div>` : ""}</td>
+    <td class="num"><b>${e(plafond_m(l.plafond_effectif))}</b><br><span class="b2b-muted">${l.manuel_actif ? "manuel" : "calculé"}</span></td>
+    <td class="num">${e(plafond_m(l.dette_livree))}<br><span class="b2b-muted">${l.taux_utilisation == null ? "—" : e(l.taux_utilisation) + " %"}</span></td>
+    <td class="num">${e(plafond_m(l.marge))}</td>
+    <td style="min-width:220px"><span class="b2b-badge ${l.atteint ? "a3" : l.a_rapprocher > 0.001 ? "a2" : "ok"}">${label}</span>
+      <div style="margin-top:5px">Ristourne : <b>${l.ristourne_suspendue ? "suspendue" : "utilisable si disponible"}</b></div>
+      <div class="b2b-muted" style="white-space:normal;margin-top:5px">${e(l.instruction || "")}</div>
+      ${l.dette_non_livree ? `<div>Non livré : ${e(plafond_m(l.dette_non_livree))}</div>` : ""}
+      ${l.a_rapprocher ? `<div>À rapprocher : ${e(plafond_m(l.a_rapprocher))}</div>` : ""}</td>
+  </tr>`;
+}
+
+class PlafondsB2B {
+  constructor($root) {
+    this.$root = $root; this.donnees = null; this.modifications = new Map(); this.sauvegardes = new Set(); this.sequence = 0;
+    $root.find("#b2b-plafonds-rafraichir").on("click", () => this.charger());
+    $root.find("#b2b-plafonds-groupe, #b2b-plafonds-etat").on("change", () => this.rendre());
+    $root.find("#b2b-plafonds-recherche").on("input", () => this.rendre());
+    $root.on("input change", ".bp-manuel, .bp-montant, .bp-remarque", (ev) => {
+      const $row = $(ev.currentTarget).closest(".b2b-plafond-ligne"), client = $row.attr("data-client");
+      const actif = $row.find(".bp-manuel").prop("checked");
+      $row.find(".bp-montant").prop("disabled", !actif);
+      this.modifications.set(client, { actif, montant: $row.find(".bp-montant").val(), remarque: $row.find(".bp-remarque").val() });
+      $row.find(".bp-message").text("Modification non enregistrée");
+    });
+    $root.on("click", ".bp-enregistrer, .bp-auto", (ev) => this.enregistrer($(ev.currentTarget).closest(".b2b-plafond-ligne").attr("data-client"), $(ev.currentTarget).hasClass("bp-auto")));
+  }
+  async charger() {
+    const seq = ++this.sequence;
+    this.$root.find("#b2b-plafonds-liste").html('<div class="b2b-vide">Calcul des plafonds et lecture des dettes livrées…</div>');
+    try {
+      const { message } = await frappe.call({ method: PLAFONDS_API + ".tableau" });
+      if (seq !== this.sequence) return;
+      this.donnees = message || { lignes: [], groupes: [] };
+      const $g = this.$root.find("#b2b-plafonds-groupe"), choix = $g.val();
+      $g.html('<option value="">Tous les groupes</option>' + this.donnees.groupes.map(g => `<option value="${b2b_esc(g)}">${b2b_esc(g)}</option>`).join("")).val(choix || "");
+      this.$root.find("#b2b-plafonds-date").text("Calcul au " + b2b_date(this.donnees.date));
+      this.rendre();
+    } catch (e) {
+      if (seq === this.sequence) this.$root.find("#b2b-plafonds-liste").html('<div class="b2b-vide">Le calcul des plafonds est indisponible. Cliquez sur « Rafraîchir les plafonds » pour réessayer.</div>');
+    }
+  }
+  rendre() {
+    if (!this.donnees) return;
+    const groupe = this.$root.find("#b2b-plafonds-groupe").val(), etat = this.$root.find("#b2b-plafonds-etat").val();
+    const recherche = String(this.$root.find("#b2b-plafonds-recherche").val() || "").toLocaleLowerCase();
+    const rows = this.donnees.lignes.filter(l => (!groupe || groupe === l.groupe) && (!recherche || `${l.nom} ${l.client}`.toLocaleLowerCase().includes(recherche)) &&
+      (!etat || (etat === "manuel" ? l.manuel_actif : etat === "atteint" ? l.atteint : etat === "a_rapprocher" ? l.a_rapprocher > .001 : etat === "comptant" ? l.plafond_effectif === 0 : l.etat === etat)));
+    this.$root.find("#b2b-plafonds-stats").text(`${rows.length} client(s) · ${rows.filter(l => l.atteint).length} plafond(s) atteint(s) · ${rows.filter(l => l.manuel_actif).length} réglage(s) manuel(s)`);
+    this.$root.find("#b2b-plafonds-liste").html(rows.length ? `<table class="b2b-table"><thead><tr><th>Client et calcul</th><th>Calculé</th><th>Réglage manuel</th><th>Plafond retenu</th><th>Dette livrée</th><th>Disponible</th><th>Situation</th></tr></thead><tbody>${rows.map(l => plafond_ligne_html(l, this.modifications.get(l.client))).join("")}</tbody></table>` : '<div class="b2b-vide">Aucun client pour ces filtres.</div>');
+  }
+  async enregistrer(client, automatique) {
+    if (this.sauvegardes.has(client)) return;
+    const l = this.donnees.lignes.find(x => x.client === client);
+    const d = this.modifications.get(client) || { actif: l.manuel_actif, montant: l.plafond_manuel, remarque: l.remarque };
+    const actif = automatique ? false : !!d.actif;
+    const montant = Number(String(d.montant == null ? "" : d.montant).replace(",", "."));
+    const ligne = () => this.$root.find(".b2b-plafond-ligne").filter((_i, el) => el.dataset.client === client);
+    if (actif && (d.montant === "" || !Number.isFinite(montant) || montant < 0)) {
+      ligne().find(".bp-message").text("Saisissez un montant positif ou zéro."); return;
+    }
+    this.sauvegardes.add(client); ligne().find("button").prop("disabled", true);
+    try {
+      const { message } = await frappe.call({ method: PLAFONDS_API + ".enregistrer_manuel", type: "POST", args: {
+        client, actif: actif ? 1 : 0, montant: Number.isFinite(montant) ? montant : 0,
+        modifie_le: l.manuel_modifie_le || "", remarque: d.remarque || "",
+      }});
+      this.donnees.lignes[this.donnees.lignes.findIndex(x => x.client === client)] = message;
+      this.modifications.delete(client);
+      ligne().replaceWith(plafond_ligne_html(message));
+      ligne().find(".bp-message").text("Réglage enregistré");
+    } catch (e) { ligne().find(".bp-message").text("Non enregistré. Vérifiez le message puis rafraîchissez si le plafond a changé."); }
+    finally { this.sauvegardes.delete(client); ligne().find("button").prop("disabled", false); }
+  }
+}
+
+const PROFILS_API = "customization_app.profils_paiement";
+const profil_tiers = (p) => p && p.type === "tiers";
+function profil_description(p) {
+  if (!p) return "Conditions à vérifier";
+  if (profil_tiers(p)) return `1/3 à ${p.delais[0]} jours, 1/3 à ${p.delais[1]} jours, solde à ${p.delais[2]} jours, depuis ${p.depart === "fin_mois" ? "la fin du mois de chaque livraison" : "chaque livraison"}.`;
+  return `Chèque ou traite à remettre sous ${p.jours_remise} jours ; réception en banque sous ${p.jours_banque} jours après chaque livraison.`;
+}
+function profil_date_exemple(jour, jours, fin_mois) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(jour || "") || !Number.isFinite(Number(jours))) return "—";
+  const d = new Date(jour + "T00:00:00Z");
+  if (fin_mois) { d.setUTCMonth(d.getUTCMonth() + 1, 0); }
+  d.setUTCDate(d.getUTCDate() + Number(jours));
+  return b2b_date(d.toISOString().slice(0, 10));
+}
+class ConditionsPaiementB2B {
+  constructor($root) {
+    this.$root = $root; this.donnees = null; this.sequence = 0;
+    $root.find("#b2b-conditions-actualiser").on("click", () => this.charger());
+    $root.find("#b2b-conditions-recherche").on("input", () => this.rendre_clients());
+    $root.find("#b2b-conditions-ajouter").on("click", () => this.dialogue("client"));
+    $root.on("click", ".b2b-profil-groupe", e => this.dialogue("groupe", e.currentTarget.dataset.groupe));
+    $root.on("click", ".b2b-profil-client", e => this.dialogue("client", e.currentTarget.dataset.client));
+    $root.on("click", ".b2b-profil-retirer", e => this.retirer(e.currentTarget.dataset.client));
+  }
+  async charger() {
+    const sequence = ++this.sequence;
+    this.$root.find("#b2b-conditions-message").text("Chargement des profils et des affectations…");
+    this.$root.find("#b2b-conditions-actualiser, #b2b-conditions-ajouter").prop("disabled", true);
+    try {
+      const {message} = await frappe.call({method:PROFILS_API + ".tableau", type:"POST"});
+      if (sequence !== this.sequence) return;
+      if (!message || !Array.isArray(message.profils) || !Array.isArray(message.groupes) || !Array.isArray(message.accords)) throw new Error("Données indisponibles");
+      this.donnees = message; this.rendre();
+    } catch (error) {
+      if (sequence !== this.sequence) return;
+      this.donnees = null;
+      this.$root.find("#b2b-conditions-catalogue, #b2b-conditions-groupes, #b2b-conditions-clients").empty();
+      this.$root.find("#b2b-conditions-ajouter").prop("hidden", true);
+      this.$root.find("#b2b-conditions-message").text("Conditions momentanément indisponibles. Actualisez pour réessayer.");
+    } finally { if (sequence === this.sequence) this.$root.find("#b2b-conditions-actualiser").prop("disabled", false); }
+  }
+  profil(ligne) {
+    if (!ligne || !this.donnees) return null;
+    const regle = ligne.regle || {};
+    const id = ligne.profil_paiement || regle.profil;
+    return this.donnees.profils.find(p => p.id === id) || this.donnees.profils.find(p => p.type === "simple" && p.jours_remise === regle.jours_dette && p.jours_banque === regle.jours_echeance) || null;
+  }
+  regle_html(ligne) {
+    const p = this.profil(ligne);
+    if (p) return `<b>${b2b_esc(p.nom)}</b><span class="b2b-profil-label">${b2b_esc(profil_description(p))}</span>`;
+    const r = ligne && ligne.regle;
+    return r ? `<span>Conditions personnalisées : remise sous ${b2b_esc(r.jours_dette)} j ; banque sous ${b2b_esc(r.jours_echeance)} j.</span>` : '<span class="b2b-muted">Aucune règle renseignée</span>';
+  }
+  rendre() {
+    const d = this.donnees;
+    this.$root.find("#b2b-conditions-message").text(d.peut_modifier ? "Sélectionner un profil ne change aucune affectation avant enregistrement." : "Consultation des conditions. Leur modification est réservée aux personnes habilitées.");
+    this.$root.find("#b2b-conditions-ajouter").prop("hidden", !d.peut_modifier).prop("disabled", !d.peut_modifier);
+    this.$root.find("#b2b-conditions-catalogue").html(d.profils.map(p => `<article class="b2b-profil-card"><h5>${b2b_esc(p.nom)}</h5><div>${b2b_esc(profil_description(p))}</div>${profil_tiers(p) ? '<p class="b2b-muted">Deux tiers puis le solde, ajusté au millime pour couvrir 100 % du montant.</p>' : ''}</article>`).join(""));
+    this.$root.find("#b2b-conditions-groupes").html('<table class="b2b-table b2b-conditions-table"><thead><tr><th>Groupe</th><th>Profil applicable</th><th>Action</th></tr></thead><tbody>' + d.groupes.map(g => `<tr><td data-label="Groupe"><b>${b2b_esc(g.customer_group || "Tous les autres groupes")}</b></td><td data-label="Profil"><div>${this.regle_html(g)}</div></td><td data-label="Action"><div>${d.peut_modifier ? `<button type="button" class="btn btn-default btn-xs b2b-profil-groupe" data-groupe="${b2b_esc(g.customer_group || "")}">Choisir le profil</button>` : "Consultation"}</div></td></tr>`).join("") + '</tbody></table>');
+    this.rendre_clients();
+  }
+  rendre_clients() {
+    if (!this.donnees) return;
+    const d = this.donnees, search = (this.$root.find("#b2b-conditions-recherche").val() || "").toLocaleLowerCase().trim();
+    const accords = d.accords.filter(a => !search || [a.customer,a.customer_name,a.customer_group].some(v => String(v || "").toLocaleLowerCase().includes(search)));
+    if (!accords.length) { this.$root.find("#b2b-conditions-clients").html(`<p class="b2b-intro">${search ? "Aucun accord ne correspond à cette recherche." : "Aucun accord particulier enregistré. Les clients suivent la règle de leur groupe."}</p>`); return; }
+    this.$root.find("#b2b-conditions-clients").html('<table class="b2b-table b2b-conditions-table"><thead><tr><th>Client</th><th>Accord</th><th>Validité</th><th>Actions</th></tr></thead><tbody>' + accords.map(a => `<tr><td data-label="Client"><div><b>${b2b_esc(a.customer_name || a.customer)}</b><span class="b2b-profil-label">${b2b_esc(a.customer_group)}</span></div></td><td data-label="Accord"><div>${this.regle_html(a)}<span class="b2b-profil-label">${a.actif ? "Accord client prioritaire" : "Accord expiré — règle du groupe applicable"}</span></div></td><td data-label="Validité"><div>${a.valable_jusqu_au ? "Jusqu’au " + b2b_esc(b2b_date(a.valable_jusqu_au)) : "Sans date de fin"}${a.remarque ? `<span class="b2b-profil-label">${b2b_esc(a.remarque)}</span>` : ""}</div></td><td data-label="Actions"><div>${d.peut_modifier ? `<button type="button" class="btn btn-default btn-xs b2b-profil-client" data-client="${b2b_esc(a.customer)}">Modifier</button> <button type="button" class="btn btn-default btn-xs b2b-profil-retirer" data-client="${b2b_esc(a.customer)}">Revenir au groupe</button>` : "Consultation"}</div></td></tr>`).join("") + '</tbody></table>');
+  }
+  contexte(type, nom) {
+    const d = this.donnees;
+    if (type === "groupe") { const groupe = d.groupes.find(g => (g.customer_group || "") === (nom || "")); return {groupe,actuel:groupe}; }
+    const client = (d.clients || []).find(c => c.name === nom);
+    const accord = d.accords.find(a => a.customer === nom);
+    const groupe = d.groupes.find(g => g.customer_group === (client || accord || {}).customer_group) || d.groupes.find(g => !g.customer_group);
+    return {client,accord,groupe,actuel:accord && accord.actif ? accord : groupe};
+  }
+  dialogue(type, nom) {
+    if (!this.donnees || !this.donnees.peut_modifier) return;
+    const donnees = this.donnees, version = donnees.modified, initial = this.contexte(type,nom);
+    let d, enregistrement = false, dernier_client = nom || "";
+    const maj = () => {
+      if (!d) return;
+      const contexte = this.contexte(type,type === "client" ? d.get_value("customer") : nom);
+      const p = donnees.profils.find(p => p.id === d.get_value("profil_paiement"));
+      const base = contexte.actuel && contexte.actuel.jours_base_plafond;
+      const besoin_base = !!(profil_tiers(p) && (base === null || base === undefined));
+      d.set_df_property("jours_base_plafond", "hidden", !besoin_base);
+      d.set_df_property("jours_base_plafond", "reqd", besoin_base);
+      const jour = d.get_value("livraison_exemple");
+      let aperçu = type === "client" ? `<p>${contexte.accord && contexte.accord.actif ? "Accord client actuellement prioritaire." : "Hérité du groupe " + b2b_esc((contexte.client || {}).customer_group || "à sélectionner") + "."}</p>` : '';
+      if (p) {
+        aperçu += `<p><b>${b2b_esc(p.nom)}</b><br>${b2b_esc(profil_description(p))}</p>`;
+        if (jour) {
+          aperçu += `<p>Exemple pour une livraison le ${b2b_esc(b2b_date(jour))} :<br>`;
+          aperçu += profil_tiers(p) ? p.delais.map((jours,i) => `${i === 2 ? "Solde" : "1/3"} : ${b2b_esc(profil_date_exemple(jour,jours,p.depart === "fin_mois"))}`).join("<br>")
+            : `Remise : ${b2b_esc(profil_date_exemple(jour,p.jours_remise,false))}<br>Banque : ${b2b_esc(profil_date_exemple(jour,p.jours_banque,false))}`;
+          aperçu += '</p>';
+        }
+        if (profil_tiers(p)) aperçu += `<p>${besoin_base ? "Aucun paramètre antérieur pour calculer le plafond : indiquez son délai de référence ci-dessous. Zéro donne un plafond automatique nul." : "Le paramètre actuel du plafond est conservé : " + b2b_esc(base) + " jours. Il ne représente pas les échéances des trois tiers."}</p>`;
+      } else aperçu += '<p>Choisissez un profil pour afficher ses échéances.</p>';
+      d.fields_dict.apercu.$wrapper.html('<div class="b2b-profil-note">' + aperçu + '</div>');
+    };
+    const fields = [];
+    if (type === "client") fields.push({fieldname:"customer",fieldtype:"Link",options:"Customer",label:"Client",reqd:1,default:nom || "",read_only:!!nom,onchange:() => {
+      if (!d || d.get_value("customer") === dernier_client) return;
+      dernier_client = d.get_value("customer");
+      const ctx = this.contexte("client",dernier_client), profil = this.profil(ctx.actuel);
+      d.set_value("profil_paiement",profil ? profil.id : ""); maj();
+    }});
+    fields.push({fieldname:"profil_paiement",fieldtype:"Select",label:"Profil de paiement",options:[{label:"Choisir un profil",value:""},...donnees.profils.map(p => ({label:p.nom,value:p.id}))],reqd:1,default:(this.profil(initial.actuel) || {}).id || "",onchange:maj},
+      {fieldname:"livraison_exemple",fieldtype:"Date",label:"Date de livraison pour l’aperçu",default:frappe.datetime.get_today(),onchange:maj},
+      {fieldname:"apercu",fieldtype:"HTML"},
+      {fieldname:"jours_base_plafond",fieldtype:"Int",label:"Délai de référence du plafond (jours)",hidden:1,description:"Sert uniquement au calcul du plafond de dette. Zéro donne un plafond automatique nul."});
+    if (type === "client") fields.push({fieldname:"valable_jusqu_au",fieldtype:"Date",label:"Accord valable jusqu’au",default:initial.accord && initial.accord.valable_jusqu_au || "",description:"Facultatif. Les livraisons après cette date suivent à nouveau le profil du groupe."},
+      {fieldname:"remarque",fieldtype:"Small Text",label:"Ce qui a été convenu",reqd:1,default:initial.accord && initial.accord.remarque || ""});
+    fields.push({fieldname:"message",fieldtype:"HTML"});
+    d = new frappe.ui.Dialog({title:type === "groupe" ? "Profil du groupe — " + (nom || "Tous les autres groupes") : "Profil de paiement du client",fields,primary_action_label:"Enregistrer le profil",primary_action:async values => {
+      if (enregistrement) return;
+      enregistrement = true; d.get_primary_btn().prop("disabled",true); d.fields_dict.message.$wrapper.empty();
+      const args = {profil_paiement:values.profil_paiement,expected_modified:version};
+      const ctx = this.contexte(type,type === "client" ? values.customer : nom), profil = donnees.profils.find(p => p.id === values.profil_paiement);
+      if (profil_tiers(profil) && (ctx.actuel == null || ctx.actuel.jours_base_plafond == null)) args.jours_base_plafond = values.jours_base_plafond;
+      if (type === "client") Object.assign(args,{customer:values.customer,valable_jusqu_au:values.valable_jusqu_au || null,remarque:values.remarque});
+      else args.customer_group = nom || "";
+      try {
+        const {message} = await frappe.call({method:PROFILS_API + (type === "client" ? ".affecter_client" : ".affecter_groupe"),type:"POST",args});
+        if (!message || !message.modified) throw new Error("Réponse indisponible");
+        this.sequence++; this.donnees = message; this.rendre(); d.hide();
+        frappe.show_alert({message:"Profil enregistré. Les conditions sont actualisées.",indicator:"green"});
+      } catch (error) {
+        d.fields_dict.message.$wrapper.html('<p class="b2b-profil-message" role="alert">Enregistrement impossible. Les réglages ont peut-être changé : fermez ce dialogue, actualisez les conditions puis vérifiez votre choix avant de réessayer.</p>');
+      } finally { enregistrement = false; d.get_primary_btn().prop("disabled",false); }
+    }});
+    d.show(); maj();
+  }
+  retirer(customer) {
+    if (!this.donnees || !this.donnees.peut_modifier) return;
+    const version = this.donnees.modified, contexte = this.contexte("client",customer);
+    let enregistrement = false;
+    const d = new frappe.ui.Dialog({title:"Revenir au profil du groupe",fields:[{fieldtype:"HTML",options:`<p>Pour <b>${b2b_esc((contexte.client || {}).customer_name || customer)}</b>, l’accord particulier sera retiré. Le profil suivant s’appliquera :</p><div class="b2b-profil-note">${this.regle_html(contexte.groupe)}</div>`},{fieldtype:"HTML",fieldname:"message"}],primary_action_label:"Rétablir le profil du groupe",primary_action:async () => {
+      if (enregistrement) return;
+      enregistrement = true; d.get_primary_btn().prop("disabled",true);
+      try {
+        const {message} = await frappe.call({method:PROFILS_API + ".retirer_client",type:"POST",args:{customer,expected_modified:version}});
+        if (!message || !message.modified) throw new Error("Réponse indisponible");
+        this.sequence++; this.donnees = message; this.rendre(); d.hide();
+        frappe.show_alert({message:"Le client suit à nouveau le profil de son groupe.",indicator:"green"});
+      } catch (error) { d.fields_dict.message.$wrapper.html('<p class="b2b-profil-message" role="alert">Retrait impossible. Actualisez les conditions puis vérifiez le profil du groupe avant de réessayer.</p>'); }
+      finally { enregistrement = false; d.get_primary_btn().prop("disabled",false); }
+    }}); d.show();
   }
 }

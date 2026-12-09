@@ -7,11 +7,41 @@ import unittest
 
 from customization_app import politique_paiement as PP
 
-PRO = {"jours_dette": 60, "jours_echeance": 90}          # compte pro : deux mois de dette, chèque / traite en banque à 3 mois
+PRO = {"jours_dette": 60, "jours_echeance": 90}          # exemples de délais pour tester le moteur, indépendants du réglage du site
 QUINCAILLERIE = {"jours_dette": 15, "jours_echeance": 90}
 
 
 class TestReglesPures(unittest.TestCase):
+    def test_defauts_compte_pro_30_jours_banque_et_autres_groupes_preserves(self):
+        defauts = {groupe: {"jours_dette": dette, "jours_echeance": banque}
+                   for groupe, dette, banque in PP.REGLES_DEFAUT}
+        self.assertEqual(defauts, {
+            "Compte Pro": {"jours_dette": 30, "jours_echeance": 100},
+            "Quincaillerie": {"jours_dette": 15, "jours_echeance": 100},
+            "Technicien": {"jours_dette": 15, "jours_echeance": 45},
+            "Pro Grand Rayon": {"jours_dette": 15, "jours_echeance": 45},
+        })
+        dette = {"montant": 500, "natures": ["Dettes"]}
+        pro = defauts["Compte Pro"]
+        self.assertEqual(PP.juger(pro, "2026-09-11", dette=dette, aujourdhui="2026-10-11")["etat"], PP.DELAI)
+        lendemain = PP.juger(pro, "2026-09-11", dette=dette, aujourdhui="2026-10-12")
+        self.assertEqual((lendemain["etat"], lendemain["limite"], lendemain["retard"]),
+                         (PP.HORS, "2026-10-11", 1))
+        banque = PP.juger(pro, "2026-09-11", entrees_banque=[("2026-12-20", 500)], aujourdhui="2027-01-01")
+        self.assertEqual((banque["etat"], banque["limite_banque"]), (PP.OK, "2026-12-20"))
+
+    def test_le_nouveau_delai_recalcule_le_plafond_sans_modifier_un_plafond_manuel(self):
+        from customization_app import plafonds_b2b
+        jours = next(j for groupe, j, banque in PP.REGLES_DEFAUT if groupe == "Compte Pro")
+        client = {"name": "A", "customer_group": "Compte Pro"}
+        situation = plafonds_b2b.calculer_ligne(client, 1800, 3600, jours, {"livree": 1100})
+        self.assertEqual((situation["plafond_brut"], situation["plafond_calcule"]), (600, 1000))
+        self.assertTrue(situation["ristourne_suspendue"])
+        manuel = plafonds_b2b.calculer_ligne(client, 1800, 3600, jours, {"livree": 1100},
+                                            {"manuel_actif": 1, "plafond_manuel": 2000})
+        self.assertEqual(manuel["plafond_effectif"], 2000)
+        self.assertFalse(manuel["ristourne_suspendue"])
+
     def test_regle_du_groupe(self):
         regles = {"groupes": {"Compte Pro": PRO}, "defaut": None}
         self.assertEqual(PP.regle_du_groupe(regles, "Compte Pro"), PRO)
@@ -21,22 +51,63 @@ class TestReglesPures(unittest.TestCase):
         self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Compte Pro"), PRO)
         self.assertIsNone(PP.regle_du_groupe(None, "Compte Pro"))
 
-    def test_client_facture_au_mois(self):
-        """Le délai d'un client facturé au mois part de sa facture, pas de chaque livraison."""
+    def test_delai_depuis_livraison_meme_facturation_mensuelle(self):
+        """La facture, même tardive ou absente, ne repousse aucune des deux limites après livraison."""
         from frappe.utils import getdate
         d = PP.depart_du_delai
-        self.assertEqual(d("2026-09-11"), getdate("2026-09-11"))                              # client ordinaire : la livraison
-        self.assertEqual(d("2026-09-11", False, "2026-09-30"), getdate("2026-09-11"))
-        self.assertEqual(d("2026-09-11", True, "2026-09-30"), getdate("2026-09-30"))          # facture du mois
-        self.assertEqual(d("2026-09-11", True, "2026-10-20"), getdate("2026-10-20"))          # facturée en retard : sa vraie date
-        self.assertEqual(d("2026-09-11", True, None), getdate("2026-09-30"))                  # pas encore facturée : fin du mois
-        self.assertEqual(d("2026-09-11", True, "2026-09-05"), getdate("2026-09-11"))          # jamais avant la livraison
-        self.assertIsNone(d(None, True, "2026-09-30"))
-        # Livrée le 11/09, quincaillerie à 15 jours : hors règle le 05/10 pour un client ordinaire, dans le délai s'il est au mois.
+        regle = {"jours_dette": 15, "jours_echeance": 100}
         dette = {"montant": 88.0, "natures": ["Dettes"]}
-        self.assertEqual(PP.juger(QUINCAILLERIE, d("2026-09-11"), dette=dette, aujourdhui="2026-10-05")["etat"], PP.HORS)
-        s = PP.juger(QUINCAILLERIE, d("2026-09-11", True, "2026-09-30"), dette=dette, aujourdhui="2026-10-05")
-        self.assertEqual((s["etat"], s["limite"]), (PP.DELAI, "2026-10-15"))
+        for mensuel in (False, True):
+            for facture in (None, "2026-09-05", "2026-09-30", "2026-10-20"):
+                with self.subTest(mensuel=mensuel, facture=facture):
+                    depart = d("2026-09-11", mensuel, facture)
+                    self.assertEqual(depart, getdate("2026-09-11"))
+                    s = PP.juger(regle, depart, dette=dette, aujourdhui="2026-10-05")
+                    self.assertEqual((s["etat"], s["limite"], s["limite_banque"], s["retard"]),
+                                     (PP.HORS, "2026-09-26", "2026-12-20", 9))
+        self.assertEqual(d("2026-09-11"), getdate("2026-09-11"))
+        for mensuel in (False, True):
+            self.assertIsNone(d(None, mensuel, "2026-09-30"))
+            self.assertIsNone(PP.juger(regle, d(None, mensuel, "2026-09-30"),
+                                       dette=dette, aujourdhui="2026-10-05"))
+
+    def test_especes_recues_sans_attendre_la_banque(self):
+        """Espèces reçues à temps : payée ; un reliquat ancien reste hors délai après un paiement partiel."""
+        self.assertFalse(PP.est_papier("Espèces"))
+        for regle, jour_limite, jour_apres in (
+                ({"jours_dette": 60, "jours_echeance": 100}, "2026-11-10", "2026-11-11"),
+                ({"jours_dette": 15, "jours_echeance": 45}, "2026-09-26", "2026-09-27")):
+            with self.subTest(regle=regle):
+                depart = PP.depart_du_delai("2026-09-11", True, "2026-09-30")
+                s = PP.juger(regle, depart, reglements=[(jour_limite, 500)],
+                             entrees_banque=[], aujourdhui="2027-01-01")
+                self.assertEqual(s["etat"], PP.OK)
+                s = PP.juger(regle, depart, reglements=[(jour_limite, 490)], entrees_banque=[],
+                             dette={"montant": 10.0, "natures": ["Dettes"]}, aujourdhui=jour_apres)
+                self.assertEqual((s["etat"], s["motif"], s["retard"]), (PP.HORS, "dette", 1))
+
+    def test_delais_banque_100_et_45_jours_depuis_livraison(self):
+        """La banque compte depuis la livraison ; la date limite est incluse, le lendemain est tardif."""
+        for delai, dernier_jour, lendemain in ((100, "2026-12-20", "2026-12-21"),
+                                               (45, "2026-10-26", "2026-10-27")):
+            with self.subTest(delai=delai):
+                regle = {"jours_dette": 15, "jours_echeance": delai}
+                depart = PP.depart_du_delai("2026-09-11", True, "2026-10-20")
+                s = PP.juger(regle, depart, entrees_banque=[(dernier_jour, 500)], aujourdhui="2027-01-01")
+                self.assertEqual((s["etat"], s["limite_banque"]), (PP.OK, dernier_jour))
+                s = PP.juger(regle, depart, entrees_banque=[(lendemain, 500)], aujourdhui="2027-01-01")
+                self.assertEqual((s["etat"], s["motif"], s["retard"]), (PP.RETARD, "banque_tard", 1))
+
+    def test_sans_date_de_livraison_pas_de_verdict(self):
+        """Une commande sans livraison validée ne démarre pas le délai à sa date de commande."""
+        from unittest.mock import patch
+        regles = {"groupes": {"Compte Pro": {"jours_dette": 60, "jours_echeance": 100}},
+                  "defaut": None, "accords": {}}
+        vente = {"commande": "SO-SANS-BL", "client": "Client mensuel", "livree_le": None}
+        with patch.object(PP, "_clients", return_value={"Client mensuel": {"groupe": "Compte Pro", "mensuel": True}}), \
+                patch.object(PP, "_pieces") as pieces:
+            self.assertEqual(PP.situations([vente], aujourdhui="2026-12-08", r=regles), {})
+            pieces.assert_not_called()
 
     def test_accord_de_paiement_d_un_client(self):
         """Le compromis passé avec un client passe avant la règle de son groupe, jusqu'à sa date de fin."""
@@ -50,10 +121,10 @@ class TestReglesPures(unittest.TestCase):
         # Un client d'un groupe sans règle est jugé sur son accord ; sans date de fin, l'accord vaut toujours.
         self.assertTrue(PP.regle_du_client(regles, "Yuri", "Individuel", "2030-01-01")["accord"])
         self.assertIsNone(PP.regle_du_client(regles, "Autre", "Individuel", "2026-09-30"))
-        # Livrée le 11/09, facturée le 30/09, en dette le 05/11 : hors règle à 15 jours, dans le délai avec l'accord à 45.
+        # Livrée le 11/09, en dette le 15/10 : hors règle à 15 jours, dans le délai avec l'accord à 45.
         dette = {"montant": 88.0, "natures": ["Dettes"]}
-        self.assertEqual(PP.juger(QUINCAILLERIE, "2026-09-30", dette=dette, aujourdhui="2026-11-05")["etat"], PP.HORS)
-        self.assertEqual(PP.juger(r, "2026-09-30", dette=dette, aujourdhui="2026-11-05")["etat"], PP.DELAI)
+        self.assertEqual(PP.juger(QUINCAILLERIE, "2026-09-11", dette=dette, aujourdhui="2026-10-15")["etat"], PP.HORS)
+        self.assertEqual(PP.juger(r, "2026-09-11", dette=dette, aujourdhui="2026-10-15")["etat"], PP.DELAI)
 
     def test_est_papier(self):
         for mode in ("Chèque", "Traite bancaire LC", "cheque", "Traite"):
@@ -162,13 +233,17 @@ class TestSurLeSite(unittest.TestCase):
         self.assertEqual({v["commande"] for v in ventes}, set(dettes))
         groupes = dict(frappe.db.sql("SELECT name, customer_group FROM `tabCustomer`"))
         for v in ventes:
-            s = v["situation"]
-            regle = PP.regle_du_groupe(regles, groupes.get(v["client"]))
+            s, ventilation = v["situation"], v["ventilation"]
+            regle = PP.regle_du_client(regles, v["client"], groupes.get(v["client"]))
+            self.assertLessEqual(abs(ventilation["total"] - dettes[v["commande"]]["montant"]), .0011)
+            self.assertAlmostEqual(ventilation["total"], sum(ventilation[k] for k in ("livree", "non_livree", "a_rapprocher")), places=3)
             if not regle:
-                self.assertIsNone(s)                                  # groupe sans règle : pas jugée
-            elif v["montant"] >= PP.SEUIL:
-                self.assertIn(s["etat"], (PP.DELAI, PP.HORS))         # elle doit encore de l'argent : jamais « ok »
-            # (un reste de moins de SEUIL dinars est un arrondi : la vente est jugée sur ses règlements)
+                self.assertIsNone(s)
+            else:
+                self.assertIn(s["etat"], (PP.DELAI, PP.HORS, "a_rapprocher", "non_livree", "sous_seuil"))
+                self.assertLessEqual(s["montant_hors"], ventilation["livree"] + .001)
+            for lot in ventilation["livraisons"]:
+                self.assertEqual(str(frappe.db.get_value("Delivery Note", lot["bl"], "posting_date")), str(lot["jour"]))
         clients = [{"customer": c} for c in {v["client"] for v in ventes}]
         PP.completer_relance(clients)
         hors = {c["customer"]: c["hors_regle"] for c in clients if c["hors_regle"]}

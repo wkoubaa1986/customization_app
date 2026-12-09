@@ -14,7 +14,7 @@
    "fieldname": "seuil",
    "fieldtype": "Float",
    "in_list_view": 1,
-   "label": "De (ventes HT)",
+   "label": "De (DT)",
    "precision": "3",
    "columns": 3
   },

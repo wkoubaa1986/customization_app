@@ -67,8 +67,61 @@
     .b2b-barre-mois { display: inline-block; height: 9px; background: #60a5fa; border-radius: 2px; vertical-align: middle; }
     .b2b-barre-mois.conn { background: #fbbf24; }
     .b2b-note { background: #fff7ed; border: 1px solid #fed7aa; border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+    .b2b-onglets { display: flex; gap: 6px; margin-bottom: 12px; border-bottom: 1px solid var(--border-color,#e4e8ee); }
+    .b2b-onglet { padding: 9px 14px; border: 0; border-bottom: 3px solid transparent; background: transparent; color: var(--text-muted,#64748b); font-weight: 600; }
+    .b2b-onglet.actif { color: #1d4ed8; border-bottom-color: #2563eb; }
+    .b2b-plafonds-panel[hidden], .b2b-activite-panel[hidden], .b2b-conditions-panel[hidden] { display: none; }
+    .b2b-plafonds-table { min-width: 1170px; }
+    .b2b-plafonds-table th { cursor: default; }
+    .b2b-plafonds-table td { padding-top: 10px; padding-bottom: 10px; }
+    .b2b-plafonds-table .calcul { min-width: 210px; }
+    .b2b-plafonds-table .manuel { min-width: 225px; max-width: 260px; }
+    .b2b-plafonds-table .client { min-width: 175px; }
+    .b2b-plafonds-table .etat { min-width: 180px; }
+    .b2b-plafonds-table label { font-size: 12px; display: flex; align-items: center; gap: 6px; }
+    .b2b-plafonds-table .form-control { height: 30px; font-size: 12px; margin-bottom: 5px; }
+    .b2b-plafonds-table details { margin-top: 5px; }
+    .b2b-plafonds-table summary { cursor: pointer; color: var(--text-muted,#64748b); font-size: 11px; }
+    .b2b-plafonds-calcul { font-size: 11px; line-height: 1.65; padding-top: 5px; white-space: normal; }
+    .b2b-plafonds-calcul dl { display: grid; grid-template-columns: minmax(100px,1fr) auto; gap: 2px 8px; margin: 0; }
+    .b2b-plafonds-calcul dt { font-weight: 400; }
+    .b2b-plafonds-calcul dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+    .b2b-plafonds-jauge { height: 5px; overflow: hidden; border-radius: 6px; background: #e2e8f0; margin-top: 5px; }
+    .b2b-plafonds-jauge span { display: block; height: 5px; background: #2563eb; }
+    .b2b-plafonds-jauge.alerte span { background: #dc2626; }
+    .b2b-plafonds-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .b2b-plafonds-message { font-size: 11px; margin-top: 5px; white-space: normal; }
+    .b2b-plafonds-erreur { color: #b91c1c; }
+    .b2b-plafonds-stats { display: flex; flex-wrap: wrap; gap: 10px 24px; padding: 8px 0; font-size: 12px; }
+    .b2b-profils-catalogue { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:10px; margin-top:12px; }
+    .b2b-profil-card { border:1px solid var(--border-color,#dbe4ed); border-radius:9px; padding:12px; font-size:12px; line-height:1.55; }
+    .b2b-profil-card h5 { margin:0 0 7px; font-size:14px; }
+    .b2b-conditions-entete { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; }
+    .b2b-conditions-table { font-size:13px; }
+    .b2b-conditions-table th { cursor:default; }
+    .b2b-conditions-table td { overflow-wrap:anywhere; padding-top:10px; padding-bottom:10px; }
+    .b2b-profil-note { padding:9px 11px; margin:10px 0; background:#f0f6fc; border-left:3px solid #6c99c6; font-size:12px; line-height:1.6; }
+    .b2b-profil-note p { margin:6px 0; }
+    .b2b-profil-message { color:#8f2d22; font-size:13px; margin-top:10px; }
+    .b2b-profil-label { display:block; font-size:12px; color:var(--text-muted,#64748b); margin-top:5px; }
+    @media(max-width:600px) {
+      .b2b-onglets { flex-wrap:wrap; }
+      .b2b-onglet { flex:1; min-width:140px; }
+      .b2b-profils-catalogue { grid-template-columns:1fr; }
+      .b2b-conditions-table, .b2b-conditions-table tbody, .b2b-conditions-table tr, .b2b-conditions-table td { display:block; width:auto; }
+      .b2b-conditions-table thead { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+      .b2b-conditions-table tr { padding:8px 0; border-bottom:1px solid var(--border-color,#e4e8ee); }
+      .b2b-conditions-table td { display:grid; grid-template-columns:35% minmax(0,1fr); gap:8px; border:0; padding:5px 0; }
+      .b2b-conditions-table td::before { content:attr(data-label); color:var(--text-muted,#64748b); font-size:12px; }
+    }
   </style>
 
+  <nav class="b2b-onglets" role="tablist" aria-label="Clients B2B">
+    <button class="b2b-onglet actif" id="b2b-tab-activite" data-onglet="activite" role="tab" aria-selected="true" aria-controls="b2b-panel-activite">Activité clients</button>
+    <button class="b2b-onglet" id="b2b-tab-plafonds" data-onglet="plafonds" role="tab" aria-selected="false" aria-controls="b2b-panel-plafonds" tabindex="-1">Plafonds de dette</button>
+    <button class="b2b-onglet" id="b2b-tab-conditions" data-onglet="conditions" role="tab" aria-selected="false" aria-controls="b2b-panel-conditions" tabindex="-1">Conditions de paiement</button>
+  </nav>
+  <section class="b2b-activite-panel" id="b2b-panel-activite" role="tabpanel" aria-labelledby="b2b-tab-activite">
   <div class="b2b-card">
     <div class="b2b-intro" id="b2b-intro">Chargement…</div>
     <div class="b2b-barre" style="margin-top:8px;">
@@ -133,4 +186,50 @@
   <div class="b2b-kpis" id="b2b-kpis"></div>
   <div class="b2b-alertes" id="b2b-alertes"></div>
   <div class="b2b-card"><div class="b2b-scroll" id="b2b-liste"><div class="b2b-vide">Chargement…</div></div></div>
+  </section>
+  <section class="b2b-plafonds-panel" id="b2b-panel-plafonds" role="tabpanel" aria-labelledby="b2b-tab-plafonds" hidden>
+    <div class="b2b-card">
+      <h4 style="margin:0 0 6px;font-size:16px;">Plafonds de dette livrée</h4>
+      <p class="b2b-intro">Le plafond porte sur le reste dû des marchandises livrées. Les montants non livrés et ceux à rapprocher sont affichés séparément. La ristourne est suspendue dès que la dette livrée atteint le plafond ; elle redevient applicable lorsque cette dette repasse sous le plafond.</p>
+      <div class="b2b-barre">
+        <select class="form-control" id="b2b-plafonds-groupe" aria-label="Groupe de clients" style="width:auto;"><option value="">Tous les groupes</option></select>
+        <select class="form-control" id="b2b-plafonds-etat" aria-label="État du plafond" style="width:auto;">
+          <option value="">Tous les états</option><option value="depasse">Plafond dépassé</option><option value="atteint">Plafond atteint ou dépassé</option>
+          <option value="a_rapprocher">À rapprocher</option><option value="comptant">Plafond à zéro</option><option value="manuel">Plafond manuel</option>
+        </select>
+        <input class="form-control" id="b2b-plafonds-recherche" placeholder="Nom ou code client…" aria-label="Rechercher un client">
+        <button class="btn btn-default btn-xs" id="b2b-plafonds-rafraichir">Rafraîchir les plafonds</button>
+        <span class="b2b-muted" id="b2b-plafonds-date"></span>
+      </div>
+      <div class="b2b-plafonds-stats" id="b2b-plafonds-stats"></div>
+    </div>
+    <details class="b2b-card b2b-aide">
+      <summary>Comment le plafond est calculé</summary>
+      <div class="b2b-aide-corps">
+        <div>
+          <p>La base mensuelle <b>M</b> est la plus petite des deux moyennes : <b>encaissements sur 90 jours ÷ 3</b> et <b>encaissements sur 180 jours ÷ 6</b>. Les espèces comptent dès leur réception ; un chèque ou une traite en portefeuille ne compte pas comme un encaissement.</p>
+          <p>Plafond brut = <b>M × délai de remise du chèque ou de la traite ÷ 30</b>. La ligne du client montre le délai retenu et le détail du calcul.</p>
+        </div>
+        <div>
+          <p>Le résultat est arrondi au palier supérieur : <b>500 DT pour Compte Pro</b>, <b>300 DT pour Quincaillerie</b> et <b>200 DT pour Technicien et Pro Grand Rayon</b>. Un résultat de zéro reste à zéro ; un multiple exact reste identique.</p>
+          <p>Cochez <b>Montant manuel</b> pour fixer un autre plafond, y compris zéro, puis enregistrez. <b>Revenir au calcul</b> rétablit le plafond automatique. Les délais bancaires de 100 / 45 jours restent distincts du délai de remise du chèque ou de la traite. Un plafond nul avec aucune dette livrée ne suspend pas la ristourne.</p>
+        </div>
+      </div>
+    </details>
+    <div class="b2b-card"><div class="b2b-scroll" id="b2b-plafonds-liste"><div class="b2b-vide">Ouvrez cet onglet pour calculer les plafonds.</div></div></div>
+  </section>
+  <section class="b2b-conditions-panel" id="b2b-panel-conditions" role="tabpanel" aria-labelledby="b2b-tab-conditions" hidden>
+    <div class="b2b-card">
+      <div class="b2b-conditions-entete"><h4 style="margin:0;font-size:16px;">Conditions de paiement</h4><button type="button" class="btn btn-default btn-sm" id="b2b-conditions-actualiser">Actualiser</button></div>
+      <p class="b2b-intro" style="margin-top:10px;">Choisissez un profil pour un groupe ou un accord particulier pour un client. Un accord client actif passe avant le profil du groupe ; son retrait rétablit la règle du groupe.</p>
+      <div id="b2b-conditions-message" role="status" aria-live="polite" class="b2b-intro">Ouvrez cet onglet pour consulter les profils et les affectations.</div>
+    </div>
+    <details class="b2b-card" open><summary style="font-weight:600;cursor:pointer;">Profils disponibles</summary><div id="b2b-conditions-catalogue" class="b2b-profils-catalogue"></div></details>
+    <div class="b2b-card"><h4 style="font-size:15px;">Profils par groupe</h4><div id="b2b-conditions-groupes"></div></div>
+    <div class="b2b-card">
+      <div class="b2b-conditions-entete"><h4 style="font-size:15px;">Accords particuliers des clients</h4><button type="button" id="b2b-conditions-ajouter" class="btn btn-primary btn-sm" hidden>Choisir un profil pour un client</button></div>
+      <input id="b2b-conditions-recherche" class="form-control" placeholder="Rechercher un client ou un groupe…" aria-label="Rechercher dans les accords clients" style="margin:10px 0;">
+      <div id="b2b-conditions-clients"></div>
+    </div>
+  </section>
 </div>

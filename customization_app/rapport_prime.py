@@ -78,12 +78,17 @@ from __future__ import annotations
 import json
 import re
 from collections import defaultdict
+from copy import deepcopy
 
 import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
 from customization_app import prime_stock_achats as PSA
+from customization_app import prime_relation_client as PRC
+from customization_app import historique_reglements_prime as REG_CYCLES
+from customization_app.montants_paiement_prime import total_exigible, montants_commande, expliquer_commande_gratuite
+from customization_app.presentation_repartition_prime import repartir as repartir_primes_commandes
 
 COMMISSION = 0.02  # taux historique des ventes ; la valeur vivante est dans « Config Prime »
 GROUPES_MAIN_OEUVRE = ("Main d’œuvre",)                 # nom exact en base (U+2019, œ)
@@ -102,7 +107,8 @@ MODE_TECHNICIEN = "Technicien"
 # Stock & achats (08/12/2026, Hedi) : ni ventes ni main-d'œuvre — un bloc stock et un bloc achats locaux par trimestre,
 # les conteneurs reçus, et une prime annuelle sur le mouvement du Hall et d'Aramex (prime_stock_achats).
 MODE_STOCK_ACHATS = PSA.MODE
-MODES = (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_EXCLU, MODE_TECHNICIEN, MODE_STOCK_ACHATS)
+MODES = (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_EXCLU, MODE_TECHNICIEN, MODE_STOCK_ACHATS, PRC.MODE)
+TYPES_OBJECTIFS = PSA.TYPES + PRC.TYPES
 TAUX_VENTE_TECHNICIEN_DEFAUT = 3.5          # %
 CADENCE_PREMIER_DEFAUT, CADENCE_SUIVANT_DEFAUT = 2.0, 1.0   # DT : le 1er client au-delà, puis chaque client en plus
 # Employé absent de « Mode par employé » mais payé sur la construction de machines : cette prime
@@ -139,6 +145,9 @@ PERTE_TOLEREE_DEFAUT = 10.0                # DT par commande : en dessous (timbr
 # jour : « il y a une partie payée » → chaque paiement compte sa part de la prime au trimestre où il est reçu.
 DATE_AU_PAIEMENT_DEFAUT = "2026-01-01"
 SEUIL_REGLEMENT = 5.0                      # un règlement de moins de 5 DT (timbre, arrondi) ne déplace rien
+# Tolérance d'alerte demandée le 09/12/2026 : strictement sous 5 DT,
+# un reliquat de règlement ne déclenche plus de contrôle de prime de vente.
+SEUIL_ECART_PRIME = 5.0
 HEURE_ARRIVEE_DEFAUT = "08:30:00"  # arrivée au magasin le matin (discipline) — son choix à confirmer
 TOLERANCE_ARRIVEE_DEFAUT = 15      # minutes : à l'heure jusqu'à 08:45
 # Prime de construction de machines (ses demandes du 07/12/2026) : un pourcentage du COÛT des
@@ -413,24 +422,26 @@ def suivre_echeancier(echeancier: list[dict], verse: float) -> list[dict]:
 
 def part_de_prime(nom: str, est_traitant: bool, affectes: list[str], traitant_vendeur: str | None,
                   part_traite: float, part_affecte: float) -> tuple:
-    """PURE. Partage quand un vendeur traite le client d'un autre → (part, rôle, avec qui) ; la
-    part est la fraction de la commande comptée pour lui (1 = toute la commande) — elle vaut pour
-    sa prime sur la vente comme pour son total annuel —, ou None si la commande ne compte pas.
-    `affectes` : les vendeurs à qui le client est affecté pour cette commande ; `traitant_vendeur` :
-    le nom de celui qui a créé la commande s'il a une prime de vente, sinon None ;
-    `part_traite` / `part_affecte` : les deux parts réglées, en fraction (0,75 et 0,25)."""
-    autres = [a for a in affectes if a != nom]
-    if est_traitant:
-        if nom in affectes or not autres:
-            return 1.0, None, None                       # son client, ou le client de personne
-        if traitant_vendeur != nom:
-            return None, None, None                      # il n'a pas de prime de vente : tout reste au vendeur du client
-        return flt(part_traite), "traite", ", ".join(autres)
-    if nom not in affectes:
-        return None, None, None
-    if traitant_vendeur and traitant_vendeur != nom:
-        return flt(part_affecte) / len(affectes), "affecte", traitant_vendeur
-    return 1.0, None, None                               # créée par quelqu'un sans prime de vente : tout pour lui
+    """PURE. Une seule enveloppe par commande, même avec plusieurs vendeurs affectés.
+
+    Le traitant affecté garde l'enveloppe entière. Sans traitant vendeur, les affectés
+    se partagent également l'enveloppe. Sinon, les parts configurées sont plafonnées
+    ensemble à 100 %, et la part affectée est répartie entre vendeurs distincts.
+    """
+    affectes = list(dict.fromkeys(a for a in affectes if a))
+    if traitant_vendeur in affectes:
+        return (1.0, None, None) if nom == traitant_vendeur else (None, None, None)
+    if not affectes:
+        return (1.0, None, None) if est_traitant else (None, None, None)
+    if not traitant_vendeur:
+        return (1.0 / len(affectes), None, None) if nom in affectes else (None, None, None)
+    traite, affecte = max(flt(part_traite), 0.0), max(flt(part_affecte), 0.0)
+    diviseur = max(traite + affecte, 1.0)
+    if est_traitant and nom == traitant_vendeur:
+        return traite / diviseur, "traite", ", ".join(affectes)
+    if nom in affectes:
+        return affecte / diviseur / len(affectes), "affecte", traitant_vendeur
+    return None, None, None
 
 
 def pertes_par_commande(pertes: list[dict], tolerance: float = PERTE_TOLEREE_DEFAUT) -> dict[str, dict]:
@@ -487,43 +498,112 @@ def dettes_par_commande(pieces: list[dict]) -> dict[str, dict]:
     return {c: dict(e, montant=flt(e["montant"], PRECISION)) for c, e in par.items() if flt(e["montant"], PRECISION) > 0.009}
 
 
-def prime_au_paiement(livree_le, total: float = 0.0, reglements=(), dette: dict | None = None, annee: int | None = None,
-                      tolerance: float = PERTE_TOLEREE_DEFAUT, aujourdhui=None, seuil: float = SEUIL_REGLEMENT) -> dict | None:
-    """PURE. La prime d'une vente suit l'argent reçu (ses mots, 07/12/2026 : « il y a une partie payée »).
+def _dettes_de_paiement(preuve: dict) -> list[dict]:
+    """PURE. Dettes prouvées du lecteur, distinctes de toute réception d'argent."""
+    uniques = {}
+    for i, entree in enumerate(preuve.get("dettes") or []):
+        if flt(entree.get("montant")) <= 0:
+            continue
+        p = entree.get("preuve") or {}
+        # Des références distinctes du même paiement restent additives. Seule
+        # une répétition de la même ligne comptable est dédoublonnée.
+        cle = (p.get("doctype"), p.get("piece"), p.get("ligne"), p.get("reference_doctype"),
+               p.get("reference_name"), entree.get("type")) if p.get("piece") else (i,)
+        if cle not in uniques:
+            uniques[cle] = entree
+    return list(uniques.values())
 
-    total : ce que la vente doit (TTC de la commande) ; reglements : [(jour, montant)] reçus, chacun une fois (un
-    chèque / une traite : le jour où il est reçu) ; dette : ce qui reste dû aujourd'hui ; annee : l'année du calcul.
-    Chaque règlement compte sa part de la prime (montant ÷ total) au trimestre où il est reçu — jamais avant la
-    livraison (un acompte compte à la livraison). Ce qui reste dû au-delà de `tolerance` (un timbre, un arrondi ne
-    bloque pas) et une échéance pas encore arrivée attendent. Ce que les règlements retrouvés n'expliquent pas
-    (comptant non noté, retenue à la source, avoir) compte à la livraison.
-    → None : toute la prime compte au trimestre de la livraison (le cas courant). Sinon :
-      {"parts": [{"cle", "part", "payee_le", "montant"}] dans l'ordre des jours — cle = trimestre de `annee` ("Q1"…)
-       ou une autre année (int) ; "attente" : part encore due ou à venir ; "du" : montant dû ; "prevue_le"}."""
+
+def _dette_connue_paiement(dette: dict | None, preuve: dict) -> dict | None:
+    """PURE. Compléter le stock connu sans compter deux fois la dette Aramex.
+
+    `_dettes_ouvertes` et le lecteur peuvent montrer la même pièce : leur maximum
+    est retenu, pas leur somme. Les règlements/retours sont déjà pris en compte
+    par leurs lecteurs ; aucune réception n'est déduite une seconde fois ici.
+    """
+    dettes = _dettes_de_paiement(preuve)
+    if not dettes:
+        return dict(dette) if dette else None
+    resultat = dict(dette or {})
+    resultat["montant"] = flt(max(flt(resultat.get("montant")),
+                                  sum(flt(d.get("montant")) for d in dettes)), PRECISION)
+    resultat["montant_aramex"] = flt(sum(flt(d.get("montant")) for d in dettes
+                                          if d.get("type") == "dette_aramex"), PRECISION)
+    resultat["pieces"] = sorted(set(resultat.get("pieces") or []) |
+                                {d["preuve"]["piece"] for d in dettes if (d.get("preuve") or {}).get("piece")})
+    resultat["natures"] = sorted(set(resultat.get("natures") or []) |
+                                 {d["libelle"] for d in dettes if d.get("libelle")})
+    dates = [str(d["jour"])[:10] for d in dettes if d.get("jour")]
+    if resultat.get("depuis"):
+        dates.append(str(resultat["depuis"])[:10])
+    if dates:
+        resultat["depuis"] = min(dates)
+    return resultat
+
+
+def _preuves_paiement_ligne(ligne: dict, preuve: dict) -> None:
+    """PURE. Montrer les pièces de dette sans les présenter comme du cash reçu."""
+    dettes = _dettes_de_paiement(preuve)
+    ligne["preuves_paiement"] = {"reglements": preuve.get("reglements") or [],
+                                 "regularisations": preuve.get("regularisations") or [], "dettes": dettes}
+    if dettes:
+        libelles = list(dict.fromkeys(d.get("libelle") or "Dette connue — non comptée dans la prime" for d in dettes))
+        ligne["dette_paiement"] = {"montant": flt(sum(flt(d.get("montant")) for d in dettes), PRECISION),
+                                   "libelle": " ; ".join(libelles),
+                                   "pieces": [dict(d["preuve"]) for d in dettes if d.get("preuve")]}
+    else:
+        ligne.pop("dette_paiement", None)
+
+
+def prime_au_paiement(livree_le, total: float = 0.0, reglements=(), dette: dict | None = None, annee: int | None = None,
+                      tolerance: float = PERTE_TOLEREE_DEFAUT, aujourdhui=None, seuil: float = SEUIL_REGLEMENT,
+                      details: bool = False) -> dict | None:
+    """PURE. Seuls les règlements prouvés rendent leur fraction de prime acquise.
+
+    Une réception avant livraison compte à la livraison. Une date future attend.
+    Le solde sans preuve reste à vérifier : l'absence de dette n'est pas une preuve
+    de paiement. La dette ouverte connue borne les montants reçus encore valables.
+    `reglements` contient aussi les régularisations comptables identifiées par le lecteur.
+    """
     if not livree_le:
         return None
     livree_le = getdate(livree_le)
     jour = getdate(aujourdhui or nowdate())
     annee = cint(annee) or livree_le.year
-    total = flt(total)
-    du = flt(dette.get("montant")) if dette and flt(dette.get("montant")) > flt(tolerance) else 0.0
+    total = max(flt(total), 0.0)
+    if flt((dette or {}).get("montant_aramex")) > 0:
+        tolerance = 0.0  # Une somme encore chez Aramex n'est jamais un petit solde payé.
+    du_reel = max(flt((dette or {}).get("montant")), 0.0)
+    du = du_reel if du_reel > flt(tolerance) else 0.0
     if total <= 0:
-        # Total inconnu : tout ou rien.
-        return {"parts": [], "attente": 1.0, "du": flt(du, PRECISION), "prevue_le": None} if du else None
+        return {"parts": [], "attente": 1.0, "du": flt(du, PRECISION), "prevue_le": None,
+                "a_verifier": 0.0, "total_inconnu": True}
     du = min(du, total)
-    reste = total - du                      # ce qui a été réglé, à placer dans le temps
-    recus, a_venir, prevue = defaultdict(float), 0.0, None
-    for j, m in sorted((max(getdate(j), livree_le), flt(m)) for j, m in reglements or () if j and flt(m) >= flt(seuil)):
+    reste = total - du
+    recus, a_venir, prevue, dernier_recu = defaultdict(float), 0.0, None, None
+    # Une petite réception explicitement justifiée compte aussi ; le seuil de recherche
+    # des anciennes échéances ne doit pas faire disparaître un vrai règlement.
+    for j, m in sorted(((getdate(j) if details else max(getdate(j), livree_le)), flt(m))
+                       for j, m in reglements or () if j and flt(m) > 0.0005):
         m = min(m, reste)
         if m <= 0.0005:
             break
         reste -= m
+        dernier_recu = j
         if j > jour:
-            a_venir += m                    # échéance notée dans le futur : pas encore reçue
+            a_venir += m
             prevue = min(prevue or j, j)
         else:
             recus[j] += m
-    recus[livree_le] += reste
+    toleree = 0.0
+    if dernier_recu and 0 < du_reel <= flt(tolerance) and 0 < reste <= du_reel + 0.0005:
+        toleree = min(reste, du_reel)
+        reste -= toleree
+        if dernier_recu > jour:
+            a_venir += toleree
+        else:
+            recus[dernier_recu] += toleree
+    non_prouve = max(reste, 0.0)
     cle = lambda j: trimestre_de(j) if j.year == annee else j.year
     parts = {}
     for j in sorted(recus):
@@ -532,11 +612,15 @@ def prime_au_paiement(livree_le, total: float = 0.0, reglements=(), dette: dict 
         p = parts.setdefault(cle(j), {"cle": cle(j), "montant": 0.0, "payee_le": None})
         p["montant"] += recus[j]
         p["payee_le"] = str(j)
-    attente = du + a_venir
-    if attente <= 0.0005 and list(parts) == [cle(livree_le)]:
+    attente = du + a_venir + non_prouve
+    if not details and attente <= 0.0005 and list(parts) == [cle(livree_le)] and not toleree:
         return None
     return {"parts": [dict(p, part=p["montant"] / total, montant=flt(p["montant"], PRECISION)) for p in parts.values()],
-            "attente": attente / total, "du": flt(du, PRECISION), "prevue_le": str(prevue) if prevue else None}
+            **({"total": total} if details else {}),
+            "attente": attente / total, "du": flt(du, PRECISION), "prevue_le": str(prevue) if prevue else None,
+            "a_verifier": flt(non_prouve, PRECISION), "part_a_verifier": non_prouve / total,
+            "tolerance_paiement": {"montant": flt(toleree, PRECISION), "jour": str(dernier_recu),
+                                   "libelle": "Petit solde de dette connu toléré pour la prime, sans encaissement."} if toleree else None}
 
 
 def regle_machine(item_group: str | None, item_code: str | None, machines: dict) -> dict | None:
@@ -669,7 +753,8 @@ def retour_apres(jour, suivantes, jours: int) -> dict | None:
     if cint(jours) <= 0:
         return None
     d = getdate(jour)
-    dans = [s for s in suivantes or [] if 0 < (getdate(s["jour"]) - d).days <= cint(jours)]
+    dans = [s for s in suivantes or [] if s.get("status", "Completed") == "Completed"
+            and 0 < (getdate(s["jour"]) - d).days <= cint(jours)]
     return min(dans, key=lambda s: (str(s["jour"]), str(s.get("tache") or ""))) if dans else None
 
 
@@ -709,13 +794,14 @@ def interventions_par_mois(taches: list[dict]) -> list[dict]:
     contents, coefficient, ajustement) et le total du mois."""
     mois = {}
     for t in taches or []:
-        if t.get("type") in PSA.TYPES:
+        if t.get("type") in TYPES_OBJECTIFS:
             continue                    # blocs « Stock & achats » et conteneurs : leur propre carte
         m = t.get("mois") or str(t.get("date_tache") or "")[:7]
         if not m:
             continue
         e = mois.setdefault(m, {"mois": m, "trimestre": t.get("trimestre"), "commandes": 0, "ht_mo": 0.0, "prime_mo": 0.0,
-                                "retours": 0, "retire": 0.0, "attente_n": 0, "attente": 0.0, "interventions": 0,
+                                "retours": 0, "retire": 0.0, "attente_n": 0, "attente": 0.0,
+                                "a_verifier_n": 0, "a_verifier": 0.0, "interventions": 0,
                                 "jours_travailles": 0, "au_dela": 0, "bonus": 0.0, "avis": None, "ajustement": 0.0,
                                 "stock": None, "total": 0.0})
         typ = t.get("type") or LIGNE_INTERVENTION
@@ -727,8 +813,12 @@ def interventions_par_mois(taches: list[dict]) -> list[dict]:
                 e["retours"] += 1
                 e["retire"] += flt(t.get("prime_retiree"))
             if t.get("attente"):
-                e["attente_n"] += 1
-                e["attente"] += flt(t.get("attente"))
+                if (t.get("attente_details") or {}).get("etat") == "a_verifier":
+                    e["a_verifier_n"] += 1
+                    e["a_verifier"] += flt(t.get("attente"))
+                else:
+                    e["attente_n"] += 1
+                    e["attente"] += flt(t.get("attente"))
         elif typ == LIGNE_CADENCE:
             e["interventions"] += cint(t.get("interventions"))
             e["jours_travailles"] += cint(t.get("jours_travailles"))
@@ -743,7 +833,7 @@ def interventions_par_mois(taches: list[dict]) -> list[dict]:
     out = []
     for m in sorted(mois):
         e = mois[m]
-        for k in ("ht_mo", "prime_mo", "retire", "attente", "bonus", "ajustement", "total"):
+        for k in ("ht_mo", "prime_mo", "retire", "attente", "a_verifier", "bonus", "ajustement", "total"):
             e[k] = flt(e[k], PRECISION)
         if not e["interventions"]:
             e["interventions"] = e["commandes"]       # avant les règles des techniciens : une commande = une intervention
@@ -802,11 +892,14 @@ def cout_employe(lignes: list[dict], taches: list[dict], synthese: dict, mode: s
     cout_machines = flt(sum(flt(c["part"]) for c in machines or [] if c["trimestre"]), PRECISION)
     sur_ventes = compte_ventes(mode)
     base, libelle = (ventes, "ventes") if sur_ventes else (ht_mo, "main-d’œuvre") if compte_main_oeuvre(mode) \
-        else (0.0, "objectifs stock & achats") if mode == MODE_STOCK_ACHATS else (cout_machines, "machines construites")
+        else (cout_machines, "machines construites")
+    if mode in (MODE_STOCK_ACHATS, PRC.MODE):
+        base, libelle = 0.0, f"objectifs {mode.lower()}"
     return {"ventes_ht": ventes, "ht_mo": ht_mo, "cout_machines": cout_machines,
             "prime_ventes": synthese["total_vente"], "prime_mo": synthese["total_mo"],
             "prime_construction": synthese.get("total_construction", 0.0),
             "prime_objectifs": synthese.get("total_objectifs", 0.0),
+            "deduction_pertes": synthese.get("total_deduction_pertes", 0.0),
             "annuelle": synthese["total_annuelle"], "brut": synthese["total_brut"],
             # La prime de fin d'année se calcule à part des trimestres : le coût de l'année les additionne.
             "total": flt(synthese["total_calcule"] + synthese["total_annuelle"], PRECISION),
@@ -852,20 +945,23 @@ def _config() -> dict:
                 "paiement_annuelle": dict(PAIEMENT_ANNUELLE_DEFAUT),
                 "construction": {"depuis": None, "parts": {}, "machines": {"groupes": {}, "articles": {}},
                                  "degression_depuis": None, "prix_public": PRIX_PUBLIC_SANS_COUT_DEFAUT / 100.0, "retirees": {}},
-                "techniciens": {"depuis": None}, "stock_achats": PSA.config(None)}
+                "techniciens": {"depuis": None}, "stock_achats": PSA.config(None), "relation_client": PRC.config(None)}
     modes = {l.employee: (l.mode if l.mode in MODES else MODE_VENTES) for l in (cfg.employes or [])}
     # Barème de prime annuelle affecté à chaque employé : {employé: {année de départ: tranches / nom du barème}}.
-    paliers, baremes = defaultdict(dict), defaultdict(dict)
+    paliers, baremes, volumes_bl = defaultdict(dict), defaultdict(dict), defaultdict(dict)
     for p in cfg.get("paliers") or []:
         if p.get("bareme"):
             paliers[p.employee][cint(p.annee)] = tranches_du_bareme(p.bareme)
             baremes[p.employee][cint(p.annee)] = p.bareme
+            volumes_bl[p.employee][cint(p.annee)] = bool(cint(p.get("bl_au_cout_sortie")))
     return {"taux_vente": flt(cfg.taux_vente) / 100.0, "taux_mo": flt(cfg.taux_main_oeuvre) / 100.0, "modes": modes,
+            "pertes_decision_direction": frappe.db.table_exists("Decision Perte Prime"),
             "depuis": str(cfg.get("date_nouvelles_regles")) if cfg.get("date_nouvelles_regles") else None,
             "taux_nouveau": flt(cfg.get("taux_nouveau_client")) / 100.0,
             "groupes_nouveau": tuple(g.customer_group for g in cfg.get("groupes_nouveau_client") or []),
             "paliers": {e: dict(par_annee) for e, par_annee in paliers.items()},
             "baremes": {e: dict(par_annee) for e, par_annee in baremes.items()},
+            "volumes_bl": dict(volumes_bl),
             "mode_paliers": cfg.get("mode_paliers") if cfg.get("mode_paliers") in (MODE_TRANCHE, MODE_TOTAL) else MODE_TRANCHE,
             "part_traite": flt(cfg.get("part_traite")) / 100.0, "part_affecte": flt(cfg.get("part_affecte")) / 100.0,
             "annee_comportements": cint(cfg.get("annee_comportements")) or ANNEE_COMPORTEMENTS_DEFAUT,
@@ -882,7 +978,7 @@ def _config() -> dict:
                 "mois_haut": cint(cfg.get("annuelle_mois_haut")) or PAIEMENT_ANNUELLE_DEFAUT["mois_haut"]},
             "construction": _config_construction(cfg),
             "techniciens": _config_techniciens(cfg),
-            "stock_achats": PSA.config(cfg)}
+            "stock_achats": PSA.config(cfg), "relation_client": PRC.config(cfg)}
 
 
 def _config_techniciens(cfg) -> dict:
@@ -968,8 +1064,8 @@ def poser_defauts():
                           ("construction_prix_public", PRIX_PUBLIC_SANS_COUT_DEFAUT),
                           ("date_techniciens", DATE_TECHNICIENS_DEFAUT), ("cadence_seuil", CADENCE_SEUIL_DEFAUT),
                           ("cadence_montant", CADENCE_MONTANT_DEFAUT), ("jours_retour", JOURS_RETOUR_DEFAUT),
-                          ("avis_min_reponses", AVIS_MIN_DEFAUT)) + tuple(PSA.DEFAUTS.items()):
-        if meta.has_field(champ) and champ not in deja:
+                          ("avis_min_reponses", AVIS_MIN_DEFAUT)) + tuple(PSA.DEFAUTS.items()) + tuple(PRC.DEFAUTS.items()):
+        if valeur is not None and meta.has_field(champ) and champ not in deja:
             frappe.db.set_single_value("Config Prime", champ, valeur, update_modified=False)
     if meta.has_field("defauts_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_poses")):
         cfg = frappe.get_doc("Config Prime")
@@ -1028,11 +1124,10 @@ def poser_defauts():
 
 
 def _mode_de(config: dict, employee: str) -> str:
-    """Le mode réglé ; absent de la liste : « Ventes » (règle d'origine), sauf s'il est payé sur la
-    construction de machines — alors cette prime seule."""
+    """Un droit doit être configuré ; un ancien versement conserve sa visibilité seulement."""
     if employee not in config["modes"] and employee in _parts_construction(config):
         return MODE_CONSTRUCTION
-    return config["modes"].get(employee, MODE_VENTES)
+    return config["modes"].get(employee, MODE_EXCLU)
 
 
 def _parts_construction(config: dict) -> dict:
@@ -1050,7 +1145,7 @@ def a_une_prime(employee: str | None, modes: dict, construction: dict | None = N
     s'il est payé sur la construction de machines (`construction` : {employé: …}) sans être exclu."""
     if not employee:
         return False
-    if modes.get(employee, MODE_EXCLU) in (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_TECHNICIEN, MODE_STOCK_ACHATS):
+    if modes.get(employee, MODE_EXCLU) in (MODE_VENTES, MODE_MO, MODE_LES_DEUX, MODE_TECHNICIEN, MODE_STOCK_ACHATS, PRC.MODE):
         return True
     return employee in (construction or {}) and modes.get(employee) != MODE_EXCLU
 
@@ -1087,28 +1182,27 @@ def acces():
 
 
 def _employes_vendeurs(annee: int, config: dict | None = None) -> list[dict]:
-    """Employés actifs concernés : ceux qui ont une fiche Sales Person, ou qui ont
-    créé au moins une commande dans l'année, ou qui ont déjà une prime versée, ou
-    qui figurent dans Config Prime (mode par employé, ou payés sur la construction de
-    machines) — moins ceux qui y sont « Exclu »."""
+    """Même périmètre : droits configurés, versement ou arrêté de l'année, actifs ou sortis.
+
+    Un salarié sorti reste visible avec ses droits réglés et ses versements. Un
+    créateur de commande ou une fiche Sales Person seuls n'ouvrent aucun droit.
+    """
     config = config or _config()
-    rows = frappe.db.sql("""
-        SELECT e.name, e.employee_name, e.user_id
+    eligibles = {e for e in set(config["modes"]) | set(_parts_construction(config))
+                 if a_une_prime(e, config["modes"], _parts_construction(config))}
+    historique = ("OR EXISTS (SELECT 1 FROM `tabArrete Prime` ap WHERE ap.employee = e.name AND ap.annee = %(annee)s)"
+                  if frappe.db.table_exists("Arrete Prime") else "")
+    return frappe.db.sql("""
+        SELECT e.name, e.employee_name, e.user_id, e.status,
+               EXISTS (SELECT 1 FROM `tabPrime Versee` pv
+                       WHERE pv.employee = e.name AND pv.annee = %(annee)s) AS versement_historique
         FROM `tabEmployee` e
-        WHERE e.status = 'Active'
-          AND (
-            EXISTS (SELECT 1 FROM `tabSales Person` sp WHERE sp.employee = e.name OR sp.name = e.employee_name)
-            OR (e.user_id IS NOT NULL AND EXISTS (
-                SELECT 1 FROM `tabSales Order` so
-                WHERE so.owner = e.user_id AND so.docstatus = 1
-                  AND so.transaction_date BETWEEN %(d)s AND %(f)s))
-            OR EXISTS (SELECT 1 FROM `tabPrime Versee` pv WHERE pv.employee = e.name AND pv.annee = %(annee)s)
-            OR e.name IN %(config)s
-          )
-        ORDER BY e.employee_name
-    """, {"d": f"{annee}-01-01", "f": f"{annee}-12-31", "annee": annee,
-          "config": tuple(set(config["modes"]) | set(_parts_construction(config))) or ("",)}, as_dict=True)
-    return [r for r in rows if _mode_de(config, r.name) != MODE_EXCLU]
+        WHERE e.name IN %(config)s
+           OR EXISTS (SELECT 1 FROM `tabPrime Versee` pv
+                      WHERE pv.employee = e.name AND pv.annee = %(annee)s)
+           {historique}
+        ORDER BY e.employee_name, e.name
+    """.format(historique=historique), {"annee": annee, "config": tuple(sorted(eligibles)) or ("",)}, as_dict=True)
 
 
 def _clients_de(employee_name: str) -> tuple:
@@ -1122,38 +1216,50 @@ def _clients_de(employee_name: str) -> tuple:
 
 def _commandes_livrees(user_id: str, clients: tuple, debut: str, fin: str, depuis: str | None = None,
                        noms: tuple | None = None) -> list[dict]:
-    """Commandes de l'employé livrées dans la période, avec la date de PREMIÈRE
-    livraison (BL validé) qui décide du trimestre. Même périmètre que le Script
-    Report : owner OU client de l'équipe de vente, BL daté dans la période.
+    """Une seule première livraison réelle, calculée avant toute borne annuelle.
 
-    `depuis` (date des nouvelles règles) : à partir de ce jour un BL de RETOUR n'est plus lu
-    comme une livraison, et une commande qui a un retour reste comptée même si le retour l'a
-    fermée — c'est la ligne de retour (`_retours`) qui retire la prime, au trimestre du retour.
-    Avant ce jour, et sans `depuis`, la requête est celle d'origine, au BL près.
-    `noms` : seulement ces commandes (pour retrouver une commande d'une autre période)."""
+    Les retours et BL annulés ne créent jamais une livraison. Une commande partielle
+    reste visible pour contrôle, mais son assiette complète n'est pas commissionnée.
+    La fermeture administrative d'un BL validé ne change pas sa date historique.
+    """
     return frappe.db.sql("""
         SELECT so.name, so.owner, so.customer, so.customer_name, so.transaction_date,
-               so.delivery_date, so.grand_total, MIN(dn.posting_date) AS date_livraison
+               so.delivery_date, so.grand_total, so.rounded_total, so.disable_rounded_total, so.delivery_status,
+               so.custom_retour_colis, so.per_delivered,
+               liv.date_livraison, liv.ht_livre, liv.ht_eligible_livre,
+               CASE WHEN so.delivery_status = 'Fully Delivered' OR so.per_delivered >= 99.999
+                         OR (%(depuis)s IS NOT NULL AND EXISTS (
+                             SELECT 1 FROM `tabDelivery Note Item` ri JOIN `tabDelivery Note` r ON r.name = ri.parent
+                             WHERE ri.against_sales_order = so.name AND r.docstatus = 1 AND r.is_return = 1
+                               AND r.posting_date >= %(depuis)s)
+                         AND NOT EXISTS (
+                             SELECT 1 FROM `tabSales Order Item` soi
+                             WHERE soi.parent = so.name AND soi.qty > 0
+                               AND IFNULL((SELECT SUM(di.qty) FROM `tabDelivery Note Item` di
+                                           JOIN `tabDelivery Note` d ON d.name = di.parent
+                                           WHERE di.so_detail = soi.name AND d.docstatus = 1
+                                             AND IFNULL(d.is_return, 0) = 0), 0) < soi.qty - 0.000001))
+                    THEN 0 ELSE 1 END AS livraison_partielle
         FROM `tabSales Order` so
-        LEFT JOIN `tabDelivery Note Item` dni ON dni.against_sales_order = so.name
-        LEFT JOIN `tabDelivery Note` dn ON dn.name = dni.parent
-             AND dn.docstatus = 1 AND dn.status != 'Closed'
-             AND (dn.is_return = 0 OR %(depuis)s IS NULL OR dn.posting_date < %(depuis)s)
+        INNER JOIN (
+            SELECT dni.against_sales_order AS commande, MIN(dn.posting_date) AS date_livraison,
+                   SUM(dni.net_amount) AS ht_livre,
+                   SUM(IF(dni.item_group IN %(grp)s OR dni.item_code IN %(codes)s, 0, dni.net_amount)) AS ht_eligible_livre
+            FROM `tabDelivery Note Item` dni
+            INNER JOIN `tabDelivery Note` dn ON dn.name = dni.parent
+            WHERE dn.docstatus = 1 AND IFNULL(dn.is_return, 0) = 0
+              AND IFNULL(dni.against_sales_order, '') != ''
+            GROUP BY dni.against_sales_order
+        ) liv ON liv.commande = so.name
         WHERE so.docstatus = 1
           AND (so.owner = %(user)s OR so.customer IN %(clients)s)
-          AND (so.delivery_status = 'Fully Delivered'
-               OR (dn.name IS NOT NULL AND dn.custom_reconciliation_stock IS NOT NULL)
-               OR (%(depuis)s IS NOT NULL AND EXISTS (
-                    SELECT 1 FROM `tabDelivery Note Item` ri
-                    JOIN `tabDelivery Note` r ON r.name = ri.parent
-                    WHERE ri.against_sales_order = so.name AND r.docstatus = 1 AND r.is_return = 1
-                      AND r.posting_date >= %(depuis)s)))
-          AND dn.posting_date BETWEEN %(debut)s AND %(fin)s
+          AND liv.date_livraison BETWEEN %(debut)s AND %(fin)s
           {filtre}
-        GROUP BY so.name
+        ORDER BY liv.date_livraison, so.name
     """.format(filtre="AND so.name IN %(noms)s" if noms else ""),
-        {"user": user_id or "", "clients": clients, "debut": debut, "fin": fin, "depuis": depuis or None,
-         "noms": tuple(noms or ())}, as_dict=True)
+        {"user": user_id or "", "clients": clients, "debut": debut, "fin": fin,
+         "noms": tuple(noms or ()), "depuis": depuis or None,
+         "grp": GROUPES_NON_ELIGIBLES, "codes": CODES_NON_ELIGIBLES}, as_dict=True)
 
 
 def _retours(user_id: str, clients: tuple, debut: str, fin: str, depuis: str) -> list[dict]:
@@ -1161,6 +1267,7 @@ def _retours(user_id: str, clients: tuple, debut: str, fin: str, depuis: str) ->
     l'employé, avec leur HT éligible (négatif) et la première livraison de la commande."""
     return frappe.db.sql("""
         SELECT x.retour, x.date_retour, so.name AS commande, so.owner, so.customer, so.customer_name, so.transaction_date,
+               so.grand_total, so.rounded_total, so.disable_rounded_total,
                SUM(x.ttc) AS ttc, SUM(x.ht) AS ht, SUM(x.ttc_e) AS ttc_e, SUM(x.ht_e) AS ht_e,
                (SELECT MIN(d.posting_date) FROM `tabDelivery Note Item` di
                   JOIN `tabDelivery Note` d ON d.name = di.parent
@@ -1170,8 +1277,9 @@ def _retours(user_id: str, clients: tuple, debut: str, fin: str, depuis: str) ->
                    IF(ri.item_group IN %(grp)s OR ri.item_code IN %(codes)s, 0, ri.amount) AS ttc_e,
                    IF(ri.item_group IN %(grp)s OR ri.item_code IN %(codes)s, 0, ri.net_amount) AS ht_e,
                    COALESCE(NULLIF(ri.against_sales_order, ''),
-                            (SELECT MAX(oi.against_sales_order) FROM `tabDelivery Note Item` oi
-                              WHERE oi.parent = r.return_against)) AS commande
+                            (SELECT IF(COUNT(DISTINCT NULLIF(oi.against_sales_order, '')) = 1,
+                                       MAX(NULLIF(oi.against_sales_order, '')), NULL)
+                               FROM `tabDelivery Note Item` oi WHERE oi.parent = r.return_against)) AS commande
             FROM `tabDelivery Note` r
             JOIN `tabDelivery Note Item` ri ON ri.parent = r.name
             WHERE r.docstatus = 1 AND r.is_return = 1
@@ -1180,6 +1288,29 @@ def _retours(user_id: str, clients: tuple, debut: str, fin: str, depuis: str) ->
         JOIN `tabSales Order` so ON so.name = x.commande AND so.docstatus = 1
         WHERE so.owner = %(user)s OR so.customer IN %(clients)s
         GROUP BY x.retour, so.name
+    """, {"user": user_id or "", "clients": clients, "debut": debut, "fin": fin, "depuis": depuis,
+          "grp": GROUPES_NON_ELIGIBLES, "codes": CODES_NON_ELIGIBLES}, as_dict=True)
+
+
+def _retours_a_verifier(user_id: str, clients: tuple, debut: str, fin: str, depuis: str) -> list[dict]:
+    """Retours sans commande certaine : visibles et bloquants, jamais affectés par MAX."""
+    return frappe.db.sql("""
+        SELECT r.name AS retour, r.posting_date AS jour, r.customer AS client, r.customer_name AS client_nom,
+               r.return_against AS bl_origine, SUM(ri.net_amount) AS ht_retour
+        FROM `tabDelivery Note` r
+        JOIN `tabDelivery Note Item` ri ON ri.parent = r.name
+        WHERE r.docstatus = 1 AND r.is_return = 1
+          AND r.posting_date BETWEEN %(debut)s AND %(fin)s AND r.posting_date >= %(depuis)s
+          AND IFNULL(ri.against_sales_order, '') = ''
+          AND IF(ri.item_group IN %(grp)s OR ri.item_code IN %(codes)s, 0, 1) = 1
+          AND (SELECT COUNT(DISTINCT NULLIF(oi.against_sales_order, ''))
+               FROM `tabDelivery Note Item` oi WHERE oi.parent = r.return_against) != 1
+          AND (r.customer IN %(clients)s OR EXISTS (
+               SELECT 1 FROM `tabDelivery Note Item` oi
+               JOIN `tabSales Order` so ON so.name = oi.against_sales_order
+               WHERE oi.parent = r.return_against AND so.owner = %(user)s))
+        GROUP BY r.name
+        ORDER BY r.posting_date, r.name
     """, {"user": user_id or "", "clients": clients, "debut": debut, "fin": fin, "depuis": depuis,
           "grp": GROUPES_NON_ELIGIBLES, "codes": CODES_NON_ELIGIBLES}, as_dict=True)
 
@@ -1269,6 +1400,7 @@ def _dettes_ouvertes() -> dict[str, dict]:
     ouvertes = tuple(piece for piece, restant in restants.items() if restant > 0.009)
     if not ouvertes:
         frappe.flags["_prime_dettes"] = {}
+        frappe.flags["_prime_dettes_pieces"] = {}
         return {}
     source = "pe.custom_source_sales_order" if frappe.db.has_column("Payment Entry", "custom_source_sales_order") else "NULL"
     refs = frappe.db.sql(f"""
@@ -1296,8 +1428,28 @@ def _dettes_ouvertes() -> dict[str, dict]:
         total = sum(m for _c, m in e["parts"])
         connu = sum(m for c, m in e["parts"] if c)
         e["restant"] = e["restant"] * (connu / total) if total else 0.0
+    # Même ventilation que dettes_par_commande, avec la pièce conservée pour retrouver son BL.
+    # Aucun paiement n'est redéduit : restant contient déjà le solde GL net et les pertes.
+    par_piece = defaultdict(list)
+    for e in pieces.values():
+        parts = [(c, flt(m)) for c, m in e["parts"] if c and flt(m) > 0]
+        total = sum(m for _c, m in parts)
+        ratio = min(flt(e["restant"]) / total, 1.0) if total and flt(e["restant"]) > 0 else 0.0
+        for commande, montant in parts:
+            if ratio:
+                par_piece[commande].append({"piece": e["piece"], "montant": montant * ratio,
+                                            "jour": e["jour"], "nature": e["nature"]})
+    frappe.flags["_prime_dettes_pieces"] = dict(par_piece)
     frappe.flags["_prime_dettes"] = dettes_par_commande(list(pieces.values()))
     return frappe.flags["_prime_dettes"]
+
+
+def _pieces_dettes_ouvertes() -> dict[str, list]:
+    """Composantes du même solde métier, par commande, sans perdre les références de pièces."""
+    if "_prime_dettes_pieces" not in frappe.flags:
+        frappe.flags.pop("_prime_dettes", None)
+        _dettes_ouvertes()
+    return frappe.flags.get("_prime_dettes_pieces") or {}
 
 
 def _livraisons_des_pros(clients, groupes) -> dict[str, list]:
@@ -1409,6 +1561,9 @@ def _au_fil_des_paiements(ligne: dict, quand: dict, annee: int) -> list[dict]:
     année est gardé dans `attente` (sa part, sa prime, son HT), sur la ligne d'une vente de `annee`. Une vente d'une
     année d'avant (`trimestre` None) ne garde ici que ses paiements de `annee` (`reportee_de`)."""
     prime, ht_e = flt(ligne["prime"]), flt(ligne["ht_e"])
+    prorata_livraison = bool(quand.get("au_prorata_livraison"))
+    if quand.get("tolerance_paiement"):
+        ligne["tolerance_paiement"] = dict(quand["tolerance_paiement"])
     livraison = ligne["trimestre"]
     vente_de_l_annee = livraison is not None
     ici = [p for p in quand["parts"] if isinstance(p["cle"], str)]
@@ -1422,6 +1577,10 @@ def _au_fil_des_paiements(ligne: dict, quand: dict, annee: int) -> list[dict]:
                 ligne["reportee_de"] = getdate(ligne["date_livraison"]).year
         if principale["part"] < 0.9995:
             ligne["part_payee"] = {"part": principale["part"], "montant": principale["montant"], "payee_le": principale["payee_le"]}
+            if principale.get("declencheur"):
+                ligne["part_payee"]["declencheur"] = principale["declencheur"]
+        if prorata_livraison:
+            ligne["payee_le"] = principale["payee_le"]
         compte_prime, compte_ht = ligne["prime"], ligne["ht_e"]
     else:
         ligne["prime"], ligne["ht_e"] = 0.0, 0.0
@@ -1433,6 +1592,8 @@ def _au_fil_des_paiements(ligne: dict, quand: dict, annee: int) -> list[dict]:
                  ttc=0.0, ttc_e=0.0, ht=0.0, ht_e=flt(ht_e * p["part"], PRECISION), prime=flt(prime * p["part"], PRECISION),
                  complement={"payee_le": p["payee_le"], "montant": p["montant"], "part": p["part"]}, payee_le=p["payee_le"],
                  dette=None, paiement=None)
+        if p.get("declencheur"):
+            l["complement"]["declencheur"] = p["declencheur"]
         for cle in ("part_payee", "attente"):
             l.pop(cle, None)
         if not vente_de_l_annee:
@@ -1442,13 +1603,76 @@ def _au_fil_des_paiements(ligne: dict, quand: dict, annee: int) -> list[dict]:
         autres.append(l)
     ailleurs = [p for p in quand["parts"] if not isinstance(p["cle"], str) and p["cle"] > annee]
     part_attente = flt(quand["attente"]) + sum(p["part"] for p in ailleurs)
-    if vente_de_l_annee and part_attente > 0.0005:
-        ligne["attente"] = {"etat": "attente" if flt(quand["attente"]) > 0.0005 else "reportee",
+    if (vente_de_l_annee or prorata_livraison) and part_attente > 0.0005:
+        incertain = flt(quand.get("part_a_verifier")) > 0.0005 if prorata_livraison else flt(quand.get("a_verifier")) > 0.0005
+        ligne["attente"] = {"etat": "a_verifier" if incertain or quand.get("total_inconnu")
+                                      else "attente" if flt(quand["attente"]) > 0.0005 else "reportee",
+                            "montant_a_verifier": flt(quand.get("a_verifier"), PRECISION),
+                            "prime_a_verifier": flt(prime * flt(quand.get("part_a_verifier")), PRECISION),
+                            "ht_a_verifier": flt(ht_e * flt(quand.get("part_a_verifier")), PRECISION),
+                            "part_a_verifier": flt(quand.get("part_a_verifier")),
                             "du": quand["du"], "prevue_le": quand.get("prevue_le"), "part": part_attente,
-                            "prime": flt(prime - compte_prime, PRECISION), "ht_e": flt(ht_e - compte_ht, PRECISION)}
+                            "prime": flt(prime * part_attente if prorata_livraison else prime - compte_prime, PRECISION),
+                            "ht_e": flt(ht_e * part_attente if prorata_livraison else ht_e - compte_ht, PRECISION)}
+        if prorata_livraison:
+            for motif in ("livraison", "reglement"):
+                fraction = flt(quand.get("part_attente_" + motif))
+                ligne["attente"]["prime_" + motif] = flt(prime * fraction, PRECISION)
+                ligne["attente"]["ht_" + motif] = flt(ht_e * fraction, PRECISION)
         if ailleurs:
             ligne["attente"].update(annee=ailleurs[-1]["cle"], payee_le=ailleurs[-1]["payee_le"])
     return autres
+
+
+def _ignorer_petits_ecarts(ligne: dict) -> None:
+    """PURE. Retirer les petits reliquats des alertes, sans les compter comme reçus.
+
+    Les diagnostics restent consultables. La prime et le HT acquis ne changent
+    pas ; seule la fraction incertaine sort des contrôles et de l'attente.
+    Une perte, un retour ou une anomalie documentaire restent à contrôler.
+    """
+    anomalies = ligne.get("a_verifier") or []
+    if not anomalies or ligne.get("retour") or ligne.get("perte"):
+        return
+    codes = {"solde_sans_preuve", "echeancier_sans_preuve"}
+    if any(a.get("code") not in codes or a.get("montant") is None or flt(a["montant"]) <= 0
+           for a in anomalies):
+        return
+    # L'échéancier et le solde peuvent décrire le même écart. En revanche,
+    # plusieurs écarts d'échéancier se cumulent : 3 + 3 DT n'est pas sous le seuil.
+    solde = max((flt(a["montant"]) for a in anomalies if a["code"] == "solde_sans_preuve"), default=0.0)
+    echeancier = sum(flt(a["montant"]) for a in anomalies if a["code"] == "echeancier_sans_preuve")
+    montant = flt(max(solde, echeancier), PRECISION)
+    if not 0 < montant < SEUIL_ECART_PRIME:
+        return
+    preuves = ligne.get("preuves_paiement") or {}
+    recus = (preuves.get("reglements") or []) + (preuves.get("regularisations") or [])
+    if not any(r.get("jour") and getdate(r["jour"]) <= getdate(nowdate()) and flt(r.get("montant")) > 0
+               for r in recus):
+        return  # Une vente entièrement sans règlement n'est pas un petit reliquat.
+    attente = ligne.get("attente") or {}
+    if attente and (not isinstance(attente, dict) or
+                    (attente.get("etat") == "a_verifier" and not flt(attente.get("montant_a_verifier")))):
+        return
+    ignore = {"montant": montant, "seuil": SEUIL_ECART_PRIME,
+              "diagnostics": [dict(a) for a in anomalies], "prime": 0.0, "ht_e": 0.0, "part": 0.0}
+    if attente and flt(attente.get("montant_a_verifier")):
+        if flt(attente["montant_a_verifier"], PRECISION) >= SEUIL_ECART_PRIME:
+            return
+        attente = dict(attente)
+        for cible, source in (("prime", "prime_a_verifier"), ("ht_e", "ht_a_verifier"), ("part", "part_a_verifier")):
+            ignore[cible] = min(max(flt(attente.get(source)), 0.0), max(flt(attente.get(cible)), 0.0))
+            restant = max(flt(attente.get(cible)) - ignore[cible], 0.0)
+            attente[cible] = restant if cible == "part" else flt(restant, PRECISION)
+            attente[source] = 0.0
+        attente["montant_a_verifier"] = 0.0
+        if attente["part"] <= 0.0000001 and not attente.get("du") and not attente.get("prevue_le") and not attente.get("annee"):
+            ligne.pop("attente", None)
+        else:
+            attente["etat"] = "reportee" if attente.get("annee") and not attente.get("du") and not attente.get("prevue_le") else "attente"
+            ligne["attente"] = attente
+    ligne["ecart_ignore"] = ignore
+    ligne["a_verifier"] = []
 
 
 def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = COMMISSION,
@@ -1462,38 +1686,81 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
     retours = _retours(emp.user_id, clients, debut, fin, depuis) if depuis else []
     # Ventes non payées : les commandes dont une perte de non paiement a été passée dans la période.
     regle_pertes = (config or {}).get("pertes") or {}
-    perdues = pertes_par_commande(_pertes(debut, fin, regle_pertes["depuis"]), regle_pertes.get("tolerance")) \
-        if regle_pertes.get("depuis") and str(regle_pertes["depuis"]) <= str(fin) else {}
+    pertes_manuelles = bool((config or {}).get("pertes_decision_direction"))
+    if pertes_manuelles:
+        from customization_app import pertes_prime_lecture, traitement_pertes_prime
+        perdues = traitement_pertes_prime.grouper(pertes_prime_lecture.lire(max(str(debut), str(regle_pertes["depuis"])), fin)) \
+            if regle_pertes.get("depuis") and str(regle_pertes["depuis"]) <= str(fin) else {}
+    else:
+        perdues = pertes_par_commande(_pertes(debut, fin, regle_pertes["depuis"]), regle_pertes.get("tolerance")) \
+            if regle_pertes.get("depuis") and str(regle_pertes["depuis"]) <= str(fin) else {}
     # … y compris celles livrées avant la période (vente de l'an dernier, perte passée cette année).
     anciennes = [c for c in _commandes_livrees(emp.user_id, clients, "2000-01-01", fin, depuis,
-                                               noms=tuple(set(perdues) - {c.name for c in commandes}))] \
+                                               noms=tuple(sorted(set(perdues) - {c.name for c in commandes})))] \
         if set(perdues) - {c.name for c in commandes} else []
     # Prime comptée AU PAIEMENT, pour les ventes livrées à partir de `au_paiement` : chaque paiement compte sa part au
     # trimestre où il est reçu ; ce qui reste dû vaut zéro ; reçu une autre année = compté cette année-là (et donc, ici,
     # la part des ventes des années d'avant payée dans la période).
     au_paiement = (config or {}).get("au_paiement")
     tolerance_dette = regle_pertes.get("tolerance", PERTE_TOLEREE_DEFAUT)
-    dettes = _dettes_ouvertes()
-    au_fil, reportees = {}, []
+    dettes = dict(_dettes_ouvertes())
+    au_fil, reportees, preuves, livraisons = {}, [], {}, {}
+    retours_aramex_sans_prime = set()
     if au_paiement and str(au_paiement) <= str(fin):
         from customization_app import politique_paiement as PP
+        from customization_app import reglements_prime as REG
 
         d_avant = _commandes_livrees(emp.user_id, clients, au_paiement, str(frappe.utils.add_days(debut, -1)), depuis) \
             if str(au_paiement) < str(debut) else []
-        suivies = [c for c in list(commandes) + d_avant if c.date_livraison and str(c.date_livraison) >= str(au_paiement)
-                   and c.name not in perdues]
-        reglements = PP.reglements_par_commande(
-            tuple({c.name for c in suivies}), tuple({c.customer for c in suivies}),
-            frappe.utils.add_days(min(getdate(c.date_livraison) for c in suivies), -PP.AVANCE_JOURS)) if suivies else {}
+        suivies = list({c.name: c for c in list(commandes) + d_avant + anciennes
+                        if c.date_livraison and str(c.date_livraison) >= str(au_paiement)}.values())
+        from customization_app.livraisons_prime import lire_commandes as lire_livraisons
+        from customization_app.prorata_livraison_prime import combiner
+        livraisons = lire_livraisons(tuple(c.name for c in suivies), aujourdhui=nowdate())
+        preuves = REG.lire(tuple(sorted({c.name for c in suivies})), tuple(sorted({c.customer for c in suivies})),
+                           frappe.utils.add_days(min(getdate(c.date_livraison) for c in suivies), -PP.AVANCE_JOURS)) if suivies else {}
         for c in suivies:
-            r = prime_au_paiement(c.date_livraison, c.grand_total, reglements.get(c.name), dettes.get(c.name), annee,
-                                  tolerance_dette)
+            preuve = preuves.get(c.name) or {}
+            dette_connue = _dette_connue_paiement(dettes.get(c.name), preuve)
+            if dette_connue:
+                dettes[c.name] = dette_connue
+            receptions = [] if preuve.get("reconnaissance_bloquee") else [
+                (p.get("jour"), p.get("montant_couvert", p.get("montant")))
+                for p in (preuve.get("reglements") or []) + (preuve.get("regularisations") or [])]
+            suivi = livraisons.get(c.name) or {}
+            # Le retour physique total clôt la vente sans encaissement. Garder les BL de
+            # retour dans leur période, sans créer de prime à contrôler ni de reprise.
+            colis = suivi.get("retours_exclus") or []
+            if (c.get("custom_retour_colis") and c.get("per_delivered") == 0 and colis
+                    and all(r.get("jour") and r["jour"] <= str(fin) for r in colis)
+                    and not any(preuve.get(k) for k in ("reglements", "regularisations", "dettes", "a_verifier", "reconnaissance_bloquee"))
+                    and not dettes.get(c.name) and c.name not in perdues):
+                retours_aramex_sans_prime.add(c.name)
+                for r in colis:
+                    if r["jour"] >= str(debut):
+                        retours.append(frappe._dict({**c, "commande": c.name, "retour": r["bl"],
+                            "date_retour": r["jour"], "retour_aramex": True,
+                            "ttc": 0, "ttc_e": 0, "ht": 0, "ht_e": 0}))
+                continue
+            # Un BL partenaire peut regrouper toute la vente sur une ligne de
+            # main-d'œuvre : sa valorisation par ligne de commande est alors
+            # incomplète. Ne pas dégrader une livraison complète déjà reconnue.
+            proportionnelle = bool(suivi.get("fiable") and suivi.get("fractionnee")
+                and flt(suivi.get("total_commande")) > 0
+                and (c.get("livraison_partielle") or flt(suivi.get("part_livree")) >= 1 - .0000001))
+            r = prime_au_paiement(c.date_livraison, total_exigible(c), receptions, dettes.get(c.name), annee,
+                                  tolerance_dette, details=proportionnelle)
+            if proportionnelle and r:
+                r = combiner(r, suivi, annee)
             if r:
                 au_fil[c.name] = r
         reportees = [c for c in d_avant if any(isinstance(p["cle"], str) for p in (au_fil.get(c.name) or {}).get("parts", []))]
-    noms = list({c.name for c in commandes} | {r.commande for r in retours} | {c.name for c in anciennes} | {c.name for c in reportees})
+    if retours_aramex_sans_prime:
+        commandes = [c for c in commandes if c.name not in retours_aramex_sans_prime]
+        retours = [r for r in retours if r.commande not in retours_aramex_sans_prime or r.get("retour_aramex")]
+    noms = sorted({c.name for c in commandes} | {r.commande for r in retours} | {c.name for c in anciennes} | {c.name for c in reportees})
     equipes = _equipes_de_vente(noms)
-    montants = _montants([c.name for c in commandes] + [c.name for c in anciennes] + [c.name for c in reportees])
+    montants = _montants(noms)
     er = _commandes_er(noms)
     tous_clients = ([c.customer for c in commandes] + [r.customer for r in retours] + [c.customer for c in anciennes]
                     + [c.customer for c in reportees])
@@ -1541,6 +1808,7 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             "ttc_e": flt(m.get("ttc_e"), PRECISION),
             "ht": flt(m.get("ht"), PRECISION),
             "ht_e": flt(ht_e, PRECISION),
+            "montants_commande": montants_commande(c, m),
             "prime": prime_de(ht_e, taux_ligne),
             "taux": taux_ligne,
             "part": part,
@@ -1551,11 +1819,54 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             # Encore en dette aujourd'hui : SIGNALÉE (ligne jaune), la prime reste comptée.
             "dette": None if perdues.get(c.name) else dettes.get(c.name),
         })
+        ligne = lignes[-1]
+        preuve = preuves.get(c.name) or {}
+        _preuves_paiement_ligne(ligne, preuve)
+        ligne["a_verifier"] = list(preuve.get("a_verifier") or [])
+        proportionnelle = bool((au_fil.get(c.name) or {}).get("au_prorata_livraison"))
+        if proportionnelle:
+            suivi = livraisons[c.name]
+            ligne["livraison"] = {"partielle": suivi["part_livree"] < 1 - .0000001,
+                "part_livree": suivi["part_livree"], "libelle_base": "Commande livrée en montant",
+                "montant_livre": suivi["montant_livre"], "montant_commande": suivi["total_commande"],
+                "frais_fixes_exclus": suivi["frais_fixes_exclus"], "base": suivi["base"],
+                "evenements": suivi["evenements"], "retours_exclus": suivi["retours_exclus"],
+                "informations": suivi["informations"]}
         if c.name in au_fil:
-            lignes.extend(_au_fil_des_paiements(lignes[-1], au_fil[c.name], annee))
+            quand = au_fil[c.name]
+            if flt(quand.get("a_verifier")) > 0.0005 or quand.get("total_inconnu"):
+                ligne["a_verifier"].append({"code": "solde_sans_preuve", "motif": "Solde sans preuve de règlement attribuable à la commande.",
+                                           "montant": quand.get("a_verifier")})
+            lignes.extend(_au_fil_des_paiements(ligne, quand, annee))
+        if c.get("livraison_partielle") and not proportionnelle:
+            # Ne jamais transformer le montant intégral d'une commande partielle en vente acquise.
+            ligne["a_verifier"].append({"code": "livraison_partielle", "motif": "Statut de livraison de la commande à vérifier.",
+                                       "montant": flt(c.get("ht_eligible_livre"), PRECISION)})
+            ligne["livraison"] = {"partielle": True, "ht_livre": flt(c.get("ht_livre"), PRECISION),
+                                   "ht_eligible_livre": flt(c.get("ht_eligible_livre"), PRECISION),
+                                   "ht_eligible_commande": flt(ht_e, PRECISION)}
+            # Tous les compléments de cette vente sont également suspendus.
+            for fragment in lignes:
+                if fragment.get("commande") == c.name and not fragment.get("retour"):
+                    fragment["prime"], fragment["ht_e"] = 0.0, 0.0
+                    fragment["a_verifier"] = list(ligne["a_verifier"])
+            ligne["attente"] = {"etat": "a_verifier", "prime": flt(prime_de(ht_e, taux_ligne), PRECISION),
+                                 "ht_e": flt(ht_e, PRECISION), "part": 1.0, "du": 0.0,
+                                 "prime_a_verifier": flt(prime_de(ht_e, taux_ligne), PRECISION),
+                                 "montant_a_verifier": flt(total_exigible(c), PRECISION)}
+    for r in _retours_a_verifier(emp.user_id, clients, debut, fin, depuis) if depuis else []:
+        lignes.append({"commande": "", "retour": r.retour, "date_commande": None,
+                       "date_livraison": str(r.jour), "trimestre": trimestre_de(r.jour),
+                       "client": r.client, "client_nom": r.client_nom, "ttc": 0.0, "ttc_e": 0.0,
+                       "ht": 0.0, "ht_e": 0.0, "prime": 0.0, "taux": 0.0, "part": 0.0,
+                       "partage": None, "nouveau_depuis": None, "type": "Retour",
+                       "a_verifier": [{"code": "retour_sans_commande_certaine",
+                                      "motif": "Retour sans rattachement certain à une commande : reprise de prime à vérifier.",
+                                      "montant": flt(r.ht_retour, PRECISION),
+                                      "preuves": [{"retour": r.retour, "bl_origine": r.bl_origine}]}]})
     for r in retours:
         part, role, avec = part_de(r.commande, r.owner, r.customer, r.date_livraison)
-        if part is None or not flt(r.ht_e):
+        if part is None or (not flt(r.ht_e) and not r.get("retour_aramex")):
             continue
         # Le retour reprend la prime au taux que la commande avait gagné (nouveau client, partage).
         taux_ligne, nouveau = taux_de(r.customer, r.date_livraison)
@@ -1573,11 +1884,12 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             "ht": flt(r.ht, PRECISION),
             "ht_e": flt(r.ht_e, PRECISION),
             "prime": prime_de(r.ht_e, taux_ligne),
+            "montants_commande": montants_commande(r, montants.get(r.commande)),
             "taux": taux_ligne,
             "part": part,
             "partage": {"role": role, "avec": avec} if role else None,
             "nouveau_depuis": str(nouveau) if nouveau else None,
-            "type": "Retour",
+            "type": "Retour Aramex" if r.get("retour_aramex") else "Retour",
         })
     if perdues:
         # Ce que les retours ont déjà repris de ces commandes (toutes périodes) : la perte ne retire que le reste.
@@ -1593,8 +1905,85 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
             m = montants.get(c.name) or {}
             ht_e = flt(m.get("ht_e"))
             reste_ht_e = max(ht_e + repris.get(c.name, 0.0), 0.0)
+            if pertes_manuelles:
+                if part is None:
+                    continue
+                taux_ligne, nouveau = taux_de(c.customer, c.date_livraison)
+                taux_ligne *= part
+                # La décision peut viser une vente d'une année précédente. Conserver
+                # séparément sa prime antérieure ; aucune reprise n'est automatique.
+                prime_anterieure = 0.0
+                if getdate(c.date_livraison).year < annee:
+                    if not au_paiement or str(c.date_livraison) < str(au_paiement):
+                        coef_avant = _coefficients(getdate(c.date_livraison).year).get(
+                            (emp.name, trimestre_de(c.date_livraison)), {}).get("coefficient", 100)
+                        prime_anterieure = applique_coefficient(prime_de(ht_e, taux_ligne), coef_avant)
+                    else:
+                        preuve = preuves.get(c.name) or {}
+                        recus = [] if preuve.get("reconnaissance_bloquee") else [
+                            (p.get("jour"), p.get("montant_couvert", p.get("montant"))) for p in
+                            (preuve.get("reglements") or []) + (preuve.get("regularisations") or [])]
+                        prorata_anterieur = bool((au_fil.get(c.name) or {}).get("au_prorata_livraison"))
+                        for ancienne_annee in range(getdate(c.date_livraison).year, annee):
+                            anciens = prime_au_paiement(c.date_livraison, total_exigible(c), recus, None,
+                                ancienne_annee, tolerance_dette, aujourdhui=f"{ancienne_annee}-12-31",
+                                details=prorata_anterieur)
+                            if prorata_anterieur and anciens:
+                                anciens = combiner(anciens, livraisons[c.name], ancienne_annee)
+                            if anciens:
+                                coefficients = _coefficients(ancienne_annee)
+                                for fraction in anciens["parts"]:
+                                    if isinstance(fraction["cle"], str):
+                                        coef_avant = coefficients.get((emp.name, fraction["cle"]), {}).get("coefficient", 100)
+                                        prime_anterieure += applique_coefficient(prime_de(ht_e * fraction["part"], taux_ligne), coef_avant)
+                            elif ancienne_annee == getdate(c.date_livraison).year:
+                                coef_avant = _coefficients(ancienne_annee).get((emp.name, trimestre_de(c.date_livraison)), {}).get("coefficient", 100)
+                                prime_anterieure += applique_coefficient(prime_de(ht_e, taux_ligne), coef_avant)
+                    # Les retours de l'année figurent déjà dans `lignes` : ne
+                    # pas les reprendre aussi sur cette prime historique.
+                    # Un retour antérieur garde le coefficient de SON trimestre,
+                    # qui peut différer de celui de la vente d'origine.
+                    if depuis:
+                        for retour_avant in _retours(emp.user_id, clients, "2000-01-01", f"{annee - 1}-12-31", depuis):
+                            if retour_avant.commande != c.name:
+                                continue
+                            jour_retour = retour_avant.date_retour
+                            coef_retour = _coefficients(getdate(jour_retour).year).get(
+                                (emp.name, trimestre_de(jour_retour)), {}).get("coefficient", 100)
+                            prime_anterieure += applique_coefficient(prime_de(flt(retour_avant.ht_e), taux_ligne), coef_retour)
+                lignes.append({"commande": c.name, "retour": perte["piece"], "perte": perte,
+                    "date_commande": str(c.transaction_date), "date_livraison": perte["jour"],
+                    "date_vente": str(c.date_livraison or c.delivery_date or c.transaction_date),
+                    "trimestre": trimestre_de(perte["jour"]) if getdate(perte["jour"]).year == annee else None,
+                    "client": c.customer, "client_nom": c.customer_name,
+                    "ttc": 0.0, "ttc_e": 0.0, "ht": 0.0, "ht_e": 0.0, "prime": 0.0,
+                    "montants_commande": montants_commande(c, m),
+                    "taux": taux_ligne, "part": part, "partage": {"role": role, "avec": avec} if role else None,
+                    "nouveau_depuis": str(nouveau) if nouveau else None, "type": "Perte", "a_verifier": [],
+                    "ht_eligible_retourne": abs(min(flt(repris.get(c.name)), 0)),
+                    "prime_anterieure": flt(prime_anterieure, PRECISION)})
+                _preuves_paiement_ligne(lignes[-1], preuves.get(c.name) or {})
+                continue
             if part is None or not reste_ht_e or not ht_e:
                 continue
+            # Une perte n'est jamais une preuve de règlement. Elle ne peut reprendre
+            # que la fraction justifiée avant sa date, sans promouvoir le solde inconnu.
+            controle_perte = []
+            if au_paiement and str(c.date_livraison) >= str(au_paiement):
+                preuve = preuves.get(c.name) or {}
+                recus = [] if preuve.get("reconnaissance_bloquee") else [
+                    (p.get("jour"), p.get("montant_couvert", p.get("montant"))) for p in
+                    (preuve.get("reglements") or []) + (preuve.get("regularisations") or [])]
+                avant_perte = prime_au_paiement(c.date_livraison, total_exigible(c), recus, None, annee,
+                                                tolerance_dette, aujourdhui=perte["jour"])
+                part_reconnue = (min(sum(flt(p["part"]) for p in avant_perte["parts"]), 1.0)
+                                 if avant_perte else 1.0)
+                reste_ht_e *= part_reconnue
+                controle_perte = list(preuve.get("a_verifier") or [])
+                if avant_perte and (flt(avant_perte.get("a_verifier")) > 0.0005 or avant_perte.get("total_inconnu")):
+                    controle_perte.append({"code": "assiette_perte_non_justifiee",
+                                           "motif": "Perte : aucune prime n'est reprise sur la fraction de règlement non justifiée.",
+                                           "montant": avant_perte.get("a_verifier")})
             ratio = reste_ht_e / ht_e
             # La perte reprend la prime au taux que la commande avait gagné (nouveau client, partage).
             taux_ligne, nouveau = taux_de(c.customer, c.date_livraison)
@@ -1619,24 +2008,52 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
                 "partage": {"role": role, "avec": avec} if role else None,
                 "nouveau_depuis": str(nouveau) if nouveau else None,
                 "type": "Perte",
+                "a_verifier": controle_perte,
             })
+            _preuves_paiement_ligne(lignes[-1], preuves.get(c.name) or {})
+    # La direction accorde les petits reliquats de prime avant la reprise des
+    # retours : une fraction accordée fait aussi partie de leur assiette.
+    from customization_app.prime_verification_toleree import appliquer as accorder_petites_primes
+    accorder_petites_primes(lignes)
+    parts_accordees = defaultdict(float)
+    for ligne in lignes:
+        parts_accordees[ligne["commande"]] += flt((ligne.get("prime_accordee_automatiquement") or {}).get("part"))
     # Un retour sur une vente dont une part de la prime attend le paiement ne reprend que sur la part comptée.
     en_attente = {l["commande"]: l["attente"] for l in lignes if l.get("attente") and not l.get("retour")}
+    for commande, quand in au_fil.items():
+        part_restante = max(flt(quand.get("attente")) - parts_accordees[commande], 0.0)
+        if quand.get("au_prorata_livraison") and part_restante > .0000001:
+            en_attente.setdefault(commande, {"etat": "attente", "part": part_restante,
+                                             "du": quand.get("du", 0), "prevue_le": quand.get("prevue_le")})
     for l in lignes:
         if l.get("retour") and l.get("type") != "Perte" and l["commande"] in en_attente:
             att = en_attente[l["commande"]]
             f = min(max(flt(att.get("part", 1.0)), 0.0), 1.0)
             prime, ht_e = flt(l["prime"] * (1 - f), PRECISION), flt(l["ht_e"] * (1 - f), PRECISION)
             l["attente"] = dict(att, prime=flt(l["prime"] - prime, PRECISION), ht_e=flt(l["ht_e"] - ht_e, PRECISION))
+            # Une attente de reprise est propre au retour : ne pas recopier
+            # les sous-montants positifs de la vente d'origine.
+            for champ in ("prime_livraison", "ht_livraison", "prime_reglement", "ht_reglement",
+                          "prime_a_verifier", "ht_a_verifier"):
+                l["attente"].pop(champ, None)
             l["prime"], l["ht_e"] = prime, ht_e
     # Politique de paiement (par groupe de clients) : le verdict de chaque vente. MONTRÉ, la prime ne change pas.
     from customization_app import politique_paiement as PP
+    from customization_app.presentation_paiement_prime import normaliser
 
     ventes = [l for l in lignes if not l.get("retour") and not l.get("complement")]
     verdicts = PP.situations([{"commande": l["commande"], "client": l["client"], "livree_le": l["date_livraison"]}
                               for l in ventes if not l.get("perte")])
     for l in ventes:
-        l["paiement"] = verdicts.get(l["commande"])
+        l["paiement"] = normaliser(verdicts.get(l["commande"]))
+    if pertes_manuelles:
+        from customization_app.decision_perte_prime import lire_decisions
+        traitement_pertes_prime.attacher(lignes, lire_decisions(emp.name, annee))
+    for ligne in lignes:
+        expliquer_commande_gratuite(ligne)
+        _ignorer_petits_ecarts(ligne)
+        ligne["etat_calcul"] = ("bloquee" if ligne.get("blocage_perte") else "a_verifier"
+            if ligne.get("a_verifier") else "attente" if ligne.get("attente") else "calculee")
     lignes.sort(key=lambda l: (l["date_livraison"], l["commande"], 1 if l.get("retour") else 0))
     return lignes
 
@@ -1644,7 +2061,15 @@ def _lignes_employe(emp: dict, annee: int, debut: str, fin: str, taux: float = C
 def base_annuelle(lignes: list[dict]) -> float:
     """PURE. Ventes HT de l'année comptées pour l'employé : une vente partagée avec un autre
     vendeur compte pour sa part de la commande (75 % / 25 %), pas deux fois en entier."""
-    return flt(sum(flt(l["ht_e"]) * flt(l.get("part", 1.0)) for l in lignes if l["trimestre"]), PRECISION)
+    from customization_app.traitement_pertes_prime import base_annuelle as base_avec_pertes
+    return base_avec_pertes(lignes)
+
+
+def _mouvement_stock(config, employee, annee):
+    bases = (config.get("volumes_bl") or {}).get(employee, {})
+    if bases.get(annee_en_vigueur(bases, annee)):
+        return PSA.volume_bl_sortis(annee)
+    return PSA.mouvement_gere(f"{annee}-01-01", f"{annee}-12-31", config.get("stock_achats"))
 
 
 def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> dict | None:
@@ -1652,26 +2077,45 @@ def _annuelle(employee: str, annee: int, lignes: list[dict], config: dict) -> di
     tranche, ou année d'avant son premier barème). Base : HT éligible de l'année — les ventes
     comptées pour sa prime, donc rien pour un employé qui n'est pas payé sur les ventes."""
     tranches = paliers_de_l_annee((config.get("paliers") or {}).get(employee) or {}, annee)
-    if not tranches:
+    stock = (config.get("modes") or {}).get(employee) == MODE_STOCK_ACHATS
+    sa = config.get("stock_achats") or {}
+    grilles = (sa.get("paliers_ecarts") or {}).get(employee, {}) if stock else {}
+    grille_stock = grilles.get(annee_en_vigueur(grilles, annee))
+    if not tranches and not grille_stock:
         return None
     total = base_annuelle(lignes)
     base = None
-    if (config.get("modes") or {}).get(employee) == MODE_STOCK_ACHATS:
-        # Sa décision du 08/12/2026 : la prime annuelle du responsable du stock se lit sur le mouvement qu'il gère.
-        mouvement = PSA.mouvement_gere(f"{annee}-01-01", f"{annee}-12-31", config.get("stock_achats"))
-        total = mouvement["total"]
-        cotes = [n for n, k in (("Hall", "hall"), ("Aramex", "aramex")) if mouvement["regles"][k]]
-        base = {"libelle": f"mouvement géré ({' + '.join(cotes) or 'rien'})", "hall": mouvement["hall"],
-                "aramex": mouvement["aramex"], "note": "ventes HT sorties du Hall et commandes Aramex, retours en moins"}
     mode = config.get("mode_paliers") or MODE_TRANCHE
+    if (config.get("modes") or {}).get(employee) == PRC.MODE:
+        depuis = (config.get("relation_client") or {}).get("depuis")
+        fin = min(f"{annee}-12-31", nowdate())
+        if not depuis or max(depuis, f"{annee}-01-01") > fin:
+            return None
+        total = PRC.base_annuelle(max(depuis, f"{annee}-01-01"), fin)["total"]
+        base = {"libelle": "CA HT livré des entretiens et réparations", "note": "BL validés, retours déduits"}
+    if stock and tranches:
+        mouvement = _mouvement_stock(config, employee, annee)
+        total = mouvement["total"]
+        if mouvement.get("bl_au_cout_sortie"):
+            mode = MODE_TRANCHE
+            base = {"libelle": "BL gérés au coût de sortie", "bl_au_cout_sortie": True,
+                    "sorties": mouvement["sorties"], "retours": mouvement["retours"],
+                    "note": "Magasin et Hall, retours déduits"}
+        else:
+            cotes = [n for n, k in (("Hall", "hall"), ("Aramex", "aramex")) if mouvement["regles"][k]]
+            base = {"libelle": f"mouvement géré ({' + '.join(cotes) or 'rien'})", "hall": mouvement["hall"],
+                    "aramex": mouvement["aramex"], "note": "ventes HT sorties du Hall et commandes Aramex, retours en moins"}
     suivante = prochaine_tranche(total, tranches)
-    montant = prime_annuelle(total, tranches, mode)
+    montant_tranches = prime_annuelle(total, tranches, mode)
+    ecarts_stock = PSA.prime_ecarts_stock(employee, annee, grille_stock, montant_tranches) if grille_stock else None
+    montant = flt(montant_tranches + flt((ecarts_stock or {}).get("montant")), PRECISION)
     regle = config.get("paiement_annuelle") or PAIEMENT_ANNUELLE_DEFAUT
     return {
         # Payée à part des trimestres, à partir de janvier de l'année suivante.
         "annee": annee, "mois": mois_de_paiement(montant, regle), "echeancier": echeancier_annuelle(montant, annee, regle),
         "regle_paiement": dict(regle),
         "bareme": bareme_de(config, employee, annee),
+        **({"montant_tranches": montant_tranches, "ecarts_stock": ecarts_stock} if grille_stock else {}),
         "total_ht": total,
         "base": base,
         "mode": mode,
@@ -1839,6 +2283,50 @@ def _trimestre_du_mois(mois: str, annee: int) -> str | None:
     return trimestre_de(getdate(mois + "-01")) if cint(mois[:4]) == cint(annee) else None
 
 
+def _paiement_intervention(ligne: dict, total: float, preuve: dict, dette: dict | None,
+                           tolerance: float, aujourdhui=None) -> dict:
+    """PURE. L'intervention reste tout-ou-rien, avec les mêmes preuves que les ventes.
+
+    La régularisation restaure le trimestre d'intervention ; ce helper ne déplace
+    ni la tâche ni sa prime. Le montant numérique `attente` reste compatible avec
+    les vues d'intervention ; `attente_details` distingue dette et vérification.
+    """
+    _preuves_paiement_ligne(ligne, preuve)
+    dette = _dette_connue_paiement(dette, preuve)
+    if flt((dette or {}).get("montant_aramex")) > 0:
+        tolerance = 0.0
+    if not flt(ligne.get("prime")):
+        return ligne
+    recus = [] if preuve.get("reconnaissance_bloquee") else [
+        (p.get("jour"), p.get("montant_couvert", p.get("montant"))) for p in
+        (preuve.get("reglements") or []) + (preuve.get("regularisations") or [])]
+    quand = prime_au_paiement(ligne["date_tache"], total, recus, dette,
+                              getdate(ligne["date_tache"]).year, tolerance, aujourdhui)
+    reste_du = flt((dette or {}).get("montant"))
+    if quand and quand.get("tolerance_paiement"):
+        ligne["tolerance_paiement"] = dict(quand["tolerance_paiement"])
+    anomalies = list(preuve.get("a_verifier") or [])
+    incertain = bool(preuve.get("reconnaissance_bloquee") or anomalies or
+                     (quand and (flt(quand.get("a_verifier")) > 0.0005 or quand.get("total_inconnu"))))
+    if incertain and not anomalies:
+        anomalies.append({"code": "solde_sans_preuve", "motif": "Règlement complet de l'intervention non justifié.",
+                          "montant": (quand or {}).get("a_verifier")})
+    if reste_du > tolerance or incertain or (quand and flt(quand.get("attente")) > 0.0005):
+        prime = flt(ligne["prime"], PRECISION)
+        ligne["attente"], ligne["prime"] = prime, 0.0
+        etat = "attente" if reste_du > tolerance else "a_verifier" if incertain else "attente"
+        ligne["attente_details"] = {"etat": etat, "prime": prime,
+                                    "prime_a_verifier": prime if etat == "a_verifier" else 0.0,
+                                    "du": flt(reste_du, PRECISION), "prevue_le": (quand or {}).get("prevue_le")}
+        if reste_du > tolerance:
+            ligne["dette"] = flt(reste_du, PRECISION)
+        ligne["a_verifier"] = anomalies if etat == "a_verifier" else []
+        ligne["etat_calcul"] = etat
+    else:
+        ligne["etat_calcul"] = "calculee"
+    return ligne
+
+
 def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: list[dict], tech: dict) -> list[dict]:
     """Les règles de la prime d'intervention (08/12/2026), pour les interventions à partir de `tech["depuis"]` :
     retour (réparation chez le même client dans le délai → prime retirée, sauf si la direction la fait compter),
@@ -1854,10 +2342,10 @@ def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: lis
     clients = tuple({l["client"] for l in concernees if l.get("client")})
     if jours > 0 and clients:
         suivantes = frappe.db.sql("""
-            SELECT t.name AS tache, DATE(t.starts_on) AS jour, t.custom_type_dintervention AS type,
+            SELECT t.name AS tache, DATE(t.starts_on) AS jour, t.custom_type_dintervention AS type, t.status,
                    t.commande_client AS commande, t.custom_client AS client
             FROM `tabTache de travail` t
-            WHERE t.custom_client IN %(clients)s AND t.status != 'Cancelled'
+            WHERE t.custom_client IN %(clients)s AND t.status = 'Completed'
               AND t.custom_type_dintervention IN %(types)s
               AND t.starts_on >= %(debut)s AND t.starts_on < DATE_ADD(%(fin)s, INTERVAL %(jours)s DAY)
         """, {"clients": clients, "types": TYPES_TRAVAIL, "debut": debut_regles, "fin": fin, "jours": jours + 1}, as_dict=True)
@@ -1869,7 +2357,8 @@ def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: lis
         par_client = defaultdict(list)
         for x in suivantes:
             if x.type == "Réparation" or x.commande in en_reparation:
-                par_client[x.client].append({"tache": x.tache, "jour": str(x.jour), "type": x.type, "commande": x.commande})
+                par_client[x.client].append({"tache": x.tache, "jour": str(x.jour), "type": x.type,
+                                             "commande": x.commande, "status": x.status})
         for l in concernees:
             if l.get("retour"):
                 continue                       # déjà un retour sur sa propre commande (equipe_commande)
@@ -1883,13 +2372,21 @@ def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: lis
             else:
                 l["prime_retiree"], l["prime"] = l["prime"], 0.0
 
-    # 2. PAIEMENT : la commande doit encore de l'argent → la prime attend.
+    # 2. PAIEMENT : tout-ou-rien, mais jamais sans preuve de réception complète.
+    from customization_app import reglements_prime as REG
+    from customization_app import politique_paiement as PP
+
     dettes = _dettes_ouvertes()
     tolerance = flt(tech.get("tolerance"))
+    commandes = tuple(sorted({l["commande"] for l in concernees if l.get("commande")}))
+    clients_paiement = tuple(sorted({l["client"] for l in concernees if l.get("client")}))
+    preuves = REG.lire(commandes, clients_paiement, frappe.utils.add_days(debut_regles, -PP.AVANCE_JOURS)) if commandes else {}
+    totaux = {c.name: total_exigible(c) for c in frappe.get_all("Sales Order",
+        filters={"name": ["in", list(commandes)], "docstatus": 1},
+        fields=["name", "grand_total", "rounded_total", "disable_rounded_total"])} if commandes else {}
     for l in concernees:
-        reste_du = flt((dettes.get(l["commande"]) or {}).get("montant"))
-        if flt(l["prime"]) and reste_du > tolerance:
-            l["attente"], l["dette"], l["prime"] = l["prime"], flt(reste_du, PRECISION), 0.0
+        _paiement_intervention(l, totaux.get(l["commande"]), preuves.get(l["commande"]) or {},
+                               dettes.get(l["commande"]), tolerance)
 
     # 3. CADENCE : les clients servis chaque jour (une intervention ratée ne compte pas).
     ratees = {l["commande"] for l in concernees if l.get("retour") and not l.get("retour_compte")}
@@ -2124,6 +2621,30 @@ def _constructions_employe(emp: dict, annee: int, debut: str, fin: str, config: 
             for m in machines]
 
 
+def _controle_calcul(lignes: list[dict]) -> dict:
+    """PURE. Diagnostic séparé des montants calculés, sans assimiler absence de preuve et dette."""
+    anomalies = set()
+    attente = a_verifier = 0.0
+    for i, ligne in enumerate(lignes):
+        if ligne.get("blocage_perte"):
+            anomalies.add((ligne.get("commande") or str(i), "perte_a_decider"))
+        for anomalie in ligne.get("a_verifier") or []:
+            anomalies.add((ligne.get("commande") or str(i), anomalie.get("code") or anomalie.get("motif")))
+        att = ligne.get("attente_details") or ligne.get("attente") or {}
+        if isinstance(att, dict):
+            estimation = flt(att.get("prime"))
+            incertain = flt(att.get("prime_a_verifier"))
+            detail_livraison = "prime_livraison" in att and att.get("etat") != "reportee"
+            if att.get("etat") == "a_verifier" and not incertain and not detail_livraison:
+                incertain = estimation
+            attente += max(flt(att.get("prime_livraison")) + flt(att.get("prime_reglement")), 0.0) if detail_livraison else max(estimation - incertain, 0.0)
+            a_verifier += max(incertain, 0.0)
+        else:
+            attente += max(flt(att), 0.0)
+    return {"nb_a_verifier": len(anomalies), "prime_a_verifier": flt(a_verifier, PRECISION),
+            "prime_attente": flt(attente, PRECISION)}
+
+
 def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: list[dict] | None = None,
               coefs: dict | None = None, annuelle: dict | None = None, machines: list[dict] | None = None) -> dict:
     """Par trimestre : brut (ventes + main-d'œuvre + construction de machines), coefficient, calculé
@@ -2158,7 +2679,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
     for t in taches:
         if t["trimestre"]:
             calc[t["trimestre"]] += t["prime"]
-            if t.get("type") in PSA.TYPES:
+            if t.get("type") in TYPES_OBJECTIFS:
                 calc_obj[t["trimestre"]] += t["prime"]
                 continue
             calc_mo[t["trimestre"]] += t["prime"]
@@ -2182,6 +2703,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
             cumul_verse += v
         trimestres.append({
             "code": t, "libelle": LIBELLES[t], "ouvert": ouvert, "commandes": nb[t], "taches": nb_taches[t],
+            "controle": _controle_calcul([l for l in lignes + taches + machines if l.get("trimestre") == t]),
             "machines": flt(nb_machines[t], 2), "calcule_construction": applique_coefficient(calc_cons[t], coef),
             "brut": brut, "coefficient": coef, "coefficient_fiche": coef_info.get("name"),
             "coefficient_remarque": coef_info.get("remarque"),
@@ -2202,6 +2724,7 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
     ouverts = [t for t in trimestres if t["ouvert"]]
     return {
         "trimestres": trimestres,
+        "controle": _controle_calcul([l for l in lignes + taches + machines if l.get("trimestre")]),
         "total_brut": flt(cumul_brut, PRECISION),
         "total_calcule": flt(cumul_calc, PRECISION),
         "total_vente": flt(sum(t["calcule_vente"] for t in ouverts), PRECISION),
@@ -2221,6 +2744,29 @@ def _synthese(lignes: list[dict], versements: list[dict], dernier: str, taches: 
     }
 
 
+def _synthese_employe(emp: dict, annee: int, lignes: list[dict], versements: list[dict], dernier: str,
+                      taches=None, coefs=None, annuelle=None, machines=None, config=None, appliquer_arretes=True) -> dict:
+    """Même calcul et mêmes arrêtés explicites pour synthèse, coût, détail et PDF."""
+    from customization_app import arrete_prime
+
+    s = _synthese(lignes, versements, dernier, taches, coefs, annuelle, machines)
+    config = config or _config()
+    if config.get("pertes_decision_direction"):
+        from customization_app.traitement_pertes_prime import appliquer
+        s = appliquer(lignes, coefs or {}, s)
+    if not a_une_prime(emp.name, config["modes"], _parts_construction(config)):
+        s["droits_non_configures"] = True
+        s["controle"]["nb_a_verifier"] += 1
+        s["controle"]["motif"] = "Historique de prime présent, droits de calcul non configurés."
+        for trimestre in s["trimestres"]:
+            if any(v.get("trimestre") == trimestre["code"] for v in versements):
+                trimestre["controle"]["nb_a_verifier"] += 1
+                trimestre["controle"]["motif"] = s["controle"]["motif"]
+    if s.get("annuelle"):
+        s["annuelle"]["controle"] = dict(s["controle"])
+    return arrete_prime.appliquer(emp.name, annee, s) if appliquer_arretes else s
+
+
 def _calcul_employe(emp: dict, annee: int, debut: str, fin: str, config: dict) -> tuple[list, list, str]:
     """Lignes ventes et lignes main-d'œuvre selon le mode de l'employé."""
     mode = _mode_de(config, emp.name)
@@ -2233,7 +2779,28 @@ def _calcul_employe(emp: dict, annee: int, debut: str, fin: str, config: dict) -
     if mode == MODE_STOCK_ACHATS:
         # ses blocs du trimestre et ses conteneurs (08/12/2026), additionnés à part par la synthèse
         taches = PSA.lignes(emp, annee, debut, fin, config.get("stock_achats") or PSA.config(None))
+    elif mode == PRC.MODE:
+        taches = PRC.lignes(emp, annee, debut, fin, config.get("relation_client") or PRC.config(None))
     return lignes, taches, mode
+
+
+def _relation_client(config, emp, mode, annee, taches):
+    if mode != PRC.MODE:
+        return None
+    rc = config.get("relation_client") or PRC.config(None)
+    debut, fin = f"{annee}-01-01", min(nowdate(), f"{annee}-12-31")
+    apercu = []
+    if not rc["depuis"] and debut <= fin:
+        mois = (getdate(fin).month - 1) // 3 * 3 + 1
+        debut_apercu = f"{annee}-{mois:02d}-01"
+        apercu = PRC.lignes(emp, annee, debut_apercu, fin, {**rc, "depuis": debut_apercu})
+    debut_base = max(debut, rc["depuis"] or debut)
+    base = PRC.base_annuelle(debut_base, fin) if debut_base <= fin else None
+    blocs = taches if rc["depuis"] else apercu
+    contexte = {"regles": rc, "cases": PRC.cases(), "blocs": blocs, "base": base,
+                "simulation": not rc["depuis"], "total": flt(sum(b["prime"] for b in blocs), PRECISION)}
+    return {"regles": PRC.regles(rc), "base_annuelle": base,
+            "html": frappe.render_template("templates/prime_relation_client.html", contexte)}
 
 
 def _stock_achats(config: dict, employee: str, mode: str, annee: int) -> dict | None:
@@ -2242,12 +2809,16 @@ def _stock_achats(config: dict, employee: str, mode: str, annee: int) -> dict | 
     if mode != MODE_STOCK_ACHATS:
         return None
     sa = config.get("stock_achats") or PSA.config(None)
-    return {"regles": PSA.regles(sa), "mouvement": PSA.mouvement_gere(f"{annee}-01-01", f"{annee}-12-31", sa)}
+    debut, fin = f"{annee}-01-01", f"{annee}-12-31"
+    return {"regles": PSA.regles(sa), "mouvement": _mouvement_stock(config, employee, annee),
+            "reconciliations_stock": PSA.reconciliations_stock_employe(employee, debut, min(fin, nowdate())),
+            "indicateurs_stock": PSA.indicateurs_stock_annuels(employee, annee)}
 
 
 # --------------------------------------------------------------------------- API
 
 @frappe.whitelist()
+@REG_CYCLES.avec_cache_cycles
 def get_data(annee=None, employee=None):
     """Synthèse de tous les vendeurs pour l'année et, si `employee`, son détail.
     Hors direction : la seule prime de l'employé connecté (voir `_ma_prime`)."""
@@ -2274,27 +2845,22 @@ def get_data(annee=None, employee=None):
     for emp in employes:
         lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
         machines = _constructions_employe(emp, annee, debut, fin, config, livrees)
-        s = _synthese(lignes, par_emp.get(emp.name, []), dernier, taches, coefs_de(emp.name),
-                      _annuelle(emp.name, annee, lignes, config), machines)
+        s = _synthese_employe(emp, annee, lignes, par_emp.get(emp.name, []), dernier, taches, coefs_de(emp.name),
+                              _annuelle(emp.name, annee, lignes, config), machines, config)
         synthese.append({"employee": emp.name, "employee_name": emp.employee_name, "mode": mode, **s})
         if employee and emp.name == employee:
             detail = {
                 "employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
+                "relation_client": _relation_client(config, emp, mode, annee, taches),
                 "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name), "stock_achats": _stock_achats(config, emp.name, mode, annee),
                 "versements": par_emp.get(emp.name, []), **s,
+                "repartition_commandes": repartir_primes_commandes(lignes, s["trimestres"], coefs_de(emp.name)),
             }
+    if detail:
+        detail["reprises_magasin"] = _mesure_reprises_technicien(employee, annee, detail["mode"])
+        detail["resume_regles"] = _resume_regles_employe(detail, _regles(config), {"debut": debut, "fin": fin}, config["taux_vente"], config["taux_mo"])
     if employee and detail is None:
-        # Employé hors de la liste (inactif, sans vente, ou exclu) : on le calcule quand même.
-        emp = frappe.db.get_value("Employee", employee, ["name", "employee_name", "user_id"], as_dict=True)
-        if not emp:
-            frappe.throw(_("Employé introuvable : {0}").format(employee))
-        lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
-        machines = _constructions_employe(emp, annee, debut, fin, config, livrees)
-        s = _synthese(lignes, par_emp.get(emp.name, []), dernier, taches, coefs_de(emp.name),
-                      _annuelle(emp.name, annee, lignes, config), machines)
-        detail = {"employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                  "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name), "stock_achats": _stock_achats(config, emp.name, mode, annee),
-                  "versements": par_emp.get(emp.name, []), **s}
+        frappe.throw(_("Cet employé n'a ni droit à prime configuré, ni versement, ni arrêté pour cette année."), frappe.ValidationError)
 
     annee_courante = getdate(nowdate()).year
     return {
@@ -2312,13 +2878,152 @@ def get_data(annee=None, employee=None):
         "detail": detail,
         "ecritures_candidates": ecritures_prime_non_rattachees(annee),
         "peut_modifier": frappe.has_permission("Prime Versee", "create"),
+        "peut_decider_pertes": bool(config.get("pertes_decision_direction") and frappe.has_permission("Decision Perte Prime", "create")),
         "global": True,
     }
+
+
+def _resume_regles_employe(detail, regles, periode, taux_vente, taux_mo):
+    """Texte de la fiche et de son impression, limité aux droits de la période."""
+    lignes = []
+
+    def ajouter(titre, texte, conditions=()):
+        lignes.append({"titre": titre, "texte": texte[:1].upper() + texte[1:],
+                       "conditions": [t[:1].upper() + t[1:] for t in conditions]})
+
+    def nombre(n):
+        return f"{flt(n):,.3f}".rstrip("0").rstrip(".").replace(",", " ").replace(".", ",")
+
+    def taux(n):
+        return f"{nombre(flt(n) * 100)} %"
+
+    def active(date):
+        return date and str(date)[:10] <= str(periode["fin"])[:10]
+
+    def depart(date):
+        if date and str(date)[:10] > str(periode["debut"])[:10]:
+            return f"À partir du {getdate(date):%d/%m/%Y}, "
+        return ""
+
+    mode = detail.get("mode")
+    if detail.get("droits_non_configures") or mode == MODE_EXCLU:
+        ajouter("Droits à confirmer", "Aucune règle de calcul individuelle n’est active pour cette fiche.")
+        return lignes
+
+    construction = detail.get("construction") or {}
+    if active(construction.get("depuis")):
+        texte = f"{taux(construction['taux'])} du coût de chaque machine éligible construite en interne et livrée."
+        if construction.get("renfort"):
+            texte += " Seules les commandes avec une tâche réalisée en renfort donnent droit à cette prime."
+        conditions = []
+        if construction.get("prix_public"):
+            conditions.append(f"Sans coût d’achat ou de fabrication saisi, le coût estimé vaut {taux(construction['prix_public'])} du prix public HT.")
+        degression = construction.get("degression_depuis")
+        machines = construction.get("machines") or []
+        if machines:
+            familles = [m["nom"] + (" (transformation en interne requise)" if m.get("transformee") else "") for m in machines]
+            conditions.append("Machines éligibles : " + ", ".join(familles) + ".")
+        if degression and not active(degression):
+            texte += " Le taux s’applique en entier, quel que soit le délai de livraison."
+        elif any(any(m.get("delais") or []) for m in machines):
+            conditions.append(depart(degression) + "la part acquise dépend du délai entre commande et livraison, selon la famille de machines.")
+        ajouter("Construction de machines", depart(construction["depuis"]) + texte, conditions)
+
+    tech = regles.get("techniciens") or {}
+    if compte_ventes(mode):
+        conditions = []
+        if mode == MODE_TECHNICIEN:
+            texte = f"{taux(tech.get('taux_vente', TAUX_VENTE_TECHNICIEN_DEFAUT / 100))} du HT éligible sur les entretiens où toutes les pièces prévues ont été posées."
+        else:
+            texte = f"{taux(taux_vente)} du HT éligible des ventes, hors main-d’œuvre et livraison."
+        if active(regles.get("depuis")):
+            debut = depart(regles["depuis"])
+            if mode != MODE_TECHNICIEN and regles.get("groupes"):
+                conditions.append(f"{debut}nouveau client pro ({', '.join(regles['groupes'])}) : {taux(regles.get('taux_nouveau'))} pendant les 12 premiers mois du premier achat ou de la reprise après plus d’un an.")
+            if mode != MODE_TECHNICIEN and (regles.get("part_traite") or regles.get("part_affecte")):
+                conditions.append(f"{debut}vente partagée : {taux(regles.get('part_traite'))} de la prime pour la personne qui traite la commande et {taux(regles.get('part_affecte'))} pour le vendeur du client.")
+            conditions.append(f"{debut}la part de prime correspondant aux articles retournés est reprise au trimestre du retour.")
+        ajouter("Ventes", texte, conditions)
+        if active(regles.get("au_paiement_depuis")):
+            ajouter("Quand la vente compte", depart(regles["au_paiement_depuis"]) + "la part livrée et réglée compte dans le trimestre où les deux conditions sont réunies. Le reste attend.",
+                    ["Livraison partielle : TTC livré ÷ TTC des articles commandés, installation comprise, hors frais fixes.",
+                     "Pour un chèque ou une traite, la date de réception est celle du premier enregistrement.",
+                     "Si le total de prime à vérifier sur la commande est inférieur à 1 DT et que seule la preuve du règlement reste à contrôler, ce reliquat est accordé automatiquement sur une base connue.",
+                     "Un colis Aramex intégralement retourné et confirmé, sans règlement ni litige, donne une prime de 0 DT."])
+        else:
+            ajouter("Quand la vente compte", "La vente compte au trimestre de sa première livraison.")
+        if active(regles.get("pertes_depuis")):
+            if regles.get("pertes_decision_direction"):
+                choix = ["La direction peut recalculer la prime sur le HT éligible diminué de la perte, annuler la prime de la commande, ou l’annuler et déduire toute la perte du total des primes."]
+                if detail.get("annuelle"):
+                    choix.append("Seul le premier choix ajoute le HT éligible diminué de la perte à la base annuelle.")
+                ajouter("Perte de non-paiement", depart(regles["pertes_depuis"]) + "la prime est bloquée jusqu’à la décision de la direction.", choix)
+            else:
+                ajouter("Perte de non-paiement", depart(regles["pertes_depuis"]) + f"une perte supérieure à {nombre(regles.get('perte_toleree'))} DT retire la prime au trimestre de la perte.")
+
+    if compte_main_oeuvre(mode):
+        conditions = []
+        if active(tech.get("depuis")):
+            conditions.append(depart(tech["depuis"]) + "la prime d’intervention attend le règlement complet identifié.")
+            if tech.get("jours_retour"):
+                conditions.append(f"Une réparation chez le même client dans les {tech['jours_retour']} jours retire la prime de l’intervention, sauf décision de la direction.")
+            if tech.get("montant"):
+                suivant = tech.get("suivant") if tech.get("suivant") is not None else tech["montant"]
+                conditions.append(f"Au-delà de {tech['seuil']} clients dans la journée, le premier client supplémentaire rapporte {nombre(tech['montant'])} DT, puis chaque suivant {nombre(suivant)} DT.")
+            if tech.get("grille"):
+                conditions.append(f"Le coefficient des avis clients s’applique à partir de {tech.get('avis_min')} réponses dans le mois.")
+            if tech.get("stock"):
+                conditions.append("Les surplus et manques du stock véhicule ajustent la prime du trimestre au prix de vente.")
+        ajouter("Main-d’œuvre", f"{taux(taux_mo)} du HT de main-d’œuvre, à partager entre les techniciens ayant réalisé l’intervention. Pour un chef et un renfort, chacun a droit à {taux(taux_mo / 2)} du HT avant ajustements.", conditions)
+
+    stock = (detail.get("stock_achats") or {}).get("regles") or {}
+    if stock and mode == MODE_STOCK_ACHATS:
+        if active(stock.get("depuis_stock")):
+            ajouter("Comptage du stock", depart(stock["depuis_stock"]) + f"jusqu’à {nombre(stock['bloc_stock'])} DT par mois après validation par l’employé désigné.",
+                    ["Mensuel : au moins 30 % de la valeur du Magasin. Trimestriel : au moins 70 % en fin de trimestre. Les références les moins récemment vérifiées sont prioritaires.",
+                     "Dans les deux cas, le Hall comprend trois zones et cinq références accessoires. Les stocks négatifs sont inclus.",
+                     "Décembre 2026 est trimestriel. Dès 2027, le comptage annuel couvre tout le Magasin et le Hall à partir du premier lundi le 10 décembre ou après.",
+                     f"Le comptage validé, la perte nette ≤ {nombre(stock['ecart_max'] * 100)} % et les vérifications véhicules ≥ {nombre(stock['verifications_min'] * 100)} % valent chacun un tiers."])
+        if active(stock.get("depuis")):
+            ajouter("Achats locaux", depart(stock["depuis"]) + f"jusqu’à {nombre(stock['bloc_achats'])} DT par mois, selon les conditions du trimestre.")
+        delais = stock.get("delais_conteneur") or []
+        conditions = [f"{pct} % jusqu’à {j} jours." for pct, j in zip((100, 50, 20), delais) if j]
+        ajouter("Conteneurs", f"Montant de référence de {nombre(stock['conteneur_montant'])} DT par conteneur. La part acquise dépend du délai de comptage et de rangement.", conditions)
+
+    relation = detail.get("relation_client") or {}
+    if relation:
+        rc = relation["regles"]
+        conditions = [f"Rendez-vous · jusqu’à {nombre(rc['bloc_rdv'])} DT par mois pour les appels, les entretiens et les rendez-vous tenus.",
+                      f"Suivi et caisse · jusqu’à {nombre(rc['bloc_suivi'])} DT par mois pour la caisse et le rappel des rendez-vous annulés.",
+                      "La prime annuelle suit le barème affecté sur le CA HT livré des commandes d’entretien et de réparation."]
+        ajouter(PRC.MODE, ("Règles proposées, date de départ à définir." if not rc["depuis"]
+                           else depart(rc["depuis"]) + "chaque condition remplie rapporte sa part du bloc mensuel."), conditions)
+    annuelle = detail.get("annuelle") or {}
+    ecarts = annuelle.get("ecarts_stock")
+    if ecarts:
+        grille = [f"Jusqu’à {nombre(p['seuil'])} % inclus · {nombre(p['montant'])} DT." for p in ecarts["paliers"]]
+        if ecarts.get("precision_stock"):
+            ajouter("Prime de précision", "Surplus et manques de quantité s’additionnent au coût du stock. Leur total est rapporté aux BL nets au coût de sortie et au stock restant du Magasin et du Hall.",
+                    grille + ["Au-delà du dernier seuil, le bonus vaut zéro.",
+                              "Chaque 100 DT de manques confirmés retire en plus 1 DT au prorata. La prime annuelle a un minimum de 0 DT."])
+        else:
+            ajouter("Prime annuelle de stock", ecarts["libelle"] + " ÷ (coût des BL nets de retours + stock restant du Magasin et du Hall).",
+                    grille + ["Au-delà du dernier seuil · 0 DT."])
+    if annuelle.get("tranches"):
+        base = (annuelle.get("base") or {}).get("libelle") or "ventes HT éligibles de l’année"
+        texte = (f"Le taux du palier atteint s’applique à tout le total. Base de calcul : {base}." if annuelle.get("sur_tout_le_total")
+                 else f"Calcul par tranches sur la base suivante : {base}.")
+        premiere = next((t for t in annuelle["tranches"] if flt(t.get("taux")) > 0), None)
+        if premiere:
+            texte += f" Premier palier rémunéré à {nombre(premiere['taux'])} % dès {nombre(premiere['de'])} DT."
+        ajouter("Prime annuelle", texte)
+    return lignes
 
 
 def _regles(config: dict) -> dict:
     """Les nouvelles règles, pour la phrase d'explication de l'écran et du PDF."""
     return {"depuis": config.get("depuis"), "taux_nouveau": config.get("taux_nouveau"),
+            "pertes_decision_direction": bool(config.get("pertes_decision_direction")),
             "groupes": list(config.get("groupes_nouveau") or []),
             "part_traite": config.get("part_traite"), "part_affecte": config.get("part_affecte"),
             # … et ce que ces parts donnent avec le taux normal des ventes (75 % de 2 % = 1,5 %).
@@ -2364,12 +3069,25 @@ def _regle_construction(config: dict) -> dict | None:
             "machines": _regles_machines(construction)}
 
 
+def _mesure_reprises_technicien(employee, annee, mode):
+    from customization_app.comportements import activite_reprises, est_technicien
+
+    periodes = activite_reprises(employee, annee)
+    if (compte_main_oeuvre(mode) or periodes["annee"]["reprises"]
+            or est_technicien(frappe.db.get_value("Employee", employee, "designation"))):
+        return periodes
+    return None
+
+
 def _ma_prime(annee: int, employee: str) -> dict:
     """Ce que l'employé voit : SA prime, rien des autres, rien à modifier, pas d'écriture de caisse."""
     d = _detail_employe(annee, employee)
+    d["reprises_magasin"] = _mesure_reprises_technicien(employee, annee, d["mode"])
+    d["versements"] = [{k: v[k] for k in ("date_versement", "trimestre", "montant")} for v in d["versements"]]
+    d["resume_regles"] = _resume_regles_employe(d, d["regles"], d["periode"], d["taux_vente"], d["taux_mo"])
     annee_courante = getdate(nowdate()).year
-    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "interventions_mois", "machines", "construction", "stock_achats", "versements", "annee",
-                                                      "periode", "taux_vente", "taux_mo", "regles")}
+    resume = {k: v for k, v in d.items() if k not in ("lignes", "taches", "interventions_mois", "machines", "construction", "stock_achats", "relation_client", "versements", "annee",
+                                                      "periode", "taux_vente", "taux_mo", "regles", "resume_regles", "reprises_magasin")}
     return {
         "annee": annee,
         "annees": list(range(annee_courante, PREMIERE_ANNEE - 1, -1)),
@@ -2455,6 +3173,7 @@ def _ventes_societe_par_groupe(annee: int) -> dict[str, dict]:
 
 
 @frappe.whitelist()
+@REG_CYCLES.avec_cache_cycles
 def cout_des_primes(annee=None, comme_si=0):
     """Onglet « Coût des primes » (direction seulement) : ce que les primes réglées coûtent sur
     l'année, comparé aux ventes — par employé (prime / ses ventes) et par groupe de clients
@@ -2492,7 +3211,8 @@ def cout_des_primes(annee=None, comme_si=0):
         lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
         machines = _constructions_employe(emp, annee, debut, fin, config, livrees)
         coefs = {t: c for (e, t), c in coefs_annee.items() if e == emp.name}
-        s = _synthese(lignes, par_emp.get(emp.name, []), "Q4", taches, coefs, _annuelle(emp.name, annee, lignes, config), machines)
+        s = _synthese_employe(emp, annee, lignes, par_emp.get(emp.name, []), "Q4", taches, coefs,
+                              _annuelle(emp.name, annee, lignes, config), machines, config, not comme_si)
         calculs.append((emp, lignes, taches, mode, s, machines))
 
     clients = {l["client"] for _e, lignes, taches, _m, _s, machines in calculs for l in lignes + taches + machines if l.get("client")}
@@ -2504,18 +3224,21 @@ def cout_des_primes(annee=None, comme_si=0):
     payes_construction = _parts_construction(config)
     for emp, lignes, taches, mode, s, machines in calculs:
         ligne = {"employee": emp.name, "employee_name": emp.employee_name, "mode": mode,
-                 "bareme": bareme_de(config, emp.name, annee), **cout_employe(lignes, taches, s, mode, machines)}
-        if emp.name not in config["modes"] and emp.name not in payes_construction:
-            if flt(ligne["total"]):
-                non_listes.append({"employee_name": emp.employee_name, "total": ligne["total"]})
-            continue
+                 "bareme": bareme_de(config, emp.name, annee), "controle": s["controle"],
+                 "droits_non_configures": bool(s.get("droits_non_configures")),
+                 **cout_employe(lignes, taches, s, mode, machines)}
         employes.append(ligne)
         par_groupe = cout_par_groupe(lignes, taches, groupe_de, machines)
         for nom, g in par_groupe.items():
             for k, v in g.items():
                 primes_groupes[nom][k] += v
-        for nom, montant in repartir_par_groupe(par_groupe, ligne["total"] - ligne["annuelle"], ligne["annuelle"]).items():
+        objectifs = flt(ligne.get("prime_objectifs"))
+        repartition = repartir_par_groupe(par_groupe, ligne["total"] - ligne["annuelle"] - objectifs, ligne["annuelle"])
+        for nom, montant in repartition.items():
             primes_groupes[nom]["prime"] += montant
+        non_affecte = flt(ligne["total"] - sum(repartition.values()), PRECISION)
+        if abs(non_affecte) > 0.0005:
+            primes_groupes["Non affecté à un groupe"]["prime"] += non_affecte
 
     ventes = _ventes_societe_par_groupe(annee)
     ventes_ht = flt(sum(v["ht"] for v in ventes.values()), PRECISION)
@@ -2543,6 +3266,8 @@ def cout_des_primes(annee=None, comme_si=0):
         "cout_machines": flt(sum(m["part"] for m in livrees if m["trimestre"]), PRECISION),
         "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"],
         "employes": employes, "non_listes": non_listes, "groupes": groupes,
+        "allocation_groupes_estimee": any(any(q.get("validation") for q in c[4].get("trimestres", []))
+                                           or (c[4].get("annuelle") or {}).get("validation") for c in calculs),
         "total": {
             "ventes_ht": ventes_ht, "ventes_ht_e": ventes_ht_e,
             "ventes_primees": flt(sum(e["ventes_ht"] for e in employes), PRECISION),
@@ -2550,8 +3275,12 @@ def cout_des_primes(annee=None, comme_si=0):
             "prime_mo": flt(sum(e["prime_mo"] for e in employes), PRECISION),
             "prime_construction": flt(sum(e["prime_construction"] for e in employes), PRECISION),
             "annuelle": annuelle, "brut": brut,
+            "prime_objectifs": flt(sum(e.get("prime_objectifs", 0) for e in employes), PRECISION),
+            "controle": {k: flt(sum(e["controle"][k] for e in employes), PRECISION)
+                         for k in ("nb_a_verifier", "prime_a_verifier", "prime_attente")},
             # Ce que les coefficients des trimestres ont retiré (ou ajouté) au brut.
-            "effet_coefficients": flt(total - annuelle - brut, PRECISION),
+            "effet_coefficients": flt(total - annuelle - brut + sum(e.get("deduction_pertes", 0) for e in employes), PRECISION),
+            "deduction_pertes": flt(sum(e.get("deduction_pertes", 0) for e in employes), PRECISION),
             "total": total, "verse": flt(sum(e["verse"] for e in employes), PRECISION),
             "pct_ventes": pourcentage(total, ventes_ht), "pct_ventes_e": pourcentage(total, ventes_ht_e),
         },
@@ -2773,6 +3502,7 @@ def supprimer_versement(name):
 
 # --------------------------------------------------------------------------- PDF par employé
 
+@REG_CYCLES.avec_cache_cycles
 def _detail_employe(annee: int, employee: str) -> dict:
     """Le détail d'UN employé (sans recalculer les autres) : trimestres, versements, commandes."""
     emp = frappe.db.get_value("Employee", employee, ["name", "employee_name", "user_id"], as_dict=True)
@@ -2781,27 +3511,126 @@ def _detail_employe(annee: int, employee: str) -> dict:
     debut, fin = periode(annee)
     dernier = trimestre_courant(annee)
     config = _config()
+    if employee not in {e.name for e in _employes_vendeurs(annee, config)}:
+        frappe.throw(_("Cet employé n'a ni droit à prime configuré, ni versement, ni arrêté pour cette année."), frappe.ValidationError)
     lignes, taches, mode = _calcul_employe(emp, annee, debut, fin, config)
     machines = _constructions_employe(emp, annee, debut, fin, config)
     versements = _versements(annee, emp.name)
     coefs = {t: c for (e, t), c in _coefficients(annee).items() if e == emp.name}
+    synthese = _synthese_employe(emp, annee, lignes, versements, dernier, taches, coefs,
+                               _annuelle(emp.name, annee, lignes, config), machines, config)
     return {"employee": emp.name, "employee_name": emp.employee_name, "annee": annee, "mode": mode,
+            "relation_client": _relation_client(config, emp, mode, annee, taches),
             "taux_vente": config["taux_vente"], "taux_mo": config["taux_mo"], "regles": _regles(config),
             "periode": {"debut": debut, "fin": fin, "libelle": LIBELLES[dernier]},
             "lignes": lignes, "taches": taches, "interventions_mois": interventions_par_mois(taches), "machines": machines, "construction": _ma_construction(config, emp.name), "stock_achats": _stock_achats(config, emp.name, mode, annee),
             "versements": versements,
-            **_synthese(lignes, versements, dernier, taches, coefs, _annuelle(emp.name, annee, lignes, config), machines)}
+            **synthese,
+            "repartition_commandes": repartir_primes_commandes(lignes, synthese["trimestres"], coefs)}
+
+
+def _contexte_decision_perte(employee, annee, commande):
+    """Aperçu serveur d'une décision, sans montant fourni par le navigateur."""
+    from customization_app.decision_perte_prime import lire_decisions
+    from customization_app import arrete_prime
+    from customization_app.traitement_pertes_prime import calcul_reduit, contribution_par_trimestre, attacher
+
+    _verifier_acces()
+    annee = cint(annee)
+    frappe.flags.pop("_prime_dettes", None)
+    frappe.flags.pop("_prime_dettes_pieces", None)
+    detail = _detail_employe(annee, employee)
+    ligne = next((l for l in detail["lignes"] if l.get("commande") == commande
+                  and (l.get("decision_perte") or {}).get("actionnable")), None)
+    if not ligne or not ligne.get("trimestre"):
+        frappe.throw(_("Aucune perte à décider pour cette commande et cet employé dans l'année sélectionnée."))
+    info, perte = ligne["decision_perte"], ligne["perte"]
+    trimestre = info.get("trimestre_decision") or ligne["trimestre"]
+    coefs = {t: c for (e, t), c in _coefficients(annee).items() if e == employee}
+    reduit = calcul_reduit(detail["lignes"], commande, coefs)
+    config = _config()
+    decisions = lire_decisions(employee, annee)
+    actuelle = decisions.get(commande)
+    periodes_affectees = {trimestre, CODE_ANNUELLE}
+    if actuelle and actuelle.get("trimestre"):
+        periodes_affectees.add(actuelle["trimestre"])
+    if info.get("bloquee"):
+        periodes_affectees.update(q for q, montant in
+            contribution_par_trimestre(detail["lignes"], commande, coefs).items() if abs(montant) > .0005)
+    autres_lignes = [l for l in detail["lignes"] if l.get("commande") != commande]
+    annuelle_avant = _annuelle(employee, annee, autres_lignes, config) or {}
+    choix = []
+    for code, libelle, deduction, cible, base in (
+            ("ht_moins_perte", "Calculer sur HT moins perte",
+             info["prime_commande"] - reduit["prime_cible"], reduit["prime_cible"], reduit["base_annuelle"]),
+            ("annuler_prime", "Annuler la prime de la commande", info["prime_commande"], 0.0, 0.0),
+            ("deduire_perte", "Annuler la prime et déduire toute la perte",
+             info["prime_commande"] + perte["montant"], 0.0, 0.0)):
+        candidat = deepcopy(detail["lignes"])
+        simulation = dict(decisions)
+        simulation[commande] = {"decision": code, "source_empreinte": perte["source_empreinte"],
+            "deduction_montant": flt(deduction, PRECISION), "prime_cible_montant": flt(cible, PRECISION),
+            "base_annuelle_montant": flt(base, PRECISION), "trimestre": trimestre}
+        attacher(candidat, simulation)
+        # Recalculer toute l'assiette du trimestre : additionner des fractions
+        # arrondies peut décaler l'aperçu d'un millime après coefficient.
+        resultat = _synthese_employe(frappe._dict(name=employee), annee, candidat,
+            detail.get("versements") or [], trimestre_courant(annee), detail.get("taches") or [], coefs,
+            _annuelle(employee, annee, candidat, config), detail.get("machines") or [], config)
+        annuelle_apres = resultat.get("annuelle") or {}
+        apres = next(t["calcule"] for t in resultat["trimestres"] if t["code"] == trimestre)
+        effets = []
+        for courant, futur in zip(detail["trimestres"], resultat["trimestres"]):
+            delta = flt(futur["calcule"] - courant["calcule"], PRECISION)
+            if abs(delta) > .0005:
+                effets.append({"code": courant["code"], "montant_avant": courant["calcule"],
+                               "montant_apres": futur["calcule"], "variation": delta})
+                periodes_affectees.add(courant["code"])
+        choix.append({"code": code, "libelle": libelle, "deduction": flt(deduction, PRECISION),
+                      "montant_avant": flt(apres + deduction, PRECISION), "montant_apres": apres,
+                      "total_primes_avant": detail["total_calcule"], "total_primes_apres": resultat["total_calcule"],
+                      "variation_totale": flt(resultat["total_calcule"] - detail["total_calcule"], PRECISION),
+                      "trimestres": effets,
+                      "prime_cible": flt(cible, PRECISION), "base_annuelle": flt(base, PRECISION),
+                      "base_annuelle_apres": annuelle_apres.get("total_ht"),
+                      "prime_annuelle_apres": annuelle_apres.get("montant")})
+    bloques = [{"periode": r["periode"], "name": r["name"]} for r in arrete_prime._actifs(employee, annee)
+               if r["periode"] in periodes_affectees]
+    return {"employee": employee, "employee_name": detail["employee_name"], "annee": annee,
+            "commande": commande, "source_empreinte": perte["source_empreinte"],
+            "perte": {"montant": perte["montant"], "jour": perte["jour"], "pieces": perte["justificatifs"]},
+            "prime_commande": info["prime_commande"], "prime_anterieure": flt(ligne.get("prime_anterieure")),
+            "prime_bloquee": flt(info.get("prime_suspendue")), "total_primes_actuel": detail["total_calcule"],
+            "calcul_reduit": reduit,
+            "annuelle": {"disponible": bool(annuelle_avant), "base_avant": annuelle_avant.get("total_ht"),
+                         "montant_avant": annuelle_avant.get("montant")},
+            "trimestre": trimestre, "choix": choix, "decision_actuelle": actuelle,
+            "periodes_affectees": sorted(periodes_affectees, key=lambda p: (p == CODE_ANNUELLE, p)), "periodes_bloquees": bloques,
+            "prime_annuelle_inchangee": False, "deduction_apres_coefficient": True}
 
 
 def _phrase_regles_pdf(regles: dict, esc, format_date) -> str:
     """Les nouvelles règles, en une phrase, quand elles ont une date de départ."""
-    au_paiement = (f"<br>Prime au paiement (ventes livrées à partir du {format_date(regles['au_paiement_depuis'])}) : chaque "
-                   f"paiement compte sa part de la prime au trimestre où il est reçu (jamais avant la livraison) ; ce qui reste "
-                   f"dû est affiché à zéro et compte quand il est payé, l'année suivante si le paiement arrive l'année suivante."
+    au_paiement = (f"<br>Prime au prorata des règlements reçus (ventes livrées à partir du {format_date(regles['au_paiement_depuis'])}) : chaque "
+                   f"règlement compte sa part de prime au trimestre de sa réception, jamais avant la livraison. Ce qui reste "
+                   f"dû reste en attente ; un montant sans justificatif attribuable reste à vérifier. Pour un chèque ou une traite, "
+                   f"la réception correspond à son enregistrement initial. Son encaissement en banque ne crée pas une deuxième "
+                   f"prime et ne décale pas cette date. Si le règlement précède la livraison, la prime compte à la livraison. "
+                   f"Pour une livraison partielle, le pourcentage livré est le montant TTC des articles livrés divisé par "
+                   f"le montant TTC des articles de la commande, après remises, installation comprise et hors frais fixes "
+                   f"dans les deux montants. La fraction de prime comptée est plafonnée par les règlements prouvés ; "
+                   f"le reste attend la livraison ou le règlement. Chaque complément compte lorsque ses deux conditions sont réunies."
                    ) if regles.get("au_paiement_depuis") else ""
     pertes = (f"<br>Vente non payée : une commande dont la perte de non paiement dépasse {flt(regles.get('perte_toleree'), 3):g} DT "
               f"sort de la prime, au trimestre de la perte (pertes passées à partir du {format_date(regles['pertes_depuis'])})."
               ) if regles.get("pertes_depuis") else ""
+    if regles.get("pertes_decision_direction"):
+        pertes = ("<br>Pertes enregistrées : la direction choisit par commande et par employé entre calculer la prime "
+                  "sur le HT éligible moins la perte (minimum zéro), annuler la prime de la commande, "
+                  "ou déduire toute la perte du total des primes. Seul le premier choix ajoute le HT éligible "
+                  "moins la perte à la base annuelle, selon la part de l'employé. Les autres choix et les pertes "
+                  "en attente de décision n'ajoutent aucune base annuelle. Avant décision, toute la prime courante "
+                  "de la commande est bloquée et exclue des totaux. L'ajustement confirmé est appliqué après coefficient.")
     pertes = au_paiement + pertes
     if not regles.get("depuis"):
         return pertes
@@ -2853,31 +3682,83 @@ def _pourcent(part) -> str:
 
 def _type_pdf(l: dict, esc) -> str:
     badges = []
-    if l.get("retour"):
-        badges.append("<span class=badge>Perte de non paiement</span>" if l.get("type") == "Perte" else "<span class=badge>Retour</span>")
+    bloquee = bool(l.get("blocage_perte"))
+    octroi = l.get("prime_accordee_automatiquement") or {}
+    accord_auto = flt(octroi.get("prime")) > 0
+    if bloquee:
+        badges.append("<span class=badge>Prime bloquée · décision direction</span>")
+    attente_dette = bool(l.get("dette") and (l.get("attente") or {}).get("etat") == "attente" and not l.get("retour"))
+    if l.get("sans_prime"):
+        badges.append(f"<span class=badge>{esc(l['sans_prime']['motif'])}</span>")
+    if l.get("dette_paiement") and not attente_dette:
+        dette = l["dette_paiement"]
+        valeur = f"{flt(dette['montant'], 3):.3f}" if dette.get("montant") is not None else "À vérifier"
+        badges.append(f"<span class='badge dette'>Dette · {valeur} DT</span><br>"
+                      + esc(dette.get("libelle") or "Dette chez Aramex — non comptée dans la prime"))
+    if l.get("decision_perte"):
+        decision = l["decision_perte"]
+        badges.append(f"<span class=badge>{esc(decision.get('decision_label') or 'À décider par la direction')} "
+                      f"· perte {flt(decision.get('montant'), 3):g} DT</span>")
+        if decision.get("actionnable") and flt(decision.get("deduction")):
+            ajustement = -flt(decision["deduction"], 3)
+            badges.append(f"<span class=badge>Ajustement après coefficient : {ajustement:+g} DT</span>")
+        if decision.get("actionnable") and decision.get("decision"):
+            badges.append(f"<span class=badge>Base annuelle : {flt(decision.get('base_annuelle_confirmee'), 3):g} DT</span>")
+    elif l.get("retour"):
+        libelle = {"Perte": "Perte de non paiement", "Retour Aramex": "Retour Aramex"}.get(l.get("type"), "Retour")
+        badges.append(f"<span class=badge>{libelle}</span>")
     elif l.get("type"):
         badges.append(f"<span class=badge>{esc(l['type'])}</span>")
+    if l.get("tolerance_paiement"):
+        badges.append(f"<span class=badge>Solde connu toléré : {flt(l['tolerance_paiement'].get('montant'), 3):g} DT, sans encaissement</span>")
     pp = None if l.get("retour") else l.get("paiement")
     if pp and pp.get("etat") == "hors":
         badges.append("<span class='badge hors'>Hors règle · impayé</span>" if pp.get("motif") == "impaye"
                       else f"<span class='badge hors'>Hors règle · {cint(pp.get('retard'))} j de retard</span>")
     elif pp and pp.get("etat") == "retard":
         badges.append(f"<span class=badge>Payée en retard · {cint(pp.get('retard'))} j</span>")
-    if l.get("dette") and not l.get("retour"):
+    if l.get("dette") and not l.get("retour") and not attente_dette:
         badges.append(f"<span class='badge dette'>En dette · {flt(l['dette']['montant'], 3):g}</span>")
     att = l.get("attente")
-    comp = l.get("complement")
+    comp = None if bloquee or l.get("pertes_liees") or accord_auto else l.get("complement")
+    declencheurs = {"livraison": "la livraison", "reglement": "le règlement",
+                   "livraison_et_reglement": "la livraison et le règlement", "both": "la livraison et le règlement"}
     if comp:
-        badges.append(f"<span class=badge>Paiement du {_jj_mm(comp.get('payee_le'))} · {flt(comp.get('montant'), 3):g} DT "
-                      f"({_pourcent(comp.get('part'))}) · vente du {_jj_mm(l.get('date_vente'))}</span>")
-    elif l.get("part_payee"):
-        badges.append(f"<span class=badge>Comptée à {_pourcent(l['part_payee'].get('part'))} (payé ce trimestre)</span>")
-    if att and att.get("etat") == "reportee":
-        badges.append(f"<span class=badge>Reste payé en {cint(att.get('annee'))} : compté cette année-là ({flt(att.get('prime'), 3):g})</span>")
+        if comp.get("declencheur") in declencheurs:
+            badges.append(f"<span class=badge>Comptée le {_jj_mm(comp.get('payee_le'))} après "
+                          f"{declencheurs[comp['declencheur']]} ({_pourcent(comp.get('part'))}) "
+                          f"· vente du {_jj_mm(l.get('date_vente'))}</span>")
+        else:
+            badges.append(f"<span class=badge>Comptée le {_jj_mm(comp.get('payee_le'))} · règlement retenu {flt(comp.get('montant'), 3):g} DT "
+                          f"({_pourcent(comp.get('part'))}) · vente du {_jj_mm(l.get('date_vente'))}</span>")
+    elif l.get("part_payee") and not bloquee and not l.get("pertes_liees") and not accord_auto:
+        cause = declencheurs.get(l["part_payee"].get("declencheur"))
+        precision = "après " + cause if cause else "(règlements retenus ce trimestre)"
+        badges.append(f"<span class=badge>Comptée à {_pourcent(l['part_payee'].get('part'))} {precision}</span>")
+    if accord_auto:
+        badges.append(f"<div class=muted>Prime accordée automatiquement : {flt(octroi['prime'], 3):.3f} DT "
+                      "(inférieure à 1 DT)</div>")
+    if att and not l.get("retour") and ("prime_livraison" in att or "prime_reglement" in att):
+        for cle, libelle in (("prime_livraison", "Prime en attente de livraison"),
+                             ("prime_reglement", "Prime en attente de réception du règlement"),
+                             ("prime_a_verifier", "Prime à vérifier")):
+            if flt(att.get(cle)) > .0005:
+                badges.append(f"<span class=badge>{libelle} : {flt(att[cle], 3):g} DT</span>")
+        reportee = flt(flt(att.get("prime")) - sum(flt(att.get(cle)) for cle in
+                       ("prime_livraison", "prime_reglement", "prime_a_verifier")), 3)
+        if reportee > .0005 and att.get("annee"):
+            badges.append(f"<span class=badge>Prime comptée en {cint(att['annee'])} : {reportee:g} DT</span>")
+    elif att and att.get("etat") == "reportee":
+        badges.append(f"<span class=badge>Solde compté en {cint(att.get('annee'))} ({flt(att.get('prime'), 3):g})</span>")
     elif att:
-        badges.append(f"<span class=badge>Prime en attente du paiement : {flt(att.get('prime'), 3):g}</span>")
-    elif l.get("payee_le") and not l.get("retour") and not comp:
-        badges.append("<span class=badge>Comptée au paiement</span>")
+        libelle = "Prime à vérifier" if att.get("etat") == "a_verifier" else "Prime en attente de réception du règlement"
+        reste_client = f" · reste client : {flt(l['dette']['montant'], 3):g} DT" if attente_dette else ""
+        badges.append(f"<span class=badge>{libelle} : {flt(att.get('prime'), 3):g} DT{reste_client}</span>")
+    if l.get("a_verifier"):
+        badges.append("<span class=badge>À vérifier : " + esc(" ; ".join(dict.fromkeys(
+            a.get("motif") or a.get("code") or "Justificatif à contrôler" for a in l["a_verifier"]))) + "</span>")
+    elif not att and l.get("payee_le") and not l.get("retour") and not comp and not bloquee and not l.get("pertes_liees"):
+        badges.append(f"<span class=badge>Comptée le {_jj_mm(l.get('payee_le'))}, jamais avant la livraison</span>")
     partage = l.get("partage") or {}
     if l.get("nouveau_depuis"):
         badges.append("<span class=badge>Nouveau pro</span>" if partage.get("role")
@@ -2887,6 +3768,109 @@ def _type_pdf(l: dict, esc) -> str:
     elif partage.get("role") == "affecte":
         badges.append(f"<span class=badge>Traité par {esc(partage.get('avec') or '')} · {flt(flt(l.get('taux')) * 100, 2):g} %</span>")
     return " ".join(badges)
+
+
+def _preuves_paiement_pdf(l: dict, esc, format_date, montant) -> str:
+    """Dates de réception et de banque distinctes, sans déduire une réception de la banque."""
+    preuves = l.get("preuves_paiement") or {}
+    types = {"especes": "Espèces", "cheque": "Chèque", "traite": "Traite", "virement": "Virement",
+             "retenue_source": "Retenue à la source", "compensation": "Compensation", "dette_aramex": "Dette"}
+    morceaux = []
+    livraison = l.get("livraison") or {}
+    if livraison.get("part_livree") is not None and livraison.get("montant_commande") is not None:
+        pourcentage = f"{flt(flt(livraison['part_livree']) * 100, 2):g}".replace(".", ",")
+        texte = (f"<b>Livraison en montant : {montant(livraison.get('montant_livre'))} / "
+                 f"{montant(livraison['montant_commande'])} DT = {pourcentage} %</b>"
+                 "<br>TTC des articles après remise, installation comprise, hors frais fixes. "
+                 "Fraction comptée plafonnée par les règlements prouvés.")
+        if flt(livraison.get("frais_fixes_exclus")):
+            texte += f"<br>Frais fixes exclus des deux montants : {montant(livraison['frais_fixes_exclus'])} DT."
+        morceaux.append(f"<div class='muted'>{texte}</div>")
+        for evenement in livraison.get("evenements") or []:
+            morceaux.append(f"<div class='muted'>Livraison du {esc(format_date(evenement.get('jour')))} "
+                            f"· {esc(evenement.get('bl') or 'Pièce à identifier')} : "
+                            f"{montant(evenement.get('montant'))} DT aux prix de la commande.</div>")
+    ecart_ventilation = (l.get("paiement") or {}).get("rapprochement_ignore")
+    if ecart_ventilation:
+        morceaux.append(f"<div class='muted'>Écart de ventilation ignoré : {montant(ecart_ventilation['montant'])} DT "
+                        f"(inférieur à {montant(ecart_ventilation['seuil'])} DT). Solde client conservé.</div>")
+    if (l.get("decision_perte") or {}).get("actionnable"):
+        decision = l["decision_perte"]
+        if decision.get("decide_par"):
+            morceaux.append("<div class='muted'>Décision de " + esc(decision["decide_par"])
+                + " le " + esc(str(decision.get("decide_le") or ""))
+                + (" · " + esc(decision["remarque"]) if decision.get("remarque") else "") + "</div>")
+        for piece in (l.get("perte") or {}).get("justificatifs") or []:
+            morceaux.append("<div class='muted'>Perte enregistrée : " + esc(piece.get("piece") or "")
+                + " · " + montant(piece.get("montant", 0)) + " DT"
+                + (" · " + esc(piece["motif"]) if piece.get("motif") else "") + "</div>")
+    if l.get("ecart_ignore"):
+        ecart = l["ecart_ignore"]
+        morceaux.append(f"<div class='muted'>Écart de règlement ignoré : {montant(ecart['montant'])} DT "
+                        f"(inférieur à {montant(ecart['seuil'])} DT). Prime calculée inchangée.</div>")
+
+    def ventilation(p):
+        v = p.get("ventilation") or {}
+        if not v:
+            return ""
+        methode = {"prorata_facture": "Répartition selon le TTC des lignes facturées",
+                   "affectation_explicite": "Affectation explicite"}.get(v.get("methode"), "Répartition du règlement")
+        texte = "<br>" + methode
+        if v.get("facture"):
+            texte += " · facture " + esc(v["facture"])
+        texte += "<br>Part du règlement affectée " + ("à " + esc(v["commande"]) if v.get("commande") else "à cette commande")
+        valeur = montant(v["montant_affecte"]) if v.get("montant_affecte") is not None else "À vérifier"
+        texte += f" : {valeur} DT"
+        if v.get("pourcentage") is not None:
+            part = "< 0,01" if 0 < flt(v["pourcentage"]) < 0.01 else f"{flt(v['pourcentage'], 2):g}"
+            texte += f" ({esc(part)} %)"
+        return texte + "<br>Couverture de la commande calculée sur les lignes facturées."
+
+    for cle, regularisation in (("reglements", False), ("regularisations", True), ("dettes", False)):
+        for r in preuves.get(cle) or []:
+            p = r.get("preuve") or {}
+            valeur = montant(r.get("montant")) if r.get("montant") is not None else "À vérifier"
+            if cle == "dettes" or r.get("type") == "dette_aramex":
+                texte = (f"<b>Dette · {valeur} DT</b> · {esc(p.get('piece') or 'Pièce à identifier')}<br>"
+                         + esc(r.get("libelle") or "Dette chez Aramex — non comptée dans la prime"))
+                if r.get("jour"):
+                    texte += "<br>Dette enregistrée le " + esc(format_date(r["jour"]))
+                morceaux.append(f"<div class='muted'>{texte}{ventilation(p)}</div>")
+                continue
+            source = p.get("source_date_reception")
+            initiale = source in ("creation_initiale", "historique", "conservee")
+            reception = p.get("date_reception") or (r.get("jour") if not p.get("date_encaissement") else None)
+            date = esc(format_date(reception)) if reception else "à vérifier"
+            libelle = ("Régularisation datée du" if regularisation else "Enregistrement retrouvé le" if source == "historique"
+                       else "Enregistrement initial le" if initiale else "Règlement reçu le")
+            date_reception = (f"{libelle} {date}" if reception else "Date de régularisation à vérifier" if regularisation
+                              else "Date de l’enregistrement retrouvé à vérifier" if source == "historique"
+                              else "Date d’enregistrement initial à vérifier" if initiale else "Date de réception à vérifier")
+            texte = (f"<b>{esc(types.get(r.get('type'), r.get('type') or 'Règlement'))} · {valeur}</b>"
+                     f" · {esc(p.get('piece') or 'Pièce à identifier')}<br>{date_reception}")
+            if reception and initiale and not regularisation:
+                texte += " — date retenue pour la réception"
+            if p.get("date_encaissement"):
+                texte += f"<br>Encaissé en banque le {esc(format_date(p['date_encaissement']))} — aucune deuxième prime."
+            if source == "historique":
+                texte += "<br>Premier enregistrement retrouvé dans l’historique."
+            elif source == "conservee":
+                texte += "<br>Date de réception conservée lors de l’encaissement."
+            if p.get("origine_reception") and p["origine_reception"] != p.get("piece"):
+                origine = "Référence retrouvée" if source == "historique" else "Référence de réception d’origine"
+                texte += f"<br>{origine} : {esc(p['origine_reception'])}"
+            if p.get("note_reception"):
+                texte += f"<br>Note sur les dates : {esc(p['note_reception'])}"
+            morceaux.append(f"<div class='muted'>{texte}{ventilation(p)}</div>")
+    if l.get("dette_paiement") and not preuves.get("dettes"):
+        dette = l["dette_paiement"]
+        valeur = montant(dette["montant"]) if dette.get("montant") is not None else "À vérifier"
+        texte = f"<b>Dette · {valeur} DT</b><br>" + esc(dette.get("libelle") or "Dette chez Aramex — non comptée dans la prime")
+        pieces = [esc(p.get("piece") or "Pièce à identifier") if isinstance(p, dict) else esc(p) for p in dette.get("pieces") or []]
+        if pieces:
+            texte += "<br>Pièces : " + " · ".join(pieces)
+        morceaux.append(f"<div class='muted'>{texte}</div>")
+    return "".join(morceaux)
 
 
 MOIS = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre")
@@ -2915,11 +3899,29 @@ def _annuelle_pdf(a: dict | None, m, esc) -> str:
     tranches = " ; ".join(
         f"de {m(x['de'])} à {m(x['a']) if x.get('a') else 'plus'} : {flt(x['taux'], 3):g} % de {m(x['base'])} = {m(x['montant'])}"
         for x in a.get("tranches") or [] if flt(x.get("montant")))
-    h = [f"<h2>Prime de fin d'année {a.get('annee') or ''} — calculée à part des trimestres, hors coefficient</h2>",
-         f"<div class='muted'>{m(a.get('montant'))} sur {m(a.get('total_ht'))} de "
+    h = [f"<h2>Prime de fin d'année {a.get('annee') or ''} — calculée à part des trimestres, hors coefficient</h2>"]
+    if a.get("tranches"):
+        h.append(f"<div class='muted'>{m(a.get('montant_tranches', a.get('montant')))} sur {m(a.get('total_ht'))} de "
          f"{esc((a.get('base') or {}).get('libelle') or 'ventes HT')} de l'année"
          f"{(' (barème « ' + esc(a['bareme']) + ' »' + (' : ' + tranches if tranches else '') + ')') if a.get('bareme') else (' (' + tranches + ')' if tranches else '')}."
-         f" Montant à ce jour : il est arrêté au 31 décembre.</div>"]
+         f" Calcul à ce jour, à valider explicitement après la fin de l'année.</div>")
+    stock = a.get("ecarts_stock")
+    if stock:
+        grille = " · ".join(f"≤ {PSA.nombre(p['seuil'], 3)} % → {m(p['montant'])} DT" for p in stock["paliers"])
+        if stock.get("precision_stock") and stock["montant"] is not None:
+            h.append(f"<p>Surplus {m(stock['surplus'])} DT · manques {m(stock['manques'])} DT · "
+                     f"écarts {m(stock['ecart'])} DT sur {m(stock['base'])} DT. "
+                     f"Bonus de précision {m(stock['bonus'])} DT · déduction sur les manques {m(stock['deduction'])} DT. "
+                     f"Prime annuelle totale {m(a['montant'])} DT.</p>")
+        part = (f"{PSA.pourcent(stock['taux']/100, 2)} · {m(stock['montant'])} DT"
+                if stock["montant"] is not None else esc(stock["attente"]))
+        legende = "Effet net sur la prime" if stock.get("precision_stock") else "Prime annuelle de stock"
+        h.append(f"<p>{legende} · {esc(stock['libelle'])} · {part}<br>{grille} · au-delà → 0 DT de bonus</p>")
+    if a.get("validation"):
+        v = a["validation"]
+        h.append(f"<div class='muted'>Montant annuel validé · {esc(v.get('name') or '')} · "
+                 f"{esc(str(v.get('date') or ''))} · écart du calcul actuel : {m(v.get('ecart'))}. "
+                 "Les preuves de validation sont conservées dans l'arrêté.</div>")
     echeances = a.get("echeancier") or []
     if echeances:
         n = len(echeances)
@@ -2942,9 +3944,10 @@ def _stock_achats_pdf(d: dict, m, esc, format_date) -> str:
     blocs = [t for t in taches if t.get("type") in (PSA.LIGNE_BLOC_STOCK, PSA.LIGNE_BLOC_ACHATS)]
     noms = {PSA.LIGNE_BLOC_STOCK: "Stock", PSA.LIGNE_BLOC_ACHATS: "Achats locaux"}
     h = [f"<h2>Stock &amp; achats — blocs du trimestre (chaque condition tenue vaut un tiers du bloc)</h2>"]
+    if r.get("depuis_stock"):
+        h.append(f"<div class='muted'>Stock depuis le {format_date(r['depuis_stock'])} · {m(r.get('bloc_stock'))} par mois après validation du comptage.</div>")
     if r.get("depuis"):
-        h.append(f"<div class='muted'>À partir du {format_date(r['depuis'])} : bloc stock {m(r.get('bloc_stock'))} par mois, "
-                 f"bloc achats locaux {m(r.get('bloc_achats'))} par mois. Pas de retenue : au pire, un bloc tombe à zéro.</div>")
+        h.append(f"<div class='muted'>Achats locaux depuis le {format_date(r['depuis'])} · {m(r.get('bloc_achats'))} par mois.</div>")
     if not blocs:
         h.append("<div class='muted'>Aucun trimestre compté sur la période.</div>")
     else:
@@ -2954,7 +3957,7 @@ def _stock_achats_pdf(d: dict, m, esc, format_date) -> str:
             conds = b.get("conditions") or []
             for i, c in enumerate(conds):
                 tete = (f"<td rowspan='{len(conds)}'>{LIBELLES.get(b['trimestre'], '')}{' (en cours)' if b.get('en_cours') else ''}</td>"
-                        f"<td rowspan='{len(conds)}'><b>{noms.get(b['type'])}</b></td>") if i == 0 else ""
+                        f"<td rowspan='{len(conds)}'><b>{noms.get(b['type'])} {esc(b.get('mois') or '')}</b></td>") if i == 0 else ""
                 fin = (f"<td rowspan='{len(conds)}' class='num'>{m(b.get('plein'))}</td>"
                        f"<td rowspan='{len(conds)}' class='num'><b>{m(b.get('prime'))}</b></td>") if i == 0 else ""
                 h.append(f"<tr>{tete}<td>{esc(c.get('libelle') or '')}</td><td>{esc(c.get('mesure') or '')}</td>"
@@ -2978,33 +3981,76 @@ def _stock_achats_pdf(d: dict, m, esc, format_date) -> str:
                          f"<td class='num'>{m(c['montant'])}</td><td class='num'><b>{m(c['prime'])}</b></td></tr>")
             h.append("</tbody></table>")
     mv = sa.get("mouvement") or {}
-    if mv.get("mois"):
-        h.append(f"<h2>Mouvement géré {d.get('annee') or ''} — ventes HT sorties du Hall et commandes Aramex, retours en moins "
-                 f"(base de la prime de fin d'année)</h2>")
-        h.append("<table><thead><tr><th>Mois</th><th class='num'>Hall</th><th class='num'>Aramex</th><th class='num'>Total</th></tr></thead><tbody>")
+    if mv.get("mois") or mv.get("bl_au_cout_sortie"):
+        if mv.get("bl_au_cout_sortie"):
+            h.append(f"<h2>BL gérés au coût de sortie · Magasin et Hall au {format_date(mv['fin'])}</h2>")
+            colonnes = (("Sorties", "sorties"), ("Retours à déduire", "retours"), ("Volume net", "total"))
+        else:
+            h.append(f"<h2>Mouvement géré {d.get('annee') or ''} — ventes HT sorties du Hall et commandes Aramex, retours en moins "
+                     f"(base de la prime de fin d'année)</h2>")
+            colonnes = (("Hall", "hall"), ("Aramex", "aramex"), ("Total", "total"))
+        h.append("<table><thead><tr><th>Mois</th>" + "".join(f"<th class='num'>{titre}</th>" for titre, _ in colonnes)
+                 + "</tr></thead><tbody>")
         for x in mv["mois"]:
-            h.append(f"<tr><td>{libelle_mois(x['mois'])}</td><td class='num'>{m(x['hall'])}</td><td class='num'>{m(x['aramex'])}</td>"
-                     f"<td class='num'><b>{m(x['total'])}</b></td></tr>")
-        h.append(f"<tr class='tot'><td>Total</td><td class='num'>{m(mv.get('hall'))}</td><td class='num'>{m(mv.get('aramex'))}</td>"
-                 f"<td class='num'>{m(mv.get('total'))}</td></tr></tbody></table>")
+            h.append(f"<tr><td>{libelle_mois(x['mois'])}</td>"
+                     + "".join(f"<td class='num'>{m(x[cle])}</td>" for _, cle in colonnes) + "</tr>")
+        h.append("<tr class='tot'><td>Total</td>" + "".join(f"<td class='num'>{m(mv[cle])}</td>" for _, cle in colonnes)
+                 + "</tr></tbody></table>")
+    reconciliations = sa.get("reconciliations_stock")
+    if reconciliations:
+        h.append("<h2>Réconciliations du stock</h2>")
+        if reconciliations["compte_lie"]:
+            h.append(f"<p>Pièces créées par l’employé et validées sur l’année · {reconciliations['nombre']}</p>")
+            valeurs = [f"{m(r['ecart_net'])} {esc(r['devise'])}" for r in reconciliations["montants"]]
+            h.append(f"<p>Écart net tous dépôts · {', '.join(valeurs) or m(0)}</p>")
+        else:
+            h.append("<p>Aucun compte utilisateur lié à cet employé.</p>")
+    indicateurs = sa.get("indicateurs_stock") or {}
+    if indicateurs.get("base") is not None:
+        h.append(f"<h2>Magasin et Hall au {format_date(indicateurs['au'])}</h2>"
+                 f"<p>BL au prix de revient (retours déduits) {m(indicateurs['bl'])} + stock restant {m(indicateurs['restant'])}"
+                 f" = {m(indicateurs['base'])} DT.</p>")
+        if indicateurs.get("taux_total") is not None:
+            h.append(f"<p>{indicateurs['nombre']} réconciliations · valeur totale corrigée {m(indicateurs['total_corrige'])} DT"
+                     f" ({PSA.pourcent(indicateurs['taux_total']/100, 2)}) · dont corrections à la baisse"
+                     f" {m(indicateurs['baisse'])} DT ({PSA.pourcent(indicateurs['taux_baisse']/100, 2)}).</p>")
+        delta = indicateurs.get("delta_inventaires")
+        if delta:
+            titre = "Delta annuel estimé des inventaires" if delta["exercice_en_cours"] else "Delta annuel des inventaires clôturés"
+            montant = "À établir" if delta["estime"] is None else f"{m(delta['estime'])} DT"
+            h.append(f"<h2>{titre} · {montant}</h2><p>Inventaires clôturés · {delta['clotures']}. "
+                     f"Hausses {m(delta['hausse'])} DT et baisses {m(delta['baisse'])} DT, "
+                     f"soit {m(delta['comptabilise'])} DT de variation nette.</p>")
+            if delta["exercice_en_cours"]:
+                h.append(f"<p>Écarts recomptés en attente d’écriture · {m(delta['provisoire'])} DT. "
+                         f"Comptages à terminer ou à valider · {delta['controles_en_cours']}.</p>")
     return "".join(h)
 
 
-def _html_pdf(d: dict, devise: str) -> str:
+def _html_pdf(d: dict, devise: str, *, gestion_versements=True) -> str:
     """Rapport imprimable d'un vendeur : trimestres, versements, commandes prises en compte.
     Rien d'autre (pas la synthèse des autres vendeurs, pas les écritures à rattacher)."""
     from frappe.utils import escape_html as esc, format_date, fmt_money
+    from customization_app.presentation_pertes_prime import regrouper as regrouper_pertes
 
     def m(v):
         return fmt_money(v, precision=3, currency=None)
+
+    def mc(v, validation=None):
+        return m(v) if not d.get("droits_non_configures") or validation else "À confirmer"
 
     def cls(v):
         return "pos" if flt(v) > 0.0005 else "neg" if flt(v) < -0.0005 else "zero"
 
     # « Stock & achats » : la colonne de la main-d'œuvre porte ses blocs et ses conteneurs
     stock_achats = d.get("mode") == MODE_STOCK_ACHATS
-    mo_lbl, mo_cle, mo_total = (("Prime stock &amp; achats", "calcule_objectifs", "total_objectifs") if stock_achats
+    mo_lbl, mo_cle, mo_total = ((f"Prime {esc(d['mode'].lower())}", "calcule_objectifs", "total_objectifs") if stock_achats or d.get("mode") == PRC.MODE
                                 else ("Prime main-d'œuvre", "calcule_mo", "total_mo"))
+
+    resume = _resume_regles_employe(d, d.get("regles") or {}, d["periode"], d.get("taux_vente", COMMISSION), d.get("taux_mo", COMMISSION))
+    regles_pdf = "".join(f"<div><b>{esc(r['titre'])}</b> · {esc(r['texte'])}</div>"
+                         + ("<ul>" + "".join(f"<li>{esc(t)}</li>" for t in r["conditions"]) + "</ul>"
+                            if r["conditions"] else "") for r in resume)
 
     h = [f"""<!doctype html><html><head><meta charset="utf-8"><style>
       body {{ font-family: 'Helvetica', 'Arial', sans-serif; font-size: 10.5px; color: #222; margin: 0; }}
@@ -3021,23 +4067,41 @@ def _html_pdf(d: dict, devise: str) -> str:
       .ferme td {{ color: #aaa; }}
     </style></head><body>
     <h1>Rapport Prime {d['annee']} — {esc(d['employee_name'])}</h1>
-    <div class="sub">{esc(d['employee'])} · commandes livrées du {format_date(d['periode']['debut'])} au {format_date(d['periode']['fin'])}
-      (fin du {d['periode']['libelle']}) · mode « {esc(d.get('mode', MODE_VENTES))} » · ventes : {flt(d.get('taux_vente', COMMISSION) * 100, 2):g} % du HT éligible (hors main-d'œuvre et livraison)
-      · main-d'œuvre : {flt(d.get('taux_mo', COMMISSION) * 100, 2):g} % du HT de main-d'œuvre des tâches réalisées{_phrase_construction_pdf(d.get('construction'), format_date)} · montants en {esc(devise)}
-      · édité le {format_date(nowdate())}{_phrase_regles_pdf(d.get('regles') or {}, esc, format_date)}</div>
+    <div class="sub">{esc(d['employee'])} · du {format_date(d['periode']['debut'])} au {format_date(d['periode']['fin'])} · montants en {esc(devise)} · édité le {format_date(nowdate())}</div>
+    <div class="sub">{regles_pdf}</div>
 
+    <div class="sub">État des justificatifs : {cint((d.get('controle') or {}).get('nb_a_verifier'))} point(s) à vérifier ;
+      prime estimée à vérifier : {m((d.get('controle') or {}).get('prime_a_verifier'))} ;
+      Prime en attente : {m((d.get('controle') or {}).get('prime_attente'))}.
+      {esc((d.get('controle') or {}).get('motif') or '')}</div>
+    <div class="sub">{('Des montants sont validés et conservés. Les lignes ci-dessous sont le détail recalculé actuel ; '
+      'les preuves historiques sont conservées dans chaque arrêté.') if any(t.get('validation') for t in d['trimestres']) or (d.get('annuelle') or {}).get('validation') else ''}</div>
+    <div class="sub">{('Droits à confirmer : les versements enregistrés sont conservés, mais le solde de prime est indéterminé '
+      'tant que les droits ne sont pas configurés ou validés. Aucun trop-perçu ne peut être déduit de ce calcul incomplet.')
+      if d.get('droits_non_configures') else ''}</div>
     <h2>Prime par trimestre</h2>
-    <table><thead><tr><th>Trimestre</th><th class="num">Commandes</th><th class="num">Tâches</th><th class="num">Prime ventes</th><th class="num">{mo_lbl}</th><th class="num">Prime construction</th><th class="num">Brut</th><th class="num">Coef.</th><th class="num">Prime retenue</th><th class="num">Versé</th>
+    <table><thead><tr><th>Trimestre</th><th class="num">Commandes</th><th class="num">Tâches</th><th class="num">Prime ventes</th><th class="num">{mo_lbl}</th><th class="num">Prime construction</th><th class="num">Brut</th><th class="num">Coef.</th><th class="num">Calculée / validée</th><th class="num">Versé</th>
       <th class="num">Reste</th><th class="num">Cumul calculé</th><th class="num">Cumul versé</th><th class="num">Cumul reste</th></tr></thead><tbody>"""]
     for t in d["trimestres"]:
         if t["ouvert"]:
             appr = (t.get("appreciation") or "").strip()
-            h.append(f"<tr><td>{t['libelle']}</td><td class='num'>{t['commandes']}</td><td class='num'>{t['taches']}</td>"
-                     f"<td class='num'>{m(t['calcule_vente'])}</td><td class='num'>{m(t.get(mo_cle))}</td><td class='num'>{m(t.get('calcule_construction'))}</td>"
-                     f"<td class='num'>{m(t['brut'])}</td><td class='num'>{flt(t['coefficient'], 2):g} %</td><td class='num'><b>{m(t['calcule'])}</b></td>"
-                     f"<td class='num'>{m(t['verse'])}</td><td class='num {cls(t['reste'])}'>{m(t['reste'])}</td>"
-                     f"<td class='num'>{m(t['cumul_calcule'])}</td><td class='num'>{m(t['cumul_verse'])}</td>"
-                     f"<td class='num {cls(t['cumul_reste'])}'>{m(t['cumul_reste'])}</td></tr>")
+            validation = t.get("validation") or {}
+            etat = (f"Validée · {validation.get('name') or ''} · {format_date(validation.get('date'))} · "
+                    f"écart actuel {m(validation.get('ecart'))}" if validation else "Calculée, non validée")
+            if d.get("droits_non_configures") and not validation:
+                etat = "Droits à confirmer"
+            if cint((t.get("controle") or {}).get("nb_a_verifier")):
+                etat += " · À vérifier"
+            h.append(f"<tr><td>{t['libelle']}<br><span class='muted'>{esc(etat)}</span></td><td class='num'>{t['commandes']}</td><td class='num'>{t['taches']}</td>"
+                     f"<td class='num'>{mc(t['calcule_vente'], validation)}</td><td class='num'>{mc(t.get(mo_cle), validation)}</td><td class='num'>{mc(t.get('calcule_construction'), validation)}</td>"
+                     f"<td class='num'>{mc(t['brut'], validation)}</td><td class='num'>{flt(t['coefficient'], 2):g} %</td><td class='num'><b>{mc(t['calcule'], validation)}</b></td>"
+                     f"<td class='num'>{m(t['verse'])}</td><td class='num {cls(t['reste']) if not d.get('droits_non_configures') or validation else 'muted'}'>{mc(t['reste'], validation)}</td>"
+                     f"<td class='num'>{mc(t['cumul_calcule'])}</td><td class='num'>{m(t['cumul_verse'])}</td>"
+                     f"<td class='num {cls(t['cumul_reste']) if not d.get('droits_non_configures') else 'muted'}'>{mc(t['cumul_reste'])}</td></tr>")
+            if flt(t.get("deduction_pertes")):
+                h.append(f"<tr><td colspan='14' class='muted'>Décisions de la direction sur les pertes : "
+                         f"{'−' if flt(t['deduction_pertes']) > 0 else '+'}{m(abs(t['deduction_pertes']))} "
+                         f"après coefficient, déjà inclus dans le montant calculé.</td></tr>")
             if appr:
                 # Sous le trimestre, en rouge : l'appréciation du responsable.
                 h.append(f"<tr class='appr'><td colspan='14' style='color:#b02a37;font-style:italic;padding:2px 6px 8px 18px'>"
@@ -3046,10 +4110,10 @@ def _html_pdf(d: dict, devise: str) -> str:
             h.append(f"<tr class='ferme'><td>{t['libelle']} (à venir)</td>" + "<td class='num'>—</td>" * 13 + "</tr>")
     h.append(f"<tr class='tot'><td>Total à ce jour</td><td class='num'>{sum(t['commandes'] for t in d['trimestres'] if t['ouvert'])}</td>"
              f"<td class='num'>{sum(t['taches'] for t in d['trimestres'] if t['ouvert'])}</td>"
-             f"<td class='num'>{m(d['total_vente'])}</td><td class='num'>{m(d.get(mo_total))}</td><td class='num'>{m(d.get('total_construction'))}</td>"
-             f"<td class='num'>{m(d['total_brut'])}</td><td></td>"
-             f"<td class='num'>{m(d['total_calcule'])}</td><td class='num'>{m(d['total_verse'])}</td>"
-             f"<td class='num {cls(d['reste'])}'>{m(d['reste'])}</td><td colspan='3' class='muted'>reste à verser = calculé − versé</td></tr>")
+             f"<td class='num'>{mc(d['total_vente'])}</td><td class='num'>{mc(d.get(mo_total))}</td><td class='num'>{mc(d.get('total_construction'))}</td>"
+             f"<td class='num'>{mc(d['total_brut'])}</td><td></td>"
+             f"<td class='num'>{mc(d['total_calcule'])}</td><td class='num'>{m(d['total_verse'])}</td>"
+             f"<td class='num {cls(d['reste']) if not d.get('droits_non_configures') else 'muted'}'>{mc(d['reste'])}</td><td colspan='3' class='muted'>reste à verser = calculé − versé</td></tr>")
     h.append("</tbody></table>")
     h.append(_annuelle_pdf(d.get("annuelle"), m, esc))
 
@@ -3057,12 +4121,17 @@ def _html_pdf(d: dict, devise: str) -> str:
     if not d["versements"]:
         h.append("<div class='muted'>Aucun versement enregistré.</div>")
     else:
-        h.append("<table><thead><tr><th>Date</th><th>Trimestre</th><th class='num'>Montant</th><th>Écriture de caisse</th><th>Remarque</th></tr></thead><tbody>")
+        colonnes = "<th>Écriture de caisse</th><th>Remarque</th>" if gestion_versements else ""
+        h.append(f"<table><thead><tr><th>Date</th><th>Trimestre</th><th class='num'>Montant</th>{colonnes}</tr></thead><tbody>")
         for v in d["versements"]:
-            je = esc(v["journal_entry"] or "—") + (" (part)" if cint(v.get("ecriture_soldee")) else "")
+            gestion = ""
+            if gestion_versements:
+                je = esc(v.get("journal_entry") or "—") + (" (part)" if cint(v.get("ecriture_soldee")) else "")
+                gestion = f"<td>{je}</td><td class='muted'>{esc(v.get('remarque') or '')}</td>"
             h.append(f"<tr><td>{format_date(v['date_versement'])}</td><td><span class='badge'>{v['trimestre']}</span></td>"
-                     f"<td class='num'>{m(v['montant'])}</td><td>{je}</td><td class='muted'>{esc(v['remarque'] or '')}</td></tr>")
-        h.append(f"<tr class='tot'><td colspan='2'>Total versé</td><td class='num'>{m(d.get('total_verse_tout', d['total_verse']))}</td><td colspan='2'></td></tr></tbody></table>")
+                     f"<td class='num'>{m(v['montant'])}</td>{gestion}</tr>")
+        fin = "<td colspan='2'></td>" if gestion_versements else ""
+        h.append(f"<tr class='tot'><td colspan='2'>Total versé</td><td class='num'>{m(d.get('total_verse_tout', d['total_verse']))}</td>{fin}</tr></tbody></table>")
 
     tout_mo = d.get("taches") or []
     taches = [t for t in tout_mo if (t.get("type") or LIGNE_INTERVENTION) == LIGNE_INTERVENTION]
@@ -3091,13 +4160,22 @@ def _html_pdf(d: dict, devise: str) -> str:
                     elif t.get("reprise"):
                         note = f"<div class='muted'>Réparé le {format_date(t['reprise']['jour'])} après {esc(', '.join(t['reprise'].get('de') or []))} : prime pour lui</div>"
                     elif t.get("attente"):
-                        note = f"<div class='muted'>En attente du paiement ({m(t.get('dette'))} dû) : {m(t['attente'])}</div>"
+                        if (t.get("attente_details") or {}).get("etat") == "a_verifier":
+                            motifs = " ; ".join(a.get("motif") or a.get("code") or "Justificatif à contrôler" for a in t.get("a_verifier") or [])
+                            note = f"<div class='muted'>Prime à vérifier : {m(t['attente'])}. {esc(motifs)}</div>"
+                        elif flt(t.get("dette")):
+                            note = f"<div class='muted'>En attente du règlement ({m(t.get('dette'))} dû) : {m(t['attente'])}</div>"
+                        else:
+                            note = f"<div class='muted'>En attente de réception : {m(t['attente'])}</div>"
+                    if t.get("tolerance_paiement"):
+                        note += f"<div class='muted'>Solde connu toléré : {m(t['tolerance_paiement'].get('montant'))}, sans encaissement.</div>"
+                    note += _preuves_paiement_pdf(t, esc, format_date, m)
                     h.append(f"<tr><td>{esc(t['commande'])}</td><td>{format_date(t['date_commande'])}</td><td>{format_date(t['date_tache'])}</td>"
                              f"<td>{esc(t['client_nom'] or t['client'])}{note}</td><td>{esc(t['types'])}</td><td class='num'>{t['nb_taches']}</td>"
                              f"<td class='num'>{m(t['ht_mo'])}</td><td class='num'>{t['nb_techniciens']}</td><td class='num'>{m(t['part'])}</td>"
                              f"<td class='num'><b>{m(t['prime'])}</b></td></tr>")
             h.append("</tbody></table>")
-        mois_mo = [x for x in interventions_par_mois(tout_mo) if x["bonus"] or x["avis"] or x["retours"] or x["attente_n"] or x["stock"]]
+        mois_mo = [x for x in interventions_par_mois(tout_mo) if x["bonus"] or x["avis"] or x["retours"] or x["attente_n"] or x.get("a_verifier_n") or x["stock"]]
         if mois_mo:
             h.append("<h2>Interventions — cadence, retours, avis clients et stock du véhicule, mois par mois</h2>")
             h.append("<table><thead><tr><th>Mois</th><th class='num'>Interventions</th><th class='num'>Jours</th>"
@@ -3154,6 +4232,8 @@ def _html_pdf(d: dict, devise: str) -> str:
 
     if stock_achats:
         h.append(_stock_achats_pdf(d, m, esc, format_date))
+    if d.get("relation_client"):
+        h.append("<h2>Relation client</h2>" + d["relation_client"]["html"])
 
     if d["lignes"] or compte_ventes(d.get("mode", MODE_VENTES)):
         h.append(f"<h2>Ventes — commandes prises en compte ({len([l for l in d['lignes'] if not l.get('retour') and not l.get('complement')])})</h2>")
@@ -3162,31 +4242,82 @@ def _html_pdf(d: dict, devise: str) -> str:
     elif not d["lignes"]:
         h.append("<div class='muted'>Aucune commande livrée sur la période.</div>")
     else:
-        h.append("<table><thead><tr><th>Commande</th><th>Date cde</th><th>Livraison</th><th>Client</th><th class='num'>TTC</th>"
-                 "<th class='num'>TTC élig.</th><th class='num'>HT</th><th class='num'>HT élig.</th><th class='num'>Prime</th><th>Type</th></tr></thead><tbody>")
+        def ttc_commande(ligne):
+            reference = ligne.get("montants_commande") or {}
+            if reference.get("ttc") is not None:
+                return reference["ttc"]
+            return None if ligne.get("retour") or ligne.get("complement") else ligne.get("ttc")
+
+        repartition = d.get("repartition_commandes") or repartir_primes_commandes(d["lignes"], d["trimestres"])
+
+        def prime_affichee(ligne):
+            code = ligne.get("trimestre")
+            detail = repartition.get(ligne.get("commande")) or {}
+            par_trimestre = {p["code"]: p for p in detail.get("trimestres") or []}
+            if ligne.get("regroupement_perte"):
+                codes = [q for q in ligne.get("trimestres") or [code] if q in TRIMESTRES]
+                # Arrondir à l'affichage, après la somme, comme la synthèse.
+                sources = ligne.get("lignes_sources") or []
+                return (sum(flt(source.get("prime")) * par_trimestre[source["trimestre"]]["coefficient"] / 100
+                            for source in sources if source.get("trimestre") in codes)
+                        + sum(par_trimestre[q]["ajustement_perte"] for q in codes))
+            if not code:
+                return 0.0
+            coefficient = (par_trimestre.get(code) or {}).get("coefficient", 100)
+            return flt(ligne.get("prime")) * coefficient / 100
+
+        h.append("<table><thead><tr><th>Commande</th><th>Date cde</th><th>Livraison</th><th>Client</th><th class='num'>TTC commande</th>"
+                 "<th class='num'>TTC élig.</th><th class='num'>HT</th><th class='num'>HT retenu pour prime</th><th class='num'>Prime nette</th><th>Type</th></tr></thead><tbody>")
         groupes = defaultdict(list)
-        for l in d["lignes"]:
+        for l in regrouper_pertes(d["lignes"]):
             groupes[l["trimestre"] or "hors"].append(l)
-        for t in list(TRIMESTRES) + ["hors"]:
+        for t in list(TRIMESTRES) + ["multi", "hors"]:
             ls = groupes.get(t)
             if not ls:
                 continue
-            lib = LIBELLES.get(t, f"Hors {d['annee']} (non comptées)")
+            lib = ("Commandes avec perte — plusieurs trimestres" if t == "multi" else
+                   LIBELLES.get(t, f"Hors {d['annee']} (non comptées)"))
             tot = {k: sum(l[k] for l in ls) for k in ("ttc", "ttc_e", "ht", "ht_e", "prime")}
-            nb_r = len([l for l in ls if l.get("retour")])
+            tot["prime"] = sum(prime_affichee(l) for l in ls)
+            commandes_ttc = {}
+            for index, l in enumerate(ls):
+                cle = l.get("commande") or f"ligne-{index}"
+                if commandes_ttc.get(cle) is None:
+                    commandes_ttc[cle] = ttc_commande(l)
+            tot["ttc"] = sum(flt(v) for v in commandes_ttc.values())
+            total_ttc = m(tot["ttc"]) if all(v is not None for v in commandes_ttc.values()) else "À vérifier"
+            nb_r = len([l for l in ls if l.get("retour") and l.get("type") != "Perte"])
             nb_p = len([l for l in ls if l.get("complement")])
-            nb_c = len(ls) - nb_r - nb_p
+            nb_pertes = len([l for l in ls if l.get("type") == "Perte" or l.get("perte_liee")])
+            nb_c = len([l for l in ls if not l.get("retour") and not l.get("complement")])
             retours = (f" · {nb_r} retour{'s' if nb_r > 1 else ''}" if nb_r else "") \
-                + (f" · {nb_p} paiement{'s' if nb_p > 1 else ''} d'une vente d'avant" if nb_p else "")
+                + (f" · {nb_p} complément{'s' if nb_p > 1 else ''} de prime" if nb_p else "") \
+                + (f" · {nb_pertes} perte{'s' if nb_pertes > 1 else ''} enregistrée{'s' if nb_pertes > 1 else ''}" if nb_pertes else "")
             h.append(f"<tr class='trim'><td colspan='4'>{lib} · {nb_c} commande{'s' if nb_c > 1 else ''}{retours}</td>"
-                     f"<td class='num'>{m(tot['ttc'])}</td><td class='num'>{m(tot['ttc_e'])}</td><td class='num'>{m(tot['ht'])}</td>"
+                     f"<td class='num'>{total_ttc}</td><td class='num'>{m(tot['ttc_e'])}</td><td class='num'>{m(tot['ht'])}</td>"
                      f"<td class='num'>{m(tot['ht_e'])}</td><td class='num'>{m(tot['prime'])}</td><td></td></tr>")
             for l in ls:
+                reference = l.get("montants_commande") or {}
+                technique = bool(l.get("complement") or l.get("type") == "Perte")
+                note_eligible = (f"<div class='muted'>HT éligible commande : {m(reference['ht_eligible'])} DT</div>"
+                                if reference.get("ht_eligible") is not None and (technique or abs(flt(reference['ht_eligible']) - flt(l['ht_e'])) > .0005) else "")
+                montant_ligne = lambda champ: "—" if technique and not flt(l[champ]) else m(l[champ])
+                ttc_affiche = ttc_commande(l)
+                pertes_liees = l.get("pertes_liees") or ([l["perte_liee"]] if l.get("perte_liee") else [])
+                note_perte = "".join(f"<div class='muted'>Perte du {format_date(p.get('jour'))} "
+                                     f"· {esc(p.get('piece') or '')}</div>" for p in pertes_liees)
+                if len(l.get("trimestres") or []) > 1:
+                    note_perte += "<div class='muted'>Trimestres : " + esc(
+                        ", ".join(LIBELLES.get(q, str(q or "Hors année")) for q in l["trimestres"])) + "</div>"
+                retours_lies = list(dict.fromkeys(source["retour"] for source in l.get("lignes_sources") or []
+                    if source.get("retour") and source.get("type") != "Perte"))
+                if retours_lies:
+                    note_perte += "<div class='muted'>Retours : " + esc(", ".join(retours_lies)) + "</div>"
                 h.append(f"<tr{_classe_pdf(l)}><td>{esc(l['commande'])}{' ↩ ' + esc(l['retour']) if l.get('retour') else ''}</td>"
                          f"<td>{format_date(l['date_commande'])}</td><td>{format_date(l.get('date_vente') if l.get('complement') else l['date_livraison'])}</td>"
-                         f"<td>{esc(l['client_nom'] or l['client'])}</td><td class='num'>{m(l['ttc'])}</td><td class='num'>{m(l['ttc_e'])}</td>"
-                         f"<td class='num'>{m(l['ht'])}</td><td class='num'>{m(l['ht_e'])}</td><td class='num'><b>{m(l['prime'])}</b></td>"
-                         f"<td>{_type_pdf(l, esc)}</td></tr>")
+                         f"<td>{esc(l['client_nom'] or l['client'])}</td><td class='num'>{m(ttc_affiche) if ttc_affiche is not None else 'À vérifier'}</td><td class='num'>{montant_ligne('ttc_e')}</td>"
+                         f"<td class='num'>{montant_ligne('ht')}</td><td class='num'>{m(l['ht_e'])}{note_eligible}</td><td class='num'><b>{m(prime_affichee(l))}</b></td>"
+                         f"<td>{_type_pdf(l, esc)}{note_perte}{_preuves_paiement_pdf(l, esc, format_date, m)}</td></tr>")
         h.append("</tbody></table>")
     h.append("</body></html>")
     return "".join(h)
@@ -3204,7 +4335,7 @@ def telecharger_pdf(annee, employee):
     d = _detail_employe(annee, employee)
     devise = frappe.get_cached_value("Company", frappe.defaults.get_global_default("company"),
                                      "default_currency") or "TND"
-    pdf = get_pdf(_html_pdf(d, devise), options={"orientation": "Landscape", "margin-top": "10mm",
+    pdf = get_pdf(_html_pdf(d, devise, gestion_versements=voit_tout()), options={"orientation": "Landscape", "margin-top": "10mm",
                                                  "margin-bottom": "10mm", "margin-left": "8mm", "margin-right": "8mm"})
     nom = frappe.scrub(d["employee_name"]).replace("_", "-")
     frappe.local.response.filename = f"prime-{annee}-{nom}.pdf"

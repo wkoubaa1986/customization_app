@@ -1,9 +1,10 @@
 """Politique de paiement des clients, par groupe de clients (07/12/2026).
 
 Demande : « comment je définis une politique de paiement des clients, et par groupe de clients, pour pouvoir mesurer
-ça après dans les primes ». Ses règles : compte pro, deux mois de dette au plus par commande ; quincaillerie, quinze
-jours, après il faut un chèque ou une traite ; l'entrée en banque du chèque / de la traite au plus tard trois mois
-après la vente.
+ça après dans les primes ». Depuis le 08/12/2026, Compte Pro : 30 jours de dette sans règlement au plus ;
+Quincaillerie, Technicien et Pro Grand Rayon : 15 jours. Ensuite la dette doit être réglée ou couverte par un
+chèque / une traite reçu. Banque sous 100 jours pour Compte Pro et Quincaillerie, 45 jours pour Technicien et
+Pro Grand Rayon, depuis chaque livraison.
 
 LE RÉGLAGE : « Config Prime », onglet « Suivi des paiements », tableau « Politique de paiement » — une ligne par
 groupe de clients (une ligne SANS groupe vaut pour tous les autres), avec deux délais comptés depuis la LIVRAISON :
@@ -11,8 +12,10 @@ groupe de clients (une ligne SANS groupe vaut pour tous les autres), avec deux d
   une traite reçu ;
 - `jours_echeance` : le chèque / la traite doit être entré en banque dans ce délai (0 = pas de règle).
 Un groupe sans ligne (et sans ligne « tous les autres ») n'a pas de règle : ses ventes ne sont pas jugées.
-CLIENT FACTURÉ AU MOIS (fiche client, « Generation facture mensuelle = Oui ») : les deux délais partent de la DATE DE SA
-FACTURE (le dernier jour du mois de la livraison tant qu'elle n'est pas faite), pas de chaque livraison.
+DÉPART DU DÉLAI (08/12/2026) : la livraison pour tous les clients, y compris ceux facturés au mois. La date de
+facture ou la fin du mois ne repousse jamais ce départ. Chaque solde est rattaché à son BL ; les parts non livrées
+et les montants non attribuables sont séparés. Sans livraison retrouvée, aucun délai de livraison n’est calculé.
+ESPÈCES : encaissées à leur réception en caisse ; aucun versement bancaire ultérieur n’est requis.
 
 LES FAITS, commande par commande :
 - ce qu'elle doit encore aujourd'hui : `rapport_prime._dettes_ouvertes` (la règle de « Relance paiements ») ;
@@ -51,13 +54,12 @@ from __future__ import annotations
 from collections import defaultdict
 
 import frappe
-from frappe.utils import add_days, cint, date_diff, flt, get_last_day, getdate, nowdate
+from frappe.utils import add_days, cint, date_diff, flt, getdate, nowdate
 
 OK, DELAI, HORS, RETARD = "ok", "delai", "hors", "retard"
 SEUIL = 5.0                                   # en dessous, c'est un arrondi, pas une dette (comme fiabilite_paiement)
-# Ses règles du 07/12/2026, posées une fois : (groupe, dette acceptée en jours, entrée en banque en jours).
-# « Technicien : dette sans papier 15 jours maximum, 30 jours en banque ; grand rayon : 15 jours et un mois en banque. »
-REGLES_DEFAUT = (("Compte Pro", 60, 90), ("Quincaillerie", 15, 90), ("Technicien", 15, 30), ("Pro Grand Rayon", 15, 30))
+# Délais validés le 08/12/2026 : (groupe, dette sans papier en jours, entrée en banque en jours).
+REGLES_DEFAUT = (("Compte Pro", 30, 100), ("Quincaillerie", 15, 100), ("Technicien", 15, 45), ("Pro Grand Rayon", 15, 45))
 # Lignes d'échéancier qui ne sont pas un règlement du client à juger.
 MODES_HORS = ("Dette non payée", "Retenue a la source vente", "Avoir client", "Perte de paiement")
 PORTEFEUILLES = ("Chèques - A&S", "Traite Bancaire - A&S")       # chèque / traite reçu, pas encore en banque
@@ -75,26 +77,24 @@ def regle_du_groupe(regles: dict | None, groupe: str | None) -> dict | None:
 
 
 def depart_du_delai(livree_le, mensuel: bool = False, facture_le=None):
-    """Le jour d'où partent les délais. PURE. Client ordinaire : la livraison. Client FACTURÉ AU MOIS (« en fait j'ai
-    des clients qui sont facturés mensuellement, leur règle de dette doit prendre en compte ça », 07/12/2026) : la
-    date de la facture qui couvre la commande ; pas encore facturée, le dernier jour du mois de la livraison — le
-    jour où la facture du mois sera faite. Jamais avant la livraison."""
-    if not livree_le:
-        return None
-    livree_le = getdate(livree_le)
-    if not mensuel:
-        return livree_le
-    return max(getdate(facture_le), livree_le) if facture_le else get_last_day(livree_le)
+    """La livraison est le départ pour tous les clients, même facturés au mois (08/12/2026). PURE.
+
+    `mensuel` et `facture_le` restent acceptés pour les appelants existants, sans décaler le délai.
+    Sans livraison, aucune date de départ n'est supposée.
+    """
+    return getdate(livree_le) if livree_le else None
 
 
 def regle_du_client(regles: dict | None, client: str | None, groupe: str | None, depart=None) -> dict | None:
     """La règle qui juge une vente de ce client : son ACCORD de paiement s'il en a un (« s'il a fait un autre
     compromis », 07/12/2026), sinon la règle de son groupe. PURE. L'accord vaut pour les ventes dont le délai commence
     au plus tard à sa date de fin (sans date : sans fin) ; après, le client revient à la règle de son groupe."""
+    from customization_app.profils_paiement import appliquer_profil
+
     accord = ((regles or {}).get("accords") or {}).get(client)
     if accord and (not accord.get("valable_jusqu_au") or not depart or getdate(depart) <= getdate(accord["valable_jusqu_au"])):
-        return dict(accord, accord=True)
-    return regle_du_groupe(regles, groupe)
+        return appliquer_profil(dict(accord, accord=True))
+    return appliquer_profil(regle_du_groupe(regles, groupe))
 
 
 def est_papier(mode: str | None) -> bool:
@@ -115,7 +115,16 @@ def juger(regle: dict | None, livree_le, reglements=(), entrees_banque=(), dette
     « payée dans la règle » d'une vente dont on ne retrouve pas le paiement."""
     if not regle or not livree_le:
         return None
+    if regle.get("profil_paiement"):
+        from customization_app.profils_paiement import appliquer_profil
+        regle = appliquer_profil(regle)
     jour = getdate(aujourdhui or nowdate())
+    if regle.get("type_profil") == "tiers":
+        if not dette and not reglements and not entrees_banque:
+            return None
+        from customization_app.echeances_paiement import projeter_tiers
+        # Des montants/date de règlement globaux ne reconstituent pas trois échéances par BL.
+        return projeter_tiers(regle, livree_le, None, (dette or {}).get("montant"), aujourdhui=jour)
     limite = add_days(getdate(livree_le), cint(regle.get("jours_dette")))
     # Sans règle propre aux chèques / traites, ils suivent le délai de la dette.
     limite_banque = add_days(getdate(livree_le), cint(regle["jours_echeance"])) if cint(regle.get("jours_echeance")) else limite
@@ -164,7 +173,7 @@ def clients_hors_regle(ventes) -> dict[str, dict]:
         e = out.setdefault(v["client"], {"ventes": 0, "retard": 0, "montant": 0.0, "impaye": False})
         e["ventes"] += 1
         e["retard"] = max(e["retard"], cint(s.get("retard")))
-        e["montant"] = flt(e["montant"] + flt(v.get("montant")), 3)
+        e["montant"] = flt(e["montant"] + flt(s.get("montant_hors", v.get("montant"))), 3)
         e["impaye"] = e["impaye"] or s.get("motif") == "impaye"
     return out
 
@@ -174,12 +183,17 @@ def clients_hors_regle(ventes) -> dict[str, dict]:
 
 def regles() -> dict:
     """{"groupes": {groupe: règle}, "defaut": règle ou None, "accords": {client: accord}} lu dans « Config Prime »."""
+    from customization_app.profils_paiement import appliquer_profil
+
     out = {"groupes": {}, "defaut": None, "accords": {}}
     if not frappe.db.exists("DocType", "Config Prime") or not frappe.get_meta("Config Prime").has_field("politique_paiement"):
         return out
     cfg = frappe.get_cached_doc("Config Prime")
     for l in cfg.get("politique_paiement") or []:
         regle = {"groupe": l.customer_group or None, "jours_dette": cint(l.jours_dette), "jours_echeance": cint(l.jours_echeance)}
+        if l.get("profil_paiement"):
+            regle["profil_paiement"] = l.get("profil_paiement")
+        regle = appliquer_profil(regle)
         if l.customer_group:
             out["groupes"][l.customer_group] = regle
         else:
@@ -189,6 +203,9 @@ def regles() -> dict:
             "jours_dette": cint(l.jours_dette), "jours_echeance": cint(l.jours_echeance),
             "valable_jusqu_au": str(l.valable_jusqu_au) if l.valable_jusqu_au else None, "remarque": l.remarque or "",
             "accorde_par": l.accorde_par or "", "accorde_le": str(l.accorde_le) if l.accorde_le else None}
+        if l.get("profil_paiement"):
+            out["accords"][l.customer]["profil_paiement"] = l.get("profil_paiement")
+        out["accords"][l.customer] = appliquer_profil(out["accords"][l.customer])
     return out
 
 
@@ -350,10 +367,13 @@ def apparier(echeancier, pieces, tolerance: float = 0.01) -> list:
 
 
 def reglements_par_commande(commandes: tuple, clients: tuple, depuis, seuil: float = SEUIL) -> dict[str, list]:
-    """{commande: [(jour, montant)]} : chaque règlement retrouvé, une seule fois (`apparier`), pour la prime qui suit
-    l'argent reçu. Un chèque / une traite compte le jour où il est REÇU (« reçu vaut payé »), pas le jour de sa
-    banque. Les lignes de moins de `seuil` dinars (timbre, arrondi) ne comptent pas. Une commande sans règlement
-    retrouvé n'y figure pas."""
+    """Lecture historique de suivi : {commande: [(jour, montant)]}.
+
+    Conserve l'appariement d'échéancier et les conventions de dates du suivi
+    existant. Ce résultat n'est PAS une preuve datée pour calculer une prime :
+    utiliser ``reglements_prime.lire``, qui conserve les justificatifs et signale
+    les affectations ou dates incertaines. Aucun changement de dette/plafond ici.
+    """
     if not commandes:
         return {}
     payes, papiers = _echeancier(commandes)
@@ -372,6 +392,96 @@ def derniers_reglements(commandes: tuple, clients: tuple, depuis, seuil: float =
     return {c: max(j for j, _m in r) for c, r in reglements_par_commande(commandes, clients, depuis, seuil).items()}
 
 
+def _situation_ventilee(ventilation: dict, fiche: dict, r: dict, aujourdhui=None) -> dict:
+    """Juger chaque BL, puis résumer sans appliquer le pire délai à toute la dette."""
+    lots = {}
+    for ligne in ventilation.get("livraisons") or []:
+        cle = (ligne["bl"], ligne["jour"])
+        lot = lots.setdefault(cle, {"bl": ligne["bl"], "jour": ligne["jour"], "montant": 0.0,
+                                    "pieces": [], "natures": [], "methodes": [], "preuves": []})
+        lot["montant"] += flt(ligne["montant"])
+        for source, cible in (("piece", "pieces"), ("nature", "natures"), ("methode", "methodes"), ("preuve", "preuves")):
+            if ligne.get(source) and ligne[source] not in lot[cible]:
+                lot[cible].append(ligne[source])
+    details = []
+    # Le seuil historique porte sur la vente : plusieurs petits BL ne doivent pas
+    # faire disparaître une dette livrée significative une fois additionnés.
+    seuil_lot = .001 if flt(ventilation.get("livree")) >= SEUIL else SEUIL
+    for lot in sorted(lots.values(), key=lambda l: (l["jour"], l["bl"])):
+        lot["montant"] = flt(lot["montant"], 3)
+        regle = regle_du_client(r, ventilation["client"], fiche.get("groupe"), lot["jour"])
+        if regle and regle.get("type_profil") == "tiers":
+            from customization_app.echeances_paiement import projeter_tiers
+            base = (ventilation.get("bases_echeances") or {}).get(lot["bl"], {})
+            s = projeter_tiers(regle, lot["jour"], base.get("montant_initial"), lot["montant"],
+                              fiable=base.get("fiable", False) and base.get("jour") == str(lot["jour"]),
+                              aujourdhui=aujourdhui or nowdate(), seuil=seuil_lot)
+            if any("sans provision" in n.lower() for n in lot["natures"]):
+                # Une échéance de paiement n'efface jamais un impayé natif.
+                s.update(etat=HORS, motif="impaye", montant_hors=lot["montant"])
+        else:
+            s = juger(regle, lot["jour"], dette={"montant": lot["montant"], "natures": lot["natures"]}, aujourdhui=aujourdhui, seuil=seuil_lot)
+        if s:
+            s.update(depart=lot["jour"], jours_dette=regle["jours_dette"], jours_echeance=regle["jours_echeance"],
+                     accord=bool(regle.get("accord")))
+        details.append(dict(lot, commande=ventilation["commande"], piece=", ".join(lot["pieces"]),
+                            nature=", ".join(lot["natures"]), methode="fifo" if "fifo" in lot["methodes"] else (lot["methodes"] or [""])[0],
+                            preuve=" ; ".join(lot["preuves"]), situation=s))
+    ventilation["livraisons"] = details
+    hors = [l for l in details if (l.get("situation") or {}).get("etat") == HORS]
+    dans = [l for l in details if (l.get("situation") or {}).get("etat") == DELAI]
+    if hors:
+        pire = max(hors, key=lambda l: l["situation"]["retard"])
+        summary = dict(pire["situation"])
+        if any((l["situation"] or {}).get("motif") == "impaye" for l in hors):
+            summary["motif"] = "impaye"
+    elif flt(ventilation.get("a_rapprocher")) > .001 or any((l.get("situation") or {}).get("etat") == "a_rapprocher" for l in details):
+        summary = dict(next((l["situation"] for l in details if (l.get("situation") or {}).get("etat") == "a_rapprocher"), {}))
+        summary.update(etat="a_rapprocher", retard=0, motif="a_rapprocher")
+    elif dans:
+        summary = dict(min(dans, key=lambda l: l["situation"]["limite"])["situation"])
+    else:
+        etat = "a_rapprocher" if flt(ventilation.get("a_rapprocher")) > .009 else "non_livree" if flt(ventilation.get("non_livree")) > .009 else "sous_seuil"
+        summary = {"etat": etat, "retard": 0, "motif": etat}
+    summary.update(groupe=fiche.get("groupe"), mensuel=fiche.get("mensuel", False),
+                   montant_hors=flt(sum((l["situation"] or {}).get("montant_hors", l["montant"]) for l in hors), 3), ventilation=ventilation,
+                   accord=any((l.get("situation") or {}).get("accord") for l in details))
+    return summary
+
+
+def dettes_livrees(commandes=None, aujourdhui=None, r=None) -> dict[str, dict]:
+    """Ventilation de lecture : livré / non livré / à rapprocher ; aucune écriture de paiement n'est modifiée."""
+    from customization_app.dette_livree_lecture import lire_commandes
+    from customization_app.dette_livree_moteur import ventiler_commande
+
+    regles_lues = regles() if r is None else r
+    donnees = lire_commandes(commandes=commandes, aujourdhui=aujourdhui)
+    fiches = _clients(tuple({d["client"] for d in donnees.values()}))
+    out = {}
+    for commande, d in donnees.items():
+        try:
+            ventilation = ventiler_commande(d, aujourdhui=aujourdhui or nowdate())
+        except ValueError as exc:
+            # Une source incohérente ne doit ni effacer le solde ni inventer sa date.
+            from customization_app.rapport_prime import _dettes_ouvertes
+            montant = flt((_dettes_ouvertes().get(commande) or {}).get("montant"), 3)
+            ventilation = {"commande": commande, "client": d["client"], "total": montant,
+                           "livree": 0.0, "non_livree": 0.0, "a_rapprocher": montant,
+                           "livraisons": [], "anomalies": list(d.get("anomalies") or []) + [str(exc)]}
+        from customization_app.echeances_paiement import contexte_par_bl
+        ventilation["bases_echeances"] = contexte_par_bl(d, ventilation)
+        fiche = fiches.get(d["client"], {})
+        situation = _situation_ventilee(ventilation, fiche, regles_lues, aujourdhui)
+        # Un groupe sans règle conserve la ventilation, sans inventer une conformité de délai.
+        dates = [lot["jour"] for lot in ventilation.get("livraisons") or []]
+        if not any(regle_du_client(regles_lues, d["client"], fiche.get("groupe"), jour)
+                   for jour in dates or [aujourdhui or nowdate()]):
+            situation = None
+        out[commande] = {"commande": commande, "client": d["client"], "montant": ventilation["livree"],
+                         "montant_comptable": ventilation["total"], "situation": situation, "ventilation": ventilation}
+    return out
+
+
 def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> dict[str, dict]:
     """{commande: verdict} pour des ventes livrées ([{"commande", "client", "livree_le"}]). Une vente dont le groupe
     de clients n'a pas de règle n'y figure pas."""
@@ -387,7 +497,7 @@ def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> di
     jugees = []
     for v in ventes:
         fiche = fiches[v["client"]]
-        depart = depart_du_delai(v["livree_le"], fiche["mensuel"], factures.get(v["commande"]))
+        depart = depart_du_delai(v["livree_le"])
         regle = regle_du_client(r, v["client"], fiche["groupe"], depart)
         if regle:
             jugees.append((v, regle, depart))
@@ -398,10 +508,16 @@ def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> di
     payes_pieces, papiers_pieces = _pieces(noms, tuple({v["client"] for v, _regle, _depart in jugees}),
                                            add_days(min(getdate(v["livree_le"]) for v, _regle, _depart in jugees), -AVANCE_JOURS))
     dettes = _dettes_ouvertes()
+    ouvertes = tuple(v["commande"] for v, _regle, _depart in jugees if v["commande"] in dettes)
+    ventilees = dettes_livrees(ouvertes, aujourdhui, r) if ouvertes else {}
     out = {}
     for v, regle, depart in jugees:
         c = v["commande"]
         fiche = fiches[v["client"]]
+        if c in ventilees:
+            if ventilees[c]["situation"]:
+                out[c] = ventilees[c]["situation"]
+            continue
         s = juger(regle, depart, payes.get(c, []) + payes_pieces.get(c, []),
                   papiers.get(c, []) + [(j, m) for j, m, _recu in papiers_pieces.get(c, [])], dettes.get(c), aujourdhui)
         if s:
@@ -412,23 +528,8 @@ def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> di
 
 
 def ventes_en_dette(aujourdhui=None) -> list[dict]:
-    """Toutes les commandes encore en dette aujourd'hui, jugées : [{"commande", "client", "montant", "situation"}].
-    Le délai part de la première livraison ; une commande pas encore livrée part de sa date."""
-    from customization_app.rapport_prime import _dettes_ouvertes
-
-    dettes = _dettes_ouvertes()
-    if not dettes or not a_des_regles():
-        return []
-    noms = tuple(dettes)
-    lignes = frappe.db.sql("""
-        SELECT so.name AS commande, so.customer AS client,
-               IFNULL((SELECT MIN(dn.posting_date) FROM `tabDelivery Note Item` dni
-                       JOIN `tabDelivery Note` dn ON dn.name = dni.parent AND dn.docstatus = 1 AND dn.is_return = 0
-                       WHERE dni.against_sales_order = so.name), so.transaction_date) AS livree_le
-        FROM `tabSales Order` so WHERE so.name IN %s""", (noms,), as_dict=True)
-    verdicts = situations(lignes, aujourdhui)
-    return [{"commande": l.commande, "client": l.client, "montant": dettes[l.commande]["montant"],
-             "situation": verdicts.get(l.commande)} for l in lignes]
+    """Soldes ouverts ventilés par livraison ; le montant jugé exclut non-livré et non-attribuable."""
+    return list(dettes_livrees(aujourdhui=aujourdhui).values())
 
 
 def completer_relance(clients: list[dict]) -> None:
@@ -437,7 +538,17 @@ def completer_relance(clients: list[dict]) -> None:
     jamais : une panne de ce contrôle ne doit pas vider la page des relances."""
     try:
         r = regles()
-        par_client = clients_hors_regle(ventes_en_dette())
+        ventes = ventes_en_dette()
+        par_client = clients_hors_regle(ventes)
+        ventilations = {}
+        for vente in ventes:
+            v = vente["ventilation"]
+            e = ventilations.setdefault(vente["client"], {"total": 0.0, "livree": 0.0, "non_livree": 0.0,
+                                                          "a_rapprocher": 0.0, "livraisons": [], "anomalies": []})
+            for k in ("total", "livree", "non_livree", "a_rapprocher"):
+                e[k] = flt(e[k] + flt(v[k]), 3)
+            e["livraisons"].extend(v.get("livraisons") or [])
+            e["anomalies"].extend(x for x in v.get("anomalies") or [] if x not in e["anomalies"])
         fiches = _clients(tuple({c["customer"] for c in clients or [] if c.get("customer")}))
         jour = getdate(nowdate())
     except Exception:
@@ -445,6 +556,22 @@ def completer_relance(clients: list[dict]) -> None:
         return
     for c in clients or []:
         c["hors_regle"] = par_client.get(c.get("customer"))
+        v = ventilations.get(c.get("customer"), {"total": 0.0, "livree": 0.0, "non_livree": 0.0,
+                                               "a_rapprocher": 0.0, "livraisons": [], "anomalies": []})
+        # Certaines pièces du solde client ne sont rattachées à aucune commande : elles restent visibles.
+        ecart = flt(flt(c.get("total", v["total"])) - v["total"], 3)
+        if ecart > .001:
+            v["a_rapprocher"] = flt(v["a_rapprocher"] + ecart, 3)
+            v["total"] = flt(v["total"] + ecart, 3)
+            v["anomalies"].append("Solde client sans commande identifiable : à rapprocher.")
+        elif ecart < -.001:
+            # Un crédit non affecté peut réduire le solde client sans identifier le BL soldé.
+            # Le répartir arbitrairement fabriquerait une ancienneté et un montant à relancer.
+            v = {"total": flt(c["total"], 3), "livree": 0.0, "non_livree": 0.0,
+                 "a_rapprocher": flt(c["total"], 3), "livraisons": [],
+                 "anomalies": list(v["anomalies"]) + ["Solde des commandes supérieur au solde client : crédits à rapprocher."]}
+            c["hors_regle"] = None
+        c["dette_livree"] = v
         accord = r["accords"].get(c.get("customer"))
         c["accord"] = dict(accord, actif=not accord.get("valable_jusqu_au") or getdate(accord["valable_jusqu_au"]) >= jour) if accord else None
         c["regle_groupe"] = regle_du_groupe(r, (fiches.get(c.get("customer")) or {}).get("groupe"))
@@ -471,6 +598,7 @@ def accorder(customer, jours_dette, jours_echeance=0, valable_jusqu_au=None, rem
     cfg = frappe.get_doc("Config Prime")
     ligne = next((l for l in cfg.get("accords_paiement") or [] if l.customer == customer), None) or cfg.append("accords_paiement", {"customer": customer})
     ligne.jours_dette, ligne.jours_echeance = cint(jours_dette), cint(jours_echeance)
+    ligne.profil_paiement = ""  # Cet ancien formulaire choisit explicitement des délais numériques.
     ligne.valable_jusqu_au = getdate(valable_jusqu_au) if valable_jusqu_au else None
     ligne.remarque = (remarque or "").strip()
     ligne.accorde_par, ligne.accorde_le = frappe.utils.get_fullname(frappe.session.user), nowdate()

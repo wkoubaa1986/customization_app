@@ -229,5 +229,11 @@ customization_app.patches.grille_uniforme_entretien_complet
 customization_app.patches.avis_entretien_reglages
 # Client affecté à une personne pour ses relances (07/12/2026) : champ « Relances faites par » de la fiche client.
 customization_app.patches.client_relance_par
+# Réception initiale des chèques/traites conservée lors des prochaines copies bancaires (08/12/2026).
+customization_app.patches.ensure_reception_reglement
+# Décisions de direction conservées par commande pour les pertes de non-paiement.
+customization_app.patches.ensure_decision_perte_prime
+customization_app.patches.bareme_volume_bl_hedi
+customization_app.patches.precision_stock_hedi
 # Barème de la prime annuelle de Salma (Relation client), décidé le 09/12/2026, à partir de 2027.
 customization_app.patches.bareme_relation_client_salma

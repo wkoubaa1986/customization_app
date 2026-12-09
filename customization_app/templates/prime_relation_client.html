@@ -1,0 +1,21 @@
+{% macro dt(n) %}{{ frappe.utils.fmt_money(n, precision=3, currency=None) | e }} DT{% endmacro %}
+{% if simulation %}
+<p>Simulation du trimestre · {{ dt(total) }} avant coefficient. Les montants entreront dans la prime à partir de la date choisie par la direction.</p>
+{% else %}
+<p>Calcul depuis le {{ frappe.utils.format_date(regles.depuis) | e }} · {{ dt(total) }} avant coefficient trimestriel.</p>
+{% endif %}
+{% for case in cases %}
+<section class="rp-mois">
+  <h4>{{ case.titre | e }}</h4>
+  {% if case.regle %}<p>{{ case.regle | e }}</p>{% endif %}
+  {% for bloc in blocs if bloc.type == case.cle %}
+  <div class="rp-mois-l"><strong>{{ bloc.mois | e }}{% if bloc.en_cours %} · en cours{% endif %}</strong><strong>{{ dt(bloc.prime) }} / {{ dt(bloc.plein) }}</strong></div>
+  <ul>{% for c in bloc.conditions %}
+    <li>{{ '✓' if c.ok else '✗' }} {{ c.libelle | e }} · {{ c.mesure | e }}</li>
+  {% endfor %}</ul>
+  {% endfor %}
+</section>
+{% endfor %}
+{% if base %}
+<p>CA HT livré des entretiens et réparations du {{ frappe.utils.format_date(base.debut) | e }} au {{ frappe.utils.format_date(base.fin) | e }} · <strong>{{ dt(base.total) }}</strong></p>
+{% endif %}

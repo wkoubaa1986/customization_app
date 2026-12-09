@@ -1,0 +1,11 @@
+{
+ "doctype": "Page",
+ "module": "Customize erpnext",
+ "name": "comptage-mensuel",
+ "page_name": "comptage-mensuel",
+ "standard": "Yes",
+ "title": "Comptage du stock",
+ "roles": [],
+ "creation": "2026-12-09 12:00:00",
+ "modified": "2026-12-09 14:00:00"
+}

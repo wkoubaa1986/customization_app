@@ -1,0 +1,64 @@
+.sourcing-saisie .modal-dialog { max-width: min(660px, calc(100% - 24px)); margin: 12px auto; }
+.sourcing-saisie [hidden] { display: none !important; }
+.sourcing-saisie .modal-content { max-height: calc(100vh - 24px); max-height: calc(100dvh - 24px); display: flex; flex-direction: column; }
+.sourcing-saisie .modal-header, .sourcing-saisie .modal-footer { flex: 0 0 auto; }
+.sourcing-saisie .modal-body { padding-top: 0; min-height: 0; overflow: auto; }
+.sourcing-saisie .modal-body .form-layout .section-body { margin-top: 0; }
+.sourcing-nav { display: flex; flex-wrap: wrap; column-gap: 12px; border-bottom: 1px solid var(--border-color); margin-bottom: 16px; }
+.sourcing-nav .btn { width: auto; white-space: nowrap; padding: 10px 0; background: transparent; border: 0; border-radius: 0; border-bottom: 2px solid transparent; color: var(--text-muted); }
+.sourcing-nav .btn[aria-pressed=true] { border-color: var(--primary); color: var(--text-color); font-weight: 600; }
+.sourcing-ligne { padding: 8px 0; display: grid; align-items: center; grid-template-columns: minmax(0, 1fr) 80px auto; gap: 12px; border-bottom: 1px solid var(--border-color); }
+.sourcing-libelle, .sourcing-confirmation legend { overflow-wrap: anywhere; }
+.sourcing-libelle { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sourcing-libelle .sourcing-miniature { flex: none; }
+.sourcing-libelle small, .sourcing-libelle strong { display: block; }
+.sourcing-ligne label, .sourcing-recherche label, .sourcing-confirmation label { display: block; margin: 0; font-size: var(--text-sm); font-weight: 500; }
+.sourcing-recherche { margin-top: 12px; }
+.sourcing-recherche input, .sourcing-confirmation .form-control { margin: 4px 0; }
+.sourcing-recherche [role=listbox] { overflow: hidden; border: 1px solid var(--border-color); border-radius: 8px; margin-top: 6px; }
+.sourcing-recherche [role=option] { display: block; width: 100%; text-align: left; padding: 7px 10px; background: var(--card-bg); color: var(--text-color); border: 0; border-bottom: 1px solid var(--border-color); }
+.sourcing-recherche [role=option]:last-child { border-bottom: 0; }
+.sourcing-resultats { max-height: min(230px, 30vh); overflow-y: auto; }
+.sourcing-recherche .sourcing-article { display: grid; grid-template-columns: 44px minmax(0, 1fr); align-items: center; gap: 10px; overflow-wrap: anywhere; }
+.sourcing-miniature { position: relative; display: grid; place-items: center; width: 44px; height: 44px; border-radius: 5px; overflow: hidden; background: var(--control-bg); color: var(--text-muted); }
+.sourcing-miniature img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: var(--card-bg); }
+.sourcing-resultats:not(:empty) + .sourcing-hors-catalogue { border-top: 1px solid var(--border-color); }
+.sourcing-recherche [role=option]:hover, .sourcing-recherche [aria-selected=true] { background: var(--control-bg); }
+.sourcing-recherche [aria-selected=true] { box-shadow: inset 3px 0 var(--primary); }
+.sourcing-recherche [role=option] small { display: block; color: var(--text-muted); overflow-wrap: anywhere; }
+.sourcing-message { font-size: var(--text-sm); margin-top: 6px; }
+.sourcing-message:empty { display: none; }
+.sourcing-confirmation { min-width: 0; padding: 8px 0 12px; border: 0; border-bottom: 1px solid var(--border-color); }
+.sourcing-confirmation legend { width: auto; font-size: var(--text-base); font-weight: 600; margin: 0; }
+.sourcing-confirmation label, .sourcing-note { margin-top: 8px; }
+.sourcing-note summary { width: fit-content; color: var(--text-muted); cursor: pointer; font-size: var(--text-sm); }
+.sourcing-confirmation textarea.form-control { min-height: 56px; height: auto; }
+.sourcing-fiche-article { display: grid; gap: 12px; }
+.sourcing-fiche-article label { display: block; margin: 0; }
+.sourcing-fiche-article .form-control { margin-top: 4px; }
+.sourcing-fiche-article textarea.form-control { height: auto; }
+.sourcing-mesure { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.sourcing-fiche-article [role=alert]:empty { display: none; }
+.sourcing-photo { overflow-wrap: anywhere; }
+.sourcing-choix-photo { display: table; margin: 4px 0; cursor: pointer; }
+.sourcing-photo input:focus-visible + .sourcing-choix-photo { outline: 2px solid var(--primary); }
+.sourcing-apercu { display: block; width: 74px; height: 74px; object-fit: contain; border-radius: 6px; margin-top: 6px; background: var(--control-bg); }
+.sourcing-demande { border-top: 1px solid var(--border-color); overflow-wrap: anywhere; }
+.sourcing-demande > summary { cursor: pointer; padding: 12px 4px; }
+.sourcing-demande > summary small { display: block; margin-left: 18px; color: var(--text-muted); }
+.sourcing-detail { margin: 0 0 12px 16px; }
+.sourcing-article-demande { padding: 14px; margin-bottom: 8px; border: 1px solid var(--border-color); border-radius: 8px; }
+.sourcing-entete-article { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
+.sourcing-entete-article > .btn { flex: none; }
+.sourcing-sources { margin-top: 10px; }
+.sourcing-sources ul { list-style: none; padding: 0; margin: 4px 0 0; }
+.sourcing-sources li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; padding: 4px 0; }
+.sourcing-sources li .btn { font-size: var(--text-xs); }
+.sourcing-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+@media (max-width: 575px) {
+  .sourcing-entete-article { flex-direction: column; }
+  .sourcing-detail { margin-left: 0; }
+  .sourcing-article-demande { padding: 10px; }
+  .sourcing-ligne { grid-template-columns: minmax(0, 1fr) 60px auto; gap: 6px; }
+  .sourcing-nav .btn, .sourcing-ligne .btn { min-height: 36px; }
+}

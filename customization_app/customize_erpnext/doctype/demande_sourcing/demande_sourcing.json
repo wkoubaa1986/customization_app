@@ -1,0 +1,74 @@
+{
+ "doctype": "DocType",
+ "name": "Demande Sourcing",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "modified": "2026-12-09 19:00:00.000000",
+ "field_order": [
+  "demandeur",
+  "statut",
+  "articles",
+  "devis",
+  "retours",
+  "cle_envoi"
+ ],
+ "fields": [
+  {
+   "fieldname": "demandeur",
+   "fieldtype": "Data",
+   "label": "Demandé par",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "statut",
+   "fieldtype": "Select",
+   "label": "État",
+   "options": "À sourcer\nDevis partiels\nDevis reçus",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "articles",
+   "fieldtype": "Table",
+   "label": "Articles demandés",
+   "options": "Article Demande Sourcing",
+   "reqd": 1
+  },
+  {
+   "fieldname": "devis",
+   "fieldtype": "Table",
+   "label": "Devis reçus",
+   "options": "Devis Demande Sourcing"
+  },
+  {
+   "fieldname": "retours",
+   "fieldtype": "Table",
+   "label": "Retours fournisseurs",
+   "options": "Retour Fournisseur Sourcing"
+  },
+  {
+   "fieldname": "cle_envoi",
+   "fieldtype": "Data",
+   "label": "Identifiant d’envoi",
+   "unique": 1,
+   "hidden": 1,
+   "reqd": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "Employee",
+   "read": 1,
+   "if_owner": 1
+  },
+  {
+   "role": "Pilotage stock achats",
+   "read": 1
+  }
+ ],
+ "autoname": "format:SRC-{YYYY}-{#####}",
+ "sort_field": "creation",
+ "sort_order": "DESC"
+}

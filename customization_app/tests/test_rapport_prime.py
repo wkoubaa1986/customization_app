@@ -95,7 +95,19 @@ class TestConcordanceAncienRapport(unittest.TestCase):
                          ignore_prepared_report=True)["result"]
             nouveau = RP._lignes_employe(emp, annee, debut, fin)
             with self.subTest(employe=emp.employee_name):
-                self.assertEqual({r["commande"] for r in ancien}, {l["commande"] for l in nouveau})
+                anciens = {r["commande"] for r in ancien}
+                nouvelles = {l["commande"] for l in nouveau}
+                # Une première livraison globale d'une année précédente peut sortir de
+                # l'ancien filtre ; les nouvelles partielles restent visibles à zéro.
+                for ligne in nouveau:
+                    if ligne["commande"] not in anciens:
+                        self.assertTrue((ligne.get("livraison") or {}).get("partielle"))
+                        self.assertEqual(ligne["prime"], 0)
+                for commande in anciens - nouvelles:
+                    premiere = frappe.db.sql("""SELECT MIN(d.posting_date) FROM `tabDelivery Note Item` i
+                        JOIN `tabDelivery Note` d ON d.name=i.parent WHERE i.against_sales_order=%s
+                        AND d.docstatus=1 AND IFNULL(d.is_return,0)=0""", commande)[0][0]
+                    self.assertTrue(premiere and str(premiere) < debut)
                 self.assertLessEqual(sum(l["prime"] for l in nouveau),
                                      sum(flt(r["Prime"]) for r in ancien) + 0.01)
 
@@ -449,25 +461,25 @@ class TestNouvellesReglesPures(unittest.TestCase):
         d'après, la valeur passe à l'année d'après — et « il y a une partie payée » : chaque paiement compte sa part."""
         p = lambda **k: RP.prime_au_paiement("2026-05-20", 1000.0, annee=2026, aujourdhui="2027-03-01", **k)
         parts = lambda r: [(x["cle"], round(x["part"], 4)) for x in r["parts"]]
-        self.assertIsNone(p())                                                          # aucun règlement retrouvé : à la livraison
+        self.assertEqual((p()["attente"], p()["a_verifier"]), (1.0, 1000.0))              # aucune preuve : à vérifier
         self.assertIsNone(p(reglements=[("2026-05-20", 1000)]))                         # payée comptant
         self.assertIsNone(p(reglements=[("2026-06-28", 1000)]))                         # plus tard, même trimestre
         self.assertIsNone(p(reglements=[("2026-04-01", 1000)]))                         # acompte : compte à la livraison
-        r = p(dette={"montant": 300.0})                                                 # 700 payés, 300 dus
+        r = p(reglements=[("2026-05-20", 700)], dette={"montant": 300.0})             # 700 prouvés, 300 dus
         self.assertEqual((parts(r), round(r["attente"], 4), r["du"]), ([("Q2", 0.7)], 0.3, 300.0))
-        self.assertIsNone(p(dette={"montant": 0.485}))                                  # un arrondi ne bloque pas…
-        self.assertIsNone(p(dette={"montant": 10.0}))                                   # … ni un reste égal à la tolérance
-        self.assertAlmostEqual(p(dette={"montant": 4.0}, tolerance=0)["attente"], 0.004)
+        self.assertIsNone(p(reglements=[("2026-05-20", 1000)], dette={"montant": 0.485}))                                  # un arrondi ne bloque pas…
+        self.assertIsNone(p(reglements=[("2026-05-20", 1000)], dette={"montant": 10.0}))                                   # … ni un reste égal à la tolérance
+        self.assertAlmostEqual(p(reglements=[("2026-05-20", 996)], dette={"montant": 4.0}, tolerance=0)["attente"], 0.004)
         r = p(reglements=[("2026-05-20", 700), ("2026-09-14", 300)])                   # payée en deux fois
         self.assertEqual(parts(r), [("Q2", 0.7), ("Q3", 0.3)])
         self.assertEqual(r["parts"][1]["payee_le"], "2026-09-14")
         self.assertEqual(parts(p(reglements=[("2026-09-14", 1000)])), [("Q3", 1.0)])   # rien à la livraison
         self.assertEqual(parts(p(reglements=[("2027-01-15", 1000)])), [(2027, 1.0)])   # payée l'année d'après
         self.assertEqual(parts(p(reglements=[("2026-05-20", 100), ("2026-05-25", 100)], dette={"montant": 300})),
-                         [("Q2", 0.7)])                                                 # le non retrouvé compte à la livraison
+                         [("Q2", 0.2)])                                                 # le non retrouvé reste à vérifier
         # Une échéance notée dans le futur n'est pas un paiement reçu.
         r = RP.prime_au_paiement("2026-05-20", 1000, [("2026-12-30", 400)], annee=2026, aujourdhui="2026-12-07")
-        self.assertEqual((parts(r), round(r["attente"], 4), r["prevue_le"]), ([("Q2", 0.6)], 0.4, "2026-12-30"))
+        self.assertEqual((parts(r), round(r["attente"], 4), r["prevue_le"]), ([], 1.0, "2026-12-30"))
         # Vente de l'an dernier, vue dans le calcul de l'année suivante.
         r = RP.prime_au_paiement("2026-11-20", 1000, [("2026-11-20", 600), ("2027-02-10", 400)], annee=2027,
                                  aujourdhui="2027-03-01")
@@ -701,6 +713,27 @@ class TestNouvellesReglesPures(unittest.TestCase):
         self.assertIn("mai 2027", html)
         self.assertEqual(RP._annuelle_pdf(None, None, None), "")
 
+    def test_resume_regles_selon_employe_et_periode(self):
+        periode = {"debut": "2026-01-01", "fin": "2026-12-31"}
+        regles = {"depuis": "2027-01-01", "groupes": ["Pro"], "taux_nouveau": .04,
+                  "techniciens": {"taux_vente": .035}, "au_paiement_depuis": "2026-07-01"}
+        def resume(mode, **detail):
+            return {r["titre"]: r for r in RP._resume_regles_employe(
+                dict(mode=mode, **detail), regles, periode, .02, .06)}
+
+        vendeur = resume(RP.MODE_VENTES)
+        self.assertEqual(set(vendeur), {"Ventes", "Quand la vente compte"})
+        self.assertIn("2 %", vendeur["Ventes"]["texte"])
+        self.assertFalse(vendeur["Ventes"]["conditions"])
+        self.assertIn("01/07/2026", vendeur["Quand la vente compte"]["texte"])
+        tech = resume(RP.MODE_TECHNICIEN)
+        self.assertIn("3,5 %", tech["Ventes"]["texte"])
+        self.assertIn("6 %", tech["Main-d’œuvre"]["texte"])
+        machine = {"depuis": "2026-01-01", "renfort": True, "taux": .03}
+        self.assertEqual(set(resume(RP.MODE_CONSTRUCTION, construction=machine)), {"Construction de machines"})
+        self.assertIn("renfort", resume(RP.MODE_CONSTRUCTION, construction=machine)["Construction de machines"]["texte"])
+        self.assertEqual(set(resume(RP.MODE_EXCLU, droits_non_configures=True)), {"Droits à confirmer"})
+
     def test_pdf_dit_les_nouvelles_regles(self):
         from frappe.utils import escape_html, format_date
         regles = {"depuis": "2027-01-01", "taux_nouveau": 0.03, "groupes": ["Technicien", "Quincaillerie"]}
@@ -797,7 +830,7 @@ class TestPrimeConstruction(unittest.TestCase):
         self.assertFalse(RP.a_une_prime("E9", modes, payes))
         config = {"modes": modes, "construction": {"parts": payes}}
         self.assertEqual((RP._mode_de(config, "E7"), RP._mode_de(config, "E1"), RP._mode_de(config, "E9")),
-                         (RP.MODE_CONSTRUCTION, "Ventes", "Ventes"))
+                         (RP.MODE_CONSTRUCTION, "Ventes", "Exclu"))
         self.assertFalse(RP.compte_ventes(RP.MODE_CONSTRUCTION) or RP.compte_main_oeuvre(RP.MODE_CONSTRUCTION))
         machines = [{"trimestre": "Q1", "client": "C1", "part": 4000.0, "prime": 20.0}, {"trimestre": None, "client": "C1", "part": 999.0, "prime": 9.0}]
         e = RP.cout_employe([], [], RP._synthese([], [], "Q4", machines=machines), RP.MODE_CONSTRUCTION, machines)
@@ -1058,7 +1091,8 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
                 with self.subTest(vendeur=e.employee_name, commande=l["commande"]):
                     self.assertAlmostEqual(l["prime"], l["taux"] * l["ht_e"], places=3)
                     if not l["partage"]:
-                        self.assertEqual((l["part"], l["taux"]), (1.0, 0.02))
+                        self.assertLessEqual(l["part"], 1.0)
+                        self.assertAlmostEqual(l["taux"], .02 * l["part"])
                         continue
                     partagees += 1
                     if l["partage"]["role"] == "traite":
@@ -1074,10 +1108,16 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
                         self.assertEqual(l["partage"]["role"], "affecte")
                         self.assertLessEqual(l["part"], 0.25)
                         self.assertNotEqual(l["partage"]["avec"], e.employee_name)
-        # Le partage ne crée pas de prime : à taux égal, le total versé ne dépasse pas celui d'avant.
-        total_avant = sum(l["prime"] for ls in avant.values() for l in ls)
-        total_apres = sum(l["prime"] for ls in apres.values() for l in ls)
-        self.assertLessEqual(total_apres, total_avant + 0.01)
+        # Le nouveau partage peut ouvrir la part du créateur que l'ancienne équipe
+        # excluait. L'invariant est UNE enveloppe par commande, pas le total historique.
+        par_commande = defaultdict(list)
+        for ls in apres.values():
+            for ligne in ls:
+                par_commande[ligne["commande"]].append(ligne)
+        for commande, ls in par_commande.items():
+            with self.subTest(enveloppe=commande):
+                self.assertLessEqual(sum(l["part"] for l in ls), 1.0 + 1e-9)
+                self.assertLessEqual(sum(l["prime"] for l in ls), .02 * max(l["ht_e"] for l in ls) + .001)
         if not partagees:
             self.skipTest("aucune commande traitée par un vendeur pour le client d'un autre sur ce site")
 
@@ -1295,7 +1335,8 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         self.assertEqual(RP.employe_avec_prime(autre.user_id, config), autre.name)       # il voit « Ma prime »
         d = RP.cout_des_primes(self.annee)
         par = {e["employee"]: e for e in d["employes"]}
-        self.assertEqual(set(par), {self.emp.name, autre.name})
+        historiques = set(frappe.get_all("Prime Versee", filters={"annee": self.annee}, pluck="employee"))
+        self.assertEqual(set(par), {self.emp.name, autre.name} | historiques)
         e = par[autre.name]
         compte = sum(m["part"] for m in RP._machines_livrees(self.annee, f"{self.annee}-01-01", f"{self.annee}-12-31", RP._config())
                      if m["trimestre"])
@@ -1321,10 +1362,14 @@ class TestNouvellesReglesSurLeSite(unittest.TestCase):
         self._regler(f"{self.annee + 1}-01-01", paliers=[(0, None, 1)], partage=(75, 25))      # 1 % de tout
         d = RP.cout_des_primes(self.annee)
         t = d["total"]
-        self.assertEqual([e["employee"] for e in d["employes"]], [self.emp.name])        # seuls les employés listés comptent
+        historiques = set(frappe.get_all("Prime Versee", filters={"annee": self.annee}, pluck="employee"))
+        self.assertEqual({e["employee"] for e in d["employes"]}, {self.emp.name} | historiques)
+        for historique in d["employes"]:
+            if historique["employee"] != self.emp.name:
+                self.assertEqual(historique["total"], 0)  # visibilité des paiements, sans droit inventé
         self.assertFalse(d["comme_si"])
         self.assertTrue(d["comme_si_possible"])
-        e = d["employes"][0]
+        e = next(e for e in d["employes"] if e["employee"] == self.emp.name)
         self.assertGreater(e["ventes_ht"], 0)
         self.assertAlmostEqual(e["annuelle"], e["ventes_ht"] / 100, places=2)
         self.assertAlmostEqual(e["total"], e["prime_ventes"] + e["prime_mo"] + e["annuelle"], places=2)

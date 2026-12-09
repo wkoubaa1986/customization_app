@@ -1,0 +1,59 @@
+{
+ "doctype": "DocType",
+ "name": "Devis Demande Sourcing",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "modified": "2026-12-09 12:00:00.000000",
+ "field_order": [
+  "fournisseur",
+  "nom_fournisseur",
+  "piece",
+  "articles_couverts",
+  "depose_par",
+  "depose_le"
+ ],
+ "fields": [
+  {
+   "fieldname": "fournisseur",
+   "fieldtype": "Link",
+   "label": "Fournisseur du catalogue",
+   "options": "Supplier"
+  },
+  {
+   "fieldname": "nom_fournisseur",
+   "fieldtype": "Data",
+   "label": "Nom du fournisseur",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "piece",
+   "fieldtype": "Attach",
+   "label": "Devis reçu",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "articles_couverts",
+   "fieldtype": "Small Text",
+   "label": "Lignes couvertes",
+   "reqd": 1
+  },
+  {
+   "fieldname": "depose_par",
+   "fieldtype": "Link",
+   "label": "Déposé par",
+   "options": "User",
+   "reqd": 1
+  },
+  {
+   "fieldname": "depose_le",
+   "fieldtype": "Datetime",
+   "label": "Déposé le",
+   "reqd": 1,
+   "in_list_view": 1
+  }
+ ],
+ "permissions": [],
+ "istable": 1
+}

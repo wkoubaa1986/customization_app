@@ -1,0 +1,167 @@
+{
+ "doctype": "DocType",
+ "name": "Arrete Prime",
+ "module": "Customize erpnext",
+ "autoname": "hash",
+ "engine": "InnoDB",
+ "creation": "2026-12-08 12:00:00",
+ "modified": "2026-12-08 12:00:00",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "field_order": [
+  "employee",
+  "employee_name",
+  "annee",
+  "periode",
+  "statut",
+  "montant",
+  "valide_le",
+  "valide_par",
+  "commentaire",
+  "reouvert_le",
+  "reouvert_par",
+  "motif_reouverture",
+  "empreinte",
+  "resume_calcul",
+  "calcul_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "label": "Employé",
+   "read_only": 1,
+   "options": "Employee",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "employee_name",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "annee",
+   "fieldtype": "Int",
+   "label": "Année",
+   "read_only": 1,
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "periode",
+   "fieldtype": "Select",
+   "label": "Période",
+   "read_only": 1,
+   "options": "Q1\nQ2\nQ3\nQ4\nAnnuelle",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "statut",
+   "fieldtype": "Select",
+   "label": "Statut",
+   "read_only": 1,
+   "options": "Validé\nRéouvert",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "montant",
+   "fieldtype": "Currency",
+   "label": "Prime validée",
+   "read_only": 1,
+   "precision": "3",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "valide_le",
+   "fieldtype": "Datetime",
+   "label": "Validé le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "valide_par",
+   "fieldtype": "Link",
+   "label": "Validé par",
+   "read_only": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "commentaire",
+   "fieldtype": "Small Text",
+   "label": "Commentaire de validation",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reouvert_le",
+   "fieldtype": "Datetime",
+   "label": "Réouvert le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reouvert_par",
+   "fieldtype": "Link",
+   "label": "Réouvert par",
+   "read_only": 1,
+   "options": "User"
+  },
+  {
+   "fieldname": "motif_reouverture",
+   "fieldtype": "Small Text",
+   "label": "Motif de réouverture",
+   "read_only": 1
+  },
+  {
+   "fieldname": "empreinte",
+   "fieldtype": "Data",
+   "label": "Empreinte du calcul",
+   "read_only": 1
+  },
+  {
+   "fieldname": "resume_calcul",
+   "fieldtype": "HTML",
+   "label": "Calcul et pièces conservés",
+   "read_only": 1
+  },
+  {
+   "fieldname": "calcul_json",
+   "fieldtype": "Code",
+   "label": "Calcul et preuves conservés",
+   "read_only": 1,
+   "options": "JSON",
+   "hidden": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  },
+  {
+   "role": "Banque",
+   "read": 1,
+   "create": 1,
+   "write": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1
+  }
+ ],
+ "track_changes": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "title_field": "employee_name",
+ "links": [],
+ "actions": [],
+ "states": []
+}

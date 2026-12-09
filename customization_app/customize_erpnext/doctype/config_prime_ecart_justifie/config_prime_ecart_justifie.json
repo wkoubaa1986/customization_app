@@ -1,0 +1,19 @@
+{
+ "doctype": "DocType",
+ "name": "Config Prime Ecart Justifie",
+ "module": "Customize erpnext",
+ "istable": 1,
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "creation": "2026-12-09 21:00:00",
+ "modified": "2026-12-09 21:00:00",
+ "field_order": ["inventaire", "article", "quantite", "type_piece", "piece"],
+ "fields": [
+  {"fieldname":"inventaire","fieldtype":"Link","options":"Inventaire Magasin","label":"Inventaire clôturé","reqd":1,"in_list_view":1,"columns":2},
+  {"fieldname":"article","fieldtype":"Link","options":"Item","label":"Article","reqd":1,"in_list_view":1,"columns":2},
+  {"fieldname":"quantite","fieldtype":"Float","precision":"6","label":"Quantité expliquée","reqd":1,"in_list_view":1,"columns":2},
+  {"fieldname":"type_piece","fieldtype":"Select","options":"Delivery Note\nStock Entry","label":"Type de pièce","reqd":1,"in_list_view":1,"columns":2},
+  {"fieldname":"piece","fieldtype":"Dynamic Link","options":"type_piece","label":"Pièce justificative","reqd":1,"in_list_view":1,"columns":2}
+ ],
+ "permissions": []
+}

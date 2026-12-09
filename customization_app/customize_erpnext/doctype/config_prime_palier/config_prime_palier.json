@@ -8,7 +8,8 @@
   "employee",
   "employee_name",
   "annee",
-  "bareme"
+  "bareme",
+  "bl_au_cout_sortie"
  ],
  "fields": [
   {
@@ -44,6 +45,13 @@
    "options": "Bareme Prime Annuelle",
    "reqd": 1,
    "columns": 4
+  },
+  {
+   "fieldname": "bl_au_cout_sortie",
+   "fieldtype": "Check",
+   "default": "0",
+   "label": "BL du Magasin et du Hall au coût de sortie",
+   "description": "Pour le mode Stock & achats. Chaque tranche porte sur la valeur des marchandises livrées, retours déduits."
   }
  ],
  "istable": 1,

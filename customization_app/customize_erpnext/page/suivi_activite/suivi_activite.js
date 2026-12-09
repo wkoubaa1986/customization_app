@@ -152,6 +152,7 @@ class SuiviActivite {
     if (nom === "reunions") this.reunions.charger();
     if (nom === "cout") {
       if (this.cout) return this.cout.ouvrir();
+      // Frappe ajoute lui-même la version au fetch. Son AssetManager exige ici un chemin finissant par .js.
       await frappe.require("/assets/customization_app/js/suivi_cout_primes.js");
       if (!this.cout) {
         this.cout = new window.CoutPrimes(r.find("#sa-vue-cout"), {

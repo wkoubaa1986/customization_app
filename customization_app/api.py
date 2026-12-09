@@ -3020,6 +3020,9 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
         "total_dettes": round(sum(c["dettes"] for c in result), 3),
         "total_cheques": round(sum(c["cheques"] for c in result), 3),
         "total_traites": round(sum(c["traites"] for c in result), 3),
+        "total_livre": round(sum((c.get("dette_livree") or {}).get("livree", 0) for c in result), 3),
+        "total_non_livre": round(sum((c.get("dette_livree") or {}).get("non_livree", 0) for c in result), 3),
+        "total_a_rapprocher": round(sum((c.get("dette_livree") or {}).get("a_rapprocher", 0) for c in result), 3),
     }
 
     return {"clients": result, "kpi": kpi, "suivi": suivi}

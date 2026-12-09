@@ -22,6 +22,7 @@ frappe.pages["stock-entrepots"].on_page_load = function (wrapper) {
 };
 frappe.pages["stock-entrepots"].on_page_show = function (wrapper) {
   if (!(wrapper.se && wrapper.se.pret)) return;
+  if (wrapper.se.appliquerRouteInventaire()) return;
   if (wrapper.se.appliquerRoutePilotage()) return;
   // Page déjà ouverte : un lien « ?verif=… » (Ma journée) mène quand même à la vérification.
   const verif = frappe.route_options && frappe.route_options.verif;
@@ -103,6 +104,9 @@ class StockEntrepots {
     if (!ctx.verification) r.find('[data-onglet="verif"]').remove();
     // Sous-traitant : son stock et rien d'autre — pas d'onglet BL (sorties du Magasin), pas de « Tous ».
     if (ctx.sous_traitant) r.find('[data-onglet="bl"]').remove();
+    if (ctx.comptage_mensuel) {
+      r.find("#se-inv-bouton").after('<a class="se-inv-bouton" href="/app/comptage-mensuel">Comptage du stock</a>');
+    }
     if (!ctx.inventaire) r.find("#se-inv-bouton").remove();
     else r.find("#se-inv-bouton").on("click", () => this.montrer("inventaire"));
     r.find("#se-s-reappro").on("click", (e) => { this.reappro = !this.reappro; $(e.currentTarget).toggleClass("on", this.reappro); this.chargerSolde(); });
@@ -169,7 +173,7 @@ class StockEntrepots {
     $(document).off("click.seAnalyse").on("click.seAnalyse", ".se-voir-analyse", (ev) => { const n = $(ev.currentTarget).attr("data-name"); $(ev.currentTarget).closest(".modal").modal("hide"); this.voirAnalyse(n); });
     this.pret = true;
     // Ouverture directe sur un onglet (bandeau du magasinier : frappe.route_options = { onglet: "bl" }).
-    if (!this.appliquerRoutePilotage()) {
+    if (!this.appliquerRouteInventaire() && !this.appliquerRoutePilotage()) {
       const onglet = frappe.route_options && frappe.route_options.onglet;
       if (onglet) frappe.route_options = null;
       const autorise = r.find(".se-onglet").toArray().some((el) => el.getAttribute("data-onglet") === onglet);
@@ -395,6 +399,15 @@ class StockEntrepots {
     const w = this.ctx.entrepots.find((x) => x.name === cible);
     // Visible pour tout stock d'employé, cible définie ou non : sans cible, le bouton dit où la définir.
     this.$r.find("#se-t-reassort").toggle(!!(w && !w.magasin)).toggleClass("on", (this.ctx.cibles || []).includes(cible));
+  }
+
+  appliquerRouteInventaire() {
+    const nom = frappe.route_options?.inventaire;
+    if (!nom) return false;
+    delete frappe.route_options.inventaire;
+    this.feuilleInv = nom;
+    this.montrer("inventaire");
+    return true;
   }
 
   montrer(onglet) {
@@ -1528,7 +1541,7 @@ class StockEntrepots {
     if (jeton !== this.jetons.inv || this.onglet !== "inventaire") return;
     const $c = this.$r.find("#se-i-contenu"), ouverts = res.ouverts || [], SANS = res.sans_zone;
     const etat = (v) => (v.statut === "Terminé" ? "✅" : v.statut === "Annulé" ? "✖️" : "📝");
-    const peri = (v) => `<span class="se-badge">📍 ${se_esc(v.perimetre_libelle || "Tout le Magasin")}</span>`;
+    const peri = (v) => `<span class="se-badge">📍 ${v.controle_stock ? se_esc(v.entrepot) + " · Recomptage · " : ""}${se_esc(v.perimetre_libelle || "Tout le Magasin")}</span>`;
     // Historique par zone : en cours / dernier inventaire clôturé / jamais inventoriée.
     const zh = (res.zones_historique || []).map((z) => `<span class="se-zh ${z.en_cours ? "ec" : z.dernier ? "" : "jamais"}" title="${z.en_cours ? `En cours : ${se_esc(z.en_cours)}` : z.dernier ? `Dernier inventaire clôturé ${se_esc(se_dt(z.dernier))} (${se_esc(z.dernier_inventaire)})` : "Jamais inventoriée"}">${se_esc(z.libelle)}<small>${z.en_cours ? "en cours" : z.dernier ? se_dt(z.dernier) : "jamais"}</small></span>`).join("");
     // Tous les inventaires depuis `historique_depuis` (01/10/2026), groupés par jour : les annulés sont repliés
@@ -1866,10 +1879,11 @@ class StockEntrepots {
           ${fini ? `<div class="se-note">${d.fiche.termine_par ? `${d.fiche.statut === "Terminé" ? "Clôturé" : "Annulé"} par ${se_esc(d.fiche.termine_par)} le ${se_dthm(d.fiche.termine_le)}` : ""}${(d.fiche.ecritures || []).map((e) => ` · ${se_lien(e.doctype, e.name, "écriture " + e.name)}`).join("")}${d.fiche.note ? `<br>${se_esc(d.fiche.note)}` : ""}</div>`
             : `<div class="se-note">Une case par emplacement : tapez ce que vous trouvez à chaque endroit, la somme fait le compté. <b>Un nombre négatif indique des pièces manquantes dans cette zone</b> (ex. 3 disponibles et −7 manquantes = −4 au total). « ＋ » ajoute un emplacement où l’article a été trouvé : il est <b>aussitôt ajouté aux emplacements de l’article</b> (✕ pour le retirer). Enregistrement automatique.</div>`}
           <div class="plan" id="se-i-bilan"></div><div class="se-i-etat" id="se-i-etat"></div><div id="se-i-analyses"></div></div>
+        ${d.fiche.controle_stock ? `<div class="se-note">Recomptage confié à ${se_esc(d.fiche.compteur_designe)} · ${se_esc(d.fiche.entrepot)} · <a href="/app/comptage-mensuel?fiche=${encodeURIComponent(d.fiche.controle_stock)}">Voir le comptage validé</a></div>` : ""}
         <div class="se-i-filtres"><input type="search" class="form-control se-saisie" id="se-i-filtre" placeholder="🔎 Article (nom, code, description)…">
           <select class="form-control" id="se-i-zone">${optZones()}</select></div>
         <div class="se-chips" id="se-i-vues" style="margin-top:6px"><span class="se-chip on" data-vue="tous">Tous</span><span class="se-chip" data-vue="non">À compter</span><span class="se-chip" data-vue="faits">Comptés</span><span class="se-chip" data-vue="ecarts">Écarts</span><span class="se-chip alerte" data-vue="negatifs">Négatifs</span><span class="se-chip tri" data-tri title="Grouper les articles par emplacement, dans l’ordre des zones">📍 Par zone</span></div>
-        ${fini ? "" : `<button type="button" class="btn btn-default" data-ajouter-article style="margin:8px 0">＋ Ajouter un article</button>`}
+        ${fini || d.fiche.controle_stock ? "" : `<button type="button" class="btn btn-default" data-ajouter-article style="margin:8px 0">＋ Ajouter un article</button>`}
         <div id="se-i-lignes"></div>
         <button type="button" class="btn btn-default se-plus" id="se-i-plus" style="display:none">Afficher plus</button>
         ${fini ? "" : `<div class="se-c-barre"><button type="button" class="btn btn-default" data-annuler>✖️ Annuler l’inventaire</button>

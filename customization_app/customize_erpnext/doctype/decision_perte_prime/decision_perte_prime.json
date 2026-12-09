@@ -1,0 +1,41 @@
+{
+ "doctype": "DocType",
+ "name": "Decision Perte Prime",
+ "module": "Customize erpnext",
+ "autoname": "hash",
+ "engine": "InnoDB",
+ "creation": "2026-12-09 12:00:00",
+ "modified": "2026-12-09 12:00:00",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "field_order": ["employee", "employee_name", "annee", "commande", "decision", "deduction_montant", "base_annuelle_montant", "prime_cible_montant", "trimestre", "decide_par", "decide_le", "remarque", "remplace_decision", "source_empreinte", "demande_empreinte", "contexte_json"],
+ "fields": [
+  {"fieldname": "employee", "fieldtype": "Link", "label": "Employé", "options": "Employee", "read_only": 1, "reqd": 1, "in_list_view": 1, "in_standard_filter": 1},
+  {"fieldname": "employee_name", "fieldtype": "Data", "label": "Nom", "read_only": 1, "in_list_view": 1},
+  {"fieldname": "annee", "fieldtype": "Int", "label": "Année", "read_only": 1, "reqd": 1, "in_list_view": 1, "in_standard_filter": 1},
+  {"fieldname": "commande", "fieldtype": "Link", "label": "Commande", "options": "Sales Order", "read_only": 1, "reqd": 1, "in_list_view": 1, "in_standard_filter": 1},
+  {"fieldname": "decision", "fieldtype": "Select", "label": "Décision", "options": "ht_moins_perte\nannuler_prime\ndeduire_perte\nsans_effet", "read_only": 1, "reqd": 1, "in_list_view": 1},
+  {"fieldname": "deduction_montant", "fieldtype": "Currency", "label": "Déduction ou crédit confirmé", "read_only": 1, "reqd": 1, "precision": "3", "in_list_view": 1},
+  {"fieldname": "base_annuelle_montant", "fieldtype": "Currency", "label": "Base annuelle confirmée", "read_only": 1, "reqd": 1, "precision": "3", "default": "0"},
+  {"fieldname": "prime_cible_montant", "fieldtype": "Currency", "label": "Prime cible confirmée", "read_only": 1, "reqd": 1, "precision": "3", "default": "0"},
+  {"fieldname": "trimestre", "fieldtype": "Select", "label": "Trimestre d'application", "options": "Q1\nQ2\nQ3\nQ4", "read_only": 1, "reqd": 1, "in_list_view": 1, "in_standard_filter": 1},
+  {"fieldname": "decide_par", "fieldtype": "Link", "label": "Décidé par", "options": "User", "read_only": 1, "reqd": 1},
+  {"fieldname": "decide_le", "fieldtype": "Datetime", "label": "Décidé le", "read_only": 1, "reqd": 1, "in_list_view": 1},
+  {"fieldname": "remarque", "fieldtype": "Small Text", "label": "Commentaire", "read_only": 1},
+  {"fieldname": "remplace_decision", "fieldtype": "Link", "label": "Décision précédente", "options": "Decision Perte Prime", "read_only": 1},
+  {"fieldname": "source_empreinte", "fieldtype": "Data", "label": "Empreinte des pertes", "read_only": 1, "reqd": 1},
+  {"fieldname": "demande_empreinte", "fieldtype": "Data", "label": "Empreinte de l'aperçu confirmé", "read_only": 1, "reqd": 1},
+  {"fieldname": "contexte_json", "fieldtype": "Code", "label": "Contexte et effets présentés", "options": "JSON", "read_only": 1, "reqd": 1}
+ ],
+ "permissions": [
+  {"role": "System Manager", "read": 1, "create": 1, "report": 1, "export": 1, "print": 1},
+  {"role": "Banque", "read": 1, "create": 1, "report": 1, "export": 1, "print": 1}
+ ],
+ "track_changes": 1,
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "title_field": "employee_name",
+ "links": [],
+ "actions": [],
+ "states": []
+}

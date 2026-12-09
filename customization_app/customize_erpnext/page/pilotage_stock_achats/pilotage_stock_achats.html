@@ -1,5 +1,10 @@
 <div class="ps-page">
   <style>
+    .ps-page.ps-local-buying .ps-filters,.ps-page.ps-local-buying .ps-summary,
+    .ps-page.ps-local-buying .ps-scope,.ps-page.ps-local-buying [data-ps="notices"],.ps-page.ps-local-buying .ps-footer { display:none; }
+    .ps-page .ps-supplier-search { min-width:min(100%,280px); }
+    .ps-page .ps-supplier-toggle { background:none;border:0;padding:0;text-align:left;color:var(--text-color);font-weight:600; }
+    .ps-page .ps-supplier-items > td { padding:8px 12px 16px;background:var(--control-bg); }
     .ps-page { padding:12px 16px 28px; color:var(--text-color); }
     .ps-page * { box-sizing:border-box; }
     .ps-page [hidden] { display:none !important; }
@@ -243,6 +248,8 @@
       <button class="btn btn-default btn-sm ps-tab" type="button" role="tab" data-tab="stocks" aria-selected="false" aria-controls="ps-panel-stocks" id="ps-tab-stocks">Stocks</button>
       <button class="btn btn-default btn-sm ps-tab" type="button" role="tab" data-tab="bundles" aria-selected="false" aria-controls="ps-panel-bundles" id="ps-tab-bundles">Ensembles / bundles</button>
       <button class="btn btn-default btn-sm ps-tab" type="button" role="tab" data-tab="purchases" aria-selected="false" aria-controls="ps-panel-purchases" id="ps-tab-purchases">Achats en cours</button>
+      <button class="btn btn-default btn-sm ps-tab" type="button" role="tab" data-tab="suppliers" aria-selected="false" aria-controls="ps-panel-suppliers" id="ps-tab-suppliers">Fournisseurs locaux</button>
+      <button class="btn btn-default btn-sm ps-tab" type="button" role="tab" data-tab="sourcing" aria-selected="false" aria-controls="ps-panel-sourcing" id="ps-tab-sourcing">Demandes de sourcing</button>
       <button class="btn btn-default btn-sm ps-tab" type="button" role="tab" data-tab="imports" aria-selected="false" aria-controls="ps-panel-imports" id="ps-tab-imports">Import & achat local</button>
       <button class="btn btn-default btn-sm ps-tab" type="button" role="tab" data-tab="settings" aria-selected="false" aria-controls="ps-panel-settings" id="ps-tab-settings">Réglages & contrôles</button>
     </div>
@@ -251,6 +258,15 @@
     <section id="ps-panel-stocks" role="tabpanel" aria-labelledby="ps-tab-stocks" data-panel="stocks" hidden></section>
     <section id="ps-panel-bundles" role="tabpanel" aria-labelledby="ps-tab-bundles" data-panel="bundles" hidden></section>
     <section id="ps-panel-purchases" role="tabpanel" aria-labelledby="ps-tab-purchases" data-panel="purchases" hidden></section>
+    <section id="ps-panel-suppliers" role="tabpanel" aria-labelledby="ps-tab-suppliers" data-panel="suppliers" hidden>
+      <div class="ps-panel-head">
+        <div><h3>Achats par fournisseur</h3><p class="ps-muted">Factures validées sur tout l’historique. Quantités et montants nets des avoirs.</p></div>
+        <label class="ps-field ps-supplier-search">Rechercher un fournisseur ou un article<input type="search" class="form-control" data-ps="supplier-search" placeholder="Nom ou code" autocomplete="off"></label>
+      </div>
+      <div data-ps="supplier-count" class="ps-muted" aria-live="polite"></div>
+      <div data-ps="supplier-results"></div>
+    </section>
+    <section id="ps-panel-sourcing" role="tabpanel" aria-labelledby="ps-tab-sourcing" data-panel="sourcing" hidden></section>
     <section id="ps-panel-imports" role="tabpanel" aria-labelledby="ps-tab-imports" data-panel="imports" hidden></section>
     <section id="ps-panel-settings" role="tabpanel" aria-labelledby="ps-tab-settings" data-panel="settings" hidden></section>
     <div class="ps-footer">Les capacités d’ensembles restent séparées du stock physique. Chaque quantité conserve son unité. Les actions opérationnelles s’effectuent dans les outils habituels.</div>

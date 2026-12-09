@@ -37,9 +37,14 @@ class ConfigPrime(Document):
             if (p.employee, cint(p.annee)) in affectes:
                 frappe.throw(_("{0} a deux barèmes pour {1} : gardez-en un seul.").format(nom, cint(p.annee)))
             affectes.add((p.employee, cint(p.annee)))
-            if modes.get(p.employee, "Ventes") not in ("Ventes", "Ventes + Main d'œuvre"):
+            mode = modes.get(p.employee, "Ventes")
+            if mode not in ("Ventes", "Ventes + Main d'œuvre", "Stock & achats", "Relation client"):
                 sans_ventes.add(nom)
         self._valider_construction()
+        self._valider_paliers_ecarts_stock()
+        for champ in ("appels_min", "rdv_tenus_min", "recontact_min"):
+            if not 0 <= flt(self.get(champ)) <= 100:
+                frappe.throw(_("Le taux {0} doit être entre 0 et 100 %.").format(self.meta.get_label(champ)))
         self._valider_techniciens()
         self._valider_suivi_des_paiements()
         if sans_ventes:
@@ -47,6 +52,28 @@ class ConfigPrime(Document):
             frappe.msgprint(_("Prime annuelle : {0} n'a pas de prime calculée sur les ventes (voir « Mode par employé ») ; "
                               "son barème restera sans effet.").format(", ".join(sorted(sans_ventes))),
                             indicator="orange", alert=True)
+
+    def _valider_paliers_ecarts_stock(self):
+        from customization_app.precision_stock import verifier_justifications
+        verifier_justifications(self)
+        grilles, indicateurs = {}, {}
+        for ligne in self.get("paliers_ecarts_stock") or []:
+            if cint(ligne.annee) and not 2023 <= cint(ligne.annee) <= 2100:
+                frappe.throw(_("Barème de stock, ligne {0} : vérifiez l’année de départ.").format(ligne.idx))
+            if ligne.seuil is None or ligne.montant is None:
+                frappe.throw(_("Barème de stock, ligne {0} : renseignez le seuil et le montant.").format(ligne.idx))
+            cle = (ligne.employee, cint(ligne.annee))
+            if indicateurs.setdefault(cle, ligne.indicateur) != ligne.indicateur:
+                frappe.throw(_("Tous les seuils du même barème doivent utiliser le même indicateur."))
+            grille = grilles.setdefault(cle, {})
+            seuil, montant = flt(ligne.seuil, 3), flt(ligne.montant, 3)
+            if seuil < 0 or montant < 0 or seuil in grille:
+                frappe.throw(_("Barème de stock, ligne {0} : seuil en double ou valeur négative.").format(ligne.idx))
+            grille[seuil] = montant
+        for grille in grilles.values():
+            montants = [grille[seuil] for seuil in sorted(grille)]
+            if montants != sorted(montants, reverse=True):
+                frappe.throw(_("La prime de stock doit rester stable ou diminuer quand le taux d’écart augmente."))
 
     def _valider_construction(self):
         """Prime de construction : une machine = un groupe OU un article ; un pourcentage raisonnable."""

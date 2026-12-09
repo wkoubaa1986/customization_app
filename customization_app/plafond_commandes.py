@@ -1,0 +1,109 @@
+"""Consigne de crédit B2B sur une nouvelle commande, sans bloquer sa création.
+
+La projection suppose la commande intégralement livrée à crédit. Elle ne modifie
+pas l'encours réel : seul le moteur des dettes livrées calcule cet encours.
+"""
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from html import escape
+
+import frappe
+from frappe.utils import flt
+
+
+CHAMPS_PUBLICS = (
+    "client", "nom", "groupe", "plafond_effectif", "source_plafond", "dette_livree",
+    "dette_non_livree", "a_rapprocher", "marge", "taux_utilisation", "etat",
+    "atteint", "depasse", "ristourne_suspendue", "calcul_fiable",
+)
+
+
+def _montant(value):
+    try:
+        montant = Decimal(str(value or 0))
+    except (InvalidOperation, ValueError, TypeError) as exc:
+        raise ValueError("Montant de commande invalide") from exc
+    if not montant.is_finite() or montant < 0:
+        raise ValueError("Montant de commande invalide")
+    return montant.quantize(Decimal("0.001"), rounding=ROUND_HALF_UP)
+
+
+def instruction_commande(etat, montant_commande=0):
+    """État actuel et hypothèse de livraison à crédit séparés, sans toucher à la dette."""
+    if not etat or not etat.get("groupe"):
+        return {"concerne": False}
+    montant = _montant(montant_commande)
+    dette = _montant(etat.get("dette_livree"))
+    plafond = _montant(etat.get("plafond_effectif"))
+    ecart = max(Decimal(0), dette + montant - plafond)
+    connu_depasse = dette > plafond
+    connu_atteint = dette > 0 and dette >= plafond
+    rapprochement = _montant(etat.get("a_rapprocher")) > Decimal("0.001")
+    out = {k: etat.get(k) for k in CHAMPS_PUBLICS}
+    out.update(concerne=True, montant_commande=float(montant),
+               encours_si_livree_a_credit=float(dette + montant),
+               depassement_si_livree_a_credit=float(ecart),
+               depassement_actuel=float(max(Decimal(0), dette - plafond)))
+    phrases = []
+    if connu_depasse:
+        phrases.append("Plafond de dette livrée dépassé. Encaisser un règlement avant d'accorder une nouvelle livraison à crédit.")
+    elif connu_atteint:
+        phrases.append("Plafond de dette livrée atteint. Encaisser un règlement avant d'accorder une nouvelle livraison à crédit.")
+    elif montant and ecart:
+        phrases.append("Cette commande dépasserait le plafond si elle était entièrement livrée à crédit. Prévoir un encaissement avant la livraison.")
+    elif plafond == 0:
+        phrases.append("Plafond de crédit nul : prévoir le paiement avant la livraison.")
+    if ecart and montant:
+        phrases.append("Montant à encaisser pour rester dans le plafond si toute cette commande est livrée à crédit : %.3f DT." % ecart)
+    if etat.get("ristourne_suspendue"):
+        phrases.append("Ristourne suspendue tant que la dette livrée ne repasse pas sous le plafond. La cagnotte acquise est conservée.")
+    if rapprochement:
+        phrases.append("Un solde de %.3f DT reste à rapprocher ; vérifier son attribution avant une nouvelle livraison à crédit." % flt(etat["a_rapprocher"]))
+    out["instruction"] = " ".join(phrases)
+    out["niveau"] = "red" if connu_depasse else "orange" if phrases else "green"
+    return out
+
+
+def _etat(client):
+    from customization_app.plafonds_b2b import etat_client
+    return etat_client(client)
+
+
+@frappe.whitelist()
+def etat_commande(customer, montant_commande=0, commande=None):
+    """Données nécessaires au vendeur, sans l'historique des encaissements du client."""
+    if frappe.session.user == "Guest":
+        frappe.throw("Connexion requise.", frappe.PermissionError)
+    if commande:
+        doc = frappe.get_doc("Sales Order", commande)
+        doc.check_permission("read")
+        if doc.customer != customer:
+            frappe.throw("Le client ne correspond pas à la commande.", frappe.PermissionError)
+    elif not frappe.has_permission("Sales Order", ptype="create"):
+        frappe.throw("Accès aux commandes requis.", frappe.PermissionError)
+    frappe.get_doc("Customer", customer).check_permission("read")
+    try:
+        return instruction_commande(_etat(customer), montant_commande)
+    except ValueError as exc:
+        frappe.throw(str(exc))
+
+
+def avertir_commande(doc, method=None):
+    """Consigne lors de l'enregistrement ou de la validation, sans modifier la commande."""
+    if not doc.get("customer") or doc.docstatus == 2:
+        return
+    previous = doc.get_doc_before_save()
+    if previous and previous.docstatus == 1:
+        return
+    # Même requête de validation : n'afficher le message qu'une seule fois.
+    if doc.flags.get("plafond_consigne_affichee"):
+        return
+    etat = _etat(doc.customer)
+    if not etat:
+        return
+    resultat = instruction_commande(etat, max(0, flt(doc.get("base_grand_total"))))
+    if resultat.get("instruction"):
+        doc.flags.plafond_consigne_affichee = True
+        frappe.msgprint(escape(resultat["instruction"]), title="Plafond de dette livrée",
+                        indicator=resultat["niveau"], alert=True)

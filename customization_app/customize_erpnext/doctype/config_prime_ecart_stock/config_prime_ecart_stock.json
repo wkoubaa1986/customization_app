@@ -1,0 +1,19 @@
+{
+ "doctype": "DocType",
+ "name": "Config Prime Ecart Stock",
+ "module": "Customize erpnext",
+ "istable": 1,
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "creation": "2026-12-09 16:00:00",
+ "modified": "2026-12-09 21:00:00",
+ "field_order": ["employee", "annee", "indicateur", "seuil", "montant"],
+ "fields": [
+  {"fieldname": "employee", "fieldtype": "Link", "options": "Employee", "label": "Employé", "reqd": 1, "in_list_view": 1, "columns": 3},
+  {"fieldname": "annee", "fieldtype": "Int", "label": "Dès l’année", "description": "Vide pour une grille proposée. Seuls les paliers datés entrent dans le calcul.", "in_list_view": 1, "columns": 2},
+  {"fieldname": "indicateur", "fieldtype": "Select", "options": "Manques physiques validés\nCorrections à la baisse\nValeur totale corrigée\nPrécision des inventaires", "label": "Écart retenu", "reqd": 1},
+  {"fieldname": "seuil", "fieldtype": "Float", "label": "Taux maximal inclus (%)", "precision": "3", "in_list_view": 1, "columns": 2},
+  {"fieldname": "montant", "fieldtype": "Currency", "label": "Prime annuelle de stock (DT)", "precision": "3", "in_list_view": 1, "columns": 3}
+ ],
+ "permissions": []
+}

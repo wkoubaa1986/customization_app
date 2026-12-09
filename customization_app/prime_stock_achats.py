@@ -14,9 +14,8 @@ Ses décisions du 08/12/2026 (ma proposition acceptée, puis ses précisions) :
   compté et rangé (Config Prime, onglet « Stock & achats ») ;
 - CONSTRUCTION (rapport_prime) : rôle « En renfort » — 3 % du coût d'une machine quand il est en renfort de Sadok sur
   une tâche de sa commande ; Sadok garde ses 5 % ;
-- PRIME ANNUELLE sur le MOUVEMENT GÉRÉ : les ventes HT sorties du Hall et celles des commandes Aramex, retours en moins,
-  hors main-d'œuvre et livraison ; le barème par tranches est celui que la direction lui affecte (onglet « Ventes… »,
-  « Prime annuelle par tranches »), comme pour les vendeurs.
+- PRIME ANNUELLE sur le volume : le barème affecté à Hedi dès 2026 porte sur les sorties nettes des BL du Magasin
+  et du Hall au coût de revient. Les affectations antérieures peuvent utiliser les ventes HT Hall et Aramex.
 Pas de retenue : au pire, un bloc tombe à zéro.
 
 Le calcul vit ici ; rapport_prime l'appelle pour un employé réglé en mode « Stock & achats ». Les lignes rendues ont la
@@ -27,9 +26,12 @@ from __future__ import annotations
 from bisect import bisect_right
 from collections import defaultdict
 from datetime import timedelta
+from decimal import Decimal
+import json
 
 import frappe
-from frappe.utils import cint, flt, getdate, nowdate
+from frappe.utils import add_months, cint, flt, get_first_day, get_last_day, getdate, nowdate
+from frappe.utils.caching import request_cache
 
 MODE = "Stock & achats"
 LIGNE_BLOC_STOCK, LIGNE_BLOC_ACHATS, LIGNE_CONTENEUR = "bloc_stock", "bloc_achats", "conteneur"
@@ -58,6 +60,8 @@ PRECISION = 3
 def config(cfg) -> dict:
     """Les réglages tels qu'enregistrés. Sans date de départ : ni bloc ni conteneur avant qu'elle soit posée
     (les conteneurs saisis comptent toujours — c'est la direction qui les saisit)."""
+    from customization_app.comptage_mensuel import DEBUT
+
     def v(champ):
         x = cfg.get(champ) if cfg else None
         return DEFAUTS[champ] if x is None else x
@@ -74,7 +78,14 @@ def config(cfg) -> dict:
     from customization_app.reception_conteneur import pour_la_prime
 
     conteneurs.extend(pour_la_prime(flt(v("conteneur_montant"))))
-    return {"depuis": str(cfg.get("date_stock_achats")) if cfg and cfg.get("date_stock_achats") else None,
+    grilles = {}
+    for ligne in (cfg.get("paliers_ecarts_stock") if cfg else None) or []:
+        if not cint(ligne.annee):
+            continue
+        par_annee = grilles.setdefault(ligne.employee, {})
+        grille = par_annee.setdefault(cint(ligne.annee), {"indicateur": ligne.indicateur, "paliers": []})
+        grille["paliers"].append((flt(ligne.seuil, 3), flt(ligne.montant, PRECISION)))
+    return {"paliers_ecarts": grilles, "depuis_stock": DEBUT if cfg else None, "depuis": str(cfg.get("date_stock_achats")) if cfg and cfg.get("date_stock_achats") else None,
             "bloc_stock": flt(v("bloc_stock_mois")), "ecart_max": flt(v("ecart_inventaire_max")) / 100.0,
             "verifications_min": flt(v("verifications_min")) / 100.0,
             "bloc_achats": flt(v("bloc_achats_mois")), "ruptures_max": flt(v("ruptures_max")),
@@ -89,7 +100,7 @@ def config(cfg) -> dict:
 
 def regles(sa: dict) -> dict:
     """Pour l'écran et le PDF : les réglages sans la liste des conteneurs."""
-    return {k: (list(v) if isinstance(v, tuple) else v) for k, v in (sa or {}).items() if k != "conteneurs"}
+    return {k: (list(v) if isinstance(v, tuple) else v) for k, v in (sa or {}).items() if k not in ("conteneurs", "paliers_ecarts")}
 
 
 # --------------------------------------------------------------------------- pur
@@ -235,6 +246,20 @@ def machines_en_renfort(machines, aides: dict, employe: str) -> list[dict]:
     return [m for m in machines or [] if m.get("commande") and employe in (aides.get(m["commande"]) or ())]
 
 
+def appliquer_bareme_ecarts(paliers, ecart, base) -> dict:
+    """Un seul montant, choisi sur les valeurs en DT avant l'arrondi du taux affiché."""
+    grille = [{"seuil": seuil, "montant": montant} for seuil, montant in sorted(paliers)]
+    resultat = {"paliers": grille, "base": base, "ecart": ecart, "taux": None, "montant": None, "seuil_retenu": None}
+    if base is None or base <= 0 or ecart is None:
+        return resultat
+    resultat.update(taux=100 * ecart / base, montant=0.0)
+    for palier in grille:
+        if Decimal(str(ecart)) * 100 <= Decimal(str(base)) * Decimal(str(palier["seuil"])):
+            resultat.update(montant=palier["montant"], seuil_retenu=palier["seuil"])
+            break
+    return resultat
+
+
 def nombre(v, decimales: int = 0) -> str:
     """PURE. 12345.678 → « 12 345,7 » (1 décimale) — l'écriture des montants dans les phrases."""
     texte = f"{flt(v):,.{decimales}f}".replace(",", " ").replace(".", ",")
@@ -262,8 +287,8 @@ def _zones(debut: str, fin: str) -> dict:
     zones = {z.name: (z.code or z.name) for z in I.zones_de_l_espace() if not z.est_espace}
     inventaires = frappe.db.sql(f"""
         SELECT name, perimetre, articles FROM `tab{I.INV}`
-        WHERE statut = %(t)s AND DATE(termine_le) BETWEEN %(d)s AND %(f)s
-    """, {"t": I.TERMINE, "d": debut, "f": fin}, as_dict=True)
+        WHERE statut = %(t)s AND entrepot = %(magasin)s AND DATE(termine_le) BETWEEN %(d)s AND %(f)s
+    """, {"t": I.TERMINE, "magasin": _entrepots()[0], "d": debut, "f": fin}, as_dict=True)
     faites = zones_couvertes(zones, inventaires, Z.SEPARATEUR)
     manquantes = sorted(zones[z] for z in set(zones) - faites)
     return {"total": len(zones), "comptees": len(faites), "manquantes": manquantes, "inventaires": len(inventaires)}
@@ -280,8 +305,8 @@ def _comptages(debut: str, fin: str) -> dict:
                SUM(IF(l.valeur_ecart < 0, -l.valeur_ecart, 0)) AS manque,
                SUM(IF(l.valeur_ecart > 0, l.valeur_ecart, 0)) AS surplus
         FROM `tab{I.INV}` v JOIN `tab{I.INV} Ligne` l ON l.parent = v.name
-        WHERE v.statut = %(t)s AND DATE(v.termine_le) BETWEEN %(d)s AND %(f)s
-    """, {"t": I.TERMINE, "d": debut, "f": fin}, as_dict=True)[0]
+        WHERE v.statut = %(t)s AND v.entrepot = %(magasin)s AND DATE(v.termine_le) BETWEEN %(d)s AND %(f)s
+    """, {"t": I.TERMINE, "magasin": _entrepots()[0], "d": debut, "f": fin}, as_dict=True)[0]
     return {k: flt(r.get(k), PRECISION) for k in ("valeur", "net", "manque", "surplus")} | {"inventaires": cint(r.inventaires)}
 
 
@@ -400,6 +425,156 @@ def _hausses(debut: str, fin: str, seuil: float) -> list[dict]:
     return hausses_de_prix(lignes, debut, seuil)
 
 
+@request_cache
+def volume_bl_sortis(annee: int) -> dict:
+    """BL validés au coût de sortie du Magasin et du Hall, selon le journal de stock."""
+    debut, fin = f"{annee}-01-01", min(f"{annee}-12-31", nowdate())
+    magasin, hall = _entrepots()
+    if not magasin or not hall:
+        frappe.throw("Renseignez le Magasin et le Hall pour calculer la valeur des BL gérés.")
+    mois = frappe.db.sql("""
+        SELECT DATE_FORMAT(s.posting_date, '%%Y-%%m') AS mois,
+               -SUM(IF(d.is_return=0, s.stock_value_difference, 0)) AS sorties,
+               SUM(IF(d.is_return=1, s.stock_value_difference, 0)) AS retours,
+               -SUM(s.stock_value_difference) AS total
+        FROM `tabStock Ledger Entry` s JOIN `tabDelivery Note` d ON s.voucher_no=d.name
+        WHERE s.voucher_type='Delivery Note' AND s.is_cancelled=0 AND d.docstatus=1
+          AND s.warehouse IN %(depots)s AND s.posting_date BETWEEN %(debut)s AND %(fin)s
+        GROUP BY mois ORDER BY mois
+    """, {"depots": (magasin, hall), "debut": debut, "fin": fin}, as_dict=True)
+    totaux = {k: flt(sum(m[k] for m in mois), PRECISION) for k in ("sorties", "retours", "total")}
+    return {**totaux, "bl_au_cout_sortie": True, "mois": mois, "fin": fin}
+
+
+@request_cache
+def indicateurs_stock_annuels(employee: str, annee: int) -> dict:
+    from customization_app.inventaires_comptage import estimation_annuelle, variations
+
+    debut = f"{annee}-01-01"
+    fin = min(f"{annee}-12-31", nowdate())
+    magasin, hall = _entrepots()
+    auteur = frappe.db.get_value("Employee", employee, "user_id")
+    resultat = {"au": fin, "nombre": 0, "bl": None, "restant": None, "base": None,
+                "hausse": None, "baisse": None, "total_corrige": None, "taux_total": None, "taux_baisse": None}
+    if not magasin or not hall or debut > fin:
+        return resultat
+    p = {"depots": (magasin, hall), "debut": debut, "fin": fin, "auteur": auteur}
+    bl = volume_bl_sortis(annee)["total"]
+    restant = frappe.db.sql("""
+        SELECT COALESCE(SUM(stock_value), 0) FROM (
+            SELECT stock_value, ROW_NUMBER() OVER (PARTITION BY warehouse, item_code
+                    ORDER BY posting_date DESC, posting_time DESC, creation DESC, name DESC) AS rang
+            FROM `tabStock Ledger Entry`
+            WHERE is_cancelled=0 AND warehouse IN %(depots)s AND posting_date <= %(fin)s
+        ) derniers WHERE rang=1
+    """, p)[0][0]
+    base = flt(flt(bl) + flt(restant), PRECISION)
+    resultat.update(bl=flt(bl, PRECISION), restant=flt(restant, PRECISION), base=base)
+    recomptages = variations(employee=employee, debut=debut, fin=fin, depots=p["depots"])
+    resultat["delta_inventaires"] = estimation_annuelle(employee, auteur, debut, fin, p["depots"], recomptages)
+    resultat["recomptages"] = {cle: flt(sum(v[cle] for v in recomptages.values()), PRECISION)
+                               for cle in ("hausse", "baisse", "net")}
+    resultat["recomptages"]["nombre"] = len(recomptages)
+    if auteur:
+        nombre, hausse, baisse = frappe.db.sql("""
+            SELECT COUNT(DISTINCT r.name), COALESCE(SUM(GREATEST(i.amount_difference, 0)), 0),
+                   COALESCE(-SUM(LEAST(i.amount_difference, 0)), 0)
+            FROM `tabStock Reconciliation` r JOIN `tabStock Reconciliation Item` i ON i.parent=r.name
+            WHERE r.docstatus=1 AND r.owner=%(auteur)s AND r.posting_date BETWEEN %(debut)s AND %(fin)s
+              AND i.warehouse IN %(depots)s
+        """, p)[0]
+        total = flt(flt(hausse) + flt(baisse), PRECISION)
+        resultat.update(nombre=nombre, hausse=flt(hausse, PRECISION), baisse=flt(baisse, PRECISION), total_corrige=total,
+                        taux_total=100 * total / base if base > 0 else None,
+                        taux_baisse=100 * flt(baisse) / base if base > 0 else None)
+    return resultat
+
+
+def manques_physiques_valides(employee, annee, au):
+    """Dernier comptage validé de chaque référence dans chaque dépôt ; les zones d'un article se compensent."""
+    from customization_app import comptage_mensuel as c
+
+    if not frappe.db.table_exists(c.DOCTYPE):
+        return None
+    fiches = frappe.get_all(c.DOCTYPE, filters={"employee": employee, "statut": c.VALIDE,
+                             "mois": ["between", [f"{annee}-01-01", au]]},
+                            fields=["feuille"], order_by="mois asc")
+    derniers = {}
+    depots = set(_entrepots())
+    for fiche in fiches:
+        feuille = json.loads(fiche.feuille)
+        if not feuille.get("emplacements_complets"):
+            continue
+        articles = defaultdict(list)
+        for ligne in feuille["lignes"]:
+            if ligne["entrepot"] in depots and not ligne.get("defectueux"):
+                articles[ligne["entrepot"], ligne["code"]].append(ligne)
+        for cle, lignes in articles.items():
+            ecart = sum(l["ecart"] for l in lignes)
+            # Un article changé de zone ne crée pas de manque dans le dépôt.
+            if ecart >= -EPS:
+                derniers[cle] = 0.0
+                continue
+            compte = max(lignes, key=lambda l: l.get("compte_le") or "")
+            taux = flt(compte.get("taux"))
+            derniers[cle] = -ecart * taux if taux > 0 else None
+    if not derniers or None in derniers.values():
+        return None
+    return flt(sum(derniers.values()), PRECISION)
+
+
+def prime_ecarts_stock(employee, annee, grille, volume=0):
+    from customization_app import precision_stock
+
+    i = indicateurs_stock_annuels(employee, annee)
+    critere = grille["indicateur"]
+    attente = "La valeur des BL et du stock restant doit être positive pour appliquer le barème."
+    if critere == precision_stock.INDICATEUR:
+        constats = precision_stock.constats(employee, f"{annee}-01-01", i["au"], _entrepots())
+        observe = bool(constats["observations"])
+        if not observe:
+            attente = "En attente d’un inventaire clôturé ou d’un comptage validé sans écart."
+        resultat = precision_stock.calcul(grille["paliers"], i["base"], volume,
+                                          constats["surplus"] if observe else None, constats["manques"] if observe else None)
+        resultat.update(observations=constats["observations"], preuves=constats["preuves"])
+        if i["base"] and i["base"] > 0:
+            exemples = []
+            for surplus, manque in ((0, 0), (10000, 0), (0, 10000), (10000, 10000), (20000, 20000)):
+                essai = precision_stock.calcul(grille["paliers"], i["base"], volume, surplus, manque)
+                exemples.append(dict(surplus=surplus, manques=manque, bonus=essai["bonus"], deduction=essai["deduction"],
+                                     annuelle=flt(volume + essai["montant"], PRECISION)))
+            resultat["scenarios"] = exemples
+    elif critere == "Manques physiques validés":
+        valeur = manques_physiques_valides(employee, annee, i["au"])
+        if valeur is None:
+            attente = "En attente d’un comptage validé et valorisé du Magasin ou du Hall."
+        resultat = appliquer_bareme_ecarts(grille["paliers"], valeur, i["base"])
+    else:
+        champ = {"Corrections à la baisse": "baisse", "Valeur totale corrigée": "total_corrige"}[critere]
+        valeur = i[champ]
+        if valeur is None:
+            attente = "Les données de réconciliation de cet employé sont indisponibles pour la période."
+        resultat = appliquer_bareme_ecarts(grille["paliers"], valeur, i["base"])
+    return dict(resultat, libelle=critere, attente=attente if resultat["montant"] is None else None,
+                au=i["au"], bl=i["bl"], restant=i["restant"])
+
+
+def reconciliations_stock_employe(employee: str, debut: str, fin: str) -> dict:
+    """Pièces soumises par date comptable, attribuées au créateur. Somme signée de l'écart de valeur affiché."""
+    auteur = frappe.db.get_value("Employee", employee, "user_id")
+    montants = []
+    if auteur:
+        montants = frappe.db.sql("""
+            SELECT c.default_currency AS devise, COUNT(*) AS nombre,
+                   COALESCE(SUM(r.difference_amount), 0) AS ecart_net
+            FROM `tabStock Reconciliation` r
+            JOIN tabCompany c ON c.name = r.company
+            WHERE r.owner = %s AND r.docstatus = 1 AND r.posting_date BETWEEN %s AND %s
+            GROUP BY c.default_currency ORDER BY c.default_currency
+        """, (auteur, debut, fin), as_dict=True)
+    return {"nombre": sum(m.nombre for m in montants), "montants": montants, "compte_lie": bool(auteur)}
+
+
 def mouvement_gere(debut: str, fin: str, sa: dict | None = None) -> dict:
     """Le mouvement de vente qu'il gère, HT, retours en moins, hors main-d'œuvre et livraison : les ventes sorties du
     Hall, et celles des commandes Aramex (termes « Livraison Aramex » ou bordereau, comme aramex_stock) sorties
@@ -490,6 +665,34 @@ def conditions_stock(employee: str, debut: str, fin: str, sa: dict) -> list[dict
     ]
 
 
+def _bloc_stock_mensuel(employee, mois, fin, trimestre, sa, en_cours):
+    from customization_app.comptage_mensuel import DOCTYPE, VALIDE, _publie, annonce_publication, type_comptage
+
+    doc = frappe.db.get_value(DOCTYPE, {"employee": employee, "mois": mois},
+                              ["name", "statut", "ecart_net", "valeur_comptee", "publie_le"], as_dict=True)
+    valide = bool(doc and doc.statut == VALIDE)
+    statut = doc.statut if doc else "Contrôle à ouvrir"
+    if not valide and not _publie(employee, mois, doc.publie_le if doc else None):
+        statut = annonce_publication(employee, mois)
+    ratio = max(0.0, -doc.ecart_net) / doc.valeur_comptee if valide and doc.valeur_comptee > EPS else None
+    v = _verifications(employee, str(mois), str(fin))
+    vehicules_ok = not v["prevues"] or v["faites"] / v["prevues"] >= sa["verifications_min"] - EPS
+    conditions = [
+        {"cle": "zones", "libelle": f"Comptage {type_comptage(mois).lower()} du Magasin et du Hall validé", "ok": valide, "mesure": statut},
+        {"cle": "ecart", "libelle": f"Perte nette ≤ {pourcent(sa['ecart_max'])} de la valeur comptée",
+         "ok": ratio is not None and ratio <= sa["ecart_max"] + EPS,
+         "mesure": pourcent(ratio, 2) if ratio is not None else ("Valeur comptée nulle" if valide else "En attente de validation")},
+        {"cle": "verifications", "libelle": f"Vérifications des véhicules faites ≥ {pourcent(sa['verifications_min'], 0)}",
+         "ok": vehicules_ok, "mesure": (f"{v['faites']} / {v['prevues']} faites" if v["prevues"] else "Aucune prévue"),
+         "detail": v},
+    ]
+    part = part_des_conditions(conditions) if valide else 0
+    return {"type": LIGNE_BLOC_STOCK, "trimestre": trimestre, "mois": str(mois)[:7], "debut": str(mois),
+            "fin": str(fin), "date_tache": str(fin), "plein": sa["bloc_stock"], "part_bloc": part,
+            "prime": flt(sa["bloc_stock"] * part, PRECISION), "mois_payes": 1, "conditions": conditions,
+            "en_cours": en_cours, "part": 0.0, "client": None}
+
+
 def conditions_achats(debut: str, fin: str, sa: dict) -> list[dict]:
     r = _ruptures(debut, fin, sa["jours_suivi"])
     f = saisies_a_temps(_factures_locales(debut, fin), sa["delai_saisie"])
@@ -527,19 +730,32 @@ def lignes(emp, annee: int, debut: str, fin: str, sa: dict, aujourd_hui=None) ->
 
     aujourd_hui = getdate(aujourd_hui or nowdate())
     depuis, out = sa.get("depuis"), []
-    for q in TRIMESTRES if depuis else ():
+    depuis_stock = sa.get("depuis_stock")
+    for q in TRIMESTRES:
         d_q, f_q = bornes_trimestre(annee, q)
-        if f_q < depuis or getdate(d_q) > aujourd_hui or d_q > str(fin):
+        fin_m = min(f_q, str(aujourd_hui), str(fin))
+        if fin_m < max(d_q, str(debut)):
             continue
-        debut_m, fin_m = max(d_q, str(depuis)), min(f_q, str(aujourd_hui))
-        mois = mois_comptes(d_q, f_q, depuis)
         en_cours = str(aujourd_hui) < f_q
-        for typ, mensuel, conditions in (
-                (LIGNE_BLOC_STOCK, sa["bloc_stock"], conditions_stock(emp.name, debut_m, fin_m, sa)),
-                (LIGNE_BLOC_ACHATS, sa["bloc_achats"], conditions_achats(debut_m, fin_m, sa))):
+        if depuis_stock:
+            mois = get_first_day(max(d_q, depuis_stock, str(debut)))
+            while str(mois) <= fin_m:
+                out.append(_bloc_stock_mensuel(emp.name, mois, min(get_last_day(mois), getdate(fin_m)), q, sa, en_cours))
+                mois = add_months(mois, 1)
+        if not depuis or fin_m < depuis:
+            continue
+        debut_m = max(d_q, depuis)
+        blocs = [(LIGNE_BLOC_ACHATS, sa["bloc_achats"], conditions_achats, f_q)]
+        fin_ancien_stock = min(f_q, str(getdate(depuis_stock) - timedelta(days=1))) if depuis_stock else f_q
+        if debut_m <= fin_ancien_stock:
+            blocs.insert(0, (LIGNE_BLOC_STOCK, sa["bloc_stock"], None, fin_ancien_stock))
+        for typ, mensuel, calcul, fin_bloc in blocs:
+            borne = min(fin_m, fin_bloc)
+            conditions = calcul(debut_m, borne, sa) if calcul else conditions_stock(emp.name, debut_m, borne, sa)
+            mois = mois_comptes(d_q, fin_bloc, depuis)
             plein = flt(mensuel * mois, PRECISION)
             part = part_des_conditions(conditions)
-            out.append({"type": typ, "trimestre": q, "debut": debut_m, "fin": fin_m, "date_tache": fin_m,
+            out.append({"type": typ, "trimestre": q, "debut": debut_m, "fin": borne, "date_tache": borne,
                         "plein": plein, "part_bloc": part, "prime": flt(plein * part, PRECISION), "mois_payes": mois,
                         "conditions": conditions, "en_cours": en_cours, "part": 0.0, "client": None})
     for c in sa.get("conteneurs") or []:

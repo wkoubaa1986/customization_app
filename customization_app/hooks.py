@@ -251,7 +251,8 @@ doc_events = {
     "Stock Entry": {
         # Reconditionnement : un seul produit fini, pas de taux aberrant (30/10/2026).
         "validate": "customization_app.stock_reconditionnement.stock_entry_validate",
-        "before_submit": "customization_app.stock_entrepots.stock_entry_before_submit",
+        "before_submit": ["customization_app.stock_entrepots.stock_entry_before_submit",
+                          "customization_app.pertes_stock_defectueux.autoriser_sortie"],
     },
     # Le stock d'un employé ne se rapproche que par une vérification (page) : jamais depuis le formulaire.
     "Stock Reconciliation": {
@@ -411,7 +412,8 @@ doc_events = {
         # Frais de livraison (03/12/2026) : EN PREMIER, la ligne Livraison d'une commande à livrer est calculée selon
         # les « Regles Livraison » — ERPNext refait ensuite totaux et échéancier, la marge et la carte passent après.
         # L'installation (« Regles Installation ») passe AVANT la livraison : elle la remplace quand il y en a une.
-        "before_validate": ["customization_app.installation_commande.appliquer_sur_commande",
+        "before_validate": ["customization_app.plafond_ristourne.verifier_commande",
+                            "customization_app.installation_commande.appliquer_sur_commande",
                             "customization_app.frais_livraison.appliquer_sur_commande",
                             "customization_app.aramex_stock.sales_order_before_validate",
                             # Majoration carte : les échéances telles qu'elles arrivent de l'écran, gardées de
@@ -432,7 +434,8 @@ doc_events = {
                      # qui cassait les factures d'achat — 31/10/2026).
                      "customization_app.echeancier.exiger_mode_de_paiement",
                      # Une ligne « Avoir client » ne dépasse jamais l'avoir utilisable du client (17/11/2026).
-                     "customization_app.avoir_client.verifier_avoir_echeancier"],
+                     "customization_app.avoir_client.verifier_avoir_echeancier",
+                     "customization_app.plafond_commandes.avertir_commande"],
         # Même contrôle quand l'échéancier d'une commande DÉJÀ validée est modifié (validate n'y passe pas).
         "before_update_after_submit": ["customization_app.avoir_client.verifier_avoir_echeancier",
                                        # Le verrou « total des paiements = total de la commande », côté serveur
@@ -456,6 +459,7 @@ doc_events = {
         # celle des échéanciers annulés (commentaire 🗑️).
         "on_trash": "customization_app.annulation_commande.on_trash_sales_order",
         # Bon de réduction : « Utilisé » à la validation de la commande, de nouveau « Émis » si elle est annulée.
+        "before_submit": "customization_app.plafond_ristourne.verifier_commande",
         "on_submit": "customization_app.bons_reduction.marquer_utilise",
         "on_cancel": [
             "customization_app.bons_reduction.liberer",
@@ -520,6 +524,8 @@ doc_events = {
         "validate": "customization_app.caisse_regularisations.controler_ecriture_especes",
     },
     "Payment Entry": {
+        # Conserver la réception initiale du chèque/de la traite avant sa copie bancaire.
+        "before_insert": "customization_app.reception_reglement.before_insert",
         # Lignes de référence en double (une par commande, converties vers la même facture par ERPNext) :
         # fusionnées sur un brouillon/amendement, sinon « Duplicate entry in References » (01/10/2026).
         "before_validate": "customization_app.paiement_references.before_validate",
@@ -678,6 +684,7 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("sales_order_avoir.js"),
                   # La case « Appliquer Ristourne » doublée dans « Termes de paiement », liée à celle d'en haut.
                   _js("sales_order_ristourne_miroir.js"),
+                  _js("sales_order_plafond.js"),
                   # Livraison partielle : bandeau livré / réglé / dette réelle et bouton
                   # « Régulariser sur le livré » (livraison_partielle.py).
                   _js("sales_order_livraison_partielle.js"),
@@ -939,6 +946,7 @@ scheduler_events = {
         "customization_app.reunion_activite.cron_creer_prochaine",
         # Vérification hebdomadaire des stocks d'employés : fiche + tâches le jour fixé (Config Stock Entrepot).
         "customization_app.stock_entrepots.planifier_verifications",
+        "customization_app.comptage_mensuel.preparer_mois",
         # BL du Magasin en attente / sorties exceptionnelles non vérifiées : rappel au magasinier principal.
         "customization_app.sorties_magasin.relance_quotidienne",
         # Rendez-vous à venir sur un employé inactif, vérification finale de départ qui traîne : la direction.
@@ -1062,6 +1070,8 @@ scheduler_events = {
 # modification était retombée à celle du fichier. Un patch ne se rejoue pas :
 # il faut donc le reposer à chaque migration. La fonction est idempotente.
 after_migrate = [
+    "customization_app.patches.ensure_plafonds_b2b.execute",
+    "customization_app.patches.ensure_profils_paiement.execute",
     # Fiches de paie : rôle, champs, composants et structures CDI / CIVP / Gérant, droits, format d'impression.
     "customization_app.paie.installer",
     "customization_app.patches.ensure_geocodage_qualite.execute",
@@ -1085,6 +1095,8 @@ after_migrate = [
     "customization_app.patches.ensure_raccourci_reparation_osmoseurs.execute",  # "Selling", après "Commandes à traiter"
     # « Rapport Prime » dans l'onglet Banque (workspace importé par bank_retenue_sync).
     "customization_app.patches.ensure_raccourci_rapport_prime.execute",
+    "customization_app.patches.ensure_arrete_prime.execute",
+    "customization_app.patches.ensure_decision_perte_prime.execute",
     # « Transformation d’articles » dans l'espace Stock, après « Dashboard ».
     "customization_app.patches.ensure_raccourci_transformation_articles.execute",
     # « Zones & sorties d’articles » dans l'espace Stock, après « Transformation d’articles ».

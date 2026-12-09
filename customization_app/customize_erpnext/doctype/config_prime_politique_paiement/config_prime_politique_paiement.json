@@ -6,6 +6,8 @@
  "engine": "InnoDB",
  "field_order": [
   "customer_group",
+  "profil_paiement",
+  "profil_paiement_notice",
   "jours_dette",
   "jours_echeance"
  ],
@@ -19,22 +21,43 @@
    "columns": 4
   },
   {
+   "fieldname": "profil_paiement",
+   "fieldtype": "Select",
+   "label": "Profil de paiement",
+   "options": "\n30_100\n15_100\n15_45\n15_60\ntiers_livraison\ntiers_fin_mois",
+   "in_list_view": 0,
+   "description": "Affectation gérée dans Clients B2B → Conditions de paiement. Le profil du client prime sur celui du groupe pendant sa validité. Pour trois tiers, le délai de dette existant reste la base du plafond.",
+   "hidden": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "profil_paiement_notice",
+   "fieldtype": "HTML",
+   "label": "Conditions de paiement",
+   "depends_on": "eval:!!doc.profil_paiement",
+   "options": "<p>Ce profil et ses échéances se règlent dans <a href=\"/app/clients-b2b\">Clients B2B</a> → Conditions de paiement.</p>"
+  },
+  {
    "fieldname": "jours_dette",
    "fieldtype": "Int",
    "in_list_view": 1,
-   "label": "Dette acceptée sans papier (jours)",
-   "description": "Jours après la livraison (après la facture, pour un client facturé au mois). Passé ce délai, la vente doit être payée ou couverte par un chèque / une traite. 0 = paiement comptant.",
+   "label": "Remise du chèque ou de la traite (jours)",
+   "description": "Jours après chaque livraison, sur le montant effectivement livré, y compris pour un client facturé au mois. Passé ce délai, la vente doit être payée ou couverte par un chèque / une traite. 0 = paiement comptant.",
    "non_negative": 1,
-   "columns": 3
+   "columns": 3,
+   "depends_on": "eval:!doc.profil_paiement",
+   "read_only_depends_on": "eval:!!doc.profil_paiement"
   },
   {
    "fieldname": "jours_echeance",
    "fieldtype": "Int",
    "in_list_view": 1,
    "label": "Chèque / traite : en banque au plus tard (jours)",
-   "description": "Jours après la livraison (après la facture, pour un client facturé au mois). 0 = pas de règle sur les chèques et les traites.",
+   "description": "Jours après chaque livraison, sur le montant effectivement livré, y compris pour un client facturé au mois. Ce délai bancaire concerne les chèques et les traites ; les espèces sont encaissées à leur réception. 0 = pas de règle sur les chèques et les traites.",
    "non_negative": 1,
-   "columns": 3
+   "columns": 3,
+   "depends_on": "eval:!doc.profil_paiement",
+   "read_only_depends_on": "eval:!!doc.profil_paiement"
   }
  ],
  "istable": 1,

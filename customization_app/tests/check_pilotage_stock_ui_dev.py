@@ -114,6 +114,26 @@ def main():
                 }""")
                 assert page.locator('.modal.show .modal-dialog').evaluate("el => {const r=el.getBoundingClientRect();return r.top>=0 && r.bottom<=window.innerHeight}")
 
+            def fournisseurs_locaux():
+                page.get_by_role("tab", name="Fournisseurs locaux").click()
+                panel = page.locator('[data-panel="suppliers"]')
+                panel.locator("[data-local-supplier]").first.wait_for()
+                data = page.evaluate(f"{PAGE}.localSuppliers.data.fournisseurs")
+                assert len(data) == panel.locator("[data-local-supplier]").count()
+                sans_achat = next(s for s in data if not s["articles"])
+                bouton = panel.get_by_role("button", name=sans_achat["supplier_name"], exact=False).first
+                if bouton.get_attribute("aria-expanded") == "false":
+                    bouton.click()
+                assert panel.get_by_text("Aucun achat facturé pour ce fournisseur.").is_visible()
+                exemple = next(a for s in data for a in s["articles"] if a["code"] and a["prix"] is not None)
+                panel.get_by_role("searchbox").fill(exemple["code"])
+                panel.locator(".ps-item-with-photo").first.wait_for()
+                panel.locator("[data-local-history]").first.click()
+                page.locator(".modal:visible a[href*='purchase-invoice']").first.wait_for()
+                close_dialog()
+                panel.get_by_role("searchbox").fill("")
+                page.get_by_role("tab", name="Analyse", exact=True).click()
+
             def commitment_popup():
                 """Tracer un vrai engagement, ses liens et les états réseau, sans document d'essai."""
                 assert not commitment_requests, "Le détail ne doit être lu qu'au clic."
@@ -404,6 +424,13 @@ def main():
                 response = page.goto(url + "/app/pilotage-stock-achats")
                 assert response.status == 200
                 loaded()
+                if os.environ.get("PILOTAGE_FOURNISSEURS_ONLY") == "1":
+                    fournisseurs_locaux()
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    fournisseurs_locaux()
+                    assert not writes and not errors
+                    print("OK : Hedi, fournisseurs avec et sans achats, recherche par article et factures sources sur ordinateur et mobile.")
+                    return
                 if os.environ.get("PILOTAGE_BUNDLES_ONLY") == "1":
                     bundle_models()
                     return
@@ -419,6 +446,7 @@ def main():
                     assert not writes and not errors
                     print("OK : photo réelle agrandie, animation terminée, opacité1 et modal entièrement dans le viewport.", flush=True)
                     return
+                fournisseurs_locaux()
                 commitment_popup()
                 if os.environ.get("PILOTAGE_COMMITMENTS_ONLY") == "1":
                     return

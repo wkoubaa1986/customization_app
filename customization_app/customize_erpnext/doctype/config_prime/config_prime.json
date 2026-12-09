@@ -62,6 +62,7 @@
   "note_stock_achats",
   "date_stock_achats",
   "section_bloc_stock",
+  "validateur_comptage",
   "bloc_stock_mois",
   "ecart_inventaire_max",
   "column_break_stock_achats",
@@ -86,6 +87,22 @@
   "mouvement_hall",
   "column_break_mouvement",
   "mouvement_aramex",
+  "section_ecarts_annuels_stock",
+  "paliers_ecarts_stock",
+  "justifications_precision",
+  "onglet_relation_client",
+  "date_relation_client",
+  "section_rdv_rc",
+  "bloc_rdv_mois",
+  "appels_delai_jours",
+  "appels_min",
+  "entretiens_mois_min",
+  "rdv_tenus_min",
+  "section_suivi_rc",
+  "bloc_suivi_mois",
+  "caisses_en_retard_max",
+  "recontact_jours",
+  "recontact_min",
   "onglet_techniciens",
   "note_techniciens",
   "date_techniciens",
@@ -206,7 +223,7 @@
   {
    "fieldname": "note_paliers",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Pour les employés dont la prime est calculée sur les ventes. 1) Créez un barème : un nom et ses tranches (« de 0 à 90 000 : 0 % », « de 90 000 à 120 000 : 2 % »…) — <a href=\"/app/bareme-prime-annuelle\">voir ou créer les barèmes</a>. 2) Affectez-le ci-dessous à chaque employé, avec l’année à partir de laquelle il vaut ; le même barème peut servir à plusieurs employés. Il reste valable les années suivantes tant qu’une ligne plus récente n’est pas ajoutée pour cet employé. Le total compté est celui des ventes HT de l’année, hors main-d’œuvre et livraison. Cette prime s’ajoute au 4e trimestre. Un employé sans ligne n’a pas de prime annuelle.</p>"
+   "options": "<p class=\"text-muted\">Pour les employés rémunérés sur les ventes ou le volume de stock géré. 1) Créez un barème : un nom et ses tranches (« de 0 à 90 000 : 0 % », « de 90 000 à 120 000 : 2 % »…) — <a href=\"/app/bareme-prime-annuelle\">voir ou créer les barèmes</a>. 2) Affectez-le ci-dessous à chaque employé, avec l’année à partir de laquelle il vaut ; le même barème peut servir à plusieurs employés. Il reste valable les années suivantes tant qu’une ligne plus récente n’est pas ajoutée pour cet employé. En mode Ventes, le barème porte sur les ventes HT éligibles de l’année. En mode Stock &amp; achats, cochez « BL du Magasin et du Hall au coût de sortie » pour appliquer les taux au volume net des BL. L’échéancier annuel débute en janvier suivant.</p>"
   },
   {
    "fieldname": "paliers",
@@ -435,17 +452,24 @@
   {
    "fieldname": "note_stock_achats",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Pour un employé réglé en mode « Stock &amp; achats » (onglet « Ventes, main-d’œuvre », Mode par employé). Chaque trimestre : un <b>bloc stock</b> et un <b>bloc achats locaux</b>, payés par tiers — chaque condition tenue sur le trimestre en vaut un tiers. Les <b>conteneurs</b> reçus sont payés selon le délai entre leur arrivée et le jour où tout est compté et rangé. La <b>prime de fin d’année</b> se lit sur le mouvement géré (ventes HT sorties du Hall et commandes Aramex) avec le barème choisi dans « Prime annuelle par tranches ». Pas de retenue : au pire, un bloc tombe à zéro. Sa part de la construction de machines se règle dans l’onglet « Construction de machines » (rôle « En renfort »).</p>"
+   "options": "<p class=\"text-muted\">Pour un employé réglé en mode « Stock &amp; achats » (onglet « Ventes, main-d’œuvre », Mode par employé). Le <b>bloc stock mensuel</b> commence en décembre 2026. L’employé désigné par la direction valide le comptage du Magasin et du Hall. Le comptage validé, le respect du seuil de perte et les vérifications véhicules valent chacun un tiers. Le bloc achats locaux suit ses conditions trimestrielles. Les <b>conteneurs</b> reçus sont payés selon le délai entre leur arrivée et le jour où tout est compté et rangé. Dans « Prime annuelle par tranches », la case « BL du Magasin et du Hall au coût de sortie » applique les tranches progressives au coût des marchandises livrées, retours déduits. Pour les affectations sans cette option, le mouvement suit les réglages Hall et Aramex. Chaque bloc mensuel a un minimum de zéro. La déduction sur les manques relève de la prime annuelle de précision. Sa part de la construction de machines se règle dans l’onglet « Construction de machines » (rôle « En renfort »).</p>"
   },
   {
    "fieldname": "date_stock_achats",
    "fieldtype": "Date",
-   "label": "Les blocs comptent à partir du"
+   "label": "Les achats locaux comptent à partir du"
   },
   {
    "fieldname": "section_bloc_stock",
    "fieldtype": "Section Break",
    "label": "Bloc stock"
+  },
+  {
+   "fieldname": "validateur_comptage",
+   "fieldtype": "Link",
+   "label": "Validateur par défaut du comptage du stock",
+   "options": "Employee",
+   "description": "La direction peut désigner un autre validateur sur chaque fiche."
   },
   {
    "fieldname": "bloc_stock_mois",
@@ -456,9 +480,9 @@
   {
    "fieldname": "ecart_inventaire_max",
    "fieldtype": "Percent",
-   "label": "Perte nette des comptages du Magasin, au plus (% de la valeur comptée)",
+   "label": "Perte nette du comptage du stock, au plus (% de la valeur comptée)",
    "default": "1",
-   "description": "Manques moins surplus des inventaires clôturés dans le trimestre, au prix de revient."
+   "description": "Manques moins surplus sur les emplacements du Magasin et du Hall, au prix de revient, après validation."
   },
   {
    "fieldname": "column_break_stock_achats",
@@ -469,7 +493,7 @@
    "fieldtype": "Percent",
    "label": "Vérifications de stock des véhicules faites, au moins (%)",
    "default": "90",
-   "description": "Celles dont il est le responsable. Une vérification annulée ne compte ni pour ni contre. La troisième condition : toutes les zones du Magasin comptées au moins une fois dans le trimestre."
+   "description": "Vérifications du mois dont l’employé est responsable, hors annulations. Le comptage mensuel couvre au moins 30 % de la valeur du Magasin, le trimestriel au moins 70 %. Tous deux comprennent trois zones et cinq références accessoires du Hall ainsi que les stocks négatifs. Décembre 2026 est trimestriel. Dès 2027, le comptage annuel de décembre couvre tout le Magasin et le Hall."
   },
   {
    "fieldname": "section_bloc_achats",
@@ -582,6 +606,109 @@
    "label": "Commandes envoyées par Aramex",
    "default": "1",
    "description": "Termes « Livraison Aramex » ou un bordereau. Une ligne sortie du Hall pour Aramex n’est comptée qu’une fois."
+  },
+  {
+   "fieldname": "section_ecarts_annuels_stock",
+   "fieldtype": "Section Break",
+   "label": "Prime annuelle sur les écarts de stock"
+  },
+  {
+   "fieldname": "paliers_ecarts_stock",
+   "fieldtype": "Table",
+   "label": "Barème des écarts par employé",
+   "options": "Config Prime Ecart Stock",
+   "description": "Le taux rapporte l’écart choisi aux BL nets au coût de sortie et au stock restant du Magasin et du Hall. En mode Précision des inventaires, le bonus dépend de la somme des surplus et des manques de quantité. Chaque 100 DT de manques confirmés retire 1 DT au prorata, dans la limite de la prime annuelle. Laissez l’année vide pour préparer une proposition."
+  },
+  {
+   "fieldname": "justifications_precision",
+   "fieldtype": "Table",
+   "label": "Écarts de précision expliqués par un BL ou un mouvement de stock",
+   "options": "Config Prime Ecart Justifie",
+   "description": "Indiquez la quantité expliquée pour l’article de l’inventaire. Le calcul retient le reste de l’écart."
+  },
+  {
+   "fieldname": "onglet_relation_client",
+   "fieldtype": "Tab Break",
+   "label": "Relation client"
+  },
+  {
+   "fieldname": "date_relation_client",
+   "fieldtype": "Date",
+   "label": "Début du calcul des primes Relation client",
+   "description": "Sans date, la fiche affiche une simulation. La synthèse ne compte aucune prime Relation client."
+  },
+  {
+   "fieldname": "section_rdv_rc",
+   "fieldtype": "Section Break",
+   "label": "Rendez-vous"
+  },
+  {
+   "fieldname": "bloc_rdv_mois",
+   "fieldtype": "Currency",
+   "label": "Montant mensuel des rendez-vous (DT)",
+   "default": "60",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "appels_delai_jours",
+   "fieldtype": "Int",
+   "label": "Délai pour appeler un client de la liste (jours)",
+   "default": "1",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "appels_min",
+   "fieldtype": "Percent",
+   "label": "Clients appelés dans le délai (%)",
+   "default": "85",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "entretiens_mois_min",
+   "fieldtype": "Int",
+   "label": "Entretiens réalisés dans le mois, au minimum",
+   "default": "130",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "rdv_tenus_min",
+   "fieldtype": "Percent",
+   "label": "Rendez-vous planifiés et tenus, au minimum (%)",
+   "default": "75",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "section_suivi_rc",
+   "fieldtype": "Section Break",
+   "label": "Suivi et caisse"
+  },
+  {
+   "fieldname": "bloc_suivi_mois",
+   "fieldtype": "Currency",
+   "label": "Montant mensuel du suivi et de la caisse (DT)",
+   "default": "40",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "caisses_en_retard_max",
+   "fieldtype": "Int",
+   "label": "Caisses comptées en retard, au maximum",
+   "default": "1",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "recontact_jours",
+   "fieldtype": "Int",
+   "label": "Délai pour rappeler un rendez-vous annulé (jours)",
+   "default": "3",
+   "non_negative": 1
+  },
+  {
+   "fieldname": "recontact_min",
+   "fieldtype": "Percent",
+   "label": "Rendez-vous rappelés dans le délai, au minimum (%)",
+   "default": "80",
+   "non_negative": 1
   },
   {
    "fieldname": "onglet_techniciens",
@@ -790,14 +917,14 @@
   {
    "fieldname": "note_politique",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Le délai laissé à chaque groupe de clients pour payer, compté depuis la <b>livraison</b>. Une vente encore en dette après ce délai, ou dont le chèque / la traite est revenu impayé, est marquée <b>« Hors règle »</b> sur la page des primes et sur « Relance paiements ». La prime n’est pas modifiée : on montre et on mesure. Les délais partent de la <b>date de livraison</b>, y compris pour un client <b>facturé au mois</b>. Les <b>espèces reçues</b> comptent comme encaissées à leur réception, sans attendre un dépôt bancaire. Un groupe absent du tableau n’a pas de règle ; une ligne <b>sans groupe</b> vaut pour tous les autres groupes.</p>"
+   "options": "<p class=\"text-muted\">Les conditions de paiement se règlent dans <a href=\"/app/clients-b2b\">Clients B2B</a> → Conditions de paiement, par groupe ou par accord client prioritaire. Les délais concernent la dette effectivement <b>livrée</b>. Selon le profil, ils partent de chaque <b>livraison</b> ou de la <b>fin du mois de livraison</b>. Les profils en trois tiers prévoient <b>1/3, 1/3 et le solde à 30, 60 et 90 jours</b>. Les espèces comptent comme encaissées à leur réception. Une dette livrée hors délai ou un chèque / une traite impayé est signalé « Hors règle » dans les primes et les relances. Cet indicateur de délai ne modifie pas la prime : les règlements reçus et leur vérification sont suivis séparément. Une ligne sans groupe sert de règle par défaut.</p>"
   },
   {
    "fieldname": "politique_paiement",
    "fieldtype": "Table",
    "label": "Politique de paiement",
    "options": "Config Prime Politique Paiement",
-   "description": "Exemple : Compte Pro, 60 jours de dette au plus, chèque ou traite en banque dans les 90 jours."
+   "description": "Les anciennes règles simples indiquent les jours de remise du chèque ou de la traite et de réception en banque après la livraison. Les profils et leurs dates de départ se consultent et se modifient dans Clients B2B → Conditions de paiement."
   },
   {
    "default": "0",
@@ -816,18 +943,18 @@
    "fieldtype": "Table",
    "label": "Accords de paiement",
    "options": "Config Prime Accord Paiement",
-   "description": "Un compromis passé avec un client : ses délais à lui passent avant la règle de son groupe. Se pose aussi depuis « Relance paiements » (bouton 🤝 sur le client)."
+   "description": "Les conditions particulières du client priment sur celles du groupe pendant leur validité. Pour choisir un profil simple ou en trois tiers : Clients B2B → Conditions de paiement."
   },
   {
    "fieldname": "date_prime_au_paiement",
    "fieldtype": "Date",
-   "label": "Prime comptée au paiement complet : ventes livrées à partir du",
-   "description": "Une vente encore en dette reste affichée, sa prime à zéro. La prime se compte au trimestre où la vente est payée en entier (un reste inférieur à la perte tolérée ne bloque pas) ; payée l’année suivante, elle compte l’année suivante. Vide = la prime se compte à la livraison, payée ou non."
+   "label": "Prime au prorata des règlements reçus : ventes livrées à partir du",
+   "description": "Chaque règlement reçu compte sa part de prime au trimestre de sa réception, jamais avant la livraison. La part non réglée reste en attente ; les règlements incertains doivent être vérifiés. Un chèque ou une traite compte à sa réception pour la prime, tandis que son encaissement bancaire est suivi séparément. Vide = prime comptée à la livraison."
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 22:00:00.000000",
+ "modified": "2026-12-09 21:20:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

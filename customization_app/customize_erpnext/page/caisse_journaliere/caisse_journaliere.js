@@ -149,6 +149,12 @@ class RapportCaisseJournaliere {
     if (frappe.model.can_create("BRS Bordereau Remise")) {
       $("#rcj-btn-bordereaux").show().on("click", () => rcj_bordereaux());
     }
+    if (!frappe.boot.sous_traitant && frappe.model.can_read("Demande Sourcing")) {
+      $("#rcj-btn-sourcing").show().on("click", async () => {
+        await frappe.require(["/assets/customization_app/css/demandes_sourcing.css", "/assets/customization_app/js/demandes_sourcing.js"]);
+        customization_app.sourcing.caisse();
+      });
+    }
     $("#rcj-btn-depense").on("click", () => rcj_depense(this));
     $("#rcj-btn-a-payer").on("click", () => rcj_depenses_a_payer(this));
     $("#rcj-btn-bl").on("click", () => rcj_depenses_bl(this));

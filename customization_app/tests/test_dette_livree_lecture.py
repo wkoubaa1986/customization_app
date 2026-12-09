@@ -1,0 +1,195 @@
+"""Valorisation et preuves de livraison, sans connexion ni écriture de base."""
+import json
+import unittest
+from collections import defaultdict
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import frappe
+from customization_app import dette_livree_lecture as lecture
+from customization_app import rapport_prime
+from customization_app.dette_livree_moteur import ventiler_commande
+
+
+def row(**kw):
+    return frappe._dict(kw)
+
+
+def document(name, total, **kw):
+    return row(name=name, customer="CLIENT", jour="2026-11-01", base_grand_total=total,
+               conversion_rate=1, **kw)
+
+
+def item(name, net, **kw):
+    return row(name=name, item_code=kw.pop("item_code", "ARTICLE"), base_net_amount=net,
+               base_amount=net, **kw)
+
+
+def tax(amount, detail=None, kind="On Net Total"):
+    return row(charge_type=kind, base_tax_amount_after_discount_amount=amount,
+               item_wise_tax_detail=json.dumps(detail or {}))
+
+
+class ReaderTestCase(unittest.TestCase):
+    def setUp(self):
+        rounding = patch("frappe.get_system_settings", return_value="Banker's Rounding (legacy)")
+        rounding.start()
+        self.addCleanup(rounding.stop)
+
+
+class TestValorisationLivraison(ReaderTestCase):
+    def test_ttc_apres_remise_et_frais_fixes_isoles(self):
+        ligne = item("L", 90)
+        ligne.base_amount = 120  # Prix TTC avant remise, inutilisable ici.
+        values, total, frais, errors = lecture._valoriser(document("BL", 109), [ligne],
+            [tax(18, {"ARTICLE": [20, 18]}), tax(1, kind="Actual")])
+        self.assertEqual((values, total, frais, errors), ({"L": 108}, 108, 1, []))
+
+    def test_tva_article_partagee_entre_deux_lignes(self):
+        values, total, _, errors = lecture._valoriser(document("BL", 119),
+            [item("A", 40), item("B", 60)], [tax(19, {"ARTICLE": [19, 19]})])
+        self.assertEqual(values, {"A": 47.6, "B": 71.4})
+        self.assertEqual((total, errors), (119, []))
+
+    def test_arrondis_conservent_exactement_le_total(self):
+        values, total, _, errors = lecture._valoriser(document("BL", .004),
+            [item("A", .001), item("B", .001), item("C", .001)],
+            [tax(.001, {"ARTICLE": [19, .00057]})])
+        self.assertAlmostEqual(sum(values.values()), total, places=9)
+        self.assertEqual(errors, [])
+
+    def test_taxe_ambigue_ne_devient_pas_une_repartition_inventee(self):
+        for taxes in ([tax(19)], [tax(19, kind="On Previous Row Amount")]):
+            values, _, _, errors = lecture._valoriser(document("BL", 119), [item("A", 100)], taxes)
+            self.assertTrue(errors)
+            self.assertEqual(values, {"A": 100})
+        self.assertEqual(lecture._json('[]'), {})
+
+    def test_devise_et_retour_conservent_le_signe(self):
+        header = document("RETOUR", -120)
+        header.conversion_rate = 2
+        values, total, _, errors = lecture._valoriser(header, [item("A", -100)],
+            [tax(-20, {"ARTICLE": [20, -10]})])
+        self.assertEqual((values, total, errors), ({"A": -120}, -120, []))
+
+
+class LectureFixture:
+    """Documents fiscaux et requêtes de lecture contrôlés ; aucune méthode d'écriture."""
+    def __init__(self):
+        self.order = document("SO", 1000, per_delivered=100)
+        self.order_items = [item("SO-L", 1000, qty=10, stock_qty=10, conversion_factor=1)]
+        self.bl = document("BL", 400, is_return=0)
+        self.bl_items = [item("BL-L", 400, qty=4, stock_qty=4, conversion_factor=1,
+                              against_sales_order="SO", so_detail="SO-L")]
+        self.payments = [row(name="D", party="CLIENT", payment_type="Receive", posting_date="2026-11-02",
+                             paid_to="Dettes - A&S", paid_from="Clients", source_exchange_rate=1,
+                             custom_source_sales_order="SO", reference_no="SO", mode_of_payment="Dettes"),
+                         row(name="P", party="CLIENT", payment_type="Receive", posting_date="2026-10-25",
+                             paid_to="Espèces - A&S", paid_from="Clients", source_exchange_rate=1,
+                             custom_source_sales_order="SO", reference_no="SO", mode_of_payment="Espèces")]
+        self.refs = [row(name="REF-D", parent="D", reference_doctype="Sales Order", reference_name="SO", allocated_amount=700),
+                     row(name="REF-P", parent="P", reference_doctype="Sales Order", reference_name="SO", allocated_amount=300)]
+        self.debts = {"SO": {"montant": 700}}
+        self.components = {"SO": [{"piece": "D", "montant": 700, "nature": "Dettes", "jour": "2026-11-02"}]}
+        self.missing = False
+        self.invoices = ({}, {}, {})
+        self.known_bls = {"BL", "BL-EXTERNE"}
+
+    def documents(self, kind, names):
+        if kind == "Sales Order":
+            return ({}, {}, {}) if self.missing else ({"SO": self.order}, {"SO": self.order_items}, defaultdict(list))
+        if kind == "Delivery Note":
+            return {"BL": self.bl}, {"BL": self.bl_items}, defaultdict(list)
+        if kind == "Sales Invoice":
+            return self.invoices
+        raise AssertionError(kind)
+
+    def sql(self, query, args=None, **kw):
+        if "SELECT name, customer FROM `tabSales Order`" in query:
+            return [("SO", "CLIENT")]
+        if "FROM `tabPayment Entry` WHERE" in query:
+            return self.payments
+        if "FROM `tabPayment Entry Reference`" in query:
+            return self.refs
+        if "FROM `tabJournal Entry`" in query:
+            return []
+        raise AssertionError(query)
+
+    def sql_list(self, query, args=None):
+        if "SELECT DISTINCT parent FROM `tabDelivery Note Item`" in query:
+            return ["BL"]
+        if "return_against IN" in query:
+            return []
+        if "SELECT name FROM `tabDelivery Note` WHERE name IN" in query:
+            return sorted(self.known_bls & set(args[0]))
+        raise AssertionError(query)
+
+    def read(self):
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(lecture, "_documents", side_effect=self.documents))
+            stack.enter_context(patch.object(lecture.frappe, "db", SimpleNamespace(sql=self.sql, sql_list=self.sql_list), create=True))
+            stack.enter_context(patch.object(rapport_prime, "_dettes_ouvertes", return_value=self.debts))
+            stack.enter_context(patch.object(rapport_prime, "_pieces_dettes_ouvertes", return_value=self.components))
+            return lecture.lire_commandes("SO", "2026-12-08")["SO"]
+
+
+class TestLectureDetteLivree(ReaderTestCase):
+    def test_acompte_deduit_une_fois_sur_quantites_reelles(self):
+        data = LectureFixture().read()
+        self.assertEqual(data["montant_non_livre"], 600)
+        self.assertFalse(data["complet"], "Le pourcentage affiché 100 ne prouve pas les quantités livrées")
+        self.assertEqual(sum(p["montant"] for p in data["couvertures"]), 300)
+        result = ventiler_commande(data, "2026-12-08")
+        self.assertEqual((result["total"], result["livree"], result["non_livree"]), (700, 100, 600))
+
+    def test_cheque_devenu_impaye_ne_couvre_pas_aussi_la_commande(self):
+        fixture = LectureFixture()
+        fixture.payments[0].paid_to = "Chèques à encaisser - A&S"
+        fixture.refs[0].allocated_amount = 1000
+        data = fixture.read()
+        self.assertEqual([x["piece"] for x in data["couvertures"]], ["P"])
+        self.assertEqual(ventiler_commande(data, "2026-12-08")["livree"], 100)
+
+    def test_reference_bl_externe_interdit_le_repli_bl_unique(self):
+        fixture = LectureFixture()
+        fixture.bl.base_grand_total = fixture.bl_items[0].base_net_amount = 1000
+        fixture.bl_items[0].qty = fixture.bl_items[0].stock_qty = 10
+        fixture.payments[0].reference_no = "BL-EXTERNE"
+        data = fixture.read()
+        self.assertTrue(data["complet"])
+        self.assertEqual(data["dettes"][0]["cibles"], ["BL-EXTERNE"])
+        self.assertEqual(ventiler_commande(data, "2026-12-08")["a_rapprocher"], 700)
+
+    def test_paiement_reference_bl_externe_ne_devient_pas_fifo(self):
+        fixture = LectureFixture()
+        fixture.payments[1].reference_no = "BL-EXTERNE"
+        data = fixture.read()
+        self.assertEqual(data["couvertures"][0]["cibles"], ["BL-EXTERNE"])
+        self.assertEqual(ventiler_commande(data, "2026-12-08")["a_rapprocher"], 700)
+
+    def test_commande_absente_ou_annulee_conserve_toute_la_dette(self):
+        fixture = LectureFixture()
+        fixture.missing = True
+        result = ventiler_commande(fixture.read(), "2026-12-08")
+        self.assertEqual((result["total"], result["a_rapprocher"]), (700, 700))
+
+    def test_ecart_de_composantes_conserve_le_solde_natif(self):
+        fixture = LectureFixture()
+        fixture.components["SO"][0]["montant"] = 600
+        result = ventiler_commande(fixture.read(), "2026-12-08")
+        self.assertEqual((result["total"], result["a_rapprocher"]), (700, 700))
+
+    def test_facture_contradictoire_interdit_le_repli_bl_unique(self):
+        fixture = LectureFixture()
+        fixture.bl.base_grand_total = fixture.bl_items[0].base_net_amount = 1000
+        fixture.bl_items[0].qty = fixture.bl_items[0].stock_qty = 10
+        facture = document("SI", 1000)
+        facture.customer = "AUTRE CLIENT"
+        fixture.invoices = ({"SI": facture}, {"SI": [item("SI-L", 1000, sales_order="SO", delivery_note="BL")]}, {})
+        fixture.refs[0].reference_doctype = "Sales Invoice"
+        fixture.refs[0].reference_name = "SI"
+        data = fixture.read()
+        self.assertTrue(data["complet"])
+        self.assertEqual(data["dettes"][0]["cibles"], ["facture_incoherente:SI"])
+        self.assertEqual(ventiler_commande(data, "2026-12-08")["a_rapprocher"], 700)

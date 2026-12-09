@@ -10,6 +10,43 @@ from unittest.mock import patch
 import frappe
 
 from customization_app import pilotage_stock as P
+from customization_app import pilotage_fournisseurs as F
+
+
+class TestFournisseursLocaux(unittest.TestCase):
+    def test_derniere_facture_unite_avoirs_et_solde_ouverture(self):
+        frappe.db.savepoint("prix_fournisseur")
+        try:
+            societe = F._societe()
+            nom = frappe.generate_hash(length=12)
+            fournisseur = frappe.get_doc(dict(doctype="Supplier", name=nom, supplier_name=nom, country="Tunisia"))
+            fournisseur.db_insert()
+            def facture(jour, lignes, avoir=0, ouverture="No"):
+                p = frappe.get_doc(dict(doctype="Purchase Invoice", name=frappe.generate_hash(length=14),
+                                        supplier=nom, company=societe, posting_date=jour, docstatus=1,
+                                        is_opening=ouverture, is_return=avoir))
+                p.db_insert()
+                for idx, (qty, stock_qty, uom, net) in enumerate(lignes, 1):
+                    frappe.get_doc(dict(doctype="Purchase Invoice Item", parent=p.name, parenttype=p.doctype,
+                                   parentfield="items", idx=idx, item_code=nom, item_name="Essai", uom=uom,
+                                   qty=qty, stock_qty=stock_qty, stock_uom="Nos", base_net_amount=net)).db_insert()
+                return p.name
+            facture("2024-01-01", [(3,3,"Nos",27)])
+            dernier = facture("2024-01-03", [(1,10,"Box",100), (5,5,"Nos",60)])
+            facture("2024-01-04", [(-2,-2,"Nos",-22)], avoir=1)
+            facture("2024-01-05", [(1,1,"Nos",999)], ouverture="Yes")
+            lignes = F._achats(societe, [nom])
+            fournisseurs = F._catalogue([frappe._dict(name=nom), frappe._dict(name="Sans achat")], lignes)
+            article = fournisseurs[0]["articles"][0]
+            self.assertEqual((article["facture"], article["unite"], article["quantite"], article["montant"]),
+                             (dernier, "Nos", 16, 165))
+            self.assertAlmostEqual(article["prix"], 160/15)
+            self.assertEqual(fournisseurs[1]["articles"], [])
+            historique = F.historique(nom, nom, "Essai", "Nos")
+            self.assertEqual(len(historique), 3)
+            self.assertEqual(historique[0]["quantite"], -2)
+        finally:
+            frappe.db.rollback(save_point="prix_fournisseur")
 
 
 class TestPilotageCalculs(unittest.TestCase):

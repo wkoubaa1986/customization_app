@@ -168,9 +168,15 @@ def zones_de_l_espace(esp: str | None = None) -> list[dict]:
                           order_by="est_espace desc, espace, code")
 
 
-def _zones_par_article() -> dict[str, list[str]]:
+def _espace_inventaire(v):
+    if v.get("controle_stock") and v.entrepot == frappe.db.get_single_value(S.CONFIG, "entrepot_hall"):
+        return "Hall"
+    return espace()
+
+
+def _zones_par_article(esp=None) -> dict[str, list[str]]:
     """Les zones de chaque article DANS l'espace de l'inventaire (les zones du Hall sont ignorées)."""
-    connues = {z.name for z in zones_de_l_espace()}
+    connues = {z.name for z in zones_de_l_espace(esp)}
     out = {}
     for r in frappe.get_all(Z.DOCTYPE_LIEN, filters={"parenttype": "Item", "zone": ["in", list(connues) or [""]]},
                             fields=["parent", "zone"], order_by="parent, idx"):
@@ -290,9 +296,9 @@ def _infos_articles(codes: list[str]) -> dict[str, dict]:
                                               fields=["name", "image", "description", "item_group", "stock_uom"])}
 
 
-def _zones_choix() -> list[dict]:
+def _zones_choix(esp=None) -> list[dict]:
     return [{"name": z.name, "espace": z.espace, "code": z.code, "est_espace": cint(z.est_espace)}
-            for z in zones_de_l_espace()]
+            for z in zones_de_l_espace(esp)]
 
 
 def _ecritures(v) -> list[dict]:
@@ -302,7 +308,10 @@ def _ecritures(v) -> list[dict]:
 
 
 def _resume(v) -> dict:
+    employee = frappe.db.get_value("Controle Stock Mensuel", v.controle_stock, "employee") if v.get("controle_stock") else None
     return {"name": v.name, "entrepot": v.entrepot, "date": str(v.date), "statut": v.statut,
+            "controle_stock": v.get("controle_stock"),
+            "compteur_designe": frappe.db.get_value("Employee", employee, "employee_name") if employee else None,
             "ouvert_par": frappe.utils.get_fullname(v.ouvert_par) if v.ouvert_par else None,
             "nb_lignes": cint(v.nb_lignes), "nb_comptes": cint(v.nb_comptes), "nb_ecarts": cint(v.nb_ecarts),
             "valeur_ecarts": flt(v.valeur_ecarts, 3), "valeur_manquants": flt(v.valeur_manquants, 3),
@@ -320,7 +329,10 @@ def en_cours():
     return frappe.db.get_value(INV, {"statut": EN_COURS}, "name", order_by="creation desc")
 
 
-def ouverts() -> list[str]:
+def ouverts(entrepot=None) -> list[str]:
+    if entrepot:
+        return frappe.db.sql_list("""select name from `tabInventaire Magasin`
+            where statut=%s and entrepot=%s order by creation for update""", (EN_COURS, entrepot))
     return frappe.get_all(INV, filters={"statut": EN_COURS}, pluck="name", order_by="creation")
 
 
@@ -411,6 +423,7 @@ def ouvrir_inventaire(zones=None, articles=None):
         frappe.throw(_("Zone hors de l’espace {0} : {1}").format(espace() or "du Magasin", ", ".join(inconnues)))
     m = S.magasin()
     S._verifier_entrepot(m)
+    frappe.db.get_value("Warehouse", m, "name", for_update=True)
 
     # La feuille que cet inventaire aurait : par articles, les articles choisis ; sinon ceux du périmètre.
     if articles:
@@ -426,11 +439,11 @@ def ouvrir_inventaire(zones=None, articles=None):
         lignes = _articles_magasin(m, zones)
 
     feuilles_par_articles = {}
-    for n in ouverts():
+    for n in ouverts(m):
         doc = frappe.get_doc(INV, n)
         p, arts = _perimetre(doc), _articles_choisis(doc)
         if arts:
-            if articles and set(arts) == set(articles):
+            if articles and set(arts) == set(articles) and not doc.get("controle_stock"):
                 return n
             if est_complet(zones, articles):
                 frappe.throw(_("L’inventaire {0} ({1}) est en cours : clôturez-le avant d’ouvrir un inventaire de tout le Magasin.")
@@ -470,7 +483,7 @@ def apercu_ouverture():
     ses zones (l'écran en déduit les articles de chaque zone), et l'inventaire ouvert qui le porte déjà."""
     _acces()
     pris = {}
-    for n in ouverts():
+    for n in ouverts(S.magasin()):
         for l in frappe.get_doc(INV, n).lignes:
             pris[l.item_code] = n
     articles = _articles_magasin(S.magasin())
@@ -484,7 +497,7 @@ def apercu_ouverture():
 
 
 def _ouvert(name):
-    v = frappe.get_doc(INV, name)
+    v = frappe.get_doc(INV, name, for_update=True)
     if v.statut != EN_COURS:
         frappe.throw(_("Cet inventaire n’est plus en cours ({0}).").format(v.statut))
     return v
@@ -496,7 +509,16 @@ def _rafraichir(v) -> bool:
     Rend True si quelque chose a changé (la fiche est alors enregistrée)."""
     qtes = S._quantites([l.item_code for l in v.lignes], [v.entrepot])
     change = False
+    zones = _zones_par_article(_espace_inventaire(v)) if v.get("controle_stock") else None
     for l in v.lignes:
+        if zones is not None:
+            emplacements = Z.SEPARATEUR.join(zones.get(l.item_code, []))
+            if set(emplacements.split(Z.SEPARATEUR)) != set((l.zones or "").split(Z.SEPARATEUR)):
+                l.zones = emplacements
+                l.comptes = None
+                l.compte, l.qte_comptee = 0, 0
+                l.compte_le, l.compte_par = None, None
+                change = True
         if l.compte:
             continue
         nouveau = qtes.get((l.item_code, v.entrepot), 0.0)
@@ -561,7 +583,8 @@ def detail_inventaire(name):
                        "compte_par": frappe.utils.get_fullname(l.compte_par) if l.compte_par else None,
                        "compte_le": str(l.compte_le) if l.compte_le else None,
                        "zones_ajoutees": _zones_ajoutees(l)})
-    return {"fiche": _resume(v), "zones": _zones_choix(), "espace": espace(), "sans_zone": SANS_ZONE,
+    esp = _espace_inventaire(v)
+    return {"fiche": _resume(v), "zones": _zones_choix(esp), "espace": esp, "sans_zone": SANS_ZONE,
             "lignes": lignes, "voir_valeur": S.est_responsable()}
 
 
@@ -574,7 +597,7 @@ def enregistrer_inventaire(name, comptes):
     comptes = S._dict_json(comptes)
     if not comptes:
         return _resume(v)
-    zones_connues = {z.name for z in zones_de_l_espace()}      # une case du Hall n'a pas sa place ici
+    zones_connues = {z.name for z in zones_de_l_espace(_espace_inventaire(v))}
     codes = [l.item_code for l in v.lignes if l.item_code in comptes]
     qtes = S._quantites(codes, [v.entrepot])
     for l in v.lignes:
@@ -608,9 +631,9 @@ def _zones_ajoutees(l) -> list[str]:
     return [z for z in (l.zones_ajoutees or "").split(Z.SEPARATEUR) if z]
 
 
-def _poser_zones(l):
+def _poser_zones(l, esp=None):
     """Réécrit les emplacements de la ligne d'après la fiche article (zones de l'espace seulement)."""
-    l.zones = Z.SEPARATEUR.join(_zones_par_article().get(l.item_code, [])) or None
+    l.zones = Z.SEPARATEUR.join(_zones_par_article(esp).get(l.item_code, [])) or None
 
 
 @frappe.whitelist()
@@ -633,6 +656,15 @@ def ajouter_article(name, item_code, zone):
     """Ajoute un article existant et son emplacement dans le périmètre, sans toucher aux comptages."""
     _acces()
     v = _ouvert(name)
+    if v.get("controle_stock"):
+        frappe.throw(_("Ce recomptage porte sur les articles en écart du contrôle validé."))
+    frappe.db.get_value("Warehouse", v.entrepot, "name", for_update=True)
+    autres = frappe.db.sql("""select v.name from `tabInventaire Magasin` v
+        join `tabInventaire Magasin Ligne` l on l.parent=v.name
+        where v.entrepot=%s and v.statut=%s and v.name!=%s and l.item_code=%s limit 1 for update""",
+        (v.entrepot, EN_COURS, v.name, item_code))
+    if autres:
+        frappe.throw(_("Cet article figure déjà dans l’inventaire {0}.").format(autres[0][0]))
     i = frappe.db.get_value("Item", item_code, ["item_name", "disabled", "is_stock_item", "valuation_rate"], as_dict=True)
     if not i or i.disabled or not i.is_stock_item:
         frappe.throw(_("Choisissez un article actif suivi en stock."))
@@ -670,12 +702,13 @@ def ajouter_emplacement(name, item_code, zone):
     _acces()
     v = _ouvert(name)
     l = _ligne(v, item_code)
-    if zone not in {z.name for z in zones_de_l_espace()}:
+    esp = _espace_inventaire(v)
+    if zone not in {z.name for z in zones_de_l_espace(esp)}:
         frappe.throw(_("{0} n’est pas un emplacement de l’espace {1}.").format(zone, espace() or "du Magasin"))
     if Z._ajouter(item_code, zone):
         Z._resynchroniser(item_code)
         l.zones_ajoutees = Z.SEPARATEUR.join(_zones_ajoutees(l) + [zone])
-    _poser_zones(l)
+    _poser_zones(l, esp)
     _sauver(v)
     return {"zones": [z for z in (l.zones or "").split(Z.SEPARATEUR) if z], "zones_ajoutees": _zones_ajoutees(l)}
 
@@ -697,7 +730,7 @@ def retirer_emplacement(name, item_code, zone):
         l.comptes = json.dumps(cases, ensure_ascii=False) if cases else None
         l.compte = 1 if cases else 0
         l.qte_comptee = sommer_cases(cases) if cases else 0
-    _poser_zones(l)
+    _poser_zones(l, _espace_inventaire(v))
     _recalculer(v)
     _sauver(v)
     return {"zones": [z for z in (l.zones or "").split(Z.SEPARATEUR) if z], "zones_ajoutees": _zones_ajoutees(l)}
@@ -730,6 +763,9 @@ def _preparer_cloture(v) -> dict:
             continue
         actuelle = qtes.get((l.item_code, v.entrepot), 0.0)
         l.qte_systeme_cloture = actuelle
+        if v.get("controle_stock") and taux_bin.get(l.item_code, 0) > 0:
+            l.taux = taux_bin[l.item_code]
+            l.taux_saisi = 0
         l.qte_rapprochee = quantite_rapprochee(flt(l.qte_systeme, 6), flt(l.qte_comptee, 6), actuelle)
         l.bouge = 1 if abs(flt(actuelle, 6) - flt(l.qte_systeme, 6)) > 1e-6 else 0
         if l.bouge:
@@ -744,7 +780,7 @@ def _preparer_cloture(v) -> dict:
                                   "qte_rapprochee": flt(l.qte_rapprochee, 6)})
             else:
                 a_rapprocher.append(l)
-        elif (flt(l.get("taux_saisi"), 6) > 0 and flt(actuelle, 6) > 0
+        elif (not v.get("controle_stock") and flt(l.get("taux_saisi"), 6) > 0 and flt(actuelle, 6) > 0
               and abs(flt(l.taux_saisi, 6) - flt(taux_bin.get(l.item_code), 6)) > 1e-6):
             a_rapprocher.append(l)
             taux_seuls.add(l.item_code)
@@ -790,6 +826,10 @@ def definir_taux(name, item_code, taux=None):
     v = _ouvert(name)
     l = _ligne(v, item_code)
     t = flt(taux, 6)
+    if v.get("controle_stock") and t and frappe.db.get_value(
+        "Bin", {"item_code": item_code, "warehouse": v.entrepot}, "valuation_rate"
+    ):
+        frappe.throw(_("Le recomptage utilise le coût du stock dans ce dépôt."))
     if t < 0:
         frappe.throw(_("Le taux de valorisation ne peut pas être négatif."))
     pf = _plafonds([item_code]).get(item_code)
@@ -870,7 +910,24 @@ def cloturer_inventaire(name, note=None):
     Toutes les écritures et la fiche sont enregistrées dans la même transaction."""
     _acces()
     v = _ouvert(name)
+    if v.get("controle_stock"):
+        zones_actuelles = _zones_par_article(_espace_inventaire(v))
+        # Une autre correction passée depuis la saisie peut avoir déjà régularisé le même écart.
+        corriges = frappe.db.sql_list("""select distinct l.item_code from `tabInventaire Magasin Ligne` l
+            join `tabStock Ledger Entry` s on s.item_code=l.item_code and s.warehouse=%s
+            where l.parent=%s and s.is_cancelled=0 and s.voucher_type='Stock Reconciliation'
+              and s.creation > l.compte_le""", (v.entrepot, v.name))
+        if corriges:
+            frappe.throw(_("Une réconciliation est intervenue depuis la saisie. Recomptez ces articles et enregistrez leurs quantités à nouveau : {0}.").format(", ".join(corriges)))
+        for ligne in v.lignes:
+            zones = set(zones_actuelles.get(ligne.item_code) or [SANS_ZONE])
+            if not ligne.compte or zones != set(_charger_cases(ligne)):
+                frappe.throw(_("Renseignez toutes les zones de {0}, y compris les zéros, avant de clôturer le recomptage.").format(ligne.item_code))
     bilan = _preparer_cloture(v)
+    if v.get("controle_stock"):
+        if bilan["sans_taux"]:
+            frappe.throw(_("Renseignez le coût des articles sans taux avant de clôturer le recomptage."))
+        _recalculer(v)
     retenus = {x["item_code"] for x in bilan["a_rapprocher"]}     # écart de quantité, ou taux saisi seul
     lignes = [l for l in v.lignes if l.compte and not l.sans_taux and l.item_code in retenus]
     v.rapprochement = _rapprochement(v, [l for l in lignes if l.qte_rapprochee >= 0])

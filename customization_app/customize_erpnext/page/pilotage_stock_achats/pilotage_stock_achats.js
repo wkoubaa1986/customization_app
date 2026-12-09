@@ -14,6 +14,7 @@ frappe.pages["pilotage-stock-achats"].on_page_show = function (wrapper) {
 };
 
 const PSA_API = "customization_app.pilotage_stock.";
+const PSA_SUPPLIERS_API = "customization_app.pilotage_fournisseurs.";
 const PSA_IMPORT_API = "customization_app.pilotage_import.";
 const PSA_IMPORT_SOURCES_API = "customization_app.pilotage_import_sources.";
 const PSA_IMPORT_CONTAINERS_API = "customization_app.pilotage_import_containers.";
@@ -30,6 +31,7 @@ const PSA_STATUS = {
 const psaEsc = (value) => frappe.utils.escape_html(value == null ? "" : String(value));
 const psaNum = (value) => value == null || value === "" || !Number.isFinite(Number(value)) ? "—" : Number(value).toLocaleString("fr-FR", { maximumFractionDigits: 3 });
 const psaQty = (value, uom) => `${psaNum(value)}${uom ? ` ${psaEsc(uom)}` : ""}`;
+const psaPrix = value => value == null ? "—" : Number(value).toLocaleString("fr-FR", {minimumFractionDigits:3, maximumFractionDigits:6});
 const psaStockQty = (value, uom) => Number.isFinite(Number(value)) && Number(value) < 0
   ? `<span class="ps-negative-stock">${psaQty(value, uom)}</span>` : psaQty(value, uom);
 const psaCommitQty = (value, uom) => {
@@ -74,6 +76,7 @@ class PilotageStockAchats {
     this.photoKeys = new Map();
     this.bundleView = { key: null, warehouse: "", state: "all", component: "" };
     this.imports = { data: null, loading: false, error: null, sequence: 0, delay: 0, lead: "" };
+    this.localSuppliers = { data: null, error: null, loading: false, opened: new Set(), closed: new Set() };
     this.filters = { search: "", warehouse: "", group: "", status: "", period: 90, alertDays: 14 };
     const assistantBridge = window.customization_app?.stock_achats_assistant;
     this.assistant = (assistantBridge?.isAllowed?.() === true ? assistantBridge.registerPilotage?.(this) : null) || {
@@ -131,6 +134,25 @@ class PilotageStockAchats {
 
   bind() {
     let timer;
+    this.part("supplier-search").on("input", () => {
+      this.localSuppliers.closed.clear();
+      this.renderLocalSuppliers();
+    });
+    this.$root.on("click", "[data-local-supplier]", (event) => {
+      const button = $(event.currentTarget);
+      const supplier = this.localSuppliers.data.fournisseurs[Number(button.attr("data-local-supplier"))].name;
+      const {opened, closed} = this.localSuppliers;
+      if (button.attr("aria-expanded") === "true") { opened.delete(supplier); closed.add(supplier); }
+      else { opened.add(supplier); closed.delete(supplier); }
+      this.renderLocalSuppliers();
+      this.part("supplier-results").find(`[data-local-supplier="${button.attr("data-local-supplier")}"]`).trigger("focus");
+    });
+    this.$root.on("click", "[data-local-history]", (event) => {
+      const [s, a] = $(event.currentTarget).attr("data-local-history").split(":").map(Number);
+      const supplier = this.localSuppliers.data.fournisseurs[s];
+      this.showLocalHistory(supplier, supplier.articles[a]);
+    });
+    this.$root.on("click", "[data-local-retry]", () => this.loadLocalSuppliers());
     this.$root.on("click", "[data-import-assistant]", (event) => {
       const row = this.imports.data && this.imports.data.rows[Number($(event.currentTarget).attr("data-import-assistant"))];
       if (row) this.assistant.open({ item_code: row.item_code, warehouse: row.warehouse }, "Explique-moi cet article et son besoin d’achat local.");
@@ -252,6 +274,7 @@ class PilotageStockAchats {
 
   async load() {
     const current = ++this.sequence;
+    Object.assign(this.localSuppliers, {data: null, loading: false, error: null});
     this.imports.sequence += 1;
     this.imports.data = null;
     this.imports.loading = false;
@@ -344,6 +367,7 @@ class PilotageStockAchats {
 
   render() {
     if (!this.data) return;
+    this.$root.toggleClass("ps-local-buying", ["suppliers", "sourcing"].includes(this.tab));
     const meta = this.data.meta;
     const date = meta.as_of ? `${psaDate(meta.as_of)} ${psaEsc(String(meta.as_of).slice(11, 16))}` : "date non communiquée";
     this.part("freshness").html(`Actualisé le ${date}${meta.company ? ` · ${psaEsc(meta.company)}` : ""} · historique ${psaNum(meta.period_days || this.filters.period)} jours`);
@@ -371,7 +395,7 @@ class PilotageStockAchats {
 
   renderTab() {
     if (!this.data) return;
-    const renderer = { analysis: "renderAnalysis", priorities: "renderPriorities", stocks: "renderStocks", bundles: "renderBundles", purchases: "renderPurchases", imports: "renderImports", settings: "renderSettings" }[this.tab];
+    const renderer = { analysis: "renderAnalysis", priorities: "renderPriorities", stocks: "renderStocks", bundles: "renderBundles", purchases: "renderPurchases", suppliers: "renderLocalSuppliers", sourcing: "renderSourcing", imports: "renderImports", settings: "renderSettings" }[this.tab];
     if (renderer) { this[renderer](); this.bindPhotoErrors(this.panel(this.tab)); }
   }
 
@@ -690,6 +714,88 @@ class PilotageStockAchats {
     this.panel("purchases").html('<div class="ps-panel-head"><div><h3>Réceptions attendues</h3><p class="ps-muted">Quantités restant à recevoir sur les commandes fournisseurs. Une réception attendue après le besoin ne résout pas une rupture avant cette date.</p></div></div>' + this.table(
       ["Commande / fournisseur", "Article", "Destination", "Reste à recevoir", "Date attendue", "État"],
       page.items.map((purchase) => `<tr><td>${psaLink("Purchase Order", purchase.name)}<span class="ps-cell-note">${psaEsc(purchase.supplier)}</span></td><td class="ps-item">${this.itemCell(purchase)}</td><td>${psaEsc(psaShort(purchase.warehouse))}</td><td class="ps-number">${psaQty(purchase.qty, purchase.uom)}</td><td>${psaDate(purchase.date)}</td><td>${purchase.overdue ? psaStatus("critique", "En retard") : purchase.date ? psaStatus("ok", "Attendue") : psaStatus("a_regler", "Date à préciser")}</td></tr>`).join("")) + page.footer);
+  }
+
+  async renderSourcing() {
+    this.part("freshness").text("Demandes envoyées depuis les caisses");
+    const panel = this.panel("sourcing");
+    await frappe.require(["/assets/customization_app/css/demandes_sourcing.css", "/assets/customization_app/js/demandes_sourcing.js"]);
+    if (this.tab === "sourcing") customization_app.sourcing.afficher(panel, true);
+  }
+
+  async loadLocalSuppliers() {
+    const state = this.localSuppliers, current = this.sequence;
+    if (state.loading) return;
+    state.loading = true;
+    state.error = null;
+    this.renderLocalSuppliers();
+    try {
+      const result = await frappe.call({method: PSA_SUPPLIERS_API + "catalogue", error: () => {}});
+      if (!Array.isArray(result?.message?.fournisseurs)) throw new Error();
+      if (current === this.sequence) state.data = result.message;
+    } catch (error) {
+      if (current === this.sequence) state.error = error?.status === 403 ?
+        "Vos droits ne permettent pas de consulter ces achats." : "Les fournisseurs n’ont pas pu être chargés.";
+    } finally {
+      if (current === this.sequence) {
+        state.loading = false;
+        if (this.tab === "suppliers") this.renderLocalSuppliers();
+      }
+    }
+  }
+
+  renderLocalSuppliers() {
+    const state = this.localSuppliers, results = this.part("supplier-results");
+    this.part("supplier-count").empty();
+    if (state.loading) { results.html('<div class="ps-state" role="status">Chargement des fournisseurs…</div>'); return; }
+    if (state.error) {
+      results.html(`<div class="ps-state" role="alert">${psaEsc(state.error)} <button type="button" class="btn btn-default btn-xs" data-local-retry>Réessayer</button></div>`);
+      return;
+    }
+    if (!state.data) { this.loadLocalSuppliers(); return; }
+    this.part("freshness").text(state.data.societe + " · Historique des factures d’achat");
+    const normalize = value => String(value || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+    const query = normalize(this.part("supplier-search").val()).trim();
+    const devise = psaEsc(state.data.devise);
+    const rows = [];
+    let count = 0;
+    state.data.fournisseurs.forEach((s, index) => {
+      const fournisseurTrouve = normalize(s.supplier_name + " " + s.name).includes(query);
+      const articles = s.articles.map((a, i) => ({a, i})).filter(({a}) =>
+        fournisseurTrouve || normalize(a.nom + " " + a.code).includes(query));
+      if (!fournisseurTrouve && !articles.length) return;
+      count++;
+      const ouvert = !state.closed.has(s.name) && (state.opened.has(s.name) || !fournisseurTrouve);
+      const nom = psaEsc(s.supplier_name || s.name);
+      rows.push(`<tr><th scope="row"><button type="button" class="ps-supplier-toggle" data-local-supplier="${index}" aria-expanded="${ouvert}"><span aria-hidden="true">${ouvert ? "▾" : "▸"}</span> ${nom}</button>${s.disabled ? '<span class="ps-cell-note">Désactivé</span>' : ""}</th><td class="ps-number">${psaNum(s.articles.length)}</td><td class="ps-number">${psaNum(s.montant)}</td></tr>`);
+      if (!ouvert) return;
+      const achats = articles.map(({a, i}) => `<tr><td>${this.itemCell({...a, item_code:a.code, item_name:a.nom || a.code})}</td>
+        <td class="ps-number">${psaQty(a.quantite,a.unite)}</td><td class="ps-number">${psaPrix(a.prix)}${a.prix != null && a.unite ? ` / ${psaEsc(a.unite)}` : ""}</td>
+        <td>${psaDate(a.date)}${a.facture ? `<span class="ps-cell-note">${psaLink("Purchase Invoice",a.facture)}</span>` : ""}</td>
+        <td><button type="button" class="btn btn-default btn-xs" data-local-history="${index}:${i}">Historique</button></td></tr>`).join("");
+      rows.push(`<tr class="ps-supplier-items"><td colspan="3">${achats ? this.table(["Article","Quantité nette","Dernier prix HT (" + devise + ")","Dernier achat",""],achats) : '<div class="ps-empty">Aucun achat facturé pour ce fournisseur.</div>'}</td></tr>`);
+    });
+    this.part("supplier-count").text(count + " fournisseur(s) sur " + state.data.fournisseurs.length);
+    results.html(this.table(["Fournisseur","Articles du fournisseur","Total fournisseur HT (" + devise + ")"], rows.join("")));
+    this.bindPhotoErrors(results);
+  }
+
+  async showLocalHistory(supplier, article) {
+    const devise = psaEsc(this.localSuppliers.data.devise);
+    const dialog = new frappe.ui.Dialog({title:"Historique des achats", size:"large", fields:[{fieldtype:"HTML",fieldname:"achats"}]});
+    const body = dialog.fields_dict.achats.$wrapper.addClass("ps-dialog");
+    body.text("Chargement de l’historique…"); dialog.show();
+    try {
+      const result = await frappe.call({method:PSA_SUPPLIERS_API + "historique", error:() => {},
+        args:{fournisseur:supplier.name, code:article.code || "", nom:article.nom || "", unite:article.unite || ""}});
+      if (!Array.isArray(result?.message)) throw new Error();
+      const rows = result.message.map(r => `<tr><td>${psaDate(r.date)}</td><td>${psaLink("Purchase Invoice",r.facture)}${r.avoir ? " · Avoir" : ""}</td>
+        <td class="ps-number">${psaQty(r.quantite,article.unite)}</td><td class="ps-number">${psaPrix(r.prix)}</td><td class="ps-number">${psaNum(r.montant)}</td></tr>`).join("");
+      body.html(`<p><strong>${psaEsc(supplier.supplier_name || supplier.name)}</strong></p>` +
+        this.itemCell({...article, item_code:article.code, item_name:article.nom || article.code}) +
+        this.table(["Date","Facture","Quantité","Prix unitaire HT (" + devise + ")","Montant HT (" + devise + ")"],rows));
+      this.bindDialogPhotos(body);
+    } catch { body.text("L’historique n’a pas pu être chargé. Rouvrez-le pour réessayer."); }
   }
 
   importArgs() {

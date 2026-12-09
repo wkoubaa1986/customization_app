@@ -1,0 +1,102 @@
+{
+ "doctype": "DocType",
+ "name": "Controle Stock Mensuel",
+ "autoname": "field:cle",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "fields": [
+  {
+   "fieldname": "cle",
+   "fieldtype": "Data",
+   "label": "Identifiant",
+   "read_only": 1
+  },
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "label": "Employé",
+   "options": "Employee",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mois",
+   "fieldtype": "Date",
+   "label": "Mois",
+   "read_only": 1
+  },
+  {
+   "fieldname": "publie_le",
+   "fieldtype": "Date",
+   "label": "Publié le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "statut",
+   "fieldtype": "Select",
+   "label": "État",
+   "options": "À compter\nÀ valider\nValidé",
+   "read_only": 1
+  },
+  {
+   "fieldname": "validateur",
+   "fieldtype": "Link",
+   "label": "Validateur désigné",
+   "options": "Employee",
+   "read_only": 1
+  },
+  {
+   "fieldname": "valide_par",
+   "fieldtype": "Link",
+   "label": "Validé par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "valide_le",
+   "fieldtype": "Datetime",
+   "label": "Validé le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "valeur_comptee",
+   "fieldtype": "Currency",
+   "label": "Valeur comptée",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "ecart_net",
+   "fieldtype": "Currency",
+   "label": "Écart net",
+   "read_only": 1,
+   "precision": "3"
+  },
+  {
+   "fieldname": "feuille",
+   "fieldtype": "Long Text",
+   "label": "Feuille de comptage",
+   "read_only": 1
+  }
+ ],
+ "field_order": [
+  "cle",
+  "employee",
+  "mois",
+  "publie_le",
+  "statut",
+  "validateur",
+  "valide_par",
+  "valide_le",
+  "valeur_comptee",
+  "ecart_net",
+  "feuille"
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1
+  }
+ ],
+ "creation": "2026-12-09 12:00:00",
+ "modified": "2026-12-09 15:10:00"
+}

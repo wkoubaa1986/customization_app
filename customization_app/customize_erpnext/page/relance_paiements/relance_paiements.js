@@ -105,6 +105,12 @@ class RelancePaiements {
 		.rp-accord-btn { border:0; background:none; cursor:pointer; padding:0 3px; font-size:12px; line-height:1; opacity:.45; }
 		.rp-accord-btn:hover { opacity:1; }
 		.rp-hors { display:inline-block; margin-top:3px; font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:8px; background:#f97316; color:#fff; white-space:nowrap; }
+		.rp-dette-livree-resume { margin-top:4px; font-size:11px; color:#334155; }
+		.rp-dette-livree-resume .alerte { color:#92400e; font-weight:600; }
+		.rp-dette-livree-detail { padding:10px; border-bottom:1px solid #e2e8f0; font-size:12px; }
+		.rp-dette-livree-detail summary { cursor:pointer; font-weight:600; }
+		.rp-dette-livree-detail p { margin:7px 0; color:#475569; }
+		.rp-dette-livree-detail .rp-anomalies { color:#92400e; margin:7px 0; padding-left:20px; }
 		.rp-qui-ligne { display:flex; align-items:center; gap:4px; }
 		.rp-qui-main { font-size:11px; }
 		.rp-qui-edit { border:0; background:none; color:#64748b; cursor:pointer; padding:0 3px; font-size:13px; line-height:1; }
@@ -552,11 +558,13 @@ class RelancePaiements {
 	render_kpis() {
 		const k = this.kpi;
 		this.$kpis.html(`
-			<div class="rp-kpi main"><div class="lbl">Total à relancer</div><div class="val">${this.tnd(k.total_a_relancer)}</div></div>
+			<div class="rp-kpi main"><div class="lbl">Solde comptable</div><div class="val">${this.tnd(k.total_a_relancer)}</div></div>
 			<div class="rp-kpi clients"><div class="lbl">Clients concernés</div><div class="val">${k.nb_clients || 0}</div></div>
-			<div class="rp-kpi dettes"><div class="lbl">Total dettes</div><div class="val">${this.tnd(k.total_dettes)}</div></div>
+			<div class="rp-kpi dettes"><div class="lbl">Compte de dette</div><div class="val">${this.tnd(k.total_dettes)}</div></div>
 			<div class="rp-kpi cheques"><div class="lbl">Chèques sans provision</div><div class="val">${this.tnd(k.total_cheques)}</div></div>
 			<div class="rp-kpi traites"><div class="lbl">Traites sans provision</div><div class="val">${this.tnd(k.total_traites)}</div></div>
+			${k.total_livre === undefined ? '' : `<div class="rp-kpi dettes"><div class="lbl">Dette livrée</div><div class="val">${this.tnd(k.total_livre)}</div>
+				<div class="sous">Non livrée : ${this.tnd(k.total_non_livre)}<br>À rapprocher : ${this.tnd(k.total_a_rapprocher)}</div></div>`}
 			${this.kpi_badges_html()}
 		`);
 	}
@@ -611,7 +619,46 @@ class RelancePaiements {
 
 	// Politique de paiement (Config Prime) : ce client a une vente qui a dépassé le délai de son groupe.
 	hors_regle_html(c) {
-		return this.hors_regle_seul_html(c) + this.accord_html(c);
+		return this.hors_regle_seul_html(c) + this.accord_html(c) + this.dette_livree_resume_html(c);
+	}
+
+	// Le solde comptable reste la base des relances ; seuls les montants rattachés à un BL ont un âge de livraison.
+	dette_livree_resume_html(c) {
+		const v = c.dette_livree;
+		if (!v) return '';
+		return `<div class="rp-dette-livree-resume"><b>${__('Dette livrée')} : ${this.tnd(v.livree)}</b>`
+			+ (Number(v.non_livree) > 0.0005 ? `<br>${__('Non livrée')} : ${this.tnd(v.non_livree)}` : '')
+			+ (Number(v.a_rapprocher) > 0.0005 ? `<br><span class="alerte">${__('À rapprocher')} : ${this.tnd(v.a_rapprocher)}</span>` : '')
+			+ ((v.anomalies || []).length ? `<br><span class="alerte">${__('Rapprochement à vérifier dans les détails')}</span>` : '')
+			+ '</div>';
+	}
+
+	dette_livree_detail_html(c) {
+		const v = c && c.dette_livree;
+		if (!v) return '';
+		const jour = (d) => d ? this.esc(frappe.datetime.str_to_user(d)) : '—';
+		const methode = (m) => this.esc(({ reference_bl: 'Référence BL explicite', facture_bl: 'Facture liée au BL', bl_unique: 'Seul BL de la commande', fifo: 'FIFO — livraisons les plus anciennes' })[m] || m || 'À vérifier');
+		const lots = (v.livraisons || []).map((l) => {
+			const s = l.situation;
+			const etat = !s ? __('Règle non évaluée') : s.etat === 'hors'
+				? (s.motif === 'impaye' ? __('Hors règle · impayé') : `${__('Hors règle')} · ${Number(s.retard) || 0} j`)
+				: ({ couverte: __('Échéances couvertes'), delai: __('Délai en cours'), ok: s.type_profil === 'tiers' ? __('Couverture constatée') : __('Réglée dans le délai'), retard: s.type_profil === 'tiers' ? __('Retard constaté') : __('Réglée en retard'), a_rapprocher: __('À rapprocher'), non_livree: __('Non livrée'), sous_seuil: __('Sous le seuil d’alerte') })[s.etat] || __('À vérifier');
+			const limites = s && s.type_profil === 'tiers' ? (s.echeances || []).map((e,i) => {
+                const montant = s.echeances_fiables && e.montant_restant != null ? this.fmt(e.montant_restant) : __('À vérifier');
+                const statut = ({couverte:__('Échéance couverte'),delai:__('Délai en cours'),hors:__('À régulariser'),a_rapprocher:__('À vérifier'),sous_seuil:__('Petit solde à régler')})[e.etat] || __('À vérifier');
+                return `${i === 2 ? __('Solde') : '1/3'} : ${jour(e.limite)} · ${__('reste')} ${this.esc(montant)} · ${this.esc(statut)}`;
+            }).join('<br>') || __('Échéances à vérifier') : s ? [s.limite ? `${__('Chèque ou traite à remettre')} : ${jour(s.limite)}` : '', s.limite_banque ? `${__('Banque')} : ${jour(s.limite_banque)}` : ''].filter(Boolean).join('<br>') : '';
+			return `<tr><td>${this.puce_piece('Sales Order', l.commande)}</td><td>${this.puce_piece('Delivery Note', l.bl)}</td>
+				<td>${jour(l.jour)}</td><td class="num">${this.fmt(l.montant)}</td>
+				<td>${this.esc(l.nature || '')}${l.piece ? `<div>${this.esc(l.piece)}</div>` : ''}</td>
+				<td>${methode(l.methode)}${l.preuve ? `<div>${this.esc(l.preuve)}</div>` : ''}</td><td>${limites || '—'}</td><td>${this.esc(etat)}</td></tr>`;
+		}).join('');
+		const anomalies = (v.anomalies || []).length ? `<ul class="rp-anomalies">${v.anomalies.map((a) => `<li>${this.esc(a)}</li>`).join('')}</ul>` : '';
+		return `<details class="rp-dette-livree-detail"><summary>${__('Dette par livraison')} · ${__('livrée')} ${this.tnd(v.livree)}</summary>
+			<p>${__('Part du solde comptable analysée')} : <b>${this.tnd(v.total)}</b> = ${__('livrée')} ${this.tnd(v.livree)} + ${__('non livrée')} ${this.tnd(v.non_livree)} + ${__('à rapprocher')} ${this.tnd(v.a_rapprocher)}.</p>
+			<p>${__('Chaque montant livré suit son profil : date du BL ou fin du mois de livraison. Le non livré ne consomme pas de délai ; la part à rapprocher attend une attribution fiable. Les espèces sont encaissées à leur réception.')}</p>
+			${anomalies}${lots ? `<table class="rp-detail-table"><thead><tr><th>${__('Commande')}</th><th>BL</th><th>${__('Livraison')}</th><th class="num">${__('Reste livré')}</th><th>${__('Dette / pièce')}</th><th>${__('Affectation')}</th><th>${__('Dates limites')}</th><th>${__('Situation')}</th></tr></thead><tbody>${lots}</tbody></table>` : `<p>${__('Aucune dette attribuée à une livraison.')}</p>`}
+		</details>`;
 	}
 
 	// 🤝 Accord de paiement du client (ses délais à lui, avant la règle de son groupe). Le bouton n'apparaît que pour
@@ -621,20 +668,25 @@ class RelancePaiements {
 		if (a === undefined) return '';
 		if (!a) return peut ? ` <button type="button" class="rp-accord-btn" title="${__('Poser un accord de paiement avec ce client')}">🤝</button>` : '';
 		const fin = a.valable_jusqu_au ? ` · ${__('jusqu’au')} ${frappe.datetime.str_to_user(a.valable_jusqu_au)}` : '';
-		const detail = `${a.remarque || ''} — ${__('dette acceptée')} ${a.jours_dette} j`
+		const detail = a.type_profil === 'tiers' ? `${a.remarque || ''} — ${a.libelle_profil || 'Trois échéances'} : 1/3, 1/3, solde à ${(a.delais_tranches || []).join(' / ')} jours depuis ${a.depart_delai === 'fin_mois' ? 'la fin du mois de livraison' : 'la livraison'}` : `${a.remarque || ''} — ${__('dette acceptée')} ${a.jours_dette} j`
 			+ (a.jours_echeance ? `, ${__('chèque / traite en banque')} ${a.jours_echeance} j` : '')
 			+ (a.accorde_par ? ` (${a.accorde_par}${a.accorde_le ? ', ' + frappe.datetime.str_to_user(a.accorde_le) : ''})` : '');
-		return `<div><span class="rp-accord${a.actif ? '' : ' fini'}${peut ? ' clic' : ''}" title="${this.esc(detail)}">🤝 ${a.actif ? __('Accord') : __('Accord terminé')} · ${a.jours_dette} j${a.actif ? fin : ''}</span></div>`;
+		return `<div><span class="rp-accord${a.actif ? '' : ' fini'}${peut ? ' clic' : ''}" title="${this.esc(detail)}">🤝 ${a.actif ? __('Accord') : __('Accord terminé')} · ${a.type_profil === 'tiers' ? this.esc(a.libelle_profil || 'Trois échéances') : a.jours_dette + ' j'}${a.actif ? fin : ''}</span></div>`;
 	}
 
 	accord_client(c) {
 		const a = c.accord, g = c.regle_groupe;
+		if ((a && a.type_profil === 'tiers') || (g && g.type_profil === 'tiers')) {
+			frappe.route_options = Object.assign({}, frappe.route_options, {onglet_b2b:'conditions'});
+			frappe.set_route('clients-b2b');
+			return;
+		}
 		const regle = g ? `${__('Règle de son groupe')} (${this.esc(c.customer_group || '')}) : ${g.jours_dette} ${__('jours de dette')}${g.jours_echeance ? `, ${__('chèque / traite en banque à')} ${g.jours_echeance} ${__('jours')}` : ''}.`
 			: __('Son groupe de clients n’a pas de règle de paiement.');
 		const d = new frappe.ui.Dialog({
 			title: `🤝 ${__('Accord de paiement')} — ${c.customer_name}`,
 			fields: [
-				{ fieldtype: 'HTML', options: `<p class="text-muted" style="margin-bottom:10px">${regle} ${__('L’accord passe avant cette règle. Les délais se comptent depuis la livraison (depuis la facture pour un client facturé au mois).')}</p>` },
+				{ fieldtype: 'HTML', options: `<p class="text-muted" style="margin-bottom:10px">${regle} ${__('L’accord passe avant cette règle. Les délais se comptent depuis la livraison, y compris pour un client facturé au mois. Les espèces sont encaissées à leur réception.')}</p>` },
 				{ fieldname: 'jours_dette', fieldtype: 'Int', label: __('Dette acceptée (jours)'), reqd: 1, default: a ? a.jours_dette : (g ? g.jours_dette : 30) },
 				{ fieldname: 'jours_echeance', fieldtype: 'Int', label: __('Chèque / traite en banque au plus tard (jours)'), default: a ? a.jours_echeance : (g ? g.jours_echeance : 0),
 					description: __('0 = pas de règle sur les chèques et les traites.') },
@@ -659,8 +711,8 @@ class RelancePaiements {
 	hors_regle_seul_html(c) {
 		const h = c.hors_regle;
 		if (!h) return '';
-		const quoi = `${h.ventes} ${h.ventes > 1 ? __('ventes hors règle') : __('vente hors règle')} : ${this.tnd(h.montant)}`;
-		const texte = h.retard > 0 ? `${__('Hors règle')} · ${h.retard} j` : __('Hors règle · impayé');
+		const quoi = `${__('Dette livrée hors règle')} : ${this.tnd(h.montant)} · ${h.ventes} ${h.ventes > 1 ? __('commandes concernées') : __('commande concernée')}`;
+		const texte = `${__('Livré hors règle')} · ${this.tnd(h.montant)} · ` + (h.retard > 0 ? `${Number(h.retard)} j max.` : __('impayé'));
 		return `<div><span class="rp-hors" title="${this.esc(quoi)} — ${c.accord && c.accord.actif ? __('délai de son accord de paiement dépassé') : __('délai de paiement de son groupe de clients dépassé')}${h.impaye ? ' ; ' + __('chèque ou traite impayé') : ''}">${texte}</span></div>`;
 	}
 
@@ -724,7 +776,7 @@ class RelancePaiements {
 				<th class="num">Dettes</th>
 				<th class="num">Chèques</th>
 				<th class="num">Traites</th>
-				<th class="num rp-th-sort">Total ${this.sort_desc ? '▼' : '▲'}</th>
+				<th class="num rp-th-sort">Solde comptable ${this.sort_desc ? '▼' : '▲'}</th>
 				<th style="width:160px">Actions</th>
 			</tr>
 		`);
@@ -960,8 +1012,9 @@ class RelancePaiements {
 	// droite casse un gabarit de Page Desk.
 	detail_html(customer) {
 		const rows = this.details[customer];
-		if (!rows) return `<div class="rp-empty">${__('Chargement…')}</div>`;
-		if (!rows.length) return `<div class="rp-empty">${__('Aucune écriture.')}</div>`;
+		const ventilation = this.dette_livree_detail_html(this.clients.find((c) => c.customer === customer));
+		if (!rows) return ventilation + `<div class="rp-empty">${__('Chargement…')}</div>`;
+		if (!rows.length) return ventilation + `<div class="rp-empty">${__('Aucune écriture.')}</div>`;
 
 		const sel = this.debt_sel[customer] || new Set();
 		const dettes = this.dettes_de(rows);
@@ -1012,9 +1065,10 @@ class RelancePaiements {
 			.join('');
 
 		return `
+			${ventilation}
 			<div class="rp-panneau-barre">
 				<label><input type="checkbox" class="rp-debt-all" ${toutes ? 'checked' : ''}>
-					${__('Toutes les dettes')}</label>
+					${__('Toutes les dettes comptables')}</label>
 				<span class="rp-panneau-total">${sel.size}/${dettes.length} ${__('dette(s)')}
 					· <b>${this.tnd(total)}</b></span>
 				<span style="flex:1"></span>

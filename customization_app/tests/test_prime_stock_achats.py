@@ -2,13 +2,69 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
+import json
 
 import frappe
 
 from customization_app import prime_stock_achats as PSA
+from customization_app import inventaires_comptage as IC
+from customization_app import precision_stock as precision
 from customization_app import rapport_prime as RP
 
 SA = PSA.config(None)
+
+
+class TestDeltaInventaires(unittest.TestCase):
+    def test_scenarios_precision_et_plancher(self):
+        paliers = [(1, 300), (2, 200), (4, 100)]
+        for surplus, manque, bonus, deduction, annuelle in [
+            (0, 0, 300, 0, 1500), (1000, 0, 300, 0, 1500), (0, 1000, 300, 10, 1490),
+            (1000, 1000, 200, 10, 1390), (2000, 2000, 100, 20, 1280),
+            (2000.001, 2000, 0, 20, 1180), (0, 150000, 0, 1200, 0),
+        ]:
+            with self.subTest(surplus=surplus, manque=manque):
+                r = precision.calcul(paliers, 100000, 1200, surplus, manque)
+                self.assertEqual((r["bonus"], r["deduction"], 1200 + r["montant"]), (bonus, deduction, annuelle))
+        self.assertIsNone(precision.calcul(paliers, 100000, 1200, None, None)["montant"])
+        self.assertIsNone(precision.calcul(paliers, 0, 1200, 0, 0)["montant"])
+
+    def test_ecart_physique_concordant_au_cout_avant(self):
+        ligne = frappe._dict(zones="A", comptes='{"A": 8}', qte_comptee=8, qte_systeme=10,
+                             piece_article="R1", qty=8, current_qty=10, current_valuation_rate=25)
+        self.assertEqual(precision.valeur_physique(ligne), -50)
+        self.assertEqual(precision.valeur_physique(frappe._dict(dict(ligne, qty=10, current_qty=10,
+                             qte_comptee=10, comptes='{"A": 10}'))), 0)
+        for mod in ({"current_qty": 9}, {"current_valuation_rate": 0}, {"qte_systeme": -1},
+                    {"zones":"A / B"}, {"piece_article": None}, {"comptes":'{"A": 7}'}):
+            self.assertIsNone(precision.valeur_physique(frappe._dict(dict(ligne, **mod))))
+
+    def test_estimation_avant_et_apres_ecriture(self):
+        debut, fin = "2026-01-01", "2026-12-09"
+        historique = {"INV-1": {"hausse": 120, "baisse": 20}}
+        ligne = frappe._dict(entrepot="Hall", item_code="A", compte=1, corrige_depuis=0, ecart=-2, taux=15,
+                             comptes=json.dumps({"Zone 1": 4, "Zone 2": 1}))
+        inachevee = frappe._dict(dict(ligne, item_code="B", comptes=json.dumps({"Zone 1": 4})))
+        sans_taux = frappe._dict(dict(ligne, taux=0))
+        obsolete = frappe._dict(dict(ligne, corrige_depuis=1))
+        with patch.object(IC, "nowdate", return_value=fin), patch.object(IC, "variations", return_value=historique), \
+                patch.object(frappe.db, "count", return_value=1), \
+                patch.object(IC.inventaire, "_zones_par_article", return_value={c: ["Zone 1", "Zone 2"] for c in "AB"}), \
+                patch.object(frappe.db, "sql", side_effect=[[(1,)], [ligne, inachevee, sans_taux, obsolete], [(2,)], []]):
+            avant = IC.estimation_annuelle("Hedi", "user", debut, fin, ("Magasin", "Hall"), {})
+            apres = IC.estimation_annuelle("Hedi", "user", debut, fin, ("Magasin", "Hall"),
+                                           {"INV-2": {"hausse": 0, "baisse": 30}})
+        self.assertEqual((avant["comptabilise"], avant["provisoire"], avant["estime"]), (100, -30, 70))
+        self.assertEqual((avant["articles_recomptes"], avant["articles_en_attente"]), (1, 3))
+        self.assertEqual((apres["comptabilise"], apres["provisoire"], apres["estime"]), (70, 0, 70))
+
+    def test_annee_sans_inventaire_et_inventaire_sans_ecart(self):
+        with patch.object(IC, "nowdate", return_value="2026-12-09"), \
+                patch.object(IC, "variations", return_value={}), \
+                patch.object(frappe.db, "sql", side_effect=[[(0,)], [(1,)]]):
+            args = ("Hedi", "user", "2025-01-01", "2025-12-31", ("Magasin", "Hall"), {})
+            self.assertIsNone(IC.estimation_annuelle(*args)["estime"])
+            self.assertEqual(IC.estimation_annuelle(*args)["estime"], 0)
 
 
 class TestBlocs(unittest.TestCase):
@@ -50,6 +106,57 @@ class TestConteneur(unittest.TestCase):
 
 
 class TestMesures(unittest.TestCase):
+    def test_bl_au_cout_de_sortie_par_tranches_pour_affectation_en_vigueur(self):
+        employee = "H"
+        tranches = [(0, 175000, .20), (175000, 350000, .25), (350000, None, .30)]
+        cfg = {"modes": {employee: PSA.MODE}, "mode_paliers": RP.MODE_TOTAL,
+               "paliers": {employee: {2026: tranches}}, "volumes_bl": {employee: {2026: True}}}
+        volume = {"bl_au_cout_sortie": True, "sorties": 489002.716, "retours": 1339.342, "total": 487663.374}
+        with patch.object(PSA, "volume_bl_sortis", return_value=volume), patch.object(PSA, "mouvement_gere") as ventes:
+            self.assertIsNone(RP._annuelle(employee, 2025, [], cfg))
+            for annee in (2026, 2027):
+                a = RP._annuelle(employee, annee, [], cfg)
+                self.assertEqual((a["total_ht"], a["montant"], a["mode"]), (487663.374, 1200.490, RP.MODE_TRANCHE))
+                self.assertEqual([t["montant"] for t in a["tranches"]], [350, 437.5, 412.99])
+            ventes.assert_not_called()
+            cfg["volumes_bl"][employee][2027] = False
+            RP._mouvement_stock(cfg, employee, 2027)
+            ventes.assert_called_once()
+
+    def test_bareme_stock_seuils_inclus_avant_arrondi(self):
+        grille = [(1, 300), (2, 200), (4, 100)]
+        for ecart, montant in [(None, None), (0, 300), (10, 300), (10.001, 200),
+                                (20, 200), (20.001, 100), (40, 100), (40.001, 0)]:
+            with self.subTest(ecart=ecart):
+                self.assertEqual(PSA.appliquer_bareme_ecarts(grille, ecart, 1000)["montant"], montant)
+        self.assertIsNone(PSA.appliquer_bareme_ecarts(grille, 0, 0)["montant"])
+
+    def test_manque_physique_par_article_et_depot(self):
+        def fiche(lignes):
+            return frappe._dict(feuille=json.dumps({"emplacements_complets": True, "lignes": [
+                {"entrepot": depot, "code": code, "ecart": ecart, "taux": 5} for depot, code, ecart in lignes]}))
+
+        fiches = [fiche([("M", "A", -9), ("M", "B", -2)]),
+                  fiche([("M", "A", -3), ("M", "A", 3), ("H", "A", -1), ("Défectueux", "F", -10)])]
+        with patch.object(PSA, "_entrepots", return_value=("M", "H")), patch.object(frappe.db, "table_exists", return_value=True), patch.object(frappe, "get_all", return_value=fiches):
+            self.assertEqual(PSA.manques_physiques_valides("Hedi", 2026, "2026-12-09"), 15)
+            fiches.clear()
+            self.assertIsNone(PSA.manques_physiques_valides("Hedi", 2026, "2026-12-09"))
+
+    def test_prime_stock_seule_et_avec_mouvement(self):
+        regle = {"indicateur": "Corrections à la baisse", "paliers": [(4, 100)]}
+        config = {"modes": {"H": PSA.MODE}, "stock_achats": {"paliers_ecarts": {"H": {2026: regle}}}}
+        mesures = {"baisse":33.1, "base":1000, "bl":600, "restant":400, "au":"2026-12-09"}
+        mouvement = {"total":2000, "hall":2000, "aramex":0, "regles":{"hall":True, "aramex":False}}
+        with patch.object(PSA, "indicateurs_stock_annuels", return_value=mesures), patch.object(PSA, "mouvement_gere", return_value=mouvement):
+            self.assertIsNone(RP._annuelle("H", 2025, [], config))
+            self.assertIsNone(RP._annuelle("Autre", 2026, [], config))
+            annuelle = RP._annuelle("H", 2026, [], config)
+            self.assertEqual((annuelle["montant"], annuelle["echeancier"][0]["montant"]), (100, 100))
+            config["paliers"] = {"H": {2026: [(0, 0, 2)]}}
+            annuelle = RP._annuelle("H", 2026, [], config)
+            self.assertEqual((annuelle["montant_tranches"], annuelle["montant"]), (40, 140))
+
     def test_zones_couvertes(self):
         zones = ["Magasin - A1", "Magasin - A2", "Magasin - B1"]
         invs = [{"perimetre": "Magasin - A1 / Magasin - B1", "articles": None},

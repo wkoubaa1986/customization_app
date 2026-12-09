@@ -1,0 +1,63 @@
+{
+ "doctype": "DocType",
+ "name": "Article Demande Sourcing",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "modified": "2026-12-09 23:30:00.000000",
+ "field_order": [
+  "article",
+  "designation",
+  "marque",
+  "description_technique",
+  "photo",
+  "quantite",
+  "unite"
+ ],
+ "fields": [
+  {
+   "fieldname": "article",
+   "fieldtype": "Link",
+   "label": "Article du catalogue",
+   "options": "Item"
+  },
+  {
+   "fieldname": "designation",
+   "fieldtype": "Data",
+   "label": "Désignation",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "marque",
+   "fieldtype": "Data",
+   "label": "Marque"
+  },
+  {
+   "fieldname": "description_technique",
+   "fieldtype": "Small Text",
+   "label": "Description technique"
+  },
+  {
+   "fieldname": "photo",
+   "fieldtype": "Attach Image",
+   "label": "Photo"
+  },
+  {
+   "fieldname": "quantite",
+   "fieldtype": "Float",
+   "label": "Quantité",
+   "reqd": 1,
+   "in_list_view": 1,
+   "precision": "6"
+  },
+  {
+   "fieldname": "unite",
+   "fieldtype": "Data",
+   "label": "Unité",
+   "reqd": 1,
+   "in_list_view": 1
+  }
+ ],
+ "permissions": [],
+ "istable": 1
+}
