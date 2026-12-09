@@ -1,0 +1,135 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "format:EVAL-{annee}-{trimestre}-{evaluateur}",
+ "creation": "2026-12-09 22:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "description": "Questionnaire de fin de trimestre (evaluation_trimestre.py) : un par évaluateur et par trimestre. Les employés le remplissent depuis la barre d'alerte, jamais par ce formulaire.",
+ "field_order": [
+  "annee",
+  "trimestre",
+  "evaluateur",
+  "evaluateur_nom",
+  "utilisateur",
+  "column_break_1",
+  "role",
+  "statut",
+  "date_limite",
+  "rempli_le",
+  "section_notes",
+  "notes"
+ ],
+ "fields": [
+  {
+   "fieldname": "annee",
+   "fieldtype": "Int",
+   "label": "Année",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "trimestre",
+   "fieldtype": "Select",
+   "label": "Trimestre",
+   "options": "Q1\nQ2\nQ3\nQ4",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "evaluateur",
+   "fieldtype": "Link",
+   "label": "Évaluateur",
+   "options": "Employee",
+   "reqd": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "evaluateur_nom",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "fetch_from": "evaluateur.employee_name",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "utilisateur",
+   "fieldtype": "Link",
+   "label": "Utilisateur",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "role",
+   "fieldtype": "Select",
+   "label": "Rôle",
+   "options": "Employé\nDirection",
+   "default": "Employé",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "statut",
+   "fieldtype": "Select",
+   "label": "Statut",
+   "options": "À remplir\nRempli\nNon rempli",
+   "default": "À remplir",
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "date_limite",
+   "fieldtype": "Date",
+   "label": "À remplir au plus tard le"
+  },
+  {
+   "fieldname": "rempli_le",
+   "fieldtype": "Datetime",
+   "label": "Rempli le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "section_notes",
+   "fieldtype": "Section Break",
+   "label": "Notes (1 à 10)"
+  },
+  {
+   "fieldname": "notes",
+   "fieldtype": "Table",
+   "label": "Notes",
+   "options": "Evaluation Comportement Note"
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-09 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Evaluation Comportement",
+ "naming_rule": "Expression",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1,
+   "report": 1,
+   "export": 1,
+   "print": 1,
+   "email": 1,
+   "share": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "evaluateur_nom",
+ "track_changes": 1
+}

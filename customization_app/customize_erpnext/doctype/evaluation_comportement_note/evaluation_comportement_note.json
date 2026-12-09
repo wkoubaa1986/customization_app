@@ -1,0 +1,65 @@
+{
+ "actions": [],
+ "creation": "2026-12-09 22:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "evalue",
+  "evalue_nom",
+  "lien",
+  "axe",
+  "note"
+ ],
+ "fields": [
+  {
+   "fieldname": "evalue",
+   "fieldtype": "Link",
+   "label": "Employé noté",
+   "options": "Employee",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "evalue_nom",
+   "fieldtype": "Data",
+   "label": "Nom",
+   "fetch_from": "evalue.employee_name",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "lien",
+   "fieldtype": "Select",
+   "label": "Noté par",
+   "options": "Lui-même\nCollègue\nDirection",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "axe",
+   "fieldtype": "Select",
+   "label": "Comportement",
+   "options": "discipline\nrapidite\na_temps\nqualite\nautonomie",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Int",
+   "label": "Note (1 à 10)",
+   "in_list_view": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-09 22:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Evaluation Comportement Note",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

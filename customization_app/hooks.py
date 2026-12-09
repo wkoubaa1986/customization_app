@@ -749,6 +749,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("avis_pas_content.js"),
                   # barre jaune puis rouge des participants d'une réunion (1 h avant) ; empile aussi les autres barres.
                   _js("reunion_barre.js"),
+                  # Évaluation du trimestre à remplir (autonomie, note de la direction) : barre jaune à J-10 (09/12/2026).
+                  _js("evaluation_trimestre_barre.js"),
                   _js("liste_prix_documents_list.js"),  # liste des listes de prix : bouton vers l'assistant
                   # 📨 SMS / e-mail au client depuis la fiche tâche, avec modèles prédéfinis
                   # (technicien + téléphone injectés automatiquement, commande liée si présente).
@@ -927,6 +929,8 @@ scheduler_events = {
         "customization_app.portail_rdv_planning.rafraichir_voisins_nuit",
     ],
     "daily": [
+        # Évaluation de fin de trimestre : ouverte à J-10 (questionnaires + alertes), close à la fin du trimestre.
+        "customization_app.evaluation_trimestre.tache_quotidienne",
         # Bons de réduction : un bon « Émis » dont la date est passée devient « Expiré ».
         "customization_app.bons_reduction.expirer_les_bons",
         # Jours de récupération par quinzaine : crédite les quinzaines écoulées (Regle Recuperation).

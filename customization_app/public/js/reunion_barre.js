@@ -10,7 +10,8 @@
 (() => {
   const API = "customization_app.reunion_activite";
   // .av : client pas content de son entretien (avis_pas_content.js) ; .bm : bordereaux manquants (bank_retenue_sync)
-  const ORDRE = [".rb-bandeau", ".av-bandeau", ".sm-bandeau", ".cg-bandeau", ".bm-bandeau"];
+  // .ev : évaluation du trimestre à remplir (evaluation_trimestre_barre.js)
+  const ORDRE = [".rb-bandeau", ".av-bandeau", ".sm-bandeau", ".cg-bandeau", ".bm-bandeau", ".ev-bandeau"];
   let reunions = [], ecart = 0, avant_min = 60, rouge_min = 15, $b = null;
 
   const style = `<style id="rb-style">
