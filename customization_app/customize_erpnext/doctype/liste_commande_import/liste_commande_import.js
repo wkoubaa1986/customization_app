@@ -120,6 +120,7 @@ frappe.ui.form.on("Liste Commande Import", {
     frm.add_custom_button(__("🏭 Produits assemblables"), () => lci_estimation_dialog(frm));
     frm.add_custom_button(__("🚢 Répartir en conteneurs"), () => lci_conteneurs_dialog(frm));
     frm.add_custom_button(__("🧾 Commandes d'achat"), () => lci_commandes_achat(frm));
+    lci_regler_bouton(frm);   // « 🔧 À régler (N) » : seulement s'il reste un article à créer ou à régler
 
     frm.add_custom_button(__("📩 Importer la réponse du fournisseur"),
       () => lci_reponse_import(frm), __("💰 Prix"));
@@ -1044,7 +1045,7 @@ function lci_render_table(frm) {
     cells.push(`<td>
       ${r.item_code
         ? `<a href="/app/item/${encodeURIComponent(r.item_code)}" target="_blank" class="lci-code">${esc(r.item_code)}</a>`
-        : `<span class="lci-libre">${__("libre")}</span>`}
+        : `<span class="lci-libre">${__("libre")}</span>${frm.is_new() ? "" : ` <a class="lci-regler-lien" data-act="regler" title="${__("Rattacher cette ligne à un article du catalogue, ou créer l’article")}">🔗 ${__("Rattacher")} / ➕ ${__("Créer")}</a>`}`}
       <input class="lci-inp lci-name" data-f="item_name" value="${esc(r.item_name || "")}"
              placeholder="${__("Désignation…")}">
       ${d0 ? `<div class="lci-desc0" data-act="desc" title="${esc(d0)}">${esc(d0.slice(0, 100))}${d0.length > 100 ? "…" : ""}</div>` : ""}
@@ -1414,6 +1415,7 @@ function lci_render_table(frm) {
   });
 
   $t.find('[data-act="image"]').on("click", (e) => { const r = row_of(e); r && lci_upload_image(frm, r); });
+  $t.find('[data-act="regler"]').on("click", (e) => { e.preventDefault(); e.stopPropagation(); const r = row_of(e); r && lci_regler(frm, { row: r.name }); });
   $t.find('[data-act="imgref"]').on("click", (e) => { const r = row_of(e); r && lci_upload_image(frm, r, "image_reference"); });
   $t.find('[data-act="imgref-del"]').on("click", (e) => {
     e.stopPropagation();
@@ -4359,9 +4361,11 @@ function lci_commandes_achat(frm) {
       const cde = c.commande;
       let etat;
       if (!cde) {
-        const bloque = (c.sans_article || []).length || (c.problemes || []).length;
-        etat = bloque ? `<span class="text-danger">${__("à régler d’abord")}</span>`
-          : `<button class="btn btn-primary btn-xs" data-creer="${c.no}">${__("Créer la commande d’achat")}</button>`;
+        const bloque = (c.sans_article || []).length + (c.problemes || []).length;
+        // 🔧 Régler (lci_reglage.py) : créer / rattacher les articles, cocher « d'achat », ensembles, prix, cartons
+        etat = bloque ? `<button class="btn btn-danger btn-xs" data-regler="${c.no}">🔧 ${__("Régler")} (${bloque})</button> <span class="text-danger small">${__("à régler avant de commander")}</span>`
+          : `<button class="btn btn-primary btn-xs" data-creer="${c.no}">${__("Créer la commande d’achat")}</button>
+             <button class="btn btn-default btn-xs" data-regler="${c.no}" title="${__("Ensembles, prix, cartons de ce conteneur")}">🔧 ${__("Régler")}</button>`;
       } else {
         const v = cde.custom_verification_conteneur;
         etat = `<a href="/app/purchase-order/${encodeURIComponent(cde.name)}">${esc(cde.name)}</a> · `
@@ -4381,6 +4385,7 @@ function lci_commandes_achat(frm) {
       (c.problemes || []).forEach((p) => alertes.push(`<div class="text-danger">${esc(p)}</div>`));
       if ((c.ensembles || []).length) alertes.push(`<div class="text-muted small">${__("Ensembles commandés en")} : ${c.ensembles.map(esc).join(" · ")}</div>`);
       if (c.sans_prix) alertes.push(`<div class="text-warning small">${c.sans_prix} ${__("ligne(s) sans prix (à 0 sur la commande)")}</div>`);
+      if (c.gratuites) alertes.push(`<div class="text-muted small">🎁 ${c.gratuites} ${__("ligne(s) gratuite(s) (à 0 sur la commande)")}</div>`);
       if (c.sans_carton) alertes.push(`<div class="text-muted small">${c.sans_carton} ${__("ligne(s) sans quantité par carton : comptées sans le nombre de cartons attendu")}</div>`);
       return `<tr><td><b>${c.sans_plan ? __("Toute la liste") : `${__("Conteneur")} ${c.no}`}</b>${c.type ? `<div class="text-muted small">${esc(c.type)}</div>` : ""}</td>
         <td>${c.date ? frappe.datetime.str_to_user(c.date) : ""}</td><td class="text-right">${c.nb_lignes}</td>
@@ -4388,7 +4393,7 @@ function lci_commandes_achat(frm) {
         <td>${etat}${alertes.join("")}</td></tr>`;
     };
     d.fields_dict.corps.$wrapper.html(`
-      <div class="text-muted small" style="margin-bottom:8px">${__("Une commande d’achat par conteneur du plan, aux quantités et prix retenus, dans le Magasin. Chaque ligne garde sa marque d’expédition et sa quantité par carton : Hedi comptera par carton. Un osmoseur (ensemble) est commandé comme sa machine, un pack en ses cartouches. Pas de TVA sur la commande : elle se paie en douane.")}</div>
+      <div class="text-muted small" style="margin-bottom:8px">${__("Une commande d’achat par conteneur du plan, aux quantités et prix retenus, dans le Magasin. Chaque ligne garde sa marque d’expédition et sa quantité par carton : Hedi comptera par carton. Un osmoseur (ensemble) est commandé comme sa machine — ou avec tous ses composants, au choix dans 🔧 Régler —, un pack en ses cartouches. Pas de TVA sur la commande : elle se paie en douane.")}</div>
       ${(r.hors_plan || []).length ? `<div class="alert alert-warning small">${__("Dans aucun conteneur (refaire « 🚢 Répartir en conteneurs »)")} : ${r.hors_plan.map(esc).join(", ")}</div>` : ""}
       <table class="table table-bordered table-condensed small"><thead><tr><th>${__("Conteneur")}</th><th>${__("Départ prévu")}</th>
         <th class="text-right">${__("Lignes")}</th><th class="text-right">${__("Montant")}</th><th class="text-right">${__("Cartons")}</th><th>${__("Commande d’achat")}</th></tr></thead>
@@ -4401,6 +4406,9 @@ function lci_commandes_achat(frm) {
       frappe.show_alert({ message: `${name} ${__("créée (brouillon)")}`, indicator: "green" }, 5);
       // Puis tout de suite ses frais d'approche (proposés d'après le dernier import).
       charger().then(() => { if (window.aw_frais_approche) aw_frais_approche(name, { apres: charger }); });
+    });
+    d.fields_dict.corps.$wrapper.find("[data-regler]").on("click", (e) => {
+      lci_regler(frm, { conteneur: cint($(e.currentTarget).attr("data-regler")), apres: charger });
     });
     d.fields_dict.corps.$wrapper.find("[data-frais]").on("click", (e) => {
       if (window.aw_frais_approche) aw_frais_approche($(e.currentTarget).attr("data-frais"), { apres: charger });
@@ -4597,4 +4605,306 @@ function lci_pl_apercu(frm, lu, nom_fichier, apres) {
   };
   d.show();
   calculer();
+}
+
+
+// ── 🔧 Régler avant les commandes d'achat (09/12/2026, lci_reglage.py) ─────────────────────────────────────────────
+// « Est-ce que le réglage avec mon ERPNext je peux le faire directement via une petite UI qui permet d'ajouter de
+// nouveaux articles … et matcher un produit, par exemple AP à son bundle, ou autres trucs » — « dans liste commande
+// import ? » — « vas-y ». Trois entrées : 🔧 À régler (N) en haut, 🔧 Régler d'un conteneur (🧾 Commandes d'achat),
+// 🔗 Rattacher / ➕ Créer sur une ligne libre. Chaque action écrit tout de suite ; la fiche se recharge à la fermeture.
+const LCI_REG = "customization_app.lci_reglage.";
+
+function lci_regler_bouton(frm) {
+  if (frm.__lci_regler_btn) { frm.__lci_regler_btn.remove(); frm.__lci_regler_btn = null; }
+  const nom = frm.doc.name;
+  frappe.call({ method: LCI_REG + "compter", args: { docname: nom } }).then((r) => {
+    const n = cint(r && r.message);
+    if (!n || frm.doc.name !== nom) return;
+    frm.__lci_regler_btn = frm.add_custom_button(`🔧 ${__("À régler")} (${n})`, () => lci_regler(frm, {}));
+    frm.__lci_regler_btn.removeClass("btn-default").addClass("btn-warning")
+      .attr("title", __("Lignes sans article du catalogue ou articles à régler avant les commandes d’achat"));
+  }).catch(() => {});
+}
+
+async function lci_regler(frm, opts = {}) {
+  if (frm.is_dirty()) await frm.save();
+  const esc = frappe.utils.escape_html;
+  const q = (v) => format_number(flt(v), null, Math.abs(flt(v) - Math.round(flt(v))) > 1e-6 ? 2 : 0);
+  const nombre = (v) => flt(String(v || "").replace(/\s/g, "").replace(",", "."));
+  const st = { e: null, modifie: false, cartons_ouverts: false };
+  const titre = opts.row ? __("une ligne") : opts.conteneur ? `${__("Conteneur")} ${opts.conteneur}` : __("toute la liste");
+  const d = new frappe.ui.Dialog({ title: `🔧 ${__("Régler")} — ${titre}`, size: "extra-large",
+    fields: [{ fieldtype: "HTML", fieldname: "zone" }] });
+  const $z = d.fields_dict.zone.$wrapper;
+  d.onhide = async () => {
+    if (!st.modifie) return;
+    await frm.reload_doc();
+    if (opts.apres) opts.apres();
+  };
+
+  const charger = async () => {
+    const r = await frappe.call({ method: LCI_REG + "a_regler", freeze: true, freeze_message: __("Lecture…"),
+      args: { docname: frm.doc.name, conteneur: opts.conteneur || null, row: opts.row || null } });
+    st.e = r.message;
+    peindre();
+  };
+  const appel = async (method, args, message) => {
+    try {
+      await frappe.call({ method: LCI_REG + method, args, freeze: true, freeze_message: message || __("Enregistrement…") });
+    } catch (err) { return false; }
+    st.modifie = true;
+    await charger();
+    return true;
+  };
+  const rattacher = (c, code, nom) => frappe.confirm(
+    __("Rattacher la ligne #{0} « {1} » à l’article {2} ?", [c.idx, esc(c.item_name), `<b>${esc(code)}</b> ${esc(nom || "")}`]),
+    () => appel("rattacher", { docname: frm.doc.name, row: c.row, item_code: code }, __("Rattachement…")));
+
+  const carte_ligne = (c) => `
+    <div class="lci-rg-carte" data-row="${esc(c.row)}">
+      <div class="lci-rg-tete">
+        ${c.image ? `<img class="lci-rg-img" src="${esc(c.image)}">` : `<div class="lci-rg-img lci-rg-noimg">📦</div>`}
+        <div>
+          <b>#${c.idx} ${esc(c.item_name)}</b>
+          <span class="text-danger small">${c.inconnu ? __("article {0} introuvable", [esc(c.inconnu)]) : __("sans article du catalogue")}</span>
+          ${c.item_name_traduit ? `<div class="small text-muted">🌐 ${esc(c.item_name_traduit)}</div>` : ""}
+          ${c.fournisseur ? `<div class="small" style="color:#874d00">🏭 ${esc(c.fournisseur.slice(0, 180))}</div>` : ""}
+          <div class="small text-muted">${__("qté")} ${q(c.qty)}${c.item_group ? ` · ${esc(c.item_group)}` : ""}</div>
+        </div>
+      </div>
+      <div class="lci-rg-sugg">
+        ${c.suggestions.length ? `<span class="small text-muted">${__("Ressemble à (à vous de juger)")} :</span>`
+          + c.suggestions.map((s) => `<button class="btn btn-xs btn-default lci-rg-s" data-code="${esc(s.item_code)}" data-nom="${esc(s.item_name || "")}" title="${esc(s.item_group || "")}">
+              ${s.image ? `<img src="${esc(s.image)}">` : ""}<b>${esc(s.item_code)}</b> ${esc((s.item_name || "").slice(0, 42))}
+              <span class="text-muted">${Math.round(flt(s.score) * 100)} %</span></button>`).join("")
+          : `<span class="small text-muted">${__("Aucun article du catalogue ne ressemble à cette ligne : créez-le.")}</span>`}
+      </div>
+      <div class="lci-rg-ia small"></div>
+      <div class="lci-rg-actions">
+        <button class="btn btn-xs btn-default" data-ia>✨ ${__("Demander à l’IA")}</button>
+        <span class="lci-rg-link"></span>
+        <button class="btn btn-xs btn-default" data-autre>🔗 ${__("Rattacher")}</button>
+        <span class="text-muted small">${__("ou")}</span>
+        <button class="btn btn-xs btn-primary" data-creer>➕ ${__("Créer l’article")}</button>
+      </div>
+    </div>`;
+
+  const peindre = () => {
+    const e = st.e;
+    const t = (titre_, corps, n) => n ? `<h6 class="lci-rg-h">${titre_} <span class="text-muted">(${n})</span></h6>${corps}` : "";
+    const verdict = e.bloquants
+      ? `<div class="lci-rg-verdict ko">⛔ ${__("{0} chose(s) à régler avant de commander", [e.bloquants])}</div>`
+      : `<div class="lci-rg-verdict ok">✅ ${__("Rien ne bloque la commande d’achat")}${opts.row ? "" : ` · ${e.nb_lignes} ${__("ligne(s)")}`}</div>`;
+    const articles = e.articles.map((a) => `
+      <div class="lci-rg-carte">
+        <b>${esc(a.article)}</b> ${esc(a.item_name || "")} —
+        <span class="text-danger">${a.type === "desactive" ? __("désactivé") : __("« Article d’achat » n’est pas coché")}</span>
+        <span class="small text-muted">(${__("pour")} ${a.pour.map(esc).join(", ")})</span>
+        <button class="btn btn-xs btn-primary" data-article="${esc(a.article)}" data-action="${a.type === "desactive" ? "reactiver" : "achat"}">
+          ${a.type === "desactive" ? __("Réactiver l’article") : __("Cocher « Article d’achat »")}</button>
+      </div>`).join("");
+    const prix = e.sans_prix.map((p) => `
+      <div class="lci-rg-carte" data-row="${esc(p.row)}">
+        <b>#${p.idx} ${esc(p.item_code)}</b> ${esc(p.item_name)} · ${__("qté")} ${q(p.qty)} — <span class="text-warning">${__("sans prix : à 0 sur la commande")}</span>
+        ${p.observation ? `<div class="small text-muted">💬 ${esc(p.observation)}</div>` : ""}
+        <div class="lci-rg-actions">
+          <input type="text" inputmode="decimal" class="form-control input-xs lci-rg-prix" placeholder="${__("prix")} ${esc(frm.doc.devise || "")}">
+          <button class="btn btn-xs btn-default" data-prix>${__("Enregistrer le prix")}</button>
+          <button class="btn btn-xs btn-default" data-gratuit>🎁 ${__("Gratuite (remplacement, échantillon)")}</button>
+          <button class="btn btn-xs btn-default" data-abandon>🗑 ${__("Abandonner la ligne")}</button>
+        </div>
+      </div>`).join("");
+    const ensembles = e.ensembles.length ? `
+      <div class="small text-muted" style="margin-bottom:4px">${__("Mémorisé sur l’ensemble : vaut pour toutes les listes d’import. « La machine seule » : les accessoires de l’ensemble viennent du stock.")}</div>
+      <table class="table table-condensed small lci-rg-ens"><tbody>${e.ensembles.map((o, i) => `
+        <tr><td style="width:34%"><b>${esc(o.code)}</b><div class="text-muted">${esc(o.item_name)}</div></td>
+          <td>
+            <label><input type="radio" name="lci-rg-ens-${i}" data-ens="${esc(o.code)}" value="Machine seule"${o.effectif === "machine" ? " checked" : ""}>
+              ${__("la machine seule")} : <b>${esc(o.machine)}</b>${o.choix ? "" : ` <span class="text-muted">(${__("par défaut")})</span>`}</label><br>
+            <label><input type="radio" name="lci-rg-ens-${i}" data-ens="${esc(o.code)}" value="Tous les composants"${o.effectif === "composants" ? " checked" : ""}>
+              ${__("tout l’ensemble")} : ${o.composants.map((x) => `${q(x.qty)} × ${esc(x.item_code)}`).join(" + ")}</label>
+          </td></tr>`).join("")}</tbody></table>` : "";
+    const packs = e.packs.length ? `<div class="small text-muted">${__("Packs commandés en leurs composants")} : ${e.packs.map((p) =>
+      `${esc(p.code)} → ${p.composants.map((x) => `${q(x.qty)} × ${esc(x.item_code)}`).join(" + ")}`).join(" · ")}</div>` : "";
+    const cartons = e.cartons.length && !opts.row ? `
+      <details class="lci-rg-cartons"${st.cartons_ouverts ? " open" : ""}><summary><b>${__("Facultatif — pièces par carton")}</b>
+        <span class="text-muted">(${e.cartons.length} ${__("ligne(s) sans")})</span></summary>
+        <div class="small text-muted" style="margin:4px 0">${__("Sans elles, Hedi compte les pièces sans savoir combien de cartons attendre. La packing list du fournisseur (🚢 Répartir en conteneurs › 📦) les remplit aussi.")}</div>
+        <div style="max-height:300px;overflow:auto"><table class="table table-condensed small"><thead><tr><th>#</th><th>${__("Article")}</th>
+          <th>${__("Pièces / carton")}</th><th>${__("m³ / carton")}</th></tr></thead><tbody>${e.cartons.map((c) => `
+          <tr data-row="${esc(c.row)}"><td>${c.idx}</td><td><b>${esc(c.item_code)}</b> ${esc((c.item_name || "").slice(0, 60))}</td>
+            <td><input class="form-control input-xs" data-qpc inputmode="decimal" style="width:90px"></td>
+            <td><input class="form-control input-xs" data-vc inputmode="decimal" style="width:90px" value="${c.volume_carton_m3 ? c.volume_carton_m3 : ""}"></td></tr>`).join("")}
+        </tbody></table></div>
+        <button class="btn btn-xs btn-primary" data-cartons>${__("Enregistrer les cartons saisis")}</button></details>` : "";
+    $z.html(`
+      <style>
+        .lci-rg-verdict { padding:8px 12px; border-radius:8px; margin-bottom:10px; font-weight:600; }
+        .lci-rg-verdict.ko { background:#fff1f0; color:#a8071a; } .lci-rg-verdict.ok { background:#f6ffed; color:#237804; }
+        .lci-rg-h { margin:14px 0 6px; font-weight:700; }
+        .lci-rg-carte { border:1px solid var(--border-color); border-radius:8px; padding:8px 10px; margin-bottom:8px; }
+        .lci-rg-tete { display:flex; gap:10px; align-items:flex-start; }
+        .lci-rg-img { width:48px; height:48px; object-fit:contain; border-radius:6px; background:#fafafa; flex:none; }
+        .lci-rg-noimg { display:flex; align-items:center; justify-content:center; font-size:20px; }
+        .lci-rg-sugg { margin:6px 0 2px; display:flex; flex-wrap:wrap; gap:4px; align-items:center; }
+        .lci-rg-s img { width:18px; height:18px; object-fit:contain; margin-right:3px; vertical-align:middle; }
+        .lci-rg-actions { display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-top:6px; }
+        .lci-rg-link { display:inline-block; width:260px; } .lci-rg-link .form-group { margin:0; }
+        .lci-rg-link .control-label { display:none; }
+        .lci-rg-prix { width:110px; display:inline-block; }
+        .lci-rg-ens td { vertical-align:top; }
+      </style>
+      ${verdict}
+      ${t(__("Lignes sans article du catalogue"), e.sans_article.map(carte_ligne).join(""), e.sans_article.length)}
+      ${t(__("Articles à régler"), articles, e.articles.length)}
+      ${t(__("Lignes sans prix"), prix, e.sans_prix.length)}
+      ${t(__("Osmoseurs : ce qu’on commande"), ensembles, e.ensembles.length)}
+      ${packs}
+      ${cartons}`);
+
+    // lignes sans article
+    $z.find(".lci-rg-carte[data-row]").each((_i, el) => {
+      const $c = $(el);
+      const c = e.sans_article.find((x) => x.row === $c.attr("data-row"));
+      if (!c) return;
+      const ctl = frappe.ui.form.make_control({
+        df: { fieldtype: "Link", options: "Item", fieldname: "autre", placeholder: __("Autre article du catalogue…"),
+              get_query: () => ({ filters: { disabled: 0 } }) },
+        parent: $c.find(".lci-rg-link"), render_input: true,
+      });
+      $c.find(".lci-rg-s").on("click", (ev) => rattacher(c, $(ev.currentTarget).attr("data-code"), $(ev.currentTarget).attr("data-nom")));
+      $c.find("[data-autre]").on("click", () => {
+        const code = ctl.get_value();
+        if (!code) { frappe.show_alert({ message: __("Choisissez l’article dans le champ à gauche."), indicator: "orange" }); return; }
+        rattacher(c, code, "");
+      });
+      $c.find("[data-ia]").on("click", async () => {
+        const $ia = $c.find(".lci-rg-ia").html(`<span class="text-muted">${__("L’IA compare la ligne au catalogue…")}</span>`);
+        try {
+          const r = (await frappe.call({ method: LCI_REG + "suggerer_ia", args: { docname: frm.doc.name, row: c.row } })).message || {};
+          $ia.html(r.item_code
+            ? `🤖 <b>${esc(r.item_code)}</b> ${esc(r.item_name || "")} <span class="text-muted">— ${esc(r.raison || "")}</span>
+               <button class="btn btn-xs btn-default" data-ia-ok>${__("Rattacher à celui-ci")}</button>`
+            : `🤖 <span class="text-muted">${esc(r.raison || __("Aucun article identique."))}</span>`);
+          $ia.find("[data-ia-ok]").on("click", () => rattacher(c, r.item_code, r.item_name));
+        } catch (err) { $ia.html(""); }
+      });
+      $c.find("[data-creer]").on("click", () => lci_regler_creer(frm, c, async () => { st.modifie = true; await charger(); }));
+    });
+    // articles
+    $z.find("[data-article]").on("click", (ev) => {
+      const $b = $(ev.currentTarget);
+      appel("regler_article", { item_code: $b.attr("data-article"), action: $b.attr("data-action") });
+    });
+    // prix
+    $z.find("[data-prix],[data-gratuit],[data-abandon]").on("click", (ev) => {
+      const $b = $(ev.currentTarget), $c = $b.closest(".lci-rg-carte"), row = $c.attr("data-row");
+      if ($b.is("[data-prix]")) {
+        const p = nombre($c.find(".lci-rg-prix").val());
+        if (p <= 0) { frappe.show_alert({ message: __("Indiquez le prix."), indicator: "orange" }); return; }
+        appel("regler_prix", { docname: frm.doc.name, row, prix: p });
+      } else if ($b.is("[data-gratuit]")) {
+        appel("regler_prix", { docname: frm.doc.name, row, gratuit: 1 });
+      } else {
+        frappe.confirm(__("Abandonner cette ligne ? Elle ne sera pas commandée."), () => appel("regler_prix", { docname: frm.doc.name, row, abandonner: 1 }));
+      }
+    });
+    // ensembles
+    $z.find("[data-ens]").on("change", (ev) => {
+      const $r = $(ev.currentTarget);
+      appel("choix_ensemble", { code: $r.attr("data-ens"), choix: $r.val() });
+    });
+    // cartons
+    $z.find(".lci-rg-cartons").on("toggle", (ev) => { st.cartons_ouverts = ev.currentTarget.open; });
+    $z.find("[data-cartons]").on("click", () => {
+      const valeurs = [];
+      $z.find(".lci-rg-cartons tr[data-row]").each((_i, el) => {
+        const $tr = $(el), qpc = nombre($tr.find("[data-qpc]").val()), vc = nombre($tr.find("[data-vc]").val());
+        if (qpc > 0) valeurs.push({ row: $tr.attr("data-row"), qty_par_carton: qpc, volume_carton_m3: vc });
+      });
+      if (!valeurs.length) { frappe.show_alert({ message: __("Aucune quantité par carton saisie."), indicator: "orange" }); return; }
+      appel("regler_cartons", { docname: frm.doc.name, valeurs: JSON.stringify(valeurs) });
+    });
+  };
+
+  d.show();
+  await charger();
+}
+
+// Nouvel article pour une ligne libre : simple (réglages copiés d'un article de référence) ou variante d'un modèle.
+function lci_regler_creer(frm, c, fait) {
+  const esc = frappe.utils.escape_html;
+  let code_auto = "";
+  // ligne sans groupe : celui de l'article qui lui ressemble le plus (le code se propose tout de suite)
+  const groupe0 = c.item_group || ((c.suggestions || [])[0] || {}).item_group || "";
+  const d = new frappe.ui.Dialog({
+    title: `➕ ${__("Nouvel article pour la ligne")} #${c.idx}`,
+    fields: [
+      { fieldtype: "Select", fieldname: "sorte", label: __("Sorte"), default: "simple",
+        options: [{ label: __("Article simple"), value: "simple" }, { label: __("Variante d’un modèle (osmoseur, adoucisseur…)"), value: "variante" }] },
+      { fieldtype: "Data", fieldname: "item_name", label: __("Désignation (français)"), default: c.item_name },
+      { fieldtype: "Link", fieldname: "item_group", label: __("Groupe d’article"), options: "Item Group", default: groupe0,
+        depends_on: "eval:doc.sorte=='simple'", get_query: () => ({ filters: { is_group: 0 } }), onchange: () => proposer() },
+      { fieldtype: "Data", fieldname: "item_code", label: __("Code article"), depends_on: "eval:doc.sorte=='simple'",
+        description: __("Proposé dans le style du groupe : corrigez-le si besoin.") },
+      { fieldtype: "Column Break" },
+      { fieldtype: "Link", fieldname: "stock_uom", label: __("Unité de stock"), options: "UOM", default: c.uom,
+        depends_on: "eval:doc.sorte=='simple'" },
+      { fieldtype: "Link", fieldname: "reference", label: __("Reprendre la TVA et le magasin de"), options: "Item",
+        depends_on: "eval:doc.sorte=='simple'", onchange: () => infos_reference() },
+      { fieldtype: "HTML", fieldname: "ref_html", depends_on: "eval:doc.sorte=='simple'" },
+      { fieldtype: "Link", fieldname: "modele", label: __("Modèle"), options: "Item", depends_on: "eval:doc.sorte=='variante'",
+        get_query: () => ({ filters: { has_variants: 1, disabled: 0 } }), onchange: () => attributs() },
+      { fieldtype: "HTML", fieldname: "attrs", depends_on: "eval:doc.sorte=='variante'" },
+      { fieldtype: "Section Break" },
+      { fieldtype: "HTML", fieldname: "note", options: `<div class="small text-muted">${__("Repris de la ligne : photo, description, volume. L’article est « d’achat » et de stock ; il n’est PAS mis sur le site (à cocher sur sa fiche quand elle est prête). La ligne est rattachée tout de suite.")}</div>` },
+    ],
+    primary_action_label: __("Créer et rattacher"),
+    primary_action: async (v) => {
+      const args = { docname: frm.doc.name, row: c.row, item_name: v.item_name };
+      if (v.sorte === "variante") {
+        if (!v.modele) { frappe.msgprint(__("Choisissez le modèle.")); return; }
+        const attrs = {};
+        d.fields_dict.attrs.$wrapper.find("[data-attr]").each((_i, el) => { attrs[$(el).attr("data-attr")] = $(el).val(); });
+        Object.assign(args, { modele: v.modele, attributs: JSON.stringify(attrs) });
+      } else {
+        if (!v.item_group || !v.item_code) { frappe.msgprint(__("Indiquez le groupe et le code.")); return; }
+        Object.assign(args, { item_code: v.item_code, item_group: v.item_group, stock_uom: v.stock_uom, reference: v.reference });
+      }
+      try {
+        const r = (await frappe.call({ method: LCI_REG + "creer_article", args, freeze: true, freeze_message: __("Création de l’article…") })).message;
+        frappe.show_alert({ message: __("Article {0} créé et rattaché à la ligne #{1}", [r.item_code, c.idx]), indicator: "green" }, 6);
+        d.hide();
+        await fait();
+      } catch (err) { /* message du serveur déjà affiché */ }
+    },
+  });
+  async function proposer() {
+    const g = d.get_value("item_group");
+    if (!g) return;
+    const r = (await frappe.call({ method: LCI_REG + "proposer_code", args: { item_group: g, designation: d.get_value("item_name") || c.item_name } })).message || {};
+    const actuel = d.get_value("item_code");
+    if (r.code && (!actuel || actuel === code_auto)) { code_auto = r.code; d.set_value("item_code", r.code); }
+    if (r.reference && !d.get_value("reference")) d.set_value("reference", r.reference);
+  }
+  async function infos_reference() {
+    const code = d.get_value("reference");
+    const $h = d.fields_dict.ref_html.$wrapper;
+    if (!code) { $h.html(""); return; }
+    const r = (await frappe.call({ method: LCI_REG + "reference_infos", args: { item_code: code } })).message;
+    $h.html(r ? `<div class="small text-muted" style="margin-top:-6px">${__("TVA")} : <b>${esc(r.tva || "—")}</b> · ${__("magasin")} : <b>${esc(r.magasin || "—")}</b> · ${__("unité")} ${esc(r.stock_uom || "")}</div>` : "");
+  }
+  async function attributs() {
+    const m = d.get_value("modele");
+    const $h = d.fields_dict.attrs.$wrapper;
+    if (!m) { $h.html(""); return; }
+    const r = (await frappe.call({ method: LCI_REG + "attributs_modele", args: { modele: m } })).message;
+    $h.html(`<div class="small text-muted" style="margin-bottom:4px">${__("Le code de la variante est donné par ERPNext (comme « Créer une variante » sur la fiche du modèle).")}</div>`
+      + r.attributs.map((a) => `<div class="form-group"><label class="control-label">${esc(a.attribute)}</label>
+        ${a.numeric ? `<input class="form-control" type="number" data-attr="${esc(a.attribute)}" min="${a.from}" max="${a.to}" step="${a.increment || "any"}">`
+          : `<select class="form-control" data-attr="${esc(a.attribute)}"><option value=""></option>${a.valeurs.map((x) => `<option>${esc(x)}</option>`).join("")}</select>`}</div>`).join(""));
+  }
+  d.show();
+  if (groupe0) proposer();
 }

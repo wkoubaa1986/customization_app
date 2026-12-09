@@ -126,7 +126,7 @@ def lignes_du_conteneur(rows, no, avec_plan: bool) -> list[dict]:
         vu = flt(r.get("volume_ligne_m3")) / q_tot if q_tot > EPS else 0.0
         out.append({"ligne": r.get("name"), "item_code": r.get("item_code") or None, "item_name": r.get("item_name"),
                     "qty": flt(qte, 6), "rate": prix_retenu(r), "qte_par_carton": qpc, "cartons": cartons(qte, qpc),
-                    "volume": flt(vu * qte, 6)})
+                    "volume": flt(vu * qte, 6), "gratuit": cint(r.get("gratuit"))})
     return out
 
 
@@ -256,32 +256,49 @@ def lignes_de_commande(lignes, compo, marques, precision: int | None = None) -> 
     return out
 
 
+# Comment un ensemble se commande à l'import, réglé une fois pour toutes sur le Product Bundle (fenêtre « 🔧 Régler »,
+# lci_reglage.py, 09/12/2026) ; vide = la règle ci-dessous.
+CHOIX_ENSEMBLE = "custom_commande_import"
+MACHINE_SEULE, TOUS_COMPOSANTS = "Machine seule", "Tous les composants"
+
+
 def compositions(codes) -> tuple[dict, list[str]]:
     """Ce qui entre en stock pour chaque code de la liste : {code: [(article, quantité par unité, poids)]}, et ce qui
-    empêche de commander. Un ensemble (Product Bundle, sans stock propre) :
+    empêche de commander (texte). Détail : `compositions_detail`."""
+    out, details = compositions_detail(codes)
+    return out, sorted({d["texte"] for d in details})
+
+
+def compositions_detail(codes) -> tuple[dict, list[dict]]:
+    """Comme `compositions`, les problèmes en clair : [{type: inconnu | desactive | achat, article, pour, texte}].
+    Un ensemble (Product Bundle, sans stock propre) :
     - un OSMOSEUR (variante d'un modèle qui fait partie de l'ensemble : AP-C-EP-7-MA-SM → AP-C) est commandé comme SA
       MACHINE, au prix de l'unité — comme les imports passés (AP-C, AP-5 achetés tels quels) ; les accessoires de
-      l'ensemble viennent du stock (la composition ne dit pas ce que le fournisseur met dans le carton) ;
+      l'ensemble viennent du stock (la composition ne dit pas ce que le fournisseur met dans le carton) — sauf si
+      l'ensemble est réglé « Tous les composants » (`CHOIX_ENSEMBLE`) ;
     - un PACK sans machine (P-QF-10'-PP-UDF-CTO = 3 cartouches) est commandé en ses composants, quantité × nombre de
       packs, le prix du pack réparti au prorata de leur dernier prix d'achat (`repartir_prix`).
     Bloquant : article inconnu, désactivé ou pas « article d'achat »."""
     codes = sorted({c for c in codes or [] if c})
     infos = {i.name: i for i in frappe.get_all("Item", filters={"name": ["in", codes or [""]]},
                                                fields=["name", "variant_of"])}
-    ensembles = {b.new_item_code: b.name for b in frappe.get_all("Product Bundle", filters={"new_item_code": ["in", codes or [""]]},
-                                                                 fields=["name", "new_item_code"])}
-    out, problemes = {}, []
+    champs = ["name", "new_item_code"] + ([CHOIX_ENSEMBLE] if frappe.get_meta("Product Bundle").has_field(CHOIX_ENSEMBLE)
+                                          else [])
+    ensembles = {b.new_item_code: b for b in frappe.get_all("Product Bundle", filters={"new_item_code": ["in", codes or [""]]},
+                                                            fields=champs)}
+    out, details = {}, []
     for c in codes:
         if c not in infos:
-            problemes.append(_("{0} : article inconnu").format(c))
+            details.append({"type": "inconnu", "article": c, "pour": c, "texte": _("{0} : article inconnu").format(c)})
             continue
         if c not in ensembles:
             out[c] = [(c, 1.0)]
             continue
-        compo = frappe.get_all("Product Bundle Item", filters={"parent": ensembles[c]}, fields=["item_code", "qty"],
+        compo = frappe.get_all("Product Bundle Item", filters={"parent": ensembles[c].name}, fields=["item_code", "qty"],
                                order_by="idx")
-        if infos[c].variant_of and infos[c].variant_of in {x.item_code for x in compo}:
-            out[c] = [(infos[c].variant_of, 1.0)]
+        machine = infos[c].variant_of if infos[c].variant_of in {x.item_code for x in compo} else None
+        if machine and ensembles[c].get(CHOIX_ENSEMBLE) != TOUS_COMPOSANTS:
+            out[c] = [(machine, 1.0)]
         else:
             somme = {}
             for x in compo:
@@ -296,16 +313,17 @@ def compositions(codes) -> tuple[dict, list[str]]:
         for a, _q in v:
             f = fiches.get(a)
             if not f or f.disabled:
-                problemes.append(_("{0} : article désactivé").format(a))
+                details.append({"type": "desactive", "article": a, "pour": c, "texte": _("{0} : article désactivé").format(a)})
                 bloque = True
             elif not f.is_purchase_item:
-                problemes.append(_("{0} : « Article d’achat » n’est pas coché sur sa fiche").format(a))
+                details.append({"type": "achat", "article": a, "pour": c,
+                                "texte": _("{0} : « Article d’achat » n’est pas coché sur sa fiche").format(a)})
                 bloque = True
         if bloque:
             out.pop(c)
         else:
             out[c] = [(a, q, flt(fiches[a].last_purchase_rate) or flt(fiches[a].valuation_rate)) for a, q in v]
-    return out, sorted(set(problemes))
+    return out, details
 
 
 def _commande_existante(liste: str, no: int) -> dict | None:
@@ -336,7 +354,8 @@ def commandes_de_la_liste(liste):
                     "quantite": flt(sum(l["qty"] for l in lignes), 3),
                     "cartons": sum(l["cartons"] for l in lignes),
                     "sans_carton": sum(1 for l in lignes if not l["cartons"]),
-                    "sans_prix": sum(1 for l in lignes if l["rate"] <= 0),
+                    "sans_prix": sum(1 for l in lignes if l["rate"] <= 0 and not l["gratuit"]),
+                    "gratuites": sum(1 for l in lignes if l["gratuit"]),
                     "sans_article": [l["item_name"] or l["ligne"] for l in lignes if not l["item_code"]],
                     "commande": _commande_existante(doc.name, c["no"])})
     from customization_app.frais_approche import resume as resume_frais
