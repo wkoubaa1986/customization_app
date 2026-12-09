@@ -1135,8 +1135,13 @@ doctype_js = {
                          "public/js/purchase_invoice_dates.js"],
     # Le scan a été pris en caisse et attaché à la fiche de la file, jamais à la pièce qu'on
     # saisit (demande utilisateur 04/09/2026).
-    "Purchase Order": ["public/js/document_a_saisir.js", "public/js/achat_sans_facture.js"],
-    "Purchase Receipt": "public/js/document_a_saisir.js",
+    "Purchase Order": ["public/js/document_a_saisir.js", "public/js/achat_sans_facture.js",
+                       # Frais d'approche d'un conteneur d'import : douane, transport, LC… dans le prix de revient
+                       # (frais_approche.py, 09/12/2026) — bouton sur la commande, validation de la réception.
+                       "public/js/frais_approche.js"],
+    "Purchase Receipt": ["public/js/document_a_saisir.js", "public/js/frais_approche.js"],
+    # La fenêtre « 💰 Frais d'approche » s'ouvre aussi depuis « 🧾 Commandes d'achat » de la liste.
+    "Liste Commande Import": "public/js/frais_approche.js",
     # Et sur la fiche de la file elle-meme : c'est la qu'on relit la facture avant de creer la
     # piece, et l'apercu natif de Frappe y est MODAL — il recouvre le formulaire.
     "Facture Achat a Saisir": "public/js/document_a_saisir.js",

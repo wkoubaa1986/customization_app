@@ -4355,6 +4355,12 @@ function lci_commandes_achat(frm) {
             : cde.custom_entree_magasin
               ? `${__("entrée en magasin le")} ${frappe.datetime.str_to_user(cde.custom_entree_magasin)}${v ? ` · <a href="/app/stock-entrepots?verif_conteneur=${encodeURIComponent(v)}">${esc(cde.verification_statut || "")}</a>` : ""}`
               : `${__("validée — entrée en magasin à poser dans")} <a href="/app/stock-entrepots">Stock › Vérif. › 🚢</a>`);
+        // Frais d'approche (frais_approche.py) : douane, transport, LC… dans le prix de revient du conteneur.
+        const fr = cde.frais;
+        const etatFrais = fr ? { estimes: __("estimés"), appliques: __("dans le stock"), a_mettre_a_jour: __("stock à mettre à jour") }[fr.statut] : "";
+        etat += `<div style="margin-top:4px"><button class="btn btn-default btn-xs" data-frais="${esc(cde.name)}">💰 ${__("Frais d’approche")}</button>
+          ${fr ? ` <span class="${fr.statut === "a_mettre_a_jour" ? "text-danger" : "text-muted"} small">${format_currency(fr.total, r.devise_societe, 3)} · ×${format_number(fr.coefficient || 1, null, 3)} · ${etatFrais}</span>`
+            : ` <span class="text-warning small">${__("aucun frais posé")}</span>`}</div>`;
       }
       const alertes = [];
       if ((c.sans_article || []).length) alertes.push(`<div class="text-danger">${__("Sans article du catalogue")} : ${c.sans_article.map(esc).join(", ")}</div>`);
@@ -4379,7 +4385,11 @@ function lci_commandes_achat(frm) {
       const name = (await frappe.call({ method: API + "creer_commande_achat", args: { liste: frm.doc.name, conteneur: no, taux: d.get_value("taux") },
         freeze: true, freeze_message: __("Création de la commande d’achat…") })).message;
       frappe.show_alert({ message: `${name} ${__("créée (brouillon)")}`, indicator: "green" }, 5);
-      charger();
+      // Puis tout de suite ses frais d'approche (proposés d'après le dernier import).
+      charger().then(() => { if (window.aw_frais_approche) aw_frais_approche(name, { apres: charger }); });
+    });
+    d.fields_dict.corps.$wrapper.find("[data-frais]").on("click", (e) => {
+      if (window.aw_frais_approche) aw_frais_approche($(e.currentTarget).attr("data-frais"), { apres: charger });
     });
   };
   const charger = () => frappe.call({ method: API + "commandes_de_la_liste", args: { liste: frm.doc.name }, freeze: true })

@@ -106,7 +106,9 @@ def _parts(r) -> list[dict]:
 
 def lignes_du_conteneur(rows, no, avec_plan: bool) -> list[dict]:
     """PURE. Les lignes d'une Liste Commande Import qui partent dans le conteneur `no` : la quantité de leur part du plan
-    (sans plan : la quantité retenue de toute la liste), hors lignes abandonnées, au prix retenu."""
+    (sans plan : la quantité retenue de toute la liste), hors lignes abandonnées, au prix retenu. `volume` : m³ de la
+    part (volume de la ligne de la liste au prorata de la quantité, comme le plan de chargement) — il sert à répartir
+    le transport dans les frais d'approche (frais_approche.py)."""
     from customization_app.lci_observation import prix_retenu, qty_retenue
 
     out = []
@@ -120,8 +122,11 @@ def lignes_du_conteneur(rows, no, avec_plan: bool) -> list[dict]:
         if qte <= EPS:
             continue
         qpc = flt(r.get("qty_par_carton"))
+        q_tot = qty_retenue(r)
+        vu = flt(r.get("volume_ligne_m3")) / q_tot if q_tot > EPS else 0.0
         out.append({"ligne": r.get("name"), "item_code": r.get("item_code") or None, "item_name": r.get("item_name"),
-                    "qty": flt(qte, 6), "rate": prix_retenu(r), "qte_par_carton": qpc, "cartons": cartons(qte, qpc)})
+                    "qty": flt(qte, 6), "rate": prix_retenu(r), "qte_par_carton": qpc, "cartons": cartons(qte, qpc),
+                    "volume": flt(vu * qte, 6)})
     return out
 
 
@@ -232,16 +237,22 @@ def repartir_prix(prix, composants, precision: int | None = None) -> list[float]
 
 def lignes_de_commande(lignes, compo, marques, precision: int | None = None) -> list[dict]:
     """PURE. Les lignes de la commande d'achat : une par composant de chaque ligne de la liste (un seul pour un article
-    simple ou un osmoseur), même marque d'expédition, quantité par carton × quantité du composant."""
+    simple ou un osmoseur), même marque d'expédition, quantité par carton × quantité du composant. Le volume de la
+    ligne est partagé entre ses composants au prorata de leur montant (de leur quantité sans prix)."""
     out = []
     for l in lignes:
         comps = compo[l["item_code"]]
         prix = repartir_prix(l["rate"], comps, precision) if len(comps) > 1 else [flt(l["rate"])]
-        for (a, q, _w), r in zip(comps, prix):
+        poids = [flt(q) * flt(r) for (_a, q, _w), r in zip(comps, prix)]
+        if sum(poids) <= EPS:
+            poids = [flt(q) for _a, q, _w in comps]
+        total = sum(poids)
+        for (a, q, _w), r, p in zip(comps, prix, poids):
             out.append({"item_code": a, "qty": flt(flt(l["qty"]) * flt(q), 6), "rate": r, "ligne": l["ligne"],
                         "de": l["item_code"] if a != l["item_code"] else None,
                         "marque": marques.get(l["ligne"]) or None,
-                        "qte_par_carton": flt(flt(l["qte_par_carton"]) * flt(q), 6), "cartons": cint(l["cartons"])})
+                        "qte_par_carton": flt(flt(l["qte_par_carton"]) * flt(q), 6), "cartons": cint(l["cartons"]),
+                        "volume": flt(flt(l.get("volume")) * p / total, 6) if total > EPS else 0.0})
     return out
 
 
@@ -328,6 +339,11 @@ def commandes_de_la_liste(liste):
                     "sans_prix": sum(1 for l in lignes if l["rate"] <= 0),
                     "sans_article": [l["item_name"] or l["ligne"] for l in lignes if not l["item_code"]],
                     "commande": _commande_existante(doc.name, c["no"])})
+    from customization_app.frais_approche import resume as resume_frais
+
+    for c in out:
+        if c["commande"]:
+            c["commande"]["frais"] = resume_frais(c["commande"]["name"])
     devise_societe = _devise_societe()
     return {"devise": doc.devise or devise_societe, "devise_societe": devise_societe, "fournisseur": doc.fournisseur,
             "conteneurs": out, "hors_plan": hors_plan(rows) if plan else [],
@@ -399,7 +415,8 @@ def creer_commande_achat(liste, conteneur=1, taux=None):
     for x in a_commander:
         po.append("items", {"item_code": x["item_code"], "qty": x["qty"], "rate": x["rate"], "schedule_date": besoin,
                             "warehouse": m, "custom_marque_expedition": x["marque"],
-                            "custom_qte_par_carton": x["qte_par_carton"] or None, "custom_cartons": x["cartons"] or None})
+                            "custom_qte_par_carton": x["qte_par_carton"] or None, "custom_cartons": x["cartons"] or None,
+                            "custom_volume_m3": x["volume"] or None})
     po.insert()
     # Le prix retenu fait foi, même si une liste de prix d'achat ou une règle de prix en propose un autre.
     for it, x in zip(po.items, a_commander):
@@ -750,8 +767,10 @@ def _brouillon_reception(v) -> str | None:
     if hc:
         notes.append(_("Trouvées hors commande, non entrées : {0}.").format(", ".join(hc)))
     pr.remarks = " ".join(notes)
-    # TVA, douane, transport : ajoutés par la direction avant de valider. La recopie depuis la commande a déjà tiré les
-    # lignes « TVA 19 % » des modèles de taxe des articles : on les retire, et on empêche qu'elles reviennent.
+    # Douane, transport, transitaire, frais LC : les frais d'approche de la commande (frais_approche.py), versés dans
+    # la valeur du stock quand la direction valide la réception (« ✅ Valider avec les frais d'approche »). La recopie
+    # depuis la commande a déjà tiré les lignes « TVA 19 % » des modèles de taxe des articles : on les retire, et on
+    # empêche qu'elles reviennent (la TVA d'import se paie en douane et se déduit).
     pr.set("taxes", [])
     pr.taxes_and_charges = None
     pr.flags.dont_auto_add_taxes = True
