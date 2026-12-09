@@ -300,6 +300,14 @@ class TestSurLeSite(unittest.TestCase):
         with self.assertRaises(frappe.ValidationError):
             G.etat_description("autre:cle")
 
+    def test_suivi_garde_au_vidage_du_cache(self):
+        """Un frappe.clear_cache() complet (migrate, nouvelle page…) n'efface pas le suivi des tâches de fond."""
+        from customization_app import lci_packing_list
+
+        cles = frappe.get_hooks("persistent_cache_keys")
+        self.assertIn(G.PREFIXE_DESC + "*", cles)
+        self.assertIn(lci_packing_list.PREFIXE + "*", cles)
+
     def test_reserve_a_la_direction(self):
         frappe.set_user("Administrator")
         self.assertEqual(G.compter(self.LISTE), 0)                           # en silence

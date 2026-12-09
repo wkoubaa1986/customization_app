@@ -4466,11 +4466,13 @@ function lci_packing_list(frm, apres) {
 async function lci_pl_attendre(cle) {
   if (!cle) return null;
   const debut = Date.now();
+  let vu = Date.now();                       // « inconnu » passager (vidage du cache) : 3 min de patience
   while (Date.now() - debut < 30 * 60 * 1000) {
     await new Promise((ok) => setTimeout(ok, 2000));
     const e = (await frappe.call({ method: "customization_app.lci_packing_list.etat_lecture", args: { cle } })).message || {};
     if (e.etat === "termine") return e.resultat;
-    if (e.etat === "echec" || e.etat === "inconnu") {
+    if (e.etat !== "inconnu") vu = Date.now();
+    if (e.etat === "echec" || (e.etat === "inconnu" && Date.now() - vu > 3 * 60 * 1000)) {
       frappe.msgprint({ title: __("Lecture impossible"), indicator: "red", message: frappe.utils.escape_html(e.erreur || __("La lecture a été perdue (worker redémarré ?). Relancez-la.")) });
       return null;
     }
@@ -4996,11 +4998,16 @@ function lci_regler_creer(frm, c, fait) {
     frappe.dom.freeze(ETAPES["en attente"]);
     let e = {};
     try {
+      // « inconnu » : la clé de suivi a pu être effacée un instant (vidage du cache) ; la tâche la réécrit à l'étape
+      // suivante — on n'abandonne qu'au bout de 3 min sans nouvelles.
       const debut = Date.now();
+      let vu = Date.now();
       while (Date.now() - debut < 10 * 60 * 1000) {
         await new Promise((ok) => setTimeout(ok, 2000));
         e = (await frappe.call({ method: LCI_REG + "etat_description", args: { cle } })).message || {};
-        if (["termine", "echec", "inconnu"].includes(e.etat)) break;
+        if (["termine", "echec"].includes(e.etat)) break;
+        if (e.etat !== "inconnu") vu = Date.now();
+        else if (Date.now() - vu > 3 * 60 * 1000) break;
         $("#freeze .freeze-message p").text(ETAPES[e.etape] || ETAPES[e.etat] || ETAPES["en attente"]);
       }
     } finally { frappe.dom.unfreeze(); }

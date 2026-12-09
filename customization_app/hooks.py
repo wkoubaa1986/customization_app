@@ -1201,3 +1201,9 @@ boot_session = [
     "customization_app.sous_traitant.boot_session",
     "customization_app.stock_achats_assistant_access.boot_session",
 ]
+
+
+# Suivi des tâches de fond lu par le navigateur (09/12/2026) : un frappe.clear_cache() complet (migrate, création d'une
+# page, changement de rôles…) efface toutes les clés du site sauf celles-ci — la rédaction d'une description
+# (lci_reglage) et la lecture d'une packing list (lci_packing_list) n'y perdent plus leur résultat.
+persistent_cache_keys = ["lci_regler_desc:*", "lci_pl:*"]
