@@ -5,6 +5,7 @@ Hors `bench run-tests` (qui vide tabItem Price sur le site de dev) : lancer avec
 Les classes Test*Pur ne lisent rien ; TestSurLeSite lit le dev sans rien écrire.
 """
 
+import os
 import unittest
 from datetime import date
 
@@ -167,6 +168,31 @@ class TestNouvellesMesuresPur(unittest.TestCase):
         self.assertIn("inconnu", r["E4"]["raison"])
         self.assertEqual((r["E5"]["jours"], r["E5"]["prime"]), (70, 0.0))
 
+    def test_lignes_volume_dette_design_se_lisent_comme_des_blocs(self):
+        # le gabarit de la fiche lit prime / plein / conditions sur TOUTES les lignes (erreur « no attribute plein »)
+        rempli = P.remplissage(100, 21, 5)
+        v = P.bonus_volume(100, 105, 0.85, 1.5)
+        x = P.ligne_volume(v, rempli, 0.85, 1.5)
+        self.assertEqual((x["plein"], len(x["conditions"])), (22.5, 1))           # (105 − 90) × 1,5
+        self.assertTrue(x["conditions"][0]["ok"])
+        self.assertEqual(P.ligne_volume(P.bonus_volume(0, 0, 0.85, 1.5), P.remplissage(0, 0, 5), 0.85, 1.5)["plein"], 0.0)
+        detail = P.dettes_apres_relance(
+            [{"encaissement": "E1", "jour": "2026-11-10", "client": "A", "valeur": 1000, "bl": "B", "bl_date": "2026-09-01"},
+             {"encaissement": "E2", "jour": "2026-11-10", "client": "B", "valeur": 500, "bl": "B", "bl_date": "2026-09-01"},
+             {"encaissement": "E3", "jour": "2026-11-10", "client": "C", "valeur": 200, "bl": "B", "bl_date": "2026-11-01"}],
+            {"A": ["2026-11-05"]}, 30, (0.03, 0.01, 0.005))
+        x = P.ligne_dette(detail, 30, (0.03, 0.01, 0.005))
+        self.assertEqual(x["plein"], 45.0)                                         # (1000 + 500) × 3 % ; E3 < 30 j
+        self.assertEqual([c["ok"] for c in x["conditions"]], [True, False])
+        self.assertIn("1 · 500 DT", x["conditions"][1]["mesure"])
+        self.assertIn("3 % / 1 % / 0,5 %", x["conditions"][0]["libelle"])
+        self.assertEqual(P.ligne_dette([], 30, (0.03, 0.01, 0.005))["plein"], 0.0)
+        e = P.etat_d_un_design({"creation": "2026-12-01", "demande_le": "2026-12-01", "envoye_le": "2026-12-06",
+                                "valide_le": None, "montant": 50}, (3, 7), "2026-12-09")
+        x = P.ligne_design(e, "Emballage AP-M", (3, 7))
+        self.assertEqual((x["plein"], x["part_bloc"]), (50.0, 0.5))
+        self.assertEqual([c["ok"] for c in x["conditions"]], [False, False])
+
     def test_design_sa_regle(self):
         self.assertEqual([P.part_design(j, (3, 7)) for j in (0, 3, 4, 7, 8, None)], [1.0, 1.0, 0.5, 0.5, 0.0, 0.0])
         e = P.etat_d_un_design({"creation": "2026-12-01 09:00:00", "demande_le": None, "envoye_le": "2026-12-05 17:00:00",
@@ -204,6 +230,17 @@ class TestSurLeSite(unittest.TestCase):
                     self.assertTrue({"cle", "libelle", "ok", "mesure", "detail"} <= set(c))
             if l["type"] == "dette":
                 self.assertAlmostEqual(l["prime"], sum(x["prime"] for x in l["encaissements"]), places=3)
+            # toutes les lignes se lisent comme un bloc (gabarit de la fiche, PDF)
+            self.assertTrue({"prime", "plein", "conditions", "mois", "en_cours"} <= set(l), l["type"])
+            self.assertGreaterEqual(l["plein"] + 1e-6, l["prime"])
+            for c in l["conditions"]:
+                self.assertTrue({"libelle", "ok", "mesure"} <= set(c))
+        gabarit = frappe.get_app_path("customization_app", "templates", "prime_relation_client.html")
+        if os.path.exists(gabarit):
+            html = frappe.render_template("templates/prime_relation_client.html",
+                                          {"regles": rc, "cases": P.cases(), "blocs": out, "base": None,
+                                           "simulation": False, "total": sum(l["prime"] for l in out)})
+            self.assertIn("Dettes", html)
         self.assertFalse(out[0]["en_cours"])
         self.assertTrue([l for l in out if l["mois"] == "2026-11"][0]["en_cours"])
         # une autre année que celle demandée ne déborde pas

@@ -432,6 +432,70 @@ def etat_d_un_design(d: dict, delais, aujourd_hui) -> dict:
             "montant": flt(d.get("montant")), "prime": flt(flt(d.get("montant")) * part, PRECISION)}
 
 
+def ligne_volume(v: dict, rempli: dict, seuil: float, montant: float) -> dict:
+    """PURE. Ce que la ligne « Interventions en plus » montre, comme un bloc : `plein` = ce qu'elle toucherait si les
+    techniciens faisaient toute leur capacité ; une condition lisible."""
+    potentiel = max(0, cint(rempli["capacite"]) - cint(v["palier"])) * flt(montant)
+    if not rempli["capacite"]:
+        mesure = "aucun jour de technicien"
+    else:
+        mesure = (f"{rempli['interventions']} faites sur {rempli['capacite']} possibles · palier {v['palier']} → "
+                  f"{v['en_plus']} en plus")
+    cond = {"cle": "volume", "ok": v["en_plus"] > 0, "mesure": mesure, "detail": None,
+            "libelle": f"Interventions des techniciens au-delà de {pourcent(seuil)} de leur capacité "
+                       f"({nombre(montant, 1)} DT chacune)"}
+    plein = flt(max(potentiel, v["prime"]), PRECISION)
+    return {"plein": plein, "part_bloc": flt(v["prime"] / plein, 4) if plein else 0.0, "conditions": [cond]}
+
+
+def ligne_dette(detail: list[dict], age_min: int, taux_paliers) -> dict:
+    """PURE. Ce que la ligne « Dettes » montre, comme un bloc : `plein` = ce qu'elle aurait touché si chaque dette de
+    `age_min` jours et plus encaissée dans le mois avait été relancée par téléphone dans les 7 jours avant ; deux
+    conditions lisibles (relancées et payées / payées sans sa relance)."""
+    def age(x):
+        return (getdate(x["jour"]) - getdate(x["bl_date"])).days if x.get("bl_date") else None
+
+    eligibles = [x for x in detail if age(x) is not None and age(x) >= cint(age_min)]
+    comptees = [x for x in eligibles if x["prime"]]
+    sans = [x for x in eligibles if not x["relance"]]
+    v_elig = flt(sum(x["valeur"] for x in eligibles), PRECISION)
+    v_compte = flt(sum(x["valeur"] for x in comptees), PRECISION)
+    v_sans = flt(sum(x["valeur"] for x in sans), PRECISION)
+    prime = flt(sum(x["prime"] for x in detail), PRECISION)
+    plein = flt(max(v_elig * flt((taux_paliers or (0,))[0]), prime), PRECISION)
+    if eligibles:
+        m1 = f"{len(comptees)} sur {len(eligibles)} · {nombre(v_compte)} DT sur {nombre(v_elig)} DT"
+        m2 = f"{len(sans)} · {nombre(v_sans)} DT" if sans else "aucune"
+    else:
+        m1 = m2 = f"aucune dette de {cint(age_min)} jours et plus encaissée"
+    conds = [
+        {"cle": "dette_relancees", "ok": bool(comptees), "mesure": m1, "detail": None,
+         "libelle": f"Dettes de {cint(age_min)} jours et plus payées après sa relance par téléphone "
+                    f"({' / '.join(nombre(flt(t) * 100, 1).replace(',0', '') + ' %' for t in taux_paliers)} sous {' / '.join(map(str, DETTE_DELAIS))} jours)"},
+        {"cle": "dette_sans_relance", "ok": not sans, "mesure": m2, "detail": None,
+         "libelle": f"Dettes de {cint(age_min)} jours et plus payées sans relance par téléphone avant"},
+    ]
+    return {"plein": plein, "part_bloc": flt(prime / plein, 4) if plein else 0.0, "conditions": conds}
+
+
+def ligne_design(e: dict, produit, delais) -> dict:
+    """PURE. Ce que la ligne d'un design montre, comme un bloc : `plein` = le montant du design ; le délai et la
+    validation en deux conditions lisibles."""
+    quoi = f"{produit} : " if produit else ""
+    if e["envoye_le"]:
+        delai = f"{quoi}remis {e['jours']} jour(s) après la demande du {format_date(e['demande_le'])}"
+    else:
+        delai = f"{quoi}pas encore remis · {e['jours']} jour(s) depuis la demande du {format_date(e['demande_le'])}"
+    part = {1.0: "100 %", 0.5: "50 %"}.get(flt(e["part"]), f"rien au-delà de {delais[1]} jours")
+    conds = [
+        {"cle": "design_delai", "ok": flt(e["part"]) == 1.0, "mesure": part, "detail": None,
+         "libelle": f"{delai} (100 % sous {delais[0]} jours, 50 % sous {delais[1]})"},
+        {"cle": "design_valide", "ok": bool(e["valide_le"]), "detail": None, "libelle": "Validé par la direction",
+         "mesure": f"le {format_date(e['valide_le'])}" if e["valide_le"] else "en attente"},
+    ]
+    return {"plein": flt(e["montant"], PRECISION), "part_bloc": flt(e["part"]), "conditions": conds}
+
+
 # --------------------------------------------------------------------------- lectures
 
 def _user(emp) -> str | None:
@@ -770,14 +834,16 @@ def lignes(emp, annee: int, debut: str, fin: str, rc: dict, aujourd_hui=None) ->
                               prime=flt(plein * part, PRECISION), conditions=conditions))
         v = bonus_volume(rempli["interventions"], rempli["capacite"], rc["remplissage_min"], rc["bonus_intervention"])
         out.append(_ligne(LIGNE_VOLUME, mois, d, f, en_cours, montant=rc["bonus_intervention"],
-                          interventions=rempli["interventions"], capacite=rempli["capacite"], **v))
+                          interventions=rempli["interventions"], capacite=rempli["capacite"], **v,
+                          **ligne_volume(v, rempli, rc["remplissage_min"], rc["bonus_intervention"])))
         enc = _encaissements(emp.name, str(d), str(f))
         detail = dettes_apres_relance(enc, _relances_telephone(user, {e.client for e in enc}, str(f)),
                                       rc["dette_age_min"], rc["dette_taux"])
         out.append(_ligne(LIGNE_DETTE, mois, d, f, en_cours, prime=flt(sum(x["prime"] for x in detail), PRECISION),
                           encaisse=flt(sum(x["valeur"] for x in detail), PRECISION),
                           compte=flt(sum(x["valeur"] for x in detail if x["prime"]), PRECISION),
-                          taux=list(rc["dette_taux"]), encaissements=detail))
+                          taux=list(rc["dette_taux"]), encaissements=detail,
+                          **ligne_dette(detail, rc["dette_age_min"], rc["dette_taux"])))
     for row in _designs(user, annee):
         montant = flt(row.montant) or rc["design_montant"]      # Currency vide = 0 en base : montant par défaut
         e = etat_d_un_design({**row, "montant": montant}, rc["design_delais"], aujourd_hui)
@@ -787,7 +853,8 @@ def lignes(emp, annee: int, debut: str, fin: str, rc: dict, aujourd_hui=None) ->
         if not valide and aujourd_hui.year != cint(annee):
             continue
         jour = getdate(e["valide_le"] or e["envoye_le"])
-        out.append({**e, "type": LIGNE_DESIGN, "trimestre": trimestre_de(jour) if valide else None,
+        out.append({**e, **ligne_design(e, row.nom_produit or row.article, rc["design_delais"]),
+                    "type": LIGNE_DESIGN, "trimestre": trimestre_de(jour) if valide else None,
                     "mois": str(jour)[:7], "date_tache": str(jour), "design": row.name,
                     "produit": row.nom_produit or row.article, "prime": e["prime"] if valide else 0.0,
                     "a_valider": not valide, "delais": list(rc["design_delais"]), "en_cours": not valide,
