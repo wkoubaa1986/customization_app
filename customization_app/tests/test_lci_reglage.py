@@ -38,6 +38,37 @@ class TestPur(unittest.TestCase):
         self.assertEqual(G.nettoyer_code("  RT 2.8 G "), "RT-2.8-G")
 
 
+class TestCarton(unittest.TestCase):
+    """Ce qu'on commande pour une unité : ensemble + ce que le fournisseur met en plus dans le carton (PUR)."""
+
+    def test_composition_ligne(self):
+        from customization_app.reception_conteneur import composition_ligne
+
+        base = [("AP-M", 1, 96.6), ("M-75-AJ", 1, 10.6), ("Acc001-B", 4, 0.05)]
+        adds = [([("M-75-AJ", 1, 10.6)], 1), ([("Rob-LC", 1, 9.9)], 1)]
+        self.assertEqual(composition_ligne(base, adds),             # la membrane de l'ensemble n'est pas doublée
+                         [("AP-M", 1, 96.6), ("M-75-AJ", 1, 10.6), ("Acc001-B", 4, 0.05), ("Rob-LC", 1, 9.9)])
+        self.assertEqual(composition_ligne([("SP-M", 1, 55)], [([("M-80-V", 1, 14)], 2)]), [("SP-M", 1, 55), ("M-80-V", 2, 14)])
+        pack = [("QF-PP", 1, 1.0), ("QF-UDF", 1, 1.2)]                  # un additionnel qui est un pack : ses pièces
+        self.assertEqual(composition_ligne([("AP-C", 1, 50)], [(pack, 2)]), [("AP-C", 1, 50), ("QF-PP", 2, 1.0), ("QF-UDF", 2, 1.2)])
+        self.assertEqual(composition_ligne([("X", 1, 1)]), [("X", 1, 1)])
+
+    def test_sur_mesure_et_additionnels(self):
+        from customization_app.reception_conteneur import adds_de, composition_sur_mesure
+
+        self.assertEqual(composition_sur_mesure('[{"item_code": "AP-M", "qty": 1}, {"item_code": "AP-M", "qty": 1}, '
+                                                '{"item_code": "F", "qty": 0}]'), [("AP-M", 2.0)])
+        self.assertEqual(composition_sur_mesure("pas du json"), [])
+        self.assertEqual(adds_de({"articles_additionnels": '[{"item_code": "M-80-V", "qty_par_pack": 0}, '
+                                                           '{"item_name": "libre"}]'}), [("M-80-V", 1.0)])
+
+    def test_meme_groupe(self):
+        g = {"M-50-HF": "Membranes", "M-80-V": "Membranes", "AP-SM": "RO", "Rob-LC": "Robinets"}
+        self.assertEqual(G.meme_groupe(["AP-SM", "M-50-HF"], ["M-80-V", "Rob-LC"], g),
+                         [{"ensemble": "M-50-HF", "en_plus": "M-80-V", "groupe": "Membranes"}])
+        self.assertEqual(G.meme_groupe(["M-80-V"], ["M-80-V"], g), [])
+
+
 class TestSurLeSite(unittest.TestCase):
     """Sur LCI-2026-00295 (sautée si elle manque) : IA remplacée, rien n'est gardé (rollback)."""
 
@@ -72,23 +103,29 @@ class TestSurLeSite(unittest.TestCase):
         self.assertEqual(e["bloquants"], 2)
         self.assertEqual(par_idx[149]["suggestions"][0]["item_code"], "L-UV-6w")
         self.assertIn(90, [p["idx"] for p in e["sans_prix"]])
-        self.assertTrue(any(o["code"] == "AP-M-AJ-7-MA-SM" and o["machine"] == "AP-M" for o in e["ensembles"]))
+        self.assertTrue(any(c["item_code"] == "AP-M-AJ-7-MA-SM" and c["ensemble"]["machine"] == "AP-M" for c in e["commande"]))
         self.assertEqual(G.compter(self.LISTE), G.a_regler(self.LISTE)["bloquants"])
 
     def test_rattacher_puis_creer(self):
-        if self._row(149).item_code or self._row(15).item_code:
-            self.skipTest("lignes libres de la liste changées")
-        G.rattacher(self.LISTE, self._row(149).name, "L-UV-6w")
-        r = self._row(149)
-        self.assertEqual((r.item_code, r.item_name), ("L-UV-6w", "UV lamp 6 W - 4pins"))   # le nom de la liste reste
+        if self._row(15).item_code:
+            self.skipTest("ligne 15 rattachée")
+        if not self._row(149).item_code:
+            G.rattacher(self.LISTE, self._row(149).name, "L-UV-6w")
+            r = self._row(149)
+            self.assertEqual((r.item_code, r.item_name), ("L-UV-6w", "UV lamp 6 W - 4pins"))   # le nom de la liste reste
         self.assertEqual(self._c(1)["sans_article"], ["Réservoir acier 2,8 G compatible AR-05"])
 
         ligne = self._row(15)
         with self.assertRaises(frappe.ValidationError):                     # code déjà pris
             G.creer_article(self.LISTE, ligne.name, item_code="VT-5", item_group="Réservoirs pressurisés verticaux")
+        marque = frappe.db.get_value("Brand", {}, "name")
         G.creer_article(self.LISTE, ligne.name, item_code="VT-ESSAI-28G", item_name="Réservoir acier 2,8 G AR-05",
-                        item_group="Réservoirs pressurisés verticaux", reference="VT-5")
+                        item_group="Réservoirs pressurisés verticaux", reference="VT-5", brand=marque,
+                        description="• Capacité : 2,8 G<br>• Acier")
         it = frappe.get_doc("Item", "VT-ESSAI-28G")
+        self.assertEqual((it.brand, it.description), (marque, "• Capacité : 2,8 G<br>• Acier"))
+        if it.meta.has_field("custom_generate_seo"):
+            self.assertEqual(it.custom_generate_seo, 1)                        # textes du site à la mise en ligne
         self.assertEqual((it.is_purchase_item, it.is_stock_item, it.custom_sync_avec_woocommerce), (1, 1, 0))
         self.assertEqual([t.item_tax_template for t in it.taxes], [t.item_tax_template for t in frappe.get_doc("Item", "VT-5").taxes])
         self.assertEqual([d.default_warehouse for d in it.item_defaults],
@@ -124,15 +161,76 @@ class TestSurLeSite(unittest.TestCase):
     def test_osmoseur_avec_tous_ses_composants(self):
         from customization_app.reception_conteneur import compositions
 
+        G.choix_ensemble("AP-M-AJ-7-MA-SM", "")                              # réglé sur le dev : on repart du défaut
         self.assertEqual([a for a, _q, _w in compositions(["AP-M-AJ-7-MA-SM"])[0]["AP-M-AJ-7-MA-SM"]], ["AP-M"])
         G.choix_ensemble("AP-M-AJ-7-MA-SM", "Tous les composants")
         compo = compositions(["AP-M-AJ-7-MA-SM"])[0]["AP-M-AJ-7-MA-SM"]
         self.assertEqual([a for a, _q, _w in compo][:2], ["AP-M", "Acc001-B"])
         self.assertEqual(len(compo), 6)
-        e = next(o for o in G.a_regler(self.LISTE)["ensembles"] if o["code"] == "AP-M-AJ-7-MA-SM")
+        e = next(c["ensemble"] for c in G.a_regler(self.LISTE)["commande"] if c["item_code"] == "AP-M-AJ-7-MA-SM")
         self.assertEqual((e["choix"], e["effectif"]), ("Tous les composants", "composants"))
         G.choix_ensemble("AP-M-AJ-7-MA-SM", "")
         self.assertEqual(len(compositions(["AP-M-AJ-7-MA-SM"])[0]["AP-M-AJ-7-MA-SM"]), 1)
+
+    def test_carton_sp_m_membrane_robinet(self):
+        """SP-M + membrane + robinet dans le même carton : trois lignes de commande, le prix de la ligne réparti."""
+        import customization_app.reception_conteneur as R
+
+        r1 = self._row(1)
+        if r1.item_code != "SP-M" or R.adds_de(r1) != [("M-80-V", 1.0), ("Rob-LI", 1.0)]:
+            self.skipTest("ligne 1 changée")
+        c = next(x for x in G.a_regler(self.LISTE, 1)["commande"] if x["row"] == r1.name)
+        self.assertEqual([(l["item_code"], l["origine"]) for l in c["lignes"]],
+                         [("SP-M", "article"), ("M-80-V", "en_plus"), ("Rob-LI", "en_plus")])
+        self.assertAlmostEqual(sum(l["qty"] * l["prix"] for l in c["lignes"]), c["rate"], places=3)
+        doc = frappe.get_doc("Liste Commande Import", self.LISTE)
+        _l, a_commander, _b = R._a_commander(doc, 1, [r.as_dict() for r in doc.articles if r.idx == 1])
+        mien = [x for x in a_commander if x["ligne"] == r1.name]
+        self.assertEqual([x["item_code"] for x in mien], ["SP-M", "M-80-V", "Rob-LI"])
+        self.assertEqual({x["cartons"] for x in mien}, {mien[0]["cartons"]})        # les mêmes cartons
+        self.assertEqual({x["de"] for x in mien[1:]}, {"SP-M"})
+
+        # le robinet n'est plus dans le carton : retiré des additionnels (les traductions de la membrane restent)
+        avant = next(a for a in frappe.parse_json(r1.articles_additionnels) if a["item_code"] == "M-80-V")
+        G.modifier_composition(self.LISTE, r1.name, additionnels='[{"item_code": "M-80-V", "qty": 1}]')
+        apres = frappe.parse_json(self._row(1).articles_additionnels)
+        self.assertEqual(apres, [{**avant, "qty_par_pack": 1.0}])
+        with self.assertRaises(frappe.ValidationError):
+            G.modifier_composition(self.LISTE, r1.name, additionnels='[{"item_code": "N-EXISTE-PAS", "qty": 1}]')
+
+    def test_ensemble_sur_mesure(self):
+        from customization_app.reception_conteneur import compositions
+
+        r4 = self._row(4)
+        if r4.item_code != "AP-M-AJ-7-MA-SM":
+            self.skipTest("ligne 4 changée")
+        with self.assertRaises(frappe.ValidationError):                     # pas de composition saisie
+            G.choix_ensemble("AP-M-AJ-7-MA-SM", "")
+            G.choix_ensemble("AP-M-AJ-7-MA-SM", "Sur mesure")
+        with self.assertRaises(frappe.ValidationError):                     # un ensemble dans l'ensemble
+            G.modifier_composition(self.LISTE, r4.name, ensemble='[{"item_code": "AP-C-EP-7-MA-SM", "qty": 1}]')
+        with self.assertRaises(frappe.ValidationError):
+            G.modifier_composition(self.LISTE, r4.name, ensemble="[]")
+        G.modifier_composition(self.LISTE, r4.name, ensemble='[{"item_code": "AP-M", "qty": 1}, {"item_code": "F-T33-M", "qty": 1}]')
+        self.assertEqual([a for a, _q, _w in compositions(["AP-M-AJ-7-MA-SM"])[0]["AP-M-AJ-7-MA-SM"]], ["AP-M", "F-T33-M"])
+        c = next(x for x in G.a_regler(self.LISTE, row=r4.name)["commande"])
+        self.assertEqual(c["ensemble"]["effectif"], "sur_mesure")
+        self.assertEqual([l["item_code"] for l in c["lignes"]], ["AP-M", "F-T33-M", "M-75-AJ", "Rob-LC"])
+        self.assertEqual({x["item_code"] for x in c["ensemble"]["hors_commande"]}, {"Acc001-B", "Acc022-A", "F-T33-A"})
+        G.choix_ensemble("AP-M-AJ-7-MA-SM", "Machine seule")                 # la saisie reste pour y revenir
+        G.choix_ensemble("AP-M-AJ-7-MA-SM", "Sur mesure")
+        self.assertEqual(len(compositions(["AP-M-AJ-7-MA-SM"])[0]["AP-M-AJ-7-MA-SM"]), 2)
+
+    def test_deux_membranes_signalees(self):
+        r6 = self._row(6)
+        if r6.item_code != "AP-SM-HF-8-MAU-SM":
+            self.skipTest("ligne 6 changée")
+        G.choix_ensemble("AP-SM-HF-8-MAU-SM", "Tous les composants")
+        c = next(x for x in G.a_regler(self.LISTE, row=r6.name)["commande"])
+        self.assertIn(("double", "M-50-HF", "M-80-V"), [(a["genre"], a["ensemble"], a["en_plus"]) for a in c["alertes"]])
+        G.choix_ensemble("AP-SM-HF-8-MAU-SM", "Machine seule")
+        c = next(x for x in G.a_regler(self.LISTE, row=r6.name)["commande"])
+        self.assertEqual([(a["genre"], a["ensemble"]) for a in c["alertes"]], [("vente", "M-50-HF")])
 
     def test_prix_gratuit_abandon(self):
         r8, r90 = self._row(8), self._row(90)
@@ -169,6 +267,38 @@ class TestSurLeSite(unittest.TestCase):
             p = G.proposer_code("Réservoirs pressurisés verticaux", "Réservoir acier 2,8 G")
         self.assertTrue(p["code"] and not frappe.db.exists("Item", p["code"]))   # l'IA propose un code pris : la suite
         self.assertTrue(frappe.db.exists("Item", p["reference"]))
+
+    def test_description_par_l_ia(self):
+        """Le circuit des fiches (photo → internet → paragraphe), IA remplacée ; la tâche de fond rend son résultat."""
+        CE = "woocommerce_fusion.integrations.content_enrichment."
+        ligne = self._row(15)
+        photo = {"brand": "Aquatech", "model": "RT-28", "description": "Steel pressure tank", "specifications": {"volume": "2.8 G"}}
+        web = {"bullets": ["Capacité 10,6 L", "Pression max 6,9 bar"], "sources": ["https://www.exemple.com/rt28.pdf"]}
+        with mock.patch(CE + "_get_openai_client", return_value=object()), \
+                mock.patch.object(G, "_images_ligne", return_value=["data:image/png;base64,AAAA"]), \
+                mock.patch(CE + "_extract_description_from_images", return_value=photo) as lu, \
+                mock.patch(CE + "_openai_web_search_specs", return_value=web) as cherche, \
+                mock.patch("customization_app.liste_commande_import._chat_json",
+                           return_value={"description": "<p>Réservoir sous pression en acier.</p>\nCapacité 10,6 L, pression < 6,9 bar > 1 bar.",
+                                         "marque": "Marque Inventée"}) as ia:
+            r = G.description_comme_mes_fiches(ligne, item_group="Réservoirs pressurisés verticaux", reference="VT-5")
+        self.assertEqual(r["description"], "Réservoir sous pression en acier. Capacité 10,6 L, pression &lt; 6,9 bar &gt; 1 bar.")
+        self.assertEqual((r["marque"], r["sources"], r["photo"], r["internet"]), ("", web["sources"], True, True))
+        self.assertIn("RT-28", cherche.call_args[0][0])                       # le modèle lu sur la photo est cherché
+        self.assertIn("2.8 G steel tank", lu.call_args[0][3][1])               # le texte du fournisseur aide la photo
+        envoye = frappe.parse_json(ia.call_args[0][1])
+        self.assertEqual(envoye["internet"], web["bullets"])
+        self.assertTrue(envoye["exemple_de_style"].startswith("Réservoir hydropneumatique"))   # le style de VT-5
+
+        with mock.patch("frappe.enqueue") as file_:
+            cle = G.rediger_description(self.LISTE, ligne.name)["cle"]
+        self.assertEqual(G.etat_description(cle)["etat"], "en attente")
+        with mock.patch.object(G, "description_comme_mes_fiches", return_value={"description": "x"}):
+            G.job_description(**{k: v for k, v in file_.call_args.kwargs.items() if k not in ("queue", "timeout")})
+        frappe.local.cache.pop(frappe.cache().make_key(cle), None)       # le navigateur lit dans une autre requête
+        self.assertEqual(G.etat_description(cle), {"etat": "termine", "resultat": {"description": "x"}})
+        with self.assertRaises(frappe.ValidationError):
+            G.etat_description("autre:cle")
 
     def test_reserve_a_la_direction(self):
         frappe.set_user("Administrator")

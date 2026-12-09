@@ -4383,7 +4383,7 @@ function lci_commandes_achat(frm) {
       const alertes = [];
       if ((c.sans_article || []).length) alertes.push(`<div class="text-danger">${__("Sans article du catalogue")} : ${c.sans_article.map(esc).join(", ")}</div>`);
       (c.problemes || []).forEach((p) => alertes.push(`<div class="text-danger">${esc(p)}</div>`));
-      if ((c.ensembles || []).length) alertes.push(`<div class="text-muted small">${__("Ensembles commandés en")} : ${c.ensembles.map(esc).join(" · ")}</div>`);
+      if ((c.ensembles || []).length) alertes.push(`<details class="text-muted small"><summary>${__("{0} ligne(s) commandées en plusieurs articles (ensembles, cartons avec membrane, robinet…)", [c.ensembles.length])} — ${__("détail et réglage : 🔧 Régler")}</summary>${c.ensembles.map((x) => `<div>${esc(x)}</div>`).join("")}</details>`);
       if (c.sans_prix) alertes.push(`<div class="text-warning small">${c.sans_prix} ${__("ligne(s) sans prix (à 0 sur la commande)")}</div>`);
       if (c.gratuites) alertes.push(`<div class="text-muted small">🎁 ${c.gratuites} ${__("ligne(s) gratuite(s) (à 0 sur la commande)")}</div>`);
       if (c.sans_carton) alertes.push(`<div class="text-muted small">${c.sans_carton} ${__("ligne(s) sans quantité par carton : comptées sans le nombre de cartons attendu")}</div>`);
@@ -4632,7 +4632,7 @@ async function lci_regler(frm, opts = {}) {
   const esc = frappe.utils.escape_html;
   const q = (v) => format_number(flt(v), null, Math.abs(flt(v) - Math.round(flt(v))) > 1e-6 ? 2 : 0);
   const nombre = (v) => flt(String(v || "").replace(/\s/g, "").replace(",", "."));
-  const st = { e: null, modifie: false, cartons_ouverts: false };
+  const st = { e: null, modifie: false, cartons_ouverts: false, ouvertes: {} };
   const titre = opts.row ? __("une ligne") : opts.conteneur ? `${__("Conteneur")} ${opts.conteneur}` : __("toute la liste");
   const d = new frappe.ui.Dialog({ title: `🔧 ${__("Régler")} — ${titre}`, size: "extra-large",
     fields: [{ fieldtype: "HTML", fieldname: "zone" }] });
@@ -4699,10 +4699,11 @@ async function lci_regler(frm, opts = {}) {
     const articles = e.articles.map((a) => `
       <div class="lci-rg-carte">
         <b>${esc(a.article)}</b> ${esc(a.item_name || "")} —
-        <span class="text-danger">${a.type === "desactive" ? __("désactivé") : __("« Article d’achat » n’est pas coché")}</span>
+        <span class="text-danger">${a.type === "inconnu" ? __("article inconnu, en plus dans le carton") : a.type === "desactive" ? __("désactivé") : __("« Article d’achat » n’est pas coché")}</span>
         <span class="small text-muted">(${__("pour")} ${a.pour.map(esc).join(", ")})</span>
-        <button class="btn btn-xs btn-primary" data-article="${esc(a.article)}" data-action="${a.type === "desactive" ? "reactiver" : "achat"}">
-          ${a.type === "desactive" ? __("Réactiver l’article") : __("Cocher « Article d’achat »")}</button>
+        ${a.type === "inconnu" ? `<span class="small text-muted">${__("Retirez-le ou remplacez-le : ✏️ Modifier, dans « Ce qu’on commande » ci-dessous.")}</span>`
+          : `<button class="btn btn-xs btn-primary" data-article="${esc(a.article)}" data-action="${a.type === "desactive" ? "reactiver" : "achat"}">
+          ${a.type === "desactive" ? __("Réactiver l’article") : __("Cocher « Article d’achat »")}</button>`}
       </div>`).join("");
     const prix = e.sans_prix.map((p) => `
       <div class="lci-rg-carte" data-row="${esc(p.row)}">
@@ -4715,18 +4716,44 @@ async function lci_regler(frm, opts = {}) {
           <button class="btn btn-xs btn-default" data-abandon>🗑 ${__("Abandonner la ligne")}</button>
         </div>
       </div>`).join("");
-    const ensembles = e.ensembles.length ? `
-      <div class="small text-muted" style="margin-bottom:4px">${__("Mémorisé sur l’ensemble : vaut pour toutes les listes d’import. « La machine seule » : les accessoires de l’ensemble viennent du stock.")}</div>
-      <table class="table table-condensed small lci-rg-ens"><tbody>${e.ensembles.map((o, i) => `
-        <tr><td style="width:34%"><b>${esc(o.code)}</b><div class="text-muted">${esc(o.item_name)}</div></td>
-          <td>
-            <label><input type="radio" name="lci-rg-ens-${i}" data-ens="${esc(o.code)}" value="Machine seule"${o.effectif === "machine" ? " checked" : ""}>
-              ${__("la machine seule")} : <b>${esc(o.machine)}</b>${o.choix ? "" : ` <span class="text-muted">(${__("par défaut")})</span>`}</label><br>
-            <label><input type="radio" name="lci-rg-ens-${i}" data-ens="${esc(o.code)}" value="Tous les composants"${o.effectif === "composants" ? " checked" : ""}>
-              ${__("tout l’ensemble")} : ${o.composants.map((x) => `${q(x.qty)} × ${esc(x.item_code)}`).join(" + ")}</label>
-          </td></tr>`).join("")}</tbody></table>` : "";
-    const packs = e.packs.length ? `<div class="small text-muted">${__("Packs commandés en leurs composants")} : ${e.packs.map((p) =>
-      `${esc(p.code)} → ${p.composants.map((x) => `${q(x.qty)} × ${esc(x.item_code)}`).join(" + ")}`).join(" · ")}</div>` : "";
+    const ORIG = { machine: __("la machine"), ensemble: __("de l’ensemble"), sur_mesure: __("sur mesure"), article: __("l’article"),
+      en_plus: __("en plus dans le carton"), les_deux: __("ensemble + en plus (une seule)") };
+    const dev = esc(frm.doc.devise || "");
+    const pu = (v) => format_number(flt(v), null, 3);
+    const VAL = { "Machine seule": "machine", "Tous les composants": "composants", "Sur mesure": "sur_mesure" };
+    const resume = (c) => c.lignes.map((l) => `${Math.abs(flt(l.qty) - 1) > 1e-6 ? q(l.qty) + " × " : ""}${esc(l.item_code)}`).join(" + ");
+    const carte_cmd = (c) => {
+      const ens = c.ensemble;
+      const choix = ens ? `<div class="lci-rg-choix"><span class="text-muted">${__("L’ensemble {0} se commande", [esc(ens.code)])} :</span>
+        ${ens.options.map((o) => `<label><input type="radio" name="lci-rg-ens-${esc(c.row)}" data-ens="${esc(ens.code)}" data-cmd-row="${esc(c.row)}" value="${esc(o)}"${ens.effectif === VAL[o] ? " checked" : ""}>
+          ${VAL[o] === "machine" ? `${__("la machine seule")} <b>${esc(ens.machine)}</b>` : VAL[o] === "composants" ? __("avec tout l’ensemble") : __("sur mesure")}</label>`).join("")}
+        ${ens.choix ? "" : `<span class="text-muted">(${__("par défaut")})</span>`}
+        <span class="text-muted small">— ${__("mémorisé sur l’ensemble : toutes les listes")}</span></div>` : "";
+      const corps = c.lignes.map((l) => `<tr><td><b>${esc(l.item_code)}</b> <span class="text-muted">${esc((l.item_name || "").slice(0, 50))}</span></td>
+          <td class="text-right">${q(l.qty)}</td><td><span class="lci-rg-orig o-${l.origine}">${ORIG[l.origine] || ""}</span></td>
+          <td class="text-right">${c.gratuit ? "—" : pu(l.prix)}</td><td class="text-right">${q(l.total)}</td></tr>`).join("");
+      const hors = ens && ens.hors_commande.length ? `<div class="small text-muted">📦 ${__("Pas commandés — pris dans le stock quand on vend {0}", [esc(ens.code)])} :
+        ${ens.hors_commande.map((x) => `${q(x.qty)} × ${esc(x.item_code)}`).join(" + ")}</div>` : "";
+      const poids = c.sans_poids.length ? `<div class="small text-warning">⚠ ${__("Sans prix d’achat connu : {0} — le prix de la ligne est partagé à parts égales.", [c.sans_poids.map(esc).join(", ")])}</div>` : "";
+      const alertes = c.alertes.map((a) => `<div class="lci-rg-alerte">⚠ ${a.genre === "double"
+        ? __("Deux « {0} » dans le carton : {1} (de l’ensemble) et {2} (en plus). S’il n’y en a qu’une, ✏️ Modifier et retirez l’autre.", [esc(a.groupe), esc(a.ensemble), esc(a.en_plus)])
+        : __("Le carton apporte {0}, mais l’ensemble vendu prend {1} dans le stock : si c’est {0} qui va dedans, corrigez l’ensemble {2}.", [esc(a.en_plus), esc(a.ensemble), esc(c.item_code)])}</div>`).join("");
+      const ouverte = st.ouvertes[c.row] !== undefined ? st.ouvertes[c.row] : (c.alertes.length > 0 || !!opts.row);
+      return `<details class="lci-rg-carte lci-rg-cmdc" data-cmd="${esc(c.row)}"${ouverte ? " open" : ""}>
+        <summary><b>#${c.idx} ${esc(c.item_code)}</b> · ${q(c.qty)} ${__("u.")} ${c.alertes.length ? "⚠" : ""}
+          <span class="lci-rg-res">= ${resume(c)}</span></summary>
+        <div class="small text-muted">${esc((c.item_name || "").slice(0, 120))} · ${c.gratuit ? "🎁 " + __("gratuite") : `${pu(c.rate)} ${dev} ${__("l’unité")}`}
+          ${c.qte_par_carton ? ` · ${__("un carton = {0} unités", [q(c.qte_par_carton)])}` : ""}</div>
+        ${choix}
+        <table class="table table-condensed small lci-rg-cmd"><thead><tr><th>${__("Pour 1 unité, la commande d’achat reçoit")}</th><th class="text-right">${__("qté")}</th>
+          <th>${__("d’où")}</th><th class="text-right">${__("prix réparti")} ${dev}</th><th class="text-right">${__("total")}</th></tr></thead><tbody>${corps}</tbody></table>
+        ${hors}${poids}${alertes}
+        <button class="btn btn-xs btn-default" data-modifier="${esc(c.row)}">✏️ ${__("Modifier ce qu’il y a dans le carton")}</button>
+      </details>`;
+    };
+    const commande = e.commande.length ? `
+      <div class="small text-muted" style="margin-bottom:6px">${__("Chaque article ci-dessous devient une ligne de la commande d’achat : mêmes cartons, même marque ; le prix de la ligne de la liste est réparti au prorata de leur dernier prix d’achat. « L’ensemble » vaut pour toutes les listes ; « en plus dans le carton » pour cette liste seulement.")}</div>
+      ${e.commande.map(carte_cmd).join("")}` : "";
     const cartons = e.cartons.length && !opts.row ? `
       <details class="lci-rg-cartons"${st.cartons_ouverts ? " open" : ""}><summary><b>${__("Facultatif — pièces par carton")}</b>
         <span class="text-muted">(${e.cartons.length} ${__("ligne(s) sans")})</span></summary>
@@ -4753,14 +4780,19 @@ async function lci_regler(frm, opts = {}) {
         .lci-rg-link { display:inline-block; width:260px; } .lci-rg-link .form-group { margin:0; }
         .lci-rg-link .control-label { display:none; }
         .lci-rg-prix { width:110px; display:inline-block; }
-        .lci-rg-ens td { vertical-align:top; }
+        .lci-rg-cmdc > summary { cursor:pointer; } .lci-rg-res { color:var(--text-muted); font-size:12px; }
+        .lci-rg-choix { margin:6px 0; display:flex; flex-wrap:wrap; gap:4px 14px; align-items:center; font-size:12px; }
+        .lci-rg-choix label { margin:0; font-weight:normal; }
+        .lci-rg-cmd { margin:6px 0; } .lci-rg-orig { padding:1px 6px; border-radius:8px; background:#f0f0f0; white-space:nowrap; }
+        .lci-rg-orig.o-en_plus { background:#e6f4ff; color:#0958d9; } .lci-rg-orig.o-les_deux { background:#f9f0ff; color:#531dab; }
+        .lci-rg-orig.o-machine { background:#f6ffed; color:#237804; }
+        .lci-rg-alerte { margin:4px 0; padding:4px 8px; border-radius:6px; background:#fffbe6; color:#874d00; font-size:12px; }
       </style>
       ${verdict}
       ${t(__("Lignes sans article du catalogue"), e.sans_article.map(carte_ligne).join(""), e.sans_article.length)}
       ${t(__("Articles à régler"), articles, e.articles.length)}
       ${t(__("Lignes sans prix"), prix, e.sans_prix.length)}
-      ${t(__("Osmoseurs : ce qu’on commande"), ensembles, e.ensembles.length)}
-      ${packs}
+      ${t(__("Ce qu’on commande : ensembles et cartons à plusieurs articles"), commande, e.commande.length)}
       ${cartons}`);
 
     // lignes sans article
@@ -4810,11 +4842,16 @@ async function lci_regler(frm, opts = {}) {
         frappe.confirm(__("Abandonner cette ligne ? Elle ne sera pas commandée."), () => appel("regler_prix", { docname: frm.doc.name, row, abandonner: 1 }));
       }
     });
-    // ensembles
+    // ce qu'on commande
+    const carte_de = (row) => e.commande.find((x) => x.row === row);
+    const modifier = (c, sur_mesure) => lci_regler_carton(frm, c, sur_mesure, async () => { st.modifie = true; await charger(); }, peindre);
+    $z.find(".lci-rg-cmdc").on("toggle", (ev) => { st.ouvertes[$(ev.currentTarget).attr("data-cmd")] = ev.currentTarget.open; });
     $z.find("[data-ens]").on("change", (ev) => {
-      const $r = $(ev.currentTarget);
+      const $r = $(ev.currentTarget), c = carte_de($r.attr("data-cmd-row"));
+      if ($r.val() === "Sur mesure" && !(c.ensemble.sur_mesure || []).length) { modifier(c, true); return; }
       appel("choix_ensemble", { code: $r.attr("data-ens"), choix: $r.val() });
     });
+    $z.find("[data-modifier]").on("click", (ev) => modifier(carte_de($(ev.currentTarget).attr("data-modifier")), false));
     // cartons
     $z.find(".lci-rg-cartons").on("toggle", (ev) => { st.cartons_ouverts = ev.currentTarget.open; });
     $z.find("[data-cartons]").on("click", () => {
@@ -4832,12 +4869,62 @@ async function lci_regler(frm, opts = {}) {
   await charger();
 }
 
+// Ce qu'il y a dans le carton d'une ligne : la composition « sur mesure » de son ensemble (toutes les listes) et ce que
+// le fournisseur met en plus (additionnels de la ligne, cette liste) — lci_reglage.modifier_composition.
+function lci_regler_carton(frm, c, sur_mesure, fait, annule) {
+  const esc = frappe.utils.escape_html;
+  const ens = c.ensemble;
+  const base = !ens ? [] : ens.effectif === "sur_mesure" ? ens.sur_mesure
+    : ens.effectif === "machine" ? [{ item_code: ens.machine, qty: 1 }] : ens.composants;
+  const lire = (rows) => (rows || []).filter((x) => x.item_code && flt(x.qty) > 0).map((x) => ({ item_code: x.item_code, qty: flt(x.qty) }));
+  const colonnes = [
+    { fieldtype: "Link", fieldname: "item_code", label: __("Article"), options: "Item", in_list_view: 1, columns: 7,
+      get_query: () => ({ filters: { disabled: 0, is_stock_item: 1 } }) },
+    { fieldtype: "Float", fieldname: "qty", label: __("Qté pour 1 unité"), in_list_view: 1, columns: 3 },
+  ];
+  const fields = [{ fieldtype: "HTML", fieldname: "intro", options: `<div class="small text-muted">${__("Ligne #{0} · {1} unités. Une ligne de la commande d’achat par article, dans les mêmes cartons.", [c.idx, format_number(c.qty, null, 0)])}</div>` }];
+  if (ens) {
+    fields.push({ fieldtype: "Table", fieldname: "ensemble", label: __("L’ensemble {0} à l’import — vaut pour TOUTES les listes", [ens.code]),
+      in_place_edit: true, data: base.map((x) => ({ item_code: x.item_code, qty: flt(x.qty) })), fields: colonnes });
+    fields.push({ fieldtype: "HTML", fieldname: "ens_note", options: `<div class="small text-muted" style="margin:-8px 0 10px">${__("Le modifier le passe « sur mesure ». Composition vendue (la fiche de l’ensemble) : {0}. Elle ne change pas.", [ens.composants.map((x) => `${format_number(x.qty, null, 0)} × ${esc(x.item_code)}`).join(" + ")])}</div>` });
+  }
+  fields.push({ fieldtype: "Table", fieldname: "adds", label: __("En plus dans le carton — cette liste seulement"),
+    in_place_edit: true, data: c.adds.map((x) => ({ item_code: x.item_code, qty: flt(x.qty) })), fields: colonnes });
+  let enregistre = false;
+  const d = new frappe.ui.Dialog({
+    title: `✏️ ${c.item_code} — ${__("ce qu’il y a dans le carton")}`, size: "large", fields,
+    primary_action_label: __("Enregistrer"),
+    primary_action: async (v) => {
+      const args = { docname: frm.doc.name, row: c.row };
+      if (ens) {
+        const voulu = lire(v.ensemble);
+        if (sur_mesure || JSON.stringify(voulu) !== JSON.stringify(lire(base))) {
+          if (!voulu.length) { frappe.msgprint(__("L’ensemble ne peut pas être vide : mettez au moins la machine.")); return; }
+          args.ensemble = JSON.stringify(voulu);
+        }
+      }
+      const adds = lire(v.adds);
+      if (JSON.stringify(adds) !== JSON.stringify(lire(c.adds))) args.additionnels = JSON.stringify(adds);
+      if (!args.ensemble && !args.additionnels) { d.hide(); return; }
+      try {
+        await frappe.call({ method: LCI_REG + "modifier_composition", args, freeze: true, freeze_message: __("Enregistrement…") });
+      } catch (err) { return; }
+      enregistre = true;
+      d.hide();
+      await fait();
+    },
+  });
+  d.onhide = () => { if (!enregistre && annule) annule(); };
+  d.show();
+}
+
 // Nouvel article pour une ligne libre : simple (réglages copiés d'un article de référence) ou variante d'un modèle.
 function lci_regler_creer(frm, c, fait) {
   const esc = frappe.utils.escape_html;
   let code_auto = "";
   // ligne sans groupe : celui de l'article qui lui ressemble le plus (le code se propose tout de suite)
   const groupe0 = c.item_group || ((c.suggestions || [])[0] || {}).item_group || "";
+  const ligne = (frm.doc.articles || []).find((r) => r.name === c.row) || {};
   const d = new frappe.ui.Dialog({
     title: `➕ ${__("Nouvel article pour la ligne")} #${c.idx}`,
     fields: [
@@ -4858,11 +4945,19 @@ function lci_regler_creer(frm, c, fait) {
         get_query: () => ({ filters: { has_variants: 1, disabled: 0 } }), onchange: () => attributs() },
       { fieldtype: "HTML", fieldname: "attrs", depends_on: "eval:doc.sorte=='variante'" },
       { fieldtype: "Section Break" },
-      { fieldtype: "HTML", fieldname: "note", options: `<div class="small text-muted">${__("Repris de la ligne : photo, description, volume. L’article est « d’achat » et de stock ; il n’est PAS mis sur le site (à cocher sur sa fiche quand elle est prête). La ligne est rattachée tout de suite.")}</div>` },
+      { fieldtype: "Link", fieldname: "brand", label: __("Marque"), options: "Brand" },
+      { fieldtype: "Column Break" },
+      { fieldtype: "Button", fieldname: "ia_desc", label: `✨ ${__("Rédiger la description avec l’IA")}`, click: () => rediger() },
+      { fieldtype: "Section Break" },
+      { fieldtype: "Text Editor", fieldname: "description", label: __("Description"), default: ligne.description || "",
+        description: __("Celle de la ligne au départ. « ✨ » la rédige comme les fiches du catalogue : la photo lue par l’IA, la fiche technique cherchée sur internet (1 à 2 min).") },
+      { fieldtype: "HTML", fieldname: "desc_sources" },
+      { fieldtype: "HTML", fieldname: "note", options: `<div class="small text-muted">${__("Repris de la ligne : photo, volume. L’article est « d’achat » et de stock ; il n’est PAS mis sur le site (à cocher sur sa fiche quand elle est prête) — ses textes du site (courte, longue, SEO) seront rédigés par le même outil à la mise en ligne. La ligne est rattachée tout de suite.")}</div>` },
     ],
     primary_action_label: __("Créer et rattacher"),
     primary_action: async (v) => {
-      const args = { docname: frm.doc.name, row: c.row, item_name: v.item_name };
+      const args = { docname: frm.doc.name, row: c.row, item_name: v.item_name, brand: v.brand || null,
+        description: v.description || null };
       if (v.sorte === "variante") {
         if (!v.modele) { frappe.msgprint(__("Choisissez le modèle.")); return; }
         const attrs = {};
@@ -4887,6 +4982,42 @@ function lci_regler_creer(frm, c, fait) {
     const actuel = d.get_value("item_code");
     if (r.code && (!actuel || actuel === code_auto)) { code_auto = r.code; d.set_value("item_code", r.code); }
     if (r.reference && !d.get_value("reference")) d.set_value("reference", r.reference);
+  }
+  async function rediger() {
+    const ETAPES = { "en attente": __("En attente d’un worker…"), photo: `📷 ${__("L’IA lit la photo de la ligne…")}`,
+      internet: `🌐 ${__("Recherche de la fiche technique sur internet…")}`, redaction: `✍️ ${__("Rédaction de la description…")}` };
+    let cle;
+    try {
+      cle = ((await frappe.call({ method: LCI_REG + "rediger_description", args: { docname: frm.doc.name, row: c.row,
+        item_name: d.get_value("item_name"), item_group: d.get_value("item_group") || "", brand: d.get_value("brand") || null,
+        reference: d.get_value("reference") || d.get_value("modele") || null } })).message || {}).cle;
+    } catch (err) { return; }
+    if (!cle) return;
+    frappe.dom.freeze(ETAPES["en attente"]);
+    let e = {};
+    try {
+      const debut = Date.now();
+      while (Date.now() - debut < 10 * 60 * 1000) {
+        await new Promise((ok) => setTimeout(ok, 2000));
+        e = (await frappe.call({ method: LCI_REG + "etat_description", args: { cle } })).message || {};
+        if (["termine", "echec", "inconnu"].includes(e.etat)) break;
+        $("#freeze .freeze-message p").text(ETAPES[e.etape] || ETAPES[e.etat] || ETAPES["en attente"]);
+      }
+    } finally { frappe.dom.unfreeze(); }
+    if (e.etat !== "termine") {
+      frappe.msgprint({ title: __("Description non rédigée"), indicator: "red",
+        message: esc(e.erreur || __("La rédaction a été perdue ou n’a pas répondu à temps : réessayez.")) });
+      return;
+    }
+    const r = e.resultat || {};
+    d.set_value("description", r.description || "");
+    if (r.marque && !d.get_value("brand")) d.set_value("brand", r.marque);
+    const sources = (r.sources || []).map((u) => { let h = u; try { h = new URL(u).hostname.replace(/^www\./, ""); } catch (x) { /* adresse brute */ }
+      return `<a href="${esc(u)}" target="_blank" rel="noopener">${esc(h)}</a>`; }).join(" · ");
+    d.fields_dict.desc_sources.$wrapper.html(`<div class="small text-muted" style="margin-top:-8px">
+      ${r.photo ? "📷 " + __("photo lue") : "📷 " + __("pas de photo")} · ${r.internet ? "🌐 " + __("fiche trouvée sur internet") : "🌐 " + __("rien trouvé sur internet")}
+      ${sources ? `<br>${__("Sources")} : ${sources}` : ""}<br>${__("Relisez : c’est le produit de la ligne qui compte.")}</div>`);
+    frappe.show_alert({ message: __("Description rédigée : relisez-la avant de créer l’article."), indicator: "green" });
   }
   async function infos_reference() {
     const code = d.get_value("reference");

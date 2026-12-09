@@ -104,11 +104,23 @@ def _parts(r) -> list[dict]:
         return []
 
 
+def adds_de(r) -> list[tuple]:
+    """PURE. Les additionnels d'une ligne de la liste — ce que le fournisseur met EN PLUS dans le carton de chaque unité
+    (SP-M + membrane + robinet ; JSON `articles_additionnels`) — [(article, quantité par unité)], ceux qui ont un
+    article du catalogue (quantité vide = 1, comme le plan de chargement)."""
+    try:
+        adds = json.loads(r.get("articles_additionnels") or "[]") or []
+    except Exception:
+        return []
+    return [(a["item_code"], flt(a.get("qty_par_pack")) or 1.0) for a in adds
+            if isinstance(a, dict) and a.get("item_code")]
+
+
 def lignes_du_conteneur(rows, no, avec_plan: bool) -> list[dict]:
     """PURE. Les lignes d'une Liste Commande Import qui partent dans le conteneur `no` : la quantité de leur part du plan
     (sans plan : la quantité retenue de toute la liste), hors lignes abandonnées, au prix retenu. `volume` : m³ de la
     part (volume de la ligne de la liste au prorata de la quantité, comme le plan de chargement) — il sert à répartir
-    le transport dans les frais d'approche (frais_approche.py)."""
+    le transport dans les frais d'approche (frais_approche.py). `adds` : ses additionnels (`adds_de`)."""
     from customization_app.lci_observation import prix_retenu, qty_retenue
 
     out = []
@@ -126,7 +138,7 @@ def lignes_du_conteneur(rows, no, avec_plan: bool) -> list[dict]:
         vu = flt(r.get("volume_ligne_m3")) / q_tot if q_tot > EPS else 0.0
         out.append({"ligne": r.get("name"), "item_code": r.get("item_code") or None, "item_name": r.get("item_name"),
                     "qty": flt(qte, 6), "rate": prix_retenu(r), "qte_par_carton": qpc, "cartons": cartons(qte, qpc),
-                    "volume": flt(vu * qte, 6), "gratuit": cint(r.get("gratuit"))})
+                    "volume": flt(vu * qte, 6), "gratuit": cint(r.get("gratuit")), "adds": adds_de(r)})
     return out
 
 
@@ -235,13 +247,37 @@ def repartir_prix(prix, composants, precision: int | None = None) -> list[float]
     return prix_unit
 
 
+def composition_ligne(base, adds=()) -> list[tuple]:
+    """PURE. Ce qui entre en stock pour UNE unité d'une ligne de la liste, [(article, quantité, poids)] : la composition
+    de son article (`base`, `compositions`) puis ses additionnels, [(composition de l'additionnel, quantité par unité)].
+    Un additionnel déjà dans l'ensemble (la membrane d'un osmoseur commandé avec tous ses composants, ajoutée aussi en
+    additionnel) n'est pas compté deux fois : c'est la même pièce dans le carton, la plus grande quantité."""
+    qte, poids, ordre = {}, {}, []
+    for a, q, w in base or []:
+        if a not in qte:
+            ordre.append(a)
+            qte[a], poids[a] = 0.0, w
+        qte[a] += flt(q)
+    en_plus = {}
+    for sous, qpp in adds or []:
+        for a, q, w in sous:
+            if a not in en_plus and a not in qte:
+                ordre.append(a)
+            en_plus[a] = en_plus.get(a, 0.0) + flt(q) * flt(qpp)
+            poids.setdefault(a, w)
+    for a, q in en_plus.items():
+        qte[a] = max(qte.get(a, 0.0), q)
+    return [(a, flt(qte[a], 6), poids[a]) for a in ordre if qte[a] > EPS]
+
+
 def lignes_de_commande(lignes, compo, marques, precision: int | None = None) -> list[dict]:
     """PURE. Les lignes de la commande d'achat : une par composant de chaque ligne de la liste (un seul pour un article
     simple ou un osmoseur), même marque d'expédition, quantité par carton × quantité du composant. Le volume de la
-    ligne est partagé entre ses composants au prorata de leur montant (de leur quantité sans prix)."""
+    ligne est partagé entre ses composants au prorata de leur montant (de leur quantité sans prix). La composition
+    d'une ligne : `composition` posée par `compositions_lignes` (avec ses additionnels), sinon celle de son article."""
     out = []
     for l in lignes:
-        comps = compo[l["item_code"]]
+        comps = l.get("composition") or compo[l["item_code"]]
         prix = repartir_prix(l["rate"], comps, precision) if len(comps) > 1 else [flt(l["rate"])]
         poids = [flt(q) * flt(r) for (_a, q, _w), r in zip(comps, prix)]
         if sum(poids) <= EPS:
@@ -257,9 +293,25 @@ def lignes_de_commande(lignes, compo, marques, precision: int | None = None) -> 
 
 
 # Comment un ensemble se commande à l'import, réglé une fois pour toutes sur le Product Bundle (fenêtre « 🔧 Régler »,
-# lci_reglage.py, 09/12/2026) ; vide = la règle ci-dessous.
+# lci_reglage.py, 09/12/2026) ; vide = la règle ci-dessous. « Sur mesure » : la composition saisie dans la fenêtre
+# (`COMPOSITION_IMPORT`, JSON [{item_code, qty}]) — ce que le fournisseur met vraiment dans le carton.
 CHOIX_ENSEMBLE = "custom_commande_import"
-MACHINE_SEULE, TOUS_COMPOSANTS = "Machine seule", "Tous les composants"
+COMPOSITION_IMPORT = "custom_composition_import"
+MACHINE_SEULE, TOUS_COMPOSANTS, SUR_MESURE = "Machine seule", "Tous les composants", "Sur mesure"
+
+
+def composition_sur_mesure(texte) -> list[tuple]:
+    """PURE. La composition « Sur mesure » d'un ensemble, [(article, quantité)] (doublons additionnés, quantités nulles
+    ignorées) ; [] si le JSON est vide ou illisible."""
+    try:
+        brut = json.loads(texte or "[]") or []
+    except Exception:
+        return []
+    somme = {}
+    for x in brut if isinstance(brut, list) else []:
+        if isinstance(x, dict) and x.get("item_code") and flt(x.get("qty")) > EPS:
+            somme[x["item_code"]] = somme.get(x["item_code"], 0.0) + flt(x.get("qty"))
+    return list(somme.items())
 
 
 def compositions(codes) -> tuple[dict, list[str]]:
@@ -277,13 +329,14 @@ def compositions_detail(codes) -> tuple[dict, list[dict]]:
       l'ensemble viennent du stock (la composition ne dit pas ce que le fournisseur met dans le carton) — sauf si
       l'ensemble est réglé « Tous les composants » (`CHOIX_ENSEMBLE`) ;
     - un PACK sans machine (P-QF-10'-PP-UDF-CTO = 3 cartouches) est commandé en ses composants, quantité × nombre de
-      packs, le prix du pack réparti au prorata de leur dernier prix d'achat (`repartir_prix`).
+      packs, le prix du pack réparti au prorata de leur dernier prix d'achat (`repartir_prix`) ;
+    - réglé « Sur mesure » : la composition saisie (`COMPOSITION_IMPORT`), quand elle n'est pas vide.
     Bloquant : article inconnu, désactivé ou pas « article d'achat »."""
     codes = sorted({c for c in codes or [] if c})
     infos = {i.name: i for i in frappe.get_all("Item", filters={"name": ["in", codes or [""]]},
                                                fields=["name", "variant_of"])}
-    champs = ["name", "new_item_code"] + ([CHOIX_ENSEMBLE] if frappe.get_meta("Product Bundle").has_field(CHOIX_ENSEMBLE)
-                                          else [])
+    meta = frappe.get_meta("Product Bundle")
+    champs = ["name", "new_item_code"] + [f for f in (CHOIX_ENSEMBLE, COMPOSITION_IMPORT) if meta.has_field(f)]
     ensembles = {b.new_item_code: b for b in frappe.get_all("Product Bundle", filters={"new_item_code": ["in", codes or [""]]},
                                                             fields=champs)}
     out, details = {}, []
@@ -297,7 +350,11 @@ def compositions_detail(codes) -> tuple[dict, list[dict]]:
         compo = frappe.get_all("Product Bundle Item", filters={"parent": ensembles[c].name}, fields=["item_code", "qty"],
                                order_by="idx")
         machine = infos[c].variant_of if infos[c].variant_of in {x.item_code for x in compo} else None
-        if machine and ensembles[c].get(CHOIX_ENSEMBLE) != TOUS_COMPOSANTS:
+        choix = ensembles[c].get(CHOIX_ENSEMBLE)
+        sur_mesure = composition_sur_mesure(ensembles[c].get(COMPOSITION_IMPORT)) if choix == SUR_MESURE else []
+        if sur_mesure:
+            out[c] = sur_mesure
+        elif machine and choix != TOUS_COMPOSANTS:
             out[c] = [(machine, 1.0)]
         else:
             somme = {}
@@ -326,6 +383,31 @@ def compositions_detail(codes) -> tuple[dict, list[dict]]:
     return out, details
 
 
+def compositions_lignes(lignes) -> tuple[list[str], list[dict]]:
+    """Pose sur chaque ligne du conteneur (`lignes_du_conteneur`) sa `composition` pour une unité : son article (ensemble
+    décomposé, `compositions_detail`) et ses additionnels (`composition_ligne`). Retourne les problèmes (textes) et leur
+    détail ; le problème d'un additionnel est rapporté à la ligne qui le porte (`pour`). Une ligne bloquée n'a pas de
+    `composition`."""
+    codes = [l["item_code"] for l in lignes if l.get("item_code")]
+    porteurs = {}
+    for l in lignes:
+        for a, _q in l.get("adds") or []:
+            if l.get("item_code"):
+                porteurs.setdefault(a, [])
+                if l["item_code"] not in porteurs[a]:
+                    porteurs[a].append(l["item_code"])
+    compo, details = compositions_detail(codes + list(porteurs))
+    for d in details:
+        if d["pour"] in porteurs and d["pour"] not in codes:
+            d["texte"] = _("{0} (en plus dans le carton de {1})").format(d["texte"], ", ".join(porteurs[d["pour"]]))
+            d["pour"] = porteurs[d["pour"]][0]
+    for l in lignes:
+        adds = l.get("adds") or []
+        if l.get("item_code") in compo and all(a in compo for a, _q in adds):
+            l["composition"] = composition_ligne(compo[l["item_code"]], [(compo[a], q) for a, q in adds])
+    return sorted({d["texte"] for d in details}), details
+
+
 def _commande_existante(liste: str, no: int) -> dict | None:
     po = frappe.db.get_value(PO, {"custom_lci": liste, "custom_lci_conteneur": cint(no), "docstatus": ["<", 2]},
                              ["name", "docstatus", "status", "grand_total", "currency", "custom_entree_magasin",
@@ -347,10 +429,12 @@ def commandes_de_la_liste(liste):
     out = []
     for c in conteneurs:
         lignes = lignes_du_conteneur(rows, c["no"], bool(plan))
-        compo, problemes = compositions([l["item_code"] for l in lignes])
+        problemes, _details = compositions_lignes(lignes)
         out.append({**c, "nb_lignes": len(lignes), "problemes": problemes,
-                    "ensembles": sorted({f"{k} → {' + '.join(a for a, _q, _w in v)}" for k, v in compo.items()
-                                         if [a for a, _q, _w in v] != [k]}), "montant": flt(sum(l["qty"] * l["rate"] for l in lignes), 2),
+                    "ensembles": sorted({"{0} → {1}".format(l["item_code"], " + ".join(
+                        (a if abs(flt(q) - 1) < EPS else "{0:g} × {1}".format(flt(q, 3), a)) for a, q, _w in l["composition"]))
+                        for l in lignes if l.get("composition") and [a for a, _q, _w in l["composition"]] != [l["item_code"]]}),
+                    "montant": flt(sum(l["qty"] * l["rate"] for l in lignes), 2),
                     "quantite": flt(sum(l["qty"] for l in lignes), 3),
                     "cartons": sum(l["cartons"] for l in lignes),
                     "sans_carton": sum(1 for l in lignes if not l["cartons"]),
@@ -395,12 +479,12 @@ def _a_commander(doc, no, rows=None) -> tuple[list, list, object]:
     if sans:
         frappe.throw(_("Ces lignes n’ont pas d’article du catalogue : {0}. Créez ou choisissez l’article dans la liste, "
                        "puis recommencez.").format(", ".join(sans)), title=_("Articles à créer"))
-    compo, problemes = compositions([l["item_code"] for l in lignes])
+    problemes, _details = compositions_lignes(lignes)
     if problemes:
         frappe.throw("<br>".join(frappe.utils.escape_html(p) for p in problemes), title=_("À régler avant de commander"))
     c = next((x for x in plan if cint(x.get("no")) == no), {})
     besoin = max(getdate(c.get("date")) if c.get("date") else getdate(nowdate()), getdate(nowdate()))
-    a_commander = lignes_de_commande(lignes, compo, _marques(doc), frappe.get_precision("Purchase Order Item", "rate") or 3)
+    a_commander = lignes_de_commande(lignes, {}, _marques(doc), frappe.get_precision("Purchase Order Item", "rate") or 3)
     return lignes, a_commander, besoin
 
 
