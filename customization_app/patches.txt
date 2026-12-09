@@ -229,3 +229,5 @@ customization_app.patches.grille_uniforme_entretien_complet
 customization_app.patches.avis_entretien_reglages
 # Client affecté à une personne pour ses relances (07/12/2026) : champ « Relances faites par » de la fiche client.
 customization_app.patches.client_relance_par
+# Barème de la prime annuelle de Salma (Relation client), décidé le 09/12/2026, à partir de 2027.
+customization_app.patches.bareme_relation_client_salma

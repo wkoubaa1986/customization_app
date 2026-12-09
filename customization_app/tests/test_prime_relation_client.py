@@ -302,6 +302,25 @@ class TestSurLeSite(unittest.TestCase):
         self.assertGreaterEqual(lignes_mo, 0)
         self.assertEqual(P.HORS_SES_COMMANDES, ("Main d’œuvre", "Livraison"))
 
+    def test_bareme_annuel_de_salma(self):
+        # le patch crée son barème et l'affecte une seule fois ; ses montants (tranches à la part)
+        from customization_app import rapport_prime as R
+        from customization_app.patches import bareme_relation_client_salma as B
+
+        if frappe.db.get_value("Employee", B.EMPLOYEE, "employee_name") != B.NOM:
+            self.skipTest("Salma absente de ce site")
+        B.execute()
+        B.execute()
+        config = frappe.get_doc("Config Prime")
+        self.assertEqual([p.bareme for p in config.paliers if p.employee == B.EMPLOYEE and cint(p.annee) == B.ANNEE],
+                         [B.TITRE])
+        tranches = R.tranches_du_bareme(B.TITRE)
+        for base, prime in ((100000, 0.0), (130000, 300.0), (180000, 800.0), (200000, 1200.0), (250000, 2200.0),
+                            (300000, 3700.0)):
+            self.assertAlmostEqual(R.prime_annuelle(base, tranches, R.MODE_TRANCHE), prime, places=2, msg=base)
+        self.assertEqual(R.paliers_de_l_annee(R._config()["paliers"][B.EMPLOYEE], 2026), [])     # rien avant 2027
+        self.assertEqual(R.paliers_de_l_annee(R._config()["paliers"][B.EMPLOYEE], 2028), tranches)
+
     def test_base_annuelle_hors_primes_des_vendeurs(self):
         # aucune commande de sa base n'est dans la prime de vente d'un vendeur (calcul de rapport_prime lui-même)
         from customization_app import rapport_prime as R
