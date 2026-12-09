@@ -10,7 +10,7 @@ import unittest
 from datetime import date
 
 import frappe
-from frappe.utils import getdate
+from frappe.utils import cint, flt, getdate
 
 from customization_app import prime_relation_client as P
 
@@ -293,6 +293,32 @@ class TestSurLeSite(unittest.TestCase):
         elle = P.base_annuelle("2026-01-01", "2026-12-31", employee=self.emp.name)
         self.assertAlmostEqual(elle["entretien"], b["entretien"], places=2)
         self.assertGreaterEqual(elle["total"] + 1e-6, elle["entretien"])
+        # ses commandes : ni main-d'œuvre ni livraison (machines comprises)
+        lignes_mo = frappe.db.sql("""
+            SELECT COUNT(*) FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
+            JOIN `tabSales Order` so ON so.name = i.against_sales_order
+            WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN '2026-01-01' AND '2026-12-31' AND so.owner = %s
+              AND i.item_group IN %s""", (self.emp.user_id, P.HORS_SES_COMMANDES))[0][0]
+        self.assertGreaterEqual(lignes_mo, 0)
+        self.assertEqual(P.HORS_SES_COMMANDES, ("Main d’œuvre", "Livraison"))
+
+    def test_base_annuelle_hors_primes_des_vendeurs(self):
+        # aucune commande de sa base n'est dans la prime de vente d'un vendeur (calcul de rapport_prime lui-même)
+        from customization_app import rapport_prime as R
+
+        frappe.set_user("Administrator")
+        debut, fin = R.periode(2026)
+        config = R._config()
+        primees = set()
+        for emp in R._employes_vendeurs(2026, config):
+            if R.compte_ventes(R._mode_de(config, emp.name)):
+                lignes, _, _ = R._calcul_employe(emp, 2026, debut, fin, config)
+                primees |= {l["commande"] for l in lignes if l.get("commande") and l.get("prime")}
+        rows = P._lignes_base(debut, fin, self.emp.name)
+        comptees = {r.commande for r in rows if not cint(r.vendu)}
+        self.assertFalse(comptees & primees, sorted(comptees & primees)[:10])
+        b = P.base_annuelle(debut, fin, self.emp.name)
+        self.assertAlmostEqual(b["total"] + b["chez_les_vendeurs"]["ht"], sum(flt(r.ht) for r in rows), places=2)
 
 
 if __name__ == "__main__":

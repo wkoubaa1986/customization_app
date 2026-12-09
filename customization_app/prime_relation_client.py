@@ -99,10 +99,9 @@ RELANCE_TELEPHONE = "[RELANCE-PAIEMENT] | Téléphone"
 DETTE_DELAIS = (7, 30, 60)
 #: comptes qui ne font pas une « prise en main » d'une commande du site
 ROBOTS = ("Administrator", "Guest")
-#: hors base de fin d'année : les machines (payées au vendeur) et la livraison
-GROUPES_HORS_BASE = ("RO domestique avec pompe", "RO domestique sans pompe", "RO flux direct", "Osmoseur Domestique",
-                     "Appareils commerciaux", "Bi-osmose", "Osmoseurs Industriels", "Fontaines", "Adoucisseur",
-                     "Adoucisseurs Domestiques", "Adoucisseurs Commerciaux", "Adoucisseurs Industriels", "Livraison")
+#: dans la base de fin d'année, ses propres commandes comptent sans la main-d'œuvre ni la livraison (sa décision du
+#: 09/12/2026) ; les commandes d'entretien / réparation comptent en entier
+HORS_SES_COMMANDES = ("Main d’œuvre", "Livraison")
 TRIMESTRES = ("Q1", "Q2", "Q3", "Q4")
 EPS = 1e-6
 PRECISION = 3
@@ -890,43 +889,84 @@ def _ses_utilisateurs(employee=None) -> tuple:
     return tuple(users) or ("",)
 
 
+def _vendeurs() -> tuple[tuple, tuple]:
+    """(comptes, noms) des employés qui ont une prime de VENTE (Config Prime, `rapport_prime.compte_ventes`)."""
+    from customization_app.rapport_prime import compte_ventes          # import tardif : rapport_prime importe ce module
+
+    if not frappe.db.exists("DocType", "Config Prime Employe"):
+        return ("",), ("",)
+    rows = frappe.get_all("Config Prime Employe", filters={"parenttype": "Config Prime"}, fields=["employee", "mode"])
+    emps = [r.employee for r in rows if compte_ventes(r.mode)]
+    infos = frappe.get_all("Employee", filters={"name": ["in", emps or [""]]}, fields=["user_id", "employee_name"])
+    return (tuple(r.user_id for r in infos if r.user_id) or ("",)), (tuple(r.employee_name for r in infos) or ("",))
+
+
 def base_annuelle(debut: str, fin: str, employee=None) -> dict:
-    """La base de sa prime de fin d'année : le CA HT livré (BL validés, retours en moins), sans les machines (déjà
-    payées au vendeur) ni la livraison (sa décision du 09/12/2026), par mois de BL, des commandes
-    - rattachées à une tâche d'entretien ou de réparation faite — ce que l'agenda qu'elle remplit rapporte ;
-    - ET de celles qu'elle a créées elle-même (sa décision du 09/12/2026), comptées une seule fois.
+    """La base de sa prime de fin d'année : le CA HT livré (BL validés, retours en moins), par mois de BL, des
+    commandes (ses décisions du 09/12/2026)
+    - rattachées à une tâche d'entretien ou de réparation faite — ce que l'agenda qu'elle remplit rapporte —, en
+      entier (machines, main-d'œuvre, livraison : « compte tout ») ;
+    - ET de celles qu'elle a créées elle-même, sans la main-d'œuvre ni la livraison (machines comprises).
+    Une commande des deux sortes compte une seule fois, en entier.
+    JAMAIS une commande déjà dans la prime de vente d'un vendeur (sa décision du 09/12/2026) — les règles de
+    `rapport_prime` : un vendeur dans l'équipe de vente de la commande ; à défaut d'équipe sur la commande, dans celle
+    du client ; ou la commande créée par un vendeur. Ces commandes sont comptées à part (`chez_les_vendeurs`).
     `employee` : la sienne ; sans, l'employée en mode « Relation client »."""
-    valeurs = {"d": debut, "f": fin, "types": TYPES_CA, "hors": GROUPES_HORS_BASE, "users": _ses_utilisateurs(employee)}
-    entretien = f"""i.against_sales_order IN (
-              SELECT t.commande_client FROM `tab{TACHE}` t
-              WHERE t.status = 'Completed' AND t.custom_type_dintervention IN %(types)s
-                AND IFNULL(t.commande_client, '') != '')"""
-    rows = frappe.db.sql(f"""
-        SELECT DATE_FORMAT(dn.posting_date, '%%Y-%%m') AS mois, SUM(i.base_net_amount) AS ht,
-               SUM(CASE WHEN {entretien} THEN i.base_net_amount ELSE 0 END) AS ht_entretien,
-               COUNT(DISTINCT i.against_sales_order) AS commandes,
-               COUNT(DISTINCT CASE WHEN {entretien} THEN NULL ELSE i.against_sales_order END) AS ses_commandes
-        FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
-        JOIN `tabSales Order` so ON so.name = i.against_sales_order
-        WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %(d)s AND %(f)s
-          AND IFNULL(i.item_group, '') NOT IN %(hors)s
-          AND ({entretien} OR so.owner IN %(users)s)
-        GROUP BY mois ORDER BY mois
-    """, valeurs, as_dict=True)
+    rows = _lignes_base(debut, fin, employee)
     faites = dict(frappe.db.sql(f"""
         SELECT custom_type_dintervention, COUNT(*) FROM `tab{TACHE}`
         WHERE status = 'Completed' AND custom_type_dintervention IN %s AND DATE(starts_on) BETWEEN %s AND %s
         GROUP BY custom_type_dintervention
     """, (TYPES_CA, debut, fin)))
-    mois = [{"mois": r.mois, "ht": flt(r.ht, PRECISION), "ht_entretien": flt(r.ht_entretien, PRECISION),
-             "ht_ses_commandes": flt(flt(r.ht) - flt(r.ht_entretien), PRECISION), "commandes": cint(r.commandes),
-             "ses_commandes": cint(r.ses_commandes)} for r in rows]
+    par_mois, vendues = {}, {"ht": 0.0, "commandes": set()}
+    for r in rows:
+        if cint(r.vendu):
+            vendues["ht"] += flt(r.ht)
+            vendues["commandes"].add(r.commande)
+            continue
+        m = par_mois.setdefault(r.mois, {"mois": r.mois, "ht": 0.0, "ht_entretien": 0.0, "ht_ses_commandes": 0.0,
+                                         "_c": set(), "_s": set()})
+        m["ht"] += flt(r.ht)
+        m["ht_entretien" if cint(r.est_entretien) else "ht_ses_commandes"] += flt(r.ht)
+        m["_c"].add(r.commande)
+        if not cint(r.est_entretien):
+            m["_s"].add(r.commande)
+    mois = [{"mois": m["mois"], "ht": flt(m["ht"], PRECISION), "ht_entretien": flt(m["ht_entretien"], PRECISION),
+             "ht_ses_commandes": flt(m["ht_ses_commandes"], PRECISION), "commandes": len(m["_c"]),
+             "ses_commandes": len(m["_s"])} for m in par_mois.values()]
     return {"total": flt(sum(m["ht"] for m in mois), PRECISION),
             "entretien": flt(sum(m["ht_entretien"] for m in mois), PRECISION),
             "ses_commandes_ht": flt(sum(m["ht_ses_commandes"] for m in mois), PRECISION),
             "commandes": sum(m["commandes"] for m in mois), "ses_commandes": sum(m["ses_commandes"] for m in mois),
+            "chez_les_vendeurs": {"ht": flt(vendues["ht"], PRECISION), "commandes": len(vendues["commandes"])},
             "entretiens": cint(faites.get("Entretien")), "reparations": cint(faites.get("Réparation")),
             "mois": mois, "debut": str(debut), "fin": str(fin)}
+
+
+def _lignes_base(debut, fin, employee=None) -> list:
+    """Les lignes de la base : (mois, commande, est_entretien, vendu, ht) ; `vendu` = déjà chez un vendeur."""
+    comptes, noms = _vendeurs()
+    valeurs = {"d": debut, "f": fin, "types": TYPES_CA, "users": _ses_utilisateurs(employee), "hors": HORS_SES_COMMANDES,
+               "vendeurs": comptes, "noms": noms}
+    entretien = f"""i.against_sales_order IN (
+              SELECT t.commande_client FROM `tab{TACHE}` t
+              WHERE t.status = 'Completed' AND t.custom_type_dintervention IN %(types)s
+                AND IFNULL(t.commande_client, '') != '')"""
+    chez_un_vendeur = """(so.owner IN %(vendeurs)s
+              OR EXISTS (SELECT 1 FROM `tabSales Team` st WHERE st.parenttype = 'Sales Order' AND st.parent = so.name
+                         AND st.sales_person IN %(noms)s)
+              OR (NOT EXISTS (SELECT 1 FROM `tabSales Team` st WHERE st.parenttype = 'Sales Order' AND st.parent = so.name)
+                  AND EXISTS (SELECT 1 FROM `tabSales Team` st WHERE st.parenttype = 'Customer' AND st.parent = so.customer
+                              AND st.sales_person IN %(noms)s)))"""
+    return frappe.db.sql(f"""
+        SELECT DATE_FORMAT(dn.posting_date, '%%Y-%%m') AS mois, i.against_sales_order AS commande,
+               ({entretien}) AS est_entretien, {chez_un_vendeur} AS vendu, SUM(i.base_net_amount) AS ht
+        FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
+        JOIN `tabSales Order` so ON so.name = i.against_sales_order
+        WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %(d)s AND %(f)s
+          AND ({entretien} OR (so.owner IN %(users)s AND IFNULL(i.item_group, '') NOT IN %(hors)s))
+        GROUP BY mois, commande, est_entretien, vendu ORDER BY mois
+    """, valeurs, as_dict=True)
 
 
 # --------------------------------------------------------------------------- designs d'emballage : envoi et validation
