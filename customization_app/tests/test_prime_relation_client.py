@@ -187,6 +187,14 @@ class TestNouvellesMesuresPur(unittest.TestCase):
         self.assertIn("1 · 500 DT", x["conditions"][1]["mesure"])
         self.assertIn("3 % / 1 % / 0,5 %", x["conditions"][0]["libelle"])
         self.assertEqual(P.ligne_dette([], 30, (0.03, 0.01, 0.005))["plein"], 0.0)
+        # son plafond : 200 DT par mois au plus (prime et potentiel)
+        gros = P.dettes_apres_relance(
+            [{"encaissement": "E9", "jour": "2026-10-10", "client": "A", "valeur": 10000, "bl": "B", "bl_date": "2026-08-01"}],
+            {"A": ["2026-10-05"]}, 30, (0.03, 0.01, 0.005))
+        x = P.ligne_dette(gros, 30, (0.03, 0.01, 0.005), 200)
+        self.assertEqual((x["prime"], x["avant_plafond"], x["plein"]), (200.0, 300.0, 200.0))
+        self.assertIn("plafond de 200 DT", x["conditions"][0]["mesure"])
+        self.assertEqual(P.ligne_dette(gros, 30, (0.03, 0.01, 0.005), 0)["prime"], 300.0)   # 0 = sans plafond
         e = P.etat_d_un_design({"creation": "2026-12-01", "demande_le": "2026-12-01", "envoye_le": "2026-12-06",
                                 "valide_le": None, "montant": 50}, (3, 7), "2026-12-09")
         x = P.ligne_design(e, "Emballage AP-M", (3, 7))
@@ -229,7 +237,9 @@ class TestSurLeSite(unittest.TestCase):
                 for c in l["conditions"]:
                     self.assertTrue({"cle", "libelle", "ok", "mesure", "detail"} <= set(c))
             if l["type"] == "dette":
-                self.assertAlmostEqual(l["prime"], sum(x["prime"] for x in l["encaissements"]), places=3)
+                self.assertAlmostEqual(l["prime"], min(sum(x["prime"] for x in l["encaissements"]), rc["dette_plafond"]),
+                                       places=3)
+                self.assertLessEqual(l["plein"], rc["dette_plafond"])
             # toutes les lignes se lisent comme un bloc (gabarit de la fiche, PDF)
             self.assertTrue({"prime", "plein", "conditions", "mois", "en_cours"} <= set(l), l["type"])
             self.assertGreaterEqual(l["plein"] + 1e-6, l["prime"])

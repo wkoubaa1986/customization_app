@@ -60,6 +60,7 @@ DEFAUTS = {
     "bonus_intervention": 1.5,
     # Dettes (ses taux du 09/12/2026)
     "dette_age_min_jours": 30, "dette_taux_7": 3.0, "dette_taux_30": 1.0, "dette_taux_60": 0.5,
+    "dette_plafond_mois": 200.0,                        # sa décision du 09/12/2026 ; 0 = sans plafond
     # Designs d'emballage (sa règle du 09/12/2026)
     "design_montant": 50.0, "design_jours_100": 3, "design_jours_50": 7,
 }
@@ -70,7 +71,8 @@ CASES = (
     {"cle": LIGNE_VOLUME, "titre": "Interventions en plus", "etat": "accepté",
      "regle": "1,5 DT par intervention au-delà de 85 % de la capacité des techniciens"},
     {"cle": LIGNE_DETTE, "titre": "Dettes encaissées après ses relances", "etat": "décidé",
-     "regle": "relance par téléphone : 3 % de l'encaissé sous 7 jours, 1 % sous 30 jours, 0,5 % sous 60 jours"},
+     "regle": "relance par téléphone : 3 % de l'encaissé sous 7 jours, 1 % sous 30 jours, 0,5 % sous 60 jours ; "
+              "200 DT au plus par mois"},
     {"cle": LIGNE_DESIGN, "titre": "Designs d'emballage", "etat": "décidé",
      "regle": "50 DT par design validé : 100 % remis dans les 3 jours, 50 % de 3 à 7 jours, rien au-delà"},
     {"cle": "prospection", "titre": "Prospection", "etat": "à définir"},
@@ -130,6 +132,7 @@ def config(cfg) -> dict:
             "bonus_intervention": flt(v("bonus_intervention")),
             "dette_age_min": cint(v("dette_age_min_jours")),
             "dette_taux": tuple(flt(v(c)) / 100.0 for c in ("dette_taux_7", "dette_taux_30", "dette_taux_60")),
+            "dette_plafond": flt(v("dette_plafond_mois")),
             "design_montant": flt(v("design_montant")),
             "design_delais": (cint(v("design_jours_100")), cint(v("design_jours_50")))}
 
@@ -448,10 +451,11 @@ def ligne_volume(v: dict, rempli: dict, seuil: float, montant: float) -> dict:
     return {"plein": plein, "part_bloc": flt(v["prime"] / plein, 4) if plein else 0.0, "conditions": [cond]}
 
 
-def ligne_dette(detail: list[dict], age_min: int, taux_paliers) -> dict:
+def ligne_dette(detail: list[dict], age_min: int, taux_paliers, plafond: float = 0.0) -> dict:
     """PURE. Ce que la ligne « Dettes » montre, comme un bloc : `plein` = ce qu'elle aurait touché si chaque dette de
     `age_min` jours et plus encaissée dans le mois avait été relancée par téléphone dans les 7 jours avant ; deux
-    conditions lisibles (relancées et payées / payées sans sa relance)."""
+    conditions lisibles (relancées et payées / payées sans sa relance). `plafond` > 0 : la prime du mois et `plein` ne
+    le dépassent pas (`avant_plafond` garde la somme calculée)."""
     def age(x):
         return (getdate(x["jour"]) - getdate(x["bl_date"])).days if x.get("bl_date") else None
 
@@ -461,10 +465,16 @@ def ligne_dette(detail: list[dict], age_min: int, taux_paliers) -> dict:
     v_elig = flt(sum(x["valeur"] for x in eligibles), PRECISION)
     v_compte = flt(sum(x["valeur"] for x in comptees), PRECISION)
     v_sans = flt(sum(x["valeur"] for x in sans), PRECISION)
-    prime = flt(sum(x["prime"] for x in detail), PRECISION)
-    plein = flt(max(v_elig * flt((taux_paliers or (0,))[0]), prime), PRECISION)
+    avant = flt(sum(x["prime"] for x in detail), PRECISION)
+    plafond = flt(plafond)
+    prime = min(avant, plafond) if plafond > 0 else avant
+    plein = flt(max(v_elig * flt((taux_paliers or (0,))[0]), avant), PRECISION)
+    if plafond > 0:
+        plein = min(plein, plafond)
     if eligibles:
         m1 = f"{len(comptees)} sur {len(eligibles)} · {nombre(v_compte)} DT sur {nombre(v_elig)} DT"
+        if plafond > 0 and avant > plafond:
+            m1 += f" · {nombre(avant, 3)} DT ramenés au plafond de {nombre(plafond)} DT"
         m2 = f"{len(sans)} · {nombre(v_sans)} DT" if sans else "aucune"
     else:
         m1 = m2 = f"aucune dette de {cint(age_min)} jours et plus encaissée"
@@ -475,7 +485,8 @@ def ligne_dette(detail: list[dict], age_min: int, taux_paliers) -> dict:
         {"cle": "dette_sans_relance", "ok": not sans, "mesure": m2, "detail": None,
          "libelle": f"Dettes de {cint(age_min)} jours et plus payées sans relance par téléphone avant"},
     ]
-    return {"plein": plein, "part_bloc": flt(prime / plein, 4) if plein else 0.0, "conditions": conds}
+    return {"prime": flt(prime, PRECISION), "avant_plafond": avant, "plafond": plafond or None, "plein": plein,
+            "part_bloc": flt(prime / plein, 4) if plein else 0.0, "conditions": conds}
 
 
 def ligne_design(e: dict, produit, delais) -> dict:
@@ -839,11 +850,11 @@ def lignes(emp, annee: int, debut: str, fin: str, rc: dict, aujourd_hui=None) ->
         enc = _encaissements(emp.name, str(d), str(f))
         detail = dettes_apres_relance(enc, _relances_telephone(user, {e.client for e in enc}, str(f)),
                                       rc["dette_age_min"], rc["dette_taux"])
-        out.append(_ligne(LIGNE_DETTE, mois, d, f, en_cours, prime=flt(sum(x["prime"] for x in detail), PRECISION),
+        out.append(_ligne(LIGNE_DETTE, mois, d, f, en_cours,
                           encaisse=flt(sum(x["valeur"] for x in detail), PRECISION),
                           compte=flt(sum(x["valeur"] for x in detail if x["prime"]), PRECISION),
                           taux=list(rc["dette_taux"]), encaissements=detail,
-                          **ligne_dette(detail, rc["dette_age_min"], rc["dette_taux"])))
+                          **ligne_dette(detail, rc["dette_age_min"], rc["dette_taux"], rc["dette_plafond"])))
     for row in _designs(user, annee):
         montant = flt(row.montant) or rc["design_montant"]      # Currency vide = 0 en base : montant par défaut
         e = etat_d_un_design({**row, "montant": montant}, rc["design_delais"], aujourd_hui)
