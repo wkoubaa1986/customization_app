@@ -55,7 +55,7 @@
    "fieldtype": "Select",
    "in_list_view": 1,
    "label": "Comportement",
-   "options": "discipline\nrapidite\na_temps\nqualite",
+   "options": "discipline\nrapidite\na_temps\nqualite\ndirection",
    "reqd": 1
   },
   {
@@ -72,7 +72,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-07 20:00:00.000000",
+ "modified": "2026-12-09 16:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Note Comportement",

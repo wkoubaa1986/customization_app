@@ -8,6 +8,7 @@ Les classes *Pur ne lisent rien ; TestSurLeSite écrit dans une transaction annu
 import random
 import unittest
 from collections import Counter
+from unittest.mock import patch
 
 import frappe
 from frappe.utils import getdate
@@ -16,6 +17,24 @@ from customization_app import evaluation_trimestre as E
 
 
 class TestReglesPur(unittest.TestCase):
+    def test_lignes_de_la_toile(self):
+        from customization_app import comportements as C
+        r = {"autonomie": E.note_autonomie(8, 7, [7, 8]), "direction": E.note_direction([8, 8, 7, 9, 7])}
+        lignes = E.indicateurs_de(r)
+        # 0,4 × 8 + 0,2 × 7 + 0,4 × 7,5 = 7,6
+        self.assertEqual((lignes["autonomie"]["note"], lignes["autonomie"]["texte"]),
+                         (76.0, "7,6 / 10 (direction 8, lui 7, collègues 7,5)"))
+        self.assertEqual((lignes["direction"]["note"], lignes["direction"]["texte"]), (78.0, "7,8 / 10"))
+        self.assertEqual(E.indicateurs_de({}), {})
+        an = E.indicateurs_de({"autonomie": dict(E.note_direction([7.6, 8.4]), trimestres=2)})
+        self.assertEqual((an["autonomie"]["note"], an["autonomie"]["texte"]), (80.0, "8 / 10 · moyenne de 2 trimestres"))
+        # sur la toile : l'axe autonomie = l'évaluation ; la note de la direction s'ajoute à sa note à la main (4/5 = 80)
+        t = C.toile({}, {"direction": 4}, 4, evaluations=lignes)
+        axes = {a["cle"]: a["note"] for a in t["axes"]}
+        self.assertEqual((axes["autonomie"], axes["direction"], t["note"], t["mesures"]), (76.0, 79.0, 77.5, 2))
+        self.assertIsNone(C.toile({}, {}, 4)["axes"][C.CLES_AXES.index("autonomie")]["note"])
+        self.assertNotIn("autonomie", C.AXES_A_LA_MAIN)              # pas de note à la main : ce serait compter Néjib deux fois
+
     def test_tirage_equilibre(self):
         # chacun note min(2, n − 1) collègues, jamais lui-même, et chacun est noté autant de fois
         for n in range(1, 9):
@@ -157,10 +176,15 @@ class TestSurLeSite(unittest.TestCase):
         self.assertEqual(moi["direction"]["note"], 9.0)
         # ses 2 collègues n'ont rien envoyé : leurs noms, sans note
         self.assertEqual([c["note"] for c in moi["notes_collegues"]], [None, None])
-        toile = E.indicateurs_toile(d.evaluateur, 2026)
-        self.assertEqual(toile["Q4"]["autonomie"]["sur_100"], 83.3)
-        self.assertEqual(toile["annee"]["direction"]["sur_100"], 90.0)
-        self.assertIsNone(toile["Q1"]["autonomie"])
+        # sur la toile : la direction voit le trimestre en cours, l'employé seulement une fois le trimestre fini
+        with patch.object(E, "nowdate", return_value="2026-12-09"):
+            toile = E.indicateurs_toile(d.evaluateur, 2026, en_cours=True)
+            self.assertEqual(E.indicateurs_toile(d.evaluateur, 2026)["Q4"], {})
+        self.assertEqual(toile["Q4"]["autonomie"]["note"], 83.3)
+        self.assertEqual(toile["annee"]["direction"]["note"], 90.0)
+        self.assertNotIn("autonomie", toile["Q1"])
+        with patch.object(E, "nowdate", return_value="2027-01-01"):
+            self.assertEqual(E.indicateurs_toile(d.evaluateur, 2026)["Q4"]["autonomie"]["note"], 83.3)
 
         # fin du trimestre : les autres passent « Non rempli », la direction est prévenue
         clos = E.cloturer("2027-01-01")

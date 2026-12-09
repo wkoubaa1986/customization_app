@@ -1,11 +1,11 @@
-"""Toile d'araignée des comportements — 4 axes notés sur 100 par employé et par trimestre.
+"""Toile d'araignée des comportements — axes notés sur 100 par employé et par trimestre.
 
 Sa demande du 07/12/2026 : « pour chaque employé une araignée pour mesurer 4 comportements :
 discipline, rapidité d'exécution, faire les tâches à temps » (le 4e, la qualité, est proposé par
 moi et accepté : « l'avis clients sera fait par rapport aux messages »). Il veut la voir sur 2026
 et s'en servir à partir de 2027.
 
-Les 4 axes sont les mêmes pour tous ; ce qui change d'un poste à l'autre, ce sont les indicateurs
+Les axes sont les mêmes pour tous ; ce qui change d'un poste à l'autre, ce sont les indicateurs
 qui les nourrissent — un indicateur ne compte pour un employé que s'il a assez de cas dans la
 période (MIN_CAS) : le technicien est donc jugé sur ses interventions, la personne de l'accueil sur
 sa caisse et ses rendez-vous, sans réglage par personne.
@@ -26,11 +26,15 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, flt, get_datetime, getdate, nowdate
 
+from customization_app import evaluation_trimestre as ET
 from customization_app import rapport_prime as RP
 
 AXES = (("discipline", "Discipline"), ("rapidite", "Rapidité d’exécution"),
-        ("a_temps", "Tâches à temps"), ("qualite", "Qualité"))
+        ("a_temps", "Tâches à temps"), ("qualite", "Qualité"), ("autonomie", "Autonomie"),
+        ("direction", "Note de la direction"))
 CLES_AXES = tuple(a for a, _l in AXES)
+# L'autonomie vient de l'évaluation de fin de trimestre (40 % direction, 20 % lui, 40 % collègues) : pas de note à la main.
+AXES_A_LA_MAIN = tuple(a for a in CLES_AXES if a != "autonomie")
 PERIODES = ("annee",) + RP.TRIMESTRES
 MIN_CAS = 3                     # en dessous, l'indicateur ne dit rien : il n'entre pas dans la note
 TYPES_INTERVENTION = ("Entretien", "Installation", "Réparation", "Visite")
@@ -44,6 +48,8 @@ TRAJET_MATIN_MAX = 180          # minutes : au-delà, il est passé par le terra
 
 # cle → (axe, libellé, explication). « cadence » : nombre par jour comparé à une cible, pas un taux.
 INDICATEURS = {
+    "depots_machines": ("discipline", "Machines reprises et déposées au magasin",
+                        "Machines reprises lors de ses entretiens, réparations et visites. Une tâche marquée comme reprise compte même sans dossier magasin. Le dépôt est confirmé par la clôture de la réception au magasin. Chaque machine compte au trimestre de sa reprise."),
     "caisse_jour_meme": ("discipline", "Caisse comptée le jour même", "clôtures de caisse qu’il a comptées le jour de la clôture"),
     "verification_stock": ("discipline", "Vérifications de stock terminées", "fiches de vérification de stock menées jusqu’au bout"),
     "pointage_gps": ("discipline", "Arrivée pointée chez le client", "interventions terminées avec l’arrivée enregistrée (GPS)"),
@@ -80,7 +86,7 @@ def note_cadence(nombre: float, jours: float, cible: float) -> float | None:
 
 def note_main(note) -> float | None:
     """PURE. Note donnée à la main (1 à 5) ramenée sur 100 ; None s'il n'y en a pas."""
-    n = cint(note)
+    n = flt(note)
     return flt(n * 100.0 / NOTE_MAX, 1) if 1 <= n <= NOTE_MAX else None
 
 
@@ -140,11 +146,12 @@ def a_l_heure(minutes: int, heure, tolerance) -> bool:
     return minutes <= (minutes_de(heure) or 0) + cint(tolerance)
 
 
-def toile(mesures: dict, notes_main: dict, cible_cadence: float) -> dict:
+def toile(mesures: dict, notes_main: dict, cible_cadence: float, afficher_reprises=False, evaluations=None) -> dict:
     """PURE. `mesures` : {cle d'indicateur: (bons, total)} pour UNE période ; `notes_main` :
     {axe: note 1–5}. → {axes: [{cle, libelle, note, indicateurs: […], note_main}], note, mesures}.
     Un axe sans indicateur mesuré ni note à la main reste « non mesuré » (note None) et n'entre
-    pas dans la note globale."""
+    pas dans la note globale. `evaluations` : {axe: ligne} de l'évaluation de fin de trimestre
+    (evaluation_trimestre.indicateurs_de), ajoutée aux indicateurs de l'axe."""
     axes = []
     for cle_axe, libelle in AXES:
         indicateurs = []
@@ -152,7 +159,7 @@ def toile(mesures: dict, notes_main: dict, cible_cadence: float) -> dict:
             if axe != cle_axe or cle not in mesures:
                 continue
             bons, total = mesures[cle]
-            if not flt(total):
+            if not flt(total) and not (cle == "depots_machines" and afficher_reprises):
                 continue
             if cle == "cadence":
                 note = note_cadence(bons, total, cible_cadence)
@@ -160,9 +167,14 @@ def toile(mesures: dict, notes_main: dict, cible_cadence: float) -> dict:
             else:
                 note = note_taux(bons, total)
                 texte = f"{cint(bons)} sur {cint(total)}"
+                if cle == "depots_machines":
+                    texte = (f"{cint(bons)} / {cint(total)} · {flt(100 * bons / total, 1):g} %".replace(".", ",")
+                             if total else "Aucune machine reprise")
             indicateurs.append({"cle": cle, "libelle": nom, "aide": aide, "bons": flt(bons), "total": flt(total),
                                 "note": note, "texte": texte})
-        main = cint((notes_main or {}).get(cle_axe)) or None
+        if (evaluations or {}).get(cle_axe):
+            indicateurs.append(evaluations[cle_axe])
+        main = (notes_main or {}).get(cle_axe) or None
         note = moyenne([i["note"] for i in indicateurs] + [note_main(main)])
         axes.append({"cle": cle_axe, "libelle": libelle, "note": note, "note_main": main, "indicateurs": indicateurs})
     return {"axes": axes, "note": moyenne([a["note"] for a in axes]),
@@ -187,7 +199,49 @@ def _ajouter(compteur, jour, bon, poids=1.0, total=None):
         compteur[periode][1] += poids if total is None else total
 
 
-def _mesures(emp: dict, annee: int) -> dict[str, dict]:
+def activite_reprises(employee, annee):
+    """Une intervention par tâche du technicien. Le dépôt exige un dossier magasin réceptionné."""
+    from customization_app.reparation_osmoseur import RAISON_REPRISE, TYPES_REPRISE
+
+    resultats = {p: dict(deposees=0, reprises=0, taches=0, taches_avec_reprise=0) for p in PERIODES}
+    aujourdhui = nowdate()
+    debut, fin = f"{annee}-01-01", min(f"{annee}-12-31", aujourdhui)
+    taches = frappe.db.sql("""
+        SELECT t.starts_on AS jour, t.raison_annulation, t.status, COUNT(m.name) AS dossiers,
+               COUNT(CASE WHEN m.date_cloture_reception < %(demain)s THEN 1 END) AS deposees
+        FROM `tabTache de travail` t
+        LEFT JOIN `tabMachine Reparation` m ON m.tache_origine = t.name AND m.docstatus < 2
+        WHERE t.custom_choix_du_staff = %(employee)s AND t.docstatus < 2
+          AND t.starts_on >= %(debut)s AND t.starts_on < %(fin)s
+          AND t.custom_type_dintervention IN %(types)s
+          AND (t.status = 'Completed' OR (t.status = 'Cancelled' AND t.raison_annulation = %(motif)s)
+               OR m.name IS NOT NULL)
+        GROUP BY t.name, t.starts_on, t.raison_annulation, t.status
+    """, {"employee": employee, "debut": debut, "fin": add_days(fin, 1),
+          "demain": add_days(aujourdhui, 1), "motif": RAISON_REPRISE, "types": TYPES_REPRISE}, as_dict=True)
+    for t in taches:
+        # Un dossier lié et le motif sur la même tâche décrivent la même reprise.
+        reprises = max(t.dossiers, int(t.status == "Cancelled" and t.raison_annulation == RAISON_REPRISE))
+        for periode in ("annee", trimestre_de(t.jour)):
+            r = resultats[periode]
+            r["taches"] += 1
+            r["taches_avec_reprise"] += int(reprises > 0)
+            r["reprises"] += reprises
+            r["deposees"] += t.deposees
+    for r in resultats.values():
+        if r["taches"]:
+            taux = f"{100 * r['taches_avec_reprise'] / r['taches']:.2f}".rstrip("0").rstrip(".").replace(".", ",")
+            r["frequence_taches"] = f"{r['taches_avec_reprise']} sur {r['taches']} · {taux} %"
+        else:
+            r["frequence_taches"] = "Aucune intervention concernée"
+    return resultats
+
+
+def reprises_au_magasin(employee, annee):
+    return {p: [r["deposees"], r["reprises"]] for p, r in activite_reprises(employee, annee).items()}
+
+
+def _mesures(emp: dict, annee: int, reprises=None) -> dict[str, dict]:
     """{cle d'indicateur: {période: [bons, total]}} pour l'employé sur l'année (jusqu'à aujourd'hui)."""
     debut, fin = f"{annee}-01-01", min(f"{annee}-12-31", nowdate())
     fin_dt = f"{fin} 23:59:59"
@@ -237,6 +291,9 @@ def _mesures(emp: dict, annee: int) -> dict[str, dict]:
             if r.traite_le:
                 _ajouter(m["avis_traite"], r.repondu_le,
                          (get_datetime(r.traite_le) - get_datetime(r.repondu_le)).total_seconds() <= 24 * 3600)
+
+    m["depots_machines"] = ({p: [r["deposees"], r["reprises"]] for p, r in reprises.items()}
+                           if reprises is not None else reprises_au_magasin(emp.name, annee))
 
     # Ses interventions chez les clients.
     premier_gps = frappe.db.sql("SELECT MIN(custom_gps_arrivee) FROM `tabTache de travail`")[0][0]
@@ -339,7 +396,8 @@ def _notes_main_annee(par_trimestre: dict) -> dict:
     for axe in CLES_AXES:
         notes = [cint(t.get(axe)) for t in par_trimestre.values() if cint(t.get(axe))]
         if notes:
-            out[axe] = cint(round(sum(notes) / len(notes)))
+            valeur = sum(notes) / len(notes)
+            out[axe] = valeur if axe == "direction" else cint(round(valeur))
     return out
 
 
@@ -348,6 +406,13 @@ def _annee_de_depart() -> int:
 
 
 # --------------------------------------------------------------------------- API
+
+@frappe.whitelist()
+def employes_a_evaluer():
+    """Annuaire réservé à la direction, indépendant des droits à prime."""
+    RP._verifier_acces()
+    return frappe.get_all("Employee", fields=["name", "employee_name"], order_by="employee_name, name")
+
 
 @frappe.whitelist()
 def toile_employe(employee=None, annee=None):
@@ -367,17 +432,26 @@ def toile_employe(employee=None, annee=None):
         frappe.throw(_("Employé introuvable : {0}").format(employee))
     config = RP._config()
     cible = flt(config.get("cible_interventions")) or RP.CIBLE_INTERVENTIONS_DEFAUT
-    mesures = _mesures(emp, annee)
+    reprises = activite_reprises(employee, annee)
+    mesures = _mesures(emp, annee, reprises)
     notes = _notes_main(employee, annee)
+    # Autonomie et note de la direction : l'évaluation de fin de trimestre ; l'employé ne voit qu'un trimestre fini.
+    evaluations = ET.indicateurs_toile(employee, annee, en_cours=direction)
     courant = RP.trimestre_courant(annee)
+    prime_active = RP.a_une_prime(employee, config["modes"], RP._parts_construction(config))
     periodes = {}
+    afficher_reprises = (est_technicien(emp.designation) or RP.compte_main_oeuvre(RP._mode_de(config, employee))
+                        or mesures["depots_machines"]["annee"][1] > 0)
     for p in PERIODES:
         t = toile({cle: tuple(v[p]) for cle, v in mesures.items()},
-                  _notes_main_annee(notes) if p == "annee" else notes.get(p) or {}, cible)
+                  _notes_main_annee(notes) if p == "annee" else notes.get(p) or {}, cible, afficher_reprises,
+                  evaluations=evaluations.get(p))
+        if afficher_reprises:
+            t["frequence_reprises"] = reprises[p]["frequence_taches"]
         t["libelle"] = f"Année {annee}" if p == "annee" else RP.LIBELLES[p]
         t["ouvert"] = p == "annee" or RP.TRIMESTRES.index(p) <= RP.TRIMESTRES.index(courant)
         t["remarques"] = (notes.get(p) or {}).get("remarques") or {} if p != "annee" else {}
-        t["coefficient_propose"] = coefficient_propose(t["note"]) if compte and p != "annee" else None
+        t["coefficient_propose"] = coefficient_propose(t["note"]) if compte and prime_active and p != "annee" else None
         # L'heure réglée, dite dans l'explication de l'indicateur.
         for a in t["axes"]:
             for i in a["indicateurs"]:
@@ -386,8 +460,8 @@ def toile_employe(employee=None, annee=None):
                     i["aide"] = f"{i['aide']} — à l’heure jusqu’à {limite // 60:02d}:{limite % 60:02d}"
         periodes[p] = t
     return {"visible": True, "employee": employee, "employee_name": emp.employee_name, "poste": emp.designation,
-            "annee": annee, "depart": depart, "compte": compte, "direction": direction, "trimestre_courant": courant,
-            "axes": [{"cle": c, "libelle": l} for c, l in AXES], "periodes": periodes, "note_max": NOTE_MAX,
+            "annee": annee, "depart": depart, "compte": compte, "prime_active": prime_active, "direction": direction, "trimestre_courant": courant,
+            "axes": [{"cle": c, "libelle": l} for c, l in AXES if c in AXES_A_LA_MAIN], "periodes": periodes, "note_max": NOTE_MAX,
             "min_cas": MIN_CAS}
 
 
@@ -399,7 +473,7 @@ def enregistrer_note(employee, annee, trimestre, notes, remarques=None):
         frappe.throw(_("Trimestre invalide : {0}").format(trimestre))
     notes = json.loads(notes) if isinstance(notes, str) else (notes or {})
     remarques = json.loads(remarques) if isinstance(remarques, str) else (remarques or {})
-    for axe in CLES_AXES:
+    for axe in AXES_A_LA_MAIN:
         if axe not in notes:
             continue
         note = cint(notes.get(axe))

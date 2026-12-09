@@ -15,8 +15,9 @@ Sa demande du 09/12/2026 (recommandations acceptées par « ok ») :
   méthodes) ; la direction voit tout ;
 - non rempli à la fin du trimestre : « Non rempli », signalé à la direction.
 
-Seuls les questionnaires « Rempli » comptent. `indicateurs_toile` donne à la toile (comportements.py) les axes
-« autonomie » et « direction » sur 100, par trimestre et sur l'année.
+Seuls les questionnaires « Rempli » comptent. `indicateurs_toile` donne à la toile (comportements.py) une ligne
+pour l'axe « autonomie » et une pour l'axe « direction », par trimestre et sur l'année ; l'employé ne voit un
+trimestre qu'une fois fini.
 """
 from __future__ import annotations
 
@@ -380,15 +381,52 @@ def ouvrir_maintenant(annee=None, trimestre=None):
 
 # --------------------------------------------------------------------------- pour la toile des comportements
 
-def indicateurs_toile(employee, annee) -> dict:
-    """{période: {"autonomie": {note, sur_100, …} | None, "direction": {…} | None}} pour Q1…Q4 et « annee »
-    (moyenne des trimestres notés). Notes sur 10 ; `sur_100` pour l'axe de la toile."""
-    out = {}
+def _n10(x) -> str:
+    return f"{flt(x, 1):g}".replace(".", ",")
+
+
+def indicateurs_de(r: dict | None) -> dict:
+    """PURE. Les notes d'un employé sur une période (une entrée de `resultats_de`, ou la moyenne de l'année) → les
+    lignes que la toile ajoute à ses axes : {"autonomie": ligne, "direction": ligne}, sans clé s'il n'a pas de note.
+    Une ligne a la forme des indicateurs de comportements.toile : {cle, libelle, aide, bons, total, note, texte}."""
+    out, r = {}, r or {}
+    a, d = r.get("autonomie"), r.get("direction")
+    if a:
+        parts = a.get("parts") or {}
+        detail = ", ".join(f"{nom} {_n10(parts[k])}" for k, nom in (("direction", "direction"), ("soi", "lui"),
+                                                                    ("collegues", "collègues")) if k in parts)
+        out["autonomie"] = {
+            "cle": "evaluation_autonomie", "libelle": "Évaluation",
+            "aide": "40 % la note de la direction, 20 % sa propre note, 40 % la moyenne de ses 2 collègues tirés au "
+                    "sort (notes sur 10 ; une part manquante est répartie sur les autres)",
+            "bons": a["note"], "total": NOTE_MAX, "note": a["sur_100"],
+            "texte": f"{_n10(a['note'])} / 10" + (f" ({detail})" if detail else "")}
+    if d:
+        out["direction"] = {
+            "cle": "evaluation_direction", "libelle": "Évaluation",
+            "aide": "moyenne des notes de la direction sur ses 5 comportements (sur 10)",
+            "bons": d["note"], "total": NOTE_MAX, "note": d["sur_100"], "texte": f"{_n10(d['note'])} / 10"}
+    for cle, ligne in out.items():
+        n = cint(r[cle].get("trimestres"))
+        if n:
+            ligne["texte"] += f" · moyenne de {n} trimestre{'s' if n > 1 else ''}"
+    return out
+
+
+def indicateurs_toile(employee, annee, en_cours=False) -> dict:
+    """{période: {"autonomie": ligne, "direction": ligne}} pour Q1…Q4 et « annee » (moyenne des trimestres notés),
+    prêtes pour comportements.toile. Sans `en_cours`, un trimestre n'est montré qu'une fois fini : l'employé ne
+    voit pas les notes des autres avant d'avoir rempli la sienne (la direction, elle, les voit tout de suite)."""
+    annee, aujourd_hui = cint(annee), getdate(nowdate())
+    par = {}
     for t in TRIMESTRES:
-        r = resultats_de(_questionnaires(annee, t)).get(employee) or {}
-        out[t] = {"autonomie": r.get("autonomie"), "direction": r.get("direction")}
+        fini = aujourd_hui > fin_du_trimestre(annee, t)
+        par[t] = (resultats_de(_questionnaires(annee, t)).get(employee) or {}) if fini or en_cours else {}
+    an = {}
     for cle in ("autonomie", "direction"):
-        notes = [out[t][cle]["note"] for t in TRIMESTRES if out[t][cle]]
-        m = moyenne(notes)
-        out.setdefault("annee", {})[cle] = None if m is None else {"note": m, "sur_100": flt(m * 100.0 / NOTE_MAX, 1)}
+        notes = [par[t][cle]["note"] for t in TRIMESTRES if par[t].get(cle)]
+        if notes:                                # la moyenne des trimestres notés, sur 10 et sur 100
+            an[cle] = dict(note_direction(notes), trimestres=len(notes))
+    out = {t: indicateurs_de(par[t]) for t in TRIMESTRES}
+    out["annee"] = indicateurs_de(an)
     return out

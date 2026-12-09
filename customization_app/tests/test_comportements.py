@@ -27,13 +27,23 @@ class TestReglesPures(unittest.TestCase):
         self.assertFalse(C.est_technicien("Responsable Technico-Commercial"))
         self.assertFalse(C.est_technicien(None))
 
+    def test_depots_et_note_direction(self):
+        for deposes, repris, attendu in [(1, 2, None), (3, 4, 75.0), (0, 3, 0.0)]:
+            t = C.toile({"depots_machines": (deposes, repris)}, {"direction": 4}, 4)
+            self.assertEqual(t["axes"][0]["indicateurs"][0]["note"], attendu)
+            self.assertEqual(t["axes"][-1]["note"], 80.0)
+            self.assertEqual(t["note"], C.moyenne([attendu, 80.0]))
+        notes = C._notes_main_annee({"Q1": {"direction": 3}, "Q3": {"direction": 4}})
+        self.assertEqual(C.toile({}, notes, 4)["axes"][-1]["note"], 70.0)
+
     def test_toile(self):
         mesures = {"caisse_jour_meme": (28, 38), "pointage_gps": (1, 2),           # 2 cas : montré, pas compté
                    "livraison_rapide": (90, 100), "cadence": (30, 10),
                    "etapes_a_temps": (0, 0),                                       # rien : pas affiché
                    "caisse_juste": (38, 38)}
         t = C.toile(mesures, {"a_temps": 4, "qualite": 3}, 4)
-        discipline, rapidite, a_temps, qualite = t["axes"]
+        discipline, rapidite, a_temps, qualite, autonomie, direction = t["axes"]
+        self.assertIsNone(direction["note"])
         self.assertEqual([a["cle"] for a in t["axes"]], list(C.CLES_AXES))
         self.assertEqual((discipline["note"], [i["cle"] for i in discipline["indicateurs"]]), (73.7, ["caisse_jour_meme", "pointage_gps"]))
         self.assertIsNone(discipline["indicateurs"][1]["note"])
@@ -45,7 +55,7 @@ class TestReglesPures(unittest.TestCase):
         self.assertEqual((t["note"], t["mesures"]), (79.1, 4))                     # (73,7 + 82,5 + 80 + 80) / 4 = 79,05
         # Un axe sans mesure ni note reste « non mesuré » et n'entre pas dans la note globale.
         t = C.toile({"caisse_jour_meme": (10, 10)}, {}, 4)
-        self.assertEqual(([a["note"] for a in t["axes"]], t["note"], t["mesures"]), ([100.0, None, None, None], 100.0, 1))
+        self.assertEqual(([a["note"] for a in t["axes"]], t["note"], t["mesures"]), ([100.0, None, None, None, None, None], 100.0, 1))
         self.assertEqual(C.toile({}, {}, 4)["note"], None)
 
     def test_arrivee_au_magasin(self):
