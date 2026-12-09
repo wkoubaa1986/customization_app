@@ -1,23 +1,30 @@
-"""Prime « Relation client » : la responsable de la relation client, de l'administration et du SAV (Salma, 09/12/2026).
+"""Prime « Relation client » : la responsable de la relation client, de l'administration et du SAV (Salma).
 
-PROPOSITION du 09/12/2026, PAS ENCORE ACCEPTÉE par le propriétaire (sa décision du 07/12/2026 : « la prime de Salma
-reste à définir »). Tant que la date de départ (`date_relation_client`) est vide, rien n'est payé ; les montants et
-les seuils ci-dessous sont des valeurs de départ, réglables dans Config Prime (onglet « Relation client »).
+SES DÉCISIONS du 09/12/2026 :
+- DETTES : sur les dettes qui lui sont confiées (relance_responsable), l'argent encaissé après une relance PAR
+  TÉLÉPHONE qu'elle a notée (page « Relance paiements ») lui rapporte 3 % s'il arrive dans les 7 jours, 1 % dans les
+  30 jours, 0,5 % dans les 60 jours, rien au-delà ; seulement les dettes dont le bon de livraison avait au moins 30
+  jours le jour de la relance (un client qui paie de lui-même ne rapporte rien) ;
+- DESIGN D'EMBALLAGE : 50 DT par design validé par la direction, 100 % s'il est remis dans les 3 jours après la
+  demande, 50 % de 3 à 7 jours, rien au-delà. Le délai court de la demande (création de la fiche, ou date posée par la
+  direction) jusqu'au jour où elle l'envoie à la validation : une validation tardive ne lui coûte rien ;
+- CAPACITÉ DU PLANNING : seulement les techniciens (poste « Technicien… »), 5 interventions par jour de présence, du
+  lundi au samedi, congés et jours fériés retirés ;
+- FIN D'ANNÉE : barème par tranches sur le CA HT livré des commandes d'entretien et de réparation, SANS les machines
+  (déjà payées au vendeur) ni la livraison ;
+- PROSPECTION : une case sur sa carte, à définir.
 
-Ce qu'elle fait (mesuré sur le dev, du 28/09 au 07/12/2026) : elle remplit l'agenda des techniciens (68 à 71 % des
-tâches depuis novembre), tient la liste d'appel d'entretien, saisit commandes / BL / encaissements du magasin, compte
-sa caisse, rappelle les clients dont le rendez-vous a sauté. D'où deux blocs mensuels, payés par part égale de
-conditions tenues (comme la prime « Stock & achats » de Hedi) :
-
-- BLOC RENDEZ-VOUS (60 DT par mois) : clients des listes d'appel du jour (Normal, Relance, Urgence) appelés le jour
-  même ou le lendemain ≥ 85 % (listes des jours de congé validé exclues ; les campagnes Requalification / Zone
-  partenaire / Hors secteur se travaillent sur plusieurs jours et ne comptent pas) ; entretiens faits dans le mois (toute l'entreprise) ≥ 130 ; rendez-vous qu'elle a
-  planifiés et qui ont eu lieu ≥ 75 % (une annulation « Retard Aqua World » ou « Machine reprise à l'atelier » ne compte
-  pas contre elle) ;
-- BLOC SUIVI & CAISSE (40 DT par mois) : au plus 1 caisse comptée après son jour dans le mois ; rendez-vous annulés
-  rappelés (champ « recontacté le ») ou reprogrammés sous 3 jours ≥ 80 %.
-- PRIME ANNUELLE : barème par tranches (celui que la direction lui affecte, comme pour les vendeurs) sur le CA HT livré
-  des commandes d'entretien et de réparation (`base_annuelle`).
+MA PROPOSITION, ACCEPTÉE (« oui pour les autres ») — montants et seuils réglables dans Config Prime, onglet
+« Relation client » ; deux blocs mensuels payés par part égale de conditions tenues (comme « Stock & achats ») :
+- PLANNING (60 DT) : remplissage ≥ 85 % de la capacité ; ses rendez-vous tenus ≥ 75 % ; au plus 2 annulations
+  « Retard Aqua World » ;
+- CLIENTS & CAISSE (40 DT) : appels des listes du jour faits au plus tard le lendemain ≥ 85 % ; commandes du site
+  prises en main sous 24 h (le dimanche ne compte pas) ≥ 90 % ; rendez-vous annulés rappelés ou reprogrammés sous
+  3 jours ≥ 80 % ; au plus 1 caisse comptée en retard ; « Pas content » des avis clients pris en charge sous 48 h
+  ≥ 90 % (avis envoyés à partir du 02/01/2027) ;
+- EN PLUS : 1,5 DT par intervention au-delà de 85 % de remplissage.
+Rien n'est payé tant que la date de départ (`date_relation_client`) est vide. Rien à mesurer = condition tenue (question
+posée le 09/12, sans réponse).
 
 Le calcul vit ici ; rapport_prime (module des primes, tenu par Codex) l'appelle pour un employé réglé en mode
 « Relation client ». Les lignes ont la forme des lignes « Stock & achats » (`part` 0, `client` None). Les fonctions
@@ -26,45 +33,74 @@ marquées PURE ne lisent rien : elles se testent sans site.
 from __future__ import annotations
 
 import json
+import math
 from collections import defaultdict
 from datetime import date, timedelta
 
 import frappe
-from frappe.utils import add_months, cint, flt, get_first_day, get_last_day, getdate, nowdate
+from frappe.utils import (add_months, cint, flt, format_date, get_datetime, get_first_day, get_last_day, getdate,
+                          now_datetime, nowdate)
 
 MODE = "Relation client"
 LIGNE_BLOC_RDV, LIGNE_BLOC_SUIVI = "bloc_rdv", "bloc_suivi"
-TYPES = (LIGNE_BLOC_RDV, LIGNE_BLOC_SUIVI)
-NOMS = {LIGNE_BLOC_RDV: "Rendez-vous", LIGNE_BLOC_SUIVI: "Suivi & caisse"}
+LIGNE_VOLUME, LIGNE_DETTE, LIGNE_DESIGN = "volume", "dette", "design"
+TYPES = (LIGNE_BLOC_RDV, LIGNE_BLOC_SUIVI, LIGNE_VOLUME, LIGNE_DETTE, LIGNE_DESIGN)
+NOMS = {LIGNE_BLOC_RDV: "Planning", LIGNE_BLOC_SUIVI: "Clients & caisse", LIGNE_VOLUME: "Interventions en plus",
+        LIGNE_DETTE: "Dettes encaissées après ses relances", LIGNE_DESIGN: "Designs d'emballage"}
 #: Valeurs de départ des réglages (Config Prime, onglet « Relation client ») — noms de champs = clés
 DEFAUTS = {
     "date_relation_client": None,
-    "bloc_rdv_mois": 60.0, "appels_delai_jours": 1, "appels_min": 85.0, "entretiens_mois_min": 130, "rdv_tenus_min": 75.0,
-    "bloc_suivi_mois": 40.0, "caisses_en_retard_max": 1, "recontact_jours": 3, "recontact_min": 80.0,
+    # Planning
+    "bloc_rdv_mois": 60.0, "interventions_jour": 5, "remplissage_min": 85.0, "rdv_tenus_min": 75.0, "retards_max": 2,
+    # Clients & caisse
+    "bloc_suivi_mois": 40.0, "appels_delai_jours": 1, "appels_min": 85.0, "commandes_web_heures": 24,
+    "commandes_web_min": 90.0, "recontact_jours": 3, "recontact_min": 80.0, "caisses_en_retard_max": 1,
+    "pas_content_heures": 48, "pas_content_min": 90.0,
+    # En plus
+    "bonus_intervention": 1.5,
+    # Dettes (ses taux du 09/12/2026)
+    "dette_age_min_jours": 30, "dette_taux_7": 3.0, "dette_taux_30": 1.0, "dette_taux_60": 0.5,
+    # Designs d'emballage (sa règle du 09/12/2026)
+    "design_montant": 50.0, "design_jours_100": 3, "design_jours_50": 7,
 }
-#: Les cases de sa carte de prime, dans l'ordre (09/12/2026). « à définir » : la case est affichée, rien n'est calculé.
-#: Le design d'emballage est SA décision (50 DT par design ; 100 % dans les 3 jours, 50 % de 3 à 7 jours, rien après)
-#: mais le point de départ et d'arrivée du délai restent à confirmer avant d'être calculés.
+#: Les cases de sa carte de prime, dans l'ordre. « à définir » : la case est affichée, rien n'est calculé.
 CASES = (
-    {"cle": LIGNE_BLOC_RDV, "titre": "Rendez-vous", "etat": "proposé"},
-    {"cle": LIGNE_BLOC_SUIVI, "titre": "Suivi & caisse", "etat": "proposé"},
-    {"cle": "design", "titre": "Designs d'emballage", "etat": "à brancher",
-     "regle": "50 DT par design validé : 100 % s'il est fait dans les 3 jours, 50 % de 3 à 7 jours, rien au-delà"},
-    {"cle": "dettes", "titre": "Dettes qui lui sont confiées", "etat": "à définir"},
+    {"cle": LIGNE_BLOC_RDV, "titre": "Planning", "etat": "accepté"},
+    {"cle": LIGNE_BLOC_SUIVI, "titre": "Clients & caisse", "etat": "accepté"},
+    {"cle": LIGNE_VOLUME, "titre": "Interventions en plus", "etat": "accepté",
+     "regle": "1,5 DT par intervention au-delà de 85 % de la capacité des techniciens"},
+    {"cle": LIGNE_DETTE, "titre": "Dettes encaissées après ses relances", "etat": "décidé",
+     "regle": "relance par téléphone : 3 % de l'encaissé sous 7 jours, 1 % sous 30 jours, 0,5 % sous 60 jours"},
+    {"cle": LIGNE_DESIGN, "titre": "Designs d'emballage", "etat": "décidé",
+     "regle": "50 DT par design validé : 100 % remis dans les 3 jours, 50 % de 3 à 7 jours, rien au-delà"},
     {"cle": "prospection", "titre": "Prospection", "etat": "à définir"},
 )
 TACHE = "Tache de travail"
 LISTE = "Liste Appelle Entretien"
 LIGNE_LISTE = "Appelle Client"
 CHAMP_APPELE = "a_été_appelé"
+DESIGN = "Design Emballage"
+AVIS = "Avis Entretien"
 #: les listes du jour ; les autres (Requalification, Zone partenaire, Hors secteur) sont des campagnes sur plusieurs jours
 LISTES_DU_JOUR = ("Normal", "Relance", "Urgence")
 TYPES_RDV = ("Entretien", "Réparation", "Installation")
 TYPES_CA = ("Entretien", "Réparation")
 #: annulations qui ne tiennent pas à la prise de rendez-vous
-ANNULATIONS_NON_IMPUTABLES = ("Retard Aqua World", "Machine reprise à l'atelier")
+RETARD_AQUA_WORLD = "Retard Aqua World"
+ANNULATIONS_NON_IMPUTABLES = (RETARD_AQUA_WORLD, "Machine reprise à l'atelier")
 #: une machine reprise à l'atelier n'appelle pas de rappel du client pour un nouveau rendez-vous
 SANS_RAPPEL = ("Machine reprise à l'atelier",)
+#: les techniciens comptés dans la capacité : leur poste commence par ce mot (« Technicien installation et maintenance »)
+POSTE_TECHNICIEN = "Technicien"
+#: une relance par téléphone notée depuis « Relance paiements » (relance_responsable.MARQUEUR_PAIEMENT)
+RELANCE_TELEPHONE = "[RELANCE-PAIEMENT] | Téléphone"
+DETTE_DELAIS = (7, 30, 60)
+#: comptes qui ne font pas une « prise en main » d'une commande du site
+ROBOTS = ("Administrator", "Guest")
+#: hors base de fin d'année : les machines (payées au vendeur) et la livraison
+GROUPES_HORS_BASE = ("RO domestique avec pompe", "RO domestique sans pompe", "RO flux direct", "Osmoseur Domestique",
+                     "Appareils commerciaux", "Bi-osmose", "Osmoseurs Industriels", "Fontaines", "Adoucisseur",
+                     "Adoucisseurs Domestiques", "Adoucisseurs Commerciaux", "Adoucisseurs Industriels", "Livraison")
 TRIMESTRES = ("Q1", "Q2", "Q3", "Q4")
 EPS = 1e-6
 PRECISION = 3
@@ -80,16 +116,35 @@ def config(cfg) -> dict:
 
     depuis = v("date_relation_client")
     return {"depuis": str(getdate(depuis)) if depuis else None,
-            "bloc_rdv": flt(v("bloc_rdv_mois")), "appels_delai": cint(v("appels_delai_jours")),
+            "bloc_rdv": flt(v("bloc_rdv_mois")), "par_jour": cint(v("interventions_jour")) or DEFAUTS["interventions_jour"],
+            "remplissage_min": flt(v("remplissage_min")) / 100.0, "rdv_tenus_min": flt(v("rdv_tenus_min")) / 100.0,
+            "retards_max": cint(v("retards_max")),
+            "bloc_suivi": flt(v("bloc_suivi_mois")), "appels_delai": cint(v("appels_delai_jours")),
             "appels_min": flt(v("appels_min")) / 100.0,
-            "entretiens_min": cint(v("entretiens_mois_min")), "rdv_tenus_min": flt(v("rdv_tenus_min")) / 100.0,
-            "bloc_suivi": flt(v("bloc_suivi_mois")), "caisses_retard_max": cint(v("caisses_en_retard_max")),
-            "recontact_jours": cint(v("recontact_jours")), "recontact_min": flt(v("recontact_min")) / 100.0}
+            "web_heures": cint(v("commandes_web_heures")) or DEFAUTS["commandes_web_heures"],
+            "web_min": flt(v("commandes_web_min")) / 100.0,
+            "recontact_jours": cint(v("recontact_jours")), "recontact_min": flt(v("recontact_min")) / 100.0,
+            "caisses_retard_max": cint(v("caisses_en_retard_max")),
+            "pas_content_heures": cint(v("pas_content_heures")) or DEFAUTS["pas_content_heures"],
+            "pas_content_min": flt(v("pas_content_min")) / 100.0,
+            "bonus_intervention": flt(v("bonus_intervention")),
+            "dette_age_min": cint(v("dette_age_min_jours")),
+            "dette_taux": tuple(flt(v(c)) / 100.0 for c in ("dette_taux_7", "dette_taux_30", "dette_taux_60")),
+            "design_montant": flt(v("design_montant")),
+            "design_delais": (cint(v("design_jours_100")), cint(v("design_jours_50")))}
+
+
+def config_enregistree() -> dict:
+    """Les réglages lus dans Config Prime (valeurs de départ pour un champ absent)."""
+    try:
+        return config(frappe.get_cached_doc("Config Prime"))
+    except Exception:
+        return config(None)
 
 
 def regles(rc: dict) -> dict:
     """Pour l'écran et le PDF : les réglages lisibles tels quels."""
-    return dict(rc or {})
+    return {k: (list(v) if isinstance(v, tuple) else v) for k, v in (rc or {}).items()}
 
 
 def cases() -> list[dict]:
@@ -235,6 +290,148 @@ def mois_de(debut, fin, depuis) -> list[date]:
     return out
 
 
+def jours_de_presence(debut, fin, entree=None, sortie=None, feries=(), conges=()) -> list[date]:
+    """PURE. Les jours de travail d'un technicien dans [debut, fin] : du lundi au samedi, depuis son entrée et jusqu'à
+    son départ, sans les jours fériés ni ses congés."""
+    d = max(getdate(debut), getdate(entree)) if entree else getdate(debut)
+    f = min(getdate(fin), getdate(sortie)) if sortie else getdate(fin)
+    feries, conges = {getdate(x) for x in feries or ()}, {getdate(x) for x in conges or ()}
+    out = []
+    while d <= f:
+        if d.weekday() != 6 and d not in feries and d not in conges:
+            out.append(d)
+        d += timedelta(days=1)
+    return out
+
+
+def remplissage(interventions: int, jours: int, par_jour: int) -> dict:
+    """PURE. Interventions faites / (jours de présence × interventions par jour) ; None sans jour de présence."""
+    capacite = cint(jours) * cint(par_jour)
+    return {"interventions": cint(interventions), "jours": cint(jours), "capacite": capacite,
+            "taux": taux(cint(interventions), capacite)}
+
+
+def bonus_volume(interventions: int, capacite: int, seuil: float, montant: float) -> dict:
+    """PURE. Au-delà de `seuil` × capacité (arrondi au-dessus), chaque intervention en plus rapporte `montant`."""
+    if not capacite:
+        return {"palier": 0, "en_plus": 0, "prime": 0.0}
+    palier = math.ceil(capacite * seuil - EPS)
+    en_plus = max(0, cint(interventions) - palier)
+    return {"palier": palier, "en_plus": en_plus, "prime": flt(en_plus * flt(montant), PRECISION)}
+
+
+def echeance(creation, heures: int):
+    """PURE. creation + `heures`, et un jour de plus pour chaque dimanche touché (pas de permanence le dimanche)."""
+    creation = get_datetime(creation)
+    fin = creation + timedelta(hours=cint(heures))
+    j = creation.date()
+    while j <= fin.date():
+        if j.weekday() == 6:
+            fin += timedelta(days=1)
+        j += timedelta(days=1)
+    return fin
+
+
+def commandes_prises(commandes, premieres: dict, heures: int, maintenant) -> dict:
+    """PURE. Les commandes du site prises en main à temps : une première action humaine (modification, commentaire,
+    tâche) avant l'échéance. Une commande sans action dont l'échéance court encore ne compte pas.
+    `commandes` : [{"name", "creation"}] ; `premieres` : {commande: moment de la première action humaine}."""
+    maintenant = get_datetime(maintenant)
+    a_temps, en_retard, attente = 0, [], 0
+    for c in commandes or []:
+        limite = echeance(c["creation"], heures)
+        p = premieres.get(c["name"])
+        if p and get_datetime(p) <= limite:
+            a_temps += 1
+        elif not p and limite > maintenant:
+            attente += 1
+        else:
+            en_retard.append({"name": c["name"], "creation": str(c["creation"])[:16],
+                              "premiere_action": str(p)[:16] if p else None})
+    total = a_temps + len(en_retard)
+    return {"a_temps": a_temps, "total": total, "attente": attente, "taux": taux(a_temps, total), "en_retard": en_retard}
+
+
+def pas_contents(avis, heures: int, maintenant) -> dict:
+    """PURE. Les « Pas content » du mois pris en charge (case « traité ») sous `heures` heures après la réponse du
+    client. Un avis pas encore traité dont le délai court encore ne compte pas.
+    `avis` : [{"name", "client", "repondu_le", "traite", "traite_le"}]."""
+    maintenant = get_datetime(maintenant)
+    a_temps, en_retard, attente = 0, [], 0
+    for a in avis or []:
+        limite = get_datetime(a["repondu_le"]) + timedelta(hours=cint(heures))
+        if cint(a.get("traite")) and a.get("traite_le") and get_datetime(a["traite_le"]) <= limite:
+            a_temps += 1
+        elif not cint(a.get("traite")) and limite > maintenant:
+            attente += 1
+        else:
+            en_retard.append({"name": a["name"], "client": a.get("client"), "repondu_le": str(a["repondu_le"])[:16]})
+    total = a_temps + len(en_retard)
+    return {"a_temps": a_temps, "total": total, "attente": attente, "taux": taux(a_temps, total), "en_retard": en_retard}
+
+
+def taux_apres_relance(jours: int, taux_paliers) -> float:
+    """PURE. Sa règle : 3 % dans les 7 jours après la relance, 1 % dans les 30, 0,5 % dans les 60, rien au-delà
+    (taux réglés, délais fixes)."""
+    for limite, t in zip(DETTE_DELAIS, taux_paliers or ()):
+        if jours <= limite:
+            return flt(t)
+    return 0.0
+
+
+def dettes_apres_relance(encaissements, relances: dict, age_min: int, taux_paliers) -> list[dict]:
+    """PURE. Pour chaque encaissement d'une dette qui lui est confiée : sa dernière relance par téléphone avant
+    l'encaissement ; la dette compte si son bon de livraison avait au moins `age_min` jours le jour de la relance ;
+    le taux suit le délai entre la relance et l'encaissement.
+    `encaissements` : [{"encaissement", "jour", "client", "valeur", "bl", "bl_date"}] ;
+    `relances` : {client: [jours de ses relances par téléphone]}."""
+    out = []
+    for e in encaissements or []:
+        jour = getdate(e["jour"])
+        avant = [getdate(r) for r in relances.get(e["client"], []) if getdate(r) <= jour]
+        relance = max(avant) if avant else None
+        ligne = {"encaissement": e.get("encaissement"), "jour": str(jour), "client": e["client"],
+                 "valeur": flt(e["valeur"], PRECISION), "bl": e.get("bl"),
+                 "bl_date": str(getdate(e["bl_date"])) if e.get("bl_date") else None,
+                 "relance": str(relance) if relance else None, "jours": None, "taux": 0.0, "prime": 0.0, "raison": None}
+        if not relance:
+            ligne["raison"] = "pas de relance par téléphone avant l'encaissement"
+        elif not e.get("bl_date"):
+            ligne["raison"] = "bon de livraison inconnu"
+        elif (relance - getdate(e["bl_date"])).days < cint(age_min):
+            ligne["raison"] = f"dette de moins de {cint(age_min)} jours le jour de la relance"
+        else:
+            j = (jour - relance).days
+            t = taux_apres_relance(j, taux_paliers)
+            ligne.update(jours=j, taux=t, prime=flt(flt(e["valeur"]) * t, PRECISION),
+                         raison=None if t else f"plus de {DETTE_DELAIS[-1]} jours après la relance")
+        out.append(ligne)
+    return out
+
+
+def part_design(jours, delais) -> float:
+    """PURE. Sa règle : 100 % remis au plus `delais[0]` jours après la demande, 50 % jusqu'à `delais[1]`, rien après."""
+    if jours is None:
+        return 0.0
+    if jours <= delais[0]:
+        return 1.0
+    if jours <= delais[1]:
+        return 0.5
+    return 0.0
+
+
+def etat_d_un_design(d: dict, delais, aujourd_hui) -> dict:
+    """PURE. Où en est un design : demandé le, envoyé le, validé le, jours, part et prime prévue.
+    `d` : {"creation", "demande_le", "envoye_le", "valide_le", "montant"}."""
+    demande = getdate(d.get("demande_le") or d["creation"])
+    envoye = getdate(d["envoye_le"]) if d.get("envoye_le") else None
+    jours = ((envoye or getdate(aujourd_hui)) - demande).days
+    part = part_design(jours, delais)
+    return {"demande_le": str(demande), "envoye_le": str(envoye) if envoye else None,
+            "valide_le": str(getdate(d["valide_le"])) if d.get("valide_le") else None, "jours": jours, "part": part,
+            "montant": flt(d.get("montant")), "prime": flt(flt(d.get("montant")) * part, PRECISION)}
+
+
 # --------------------------------------------------------------------------- lectures
 
 def _user(emp) -> str | None:
@@ -278,11 +475,151 @@ def _conges(employee, debut, fin) -> set:
     return jours_de_conge(rows, debut, fin)
 
 
-def _entretiens_faits(debut, fin) -> int:
-    return cint(frappe.db.sql(f"""
-        SELECT COUNT(*) FROM `tab{TACHE}`
-        WHERE custom_type_dintervention = 'Entretien' AND status = 'Completed' AND DATE(starts_on) BETWEEN %s AND %s
-    """, (debut, fin))[0][0])
+def _techniciens(debut, fin) -> list:
+    """Les techniciens présents à un moment de [debut, fin] (partis compris, jusqu'à leur départ)."""
+    return frappe.db.sql("""
+        SELECT name, employee_name, date_of_joining AS entree, relieving_date AS sortie, holiday_list
+        FROM `tabEmployee`
+        WHERE designation LIKE %s AND (date_of_joining IS NULL OR date_of_joining <= %s)
+          AND (relieving_date IS NULL OR relieving_date >= %s) AND (status = 'Active' OR relieving_date IS NOT NULL)
+    """, (POSTE_TECHNICIEN + "%", fin, debut), as_dict=True)
+
+
+def _feries(liste, debut, fin) -> list:
+    if not liste:
+        liste = (frappe.db.sql("SELECT default_holiday_list FROM `tabCompany` LIMIT 1") or [[None]])[0][0]
+    if not liste:
+        return []
+    return frappe.db.sql_list("SELECT holiday_date FROM `tabHoliday` WHERE parent = %s AND holiday_date BETWEEN %s AND %s",
+                              (liste, debut, fin))
+
+
+def _remplissage(debut, fin, par_jour) -> dict:
+    """La capacité des techniciens et ce qu'ils ont fait dans [debut, fin] (chef ou renfort de l'intervention)."""
+    techs = _techniciens(debut, fin)
+    faites = defaultdict(set)
+    if techs:
+        from customization_app import renfort as RF
+
+        valeurs = {"types": TYPES_RDV, "techs": tuple(t.name for t in techs), "d": debut, "f": fin,
+                   "dt": RF.DOCTYPE_TACHE, "champ": RF.CHAMP}
+        sql = f"""
+            SELECT custom_choix_du_staff AS tech, name FROM `tab{TACHE}`
+            WHERE status = 'Completed' AND custom_type_dintervention IN %(types)s AND custom_choix_du_staff IN %(techs)s
+              AND DATE(starts_on) BETWEEN %(d)s AND %(f)s"""
+        if RF.actif():
+            # une intervention faite en renfort occupe aussi la journée du technicien
+            sql += f"""
+            UNION
+            SELECT r.employe, t.name FROM `tab{TACHE}` t
+            JOIN `tab{RF.ENFANT}` r ON r.parent = t.name AND r.parenttype = %(dt)s AND r.parentfield = %(champ)s
+            WHERE t.status = 'Completed' AND t.custom_type_dintervention IN %(types)s AND r.employe IN %(techs)s
+              AND DATE(t.starts_on) BETWEEN %(d)s AND %(f)s"""
+        for tech, tache in frappe.db.sql(sql, valeurs):
+            faites[tech].add(tache)
+    detail, jours, interventions = [], 0, 0
+    for t in techs:
+        j = len(jours_de_presence(debut, fin, t.entree, t.sortie, _feries(t.holiday_list, debut, fin),
+                                  _conges(t.name, debut, fin)))
+        n = len(faites.get(t.name, ()))
+        jours += j
+        interventions += n
+        detail.append({"employee": t.name, "nom": t.employee_name, "jours": j, "interventions": n})
+    return {**remplissage(interventions, jours, par_jour), "techniciens": detail}
+
+
+def _retards(debut, fin) -> list:
+    return frappe.db.sql(f"""
+        SELECT name, starts_on, custom_client AS client FROM `tab{TACHE}`
+        WHERE status = 'Cancelled' AND raison_annulation = %s AND custom_type_dintervention IN %s
+          AND DATE(starts_on) BETWEEN %s AND %s
+    """, (RETARD_AQUA_WORLD, TYPES_RDV, debut, fin), as_dict=True)
+
+
+def _commandes_web(debut, fin) -> tuple[list, dict]:
+    """Les commandes du site créées dans [debut, fin] et le moment de leur première action humaine."""
+    commandes = frappe.db.sql("""
+        SELECT name, creation FROM `tabSales Order`
+        WHERE IFNULL(woocommerce_id, '') != '' AND creation BETWEEN %s AND %s
+    """, (debut, f"{fin} 23:59:59"), as_dict=True)
+    premieres = {}
+    if commandes:
+        noms = tuple(c.name for c in commandes)
+        for r in frappe.db.sql(f"""
+            SELECT docname AS c, MIN(creation) AS t FROM `tabVersion`
+            WHERE ref_doctype = 'Sales Order' AND docname IN %(n)s AND owner NOT IN %(robots)s GROUP BY docname
+            UNION ALL
+            SELECT reference_name, MIN(creation) FROM `tabComment`
+            WHERE reference_doctype = 'Sales Order' AND comment_type = 'Comment' AND reference_name IN %(n)s
+              AND owner NOT IN %(robots)s GROUP BY reference_name
+            UNION ALL
+            SELECT commande_client, MIN(creation) FROM `tab{TACHE}`
+            WHERE commande_client IN %(n)s AND owner NOT IN %(robots)s GROUP BY commande_client
+        """, {"n": noms, "robots": ROBOTS}, as_dict=True):
+            if r.c and (not premieres.get(r.c) or r.t < premieres[r.c]):
+                premieres[r.c] = r.t
+    return commandes, premieres
+
+
+def _pas_contents(debut, fin) -> list:
+    if not frappe.db.table_exists(AVIS):
+        return []
+    return frappe.db.sql(f"""
+        SELECT name, client, repondu_le, traite, traite_le FROM `tab{AVIS}`
+        WHERE reponse = 'Pas content' AND repondu_le BETWEEN %s AND %s
+    """, (debut, f"{fin} 23:59:59"), as_dict=True)
+
+
+def _encaissements(employee, debut, fin) -> list:
+    """Les dettes encaissées dans [debut, fin] (Encaissement Paiement validé) des clients qui lui sont confiés."""
+    from customization_app.relance_responsable import responsables
+
+    # « bl » porte un bon de livraison, ou le plus souvent la COMMANDE : la dette date alors de son premier BL validé
+    # (à défaut, de la commande elle-même).
+    rows = frappe.db.sql("""
+        SELECT p.name AS encaissement, DATE(p.creation) AS jour, d.emmeteur AS client, d.valeur, d.bl,
+               COALESCE(dn.posting_date,
+                        (SELECT MIN(x.posting_date) FROM `tabDelivery Note Item` xi
+                         JOIN `tabDelivery Note` x ON x.name = xi.parent
+                         WHERE xi.against_sales_order = d.bl AND x.docstatus = 1 AND x.is_return = 0),
+                        so.transaction_date) AS bl_date
+        FROM `tabEncaissement Paiement` p
+        JOIN `tabListe Dettes` d ON d.parent = p.name AND d.parenttype = 'Encaissement Paiement'
+             AND d.parentfield = 'dettes_a_encaisser'
+        LEFT JOIN `tabDelivery Note` dn ON dn.name = d.bl
+        LEFT JOIN `tabSales Order` so ON so.name = d.bl
+        WHERE p.docstatus = 1 AND p.creation BETWEEN %s AND %s
+    """, (debut, f"{fin} 23:59:59"), as_dict=True)
+    clients = list({r.client for r in rows if r.client})
+    resp = responsables(clients, "dette") if clients else {}
+    return [r for r in rows if (resp.get(r.client) or {}).get("employee") == employee]
+
+
+def _relances_telephone(user, clients, fin) -> dict:
+    """{client: [jours de ses relances par téléphone]} jusqu'à `fin`."""
+    if not user or not clients:
+        return {}
+    out = defaultdict(list)
+    for c, jour in frappe.db.sql("""
+        SELECT reference_name, DATE(creation) FROM `tabComment`
+        WHERE reference_doctype = 'Customer' AND comment_type = 'Comment' AND owner = %s AND reference_name IN %s
+          AND content LIKE %s AND creation <= %s
+    """, (user, tuple(clients), f"%{RELANCE_TELEPHONE}%", f"{fin} 23:59:59")):
+        out[c].append(jour)
+    return dict(out)
+
+
+def _designs(user, annee: int) -> list:
+    """Ses designs envoyés à la validation : validés dans l'année, ou en attente de validation."""
+    if not user or not frappe.db.has_column(DESIGN, "custom_envoye_le"):
+        return []
+    return frappe.db.sql(f"""
+        SELECT name, nom_produit, article, creation, custom_demande_le AS demande_le, custom_envoye_le AS envoye_le,
+               custom_valide_le AS valide_le, custom_prime_montant AS montant
+        FROM `tab{DESIGN}`
+        WHERE custom_envoye_par = %s AND custom_envoye_le IS NOT NULL
+          AND (custom_valide_le IS NULL OR YEAR(custom_valide_le) = %s)
+    """, (user, cint(annee)), as_dict=True)
 
 
 def _ses_rdv(user, debut, fin) -> list:
@@ -320,21 +657,30 @@ def _clotures(user, debut, fin) -> list:
 
 # --------------------------------------------------------------------------- les conditions d'un mois
 
-def conditions_rdv(employee, user, debut, fin, rc, aujourd_hui) -> list[dict]:
-    listes, appeles_le = _listes(debut, fin)
-    a = appels_du_jour(listes, appeles_le, _conges(employee, debut, fin), aujourd_hui, rc["appels_delai"])
-    quand = "le jour même" if not rc["appels_delai"] else "le lendemain" if rc["appels_delai"] == 1 else f"sous {rc['appels_delai']} jours"
-    entretiens = _entretiens_faits(debut, fin)
+def _hier(aujourd_hui, fin):
+    """La dernière journée finie de la période (celle d'aujourd'hui n'est pas encore faite)."""
+    return min(getdate(fin), getdate(aujourd_hui) - timedelta(days=1))
+
+
+def _maintenant(aujourd_hui):
+    return now_datetime() if getdate(aujourd_hui) >= getdate(nowdate()) else get_datetime(f"{getdate(aujourd_hui)} 00:00:00")
+
+
+def conditions_rdv(employee, user, debut, fin, rc, aujourd_hui, rempli=None) -> list[dict]:
+    """Bloc PLANNING : remplissage de la capacité des techniciens, ses rendez-vous tenus, retards de notre fait."""
+    if rempli is None:
+        borne = _hier(aujourd_hui, fin)
+        rempli = (_remplissage(debut, str(borne), rc["par_jour"]) if borne >= getdate(debut)
+                  else remplissage(0, 0, rc["par_jour"]))
     r = rdv_tenus(_ses_rdv(user, debut, fin) if user else [])
+    retards = _retards(debut, fin)
     return [
-        {"cle": "appels", "libelle": f"Clients des listes du jour appelés au plus tard {quand} ≥ {pourcent(rc['appels_min'])}",
-         "ok": tenu(a["taux"], rc["appels_min"]),
-         "mesure": "aucune liste" if a["taux"] is None else
-                   f"{a['jour_meme']} / {a['clients']} clients appelés à temps ({pourcent(a['taux'], 1)})",
-         "detail": {k: a[k] for k in ("clients", "jour_meme")} | {"retards": a["retards"][:30]}},
-        {"cle": "entretiens", "libelle": f"Entretiens faits dans le mois ≥ {rc['entretiens_min']}",
-         "ok": entretiens >= rc["entretiens_min"],
-         "mesure": f"{entretiens} entretiens faits", "detail": {"entretiens": entretiens}},
+        {"cle": "remplissage", "libelle": f"Planning des techniciens rempli ≥ {pourcent(rc['remplissage_min'])}"
+                                          f" ({rc['par_jour']} interventions par jour de présence)",
+         "ok": tenu(rempli["taux"], rc["remplissage_min"]),
+         "mesure": "aucun jour de technicien" if rempli["taux"] is None else
+                   f"{rempli['interventions']} interventions / {rempli['capacite']} possibles ({pourcent(rempli['taux'], 1)})",
+         "detail": rempli},
         {"cle": "rdv_tenus", "libelle": f"Rendez-vous planifiés qui ont eu lieu ≥ {pourcent(rc['rdv_tenus_min'])}",
          "ok": tenu(r["taux"], rc["rdv_tenus_min"]),
          "mesure": "aucun rendez-vous conclu" if r["taux"] is None else
@@ -342,48 +688,110 @@ def conditions_rdv(employee, user, debut, fin, rc, aujourd_hui) -> list[dict]:
                    + (f" · {r['hors']} annulé(s) pour une raison qui ne tient pas à elle, non compté(s)" if r["hors"] else "")
                    + (f" · {r['ouverts']} encore ouvert(s)" if r["ouverts"] else ""),
          "detail": {k: r[k] for k in ("faits", "annules", "hors", "ouverts")} | {"rates": r["rates"][:30]}},
+        {"cle": "retards", "libelle": f"Au plus {rc['retards_max']} rendez-vous annulé(s) « {RETARD_AQUA_WORLD} »",
+         "ok": len(retards) <= rc["retards_max"],
+         "mesure": f"{len(retards)} annulé(s) pour retard",
+         "detail": {"taches": [{"name": t.name, "date": str(getdate(t.starts_on)), "client": t.client} for t in retards]}},
     ]
 
 
-def conditions_suivi(user, debut, fin, rc, aujourd_hui) -> list[dict]:
-    c = caisses(_clotures(user, debut, fin) if user else [])
+def conditions_suivi(employee, user, debut, fin, rc, aujourd_hui) -> list[dict]:
+    """Bloc CLIENTS & CAISSE : listes d'appel, commandes du site, rappels des annulés, caisse, « Pas content »."""
+    maintenant = _maintenant(aujourd_hui)
+    listes, appeles_le = _listes(debut, fin)
+    a = appels_du_jour(listes, appeles_le, _conges(employee, debut, fin), aujourd_hui, rc["appels_delai"])
+    quand = ("le jour même" if not rc["appels_delai"] else "le lendemain" if rc["appels_delai"] == 1
+             else f"sous {rc['appels_delai']} jours")
+    commandes, premieres = _commandes_web(debut, fin)
+    w = commandes_prises(commandes, premieres, rc["web_heures"], maintenant)
     annulees, reprises = _annulees(debut, fin, rc["recontact_jours"])
     p = rappels(annulees, reprises, rc["recontact_jours"], aujourd_hui)
+    c = caisses(_clotures(user, debut, fin) if user else [])
+    pc = pas_contents(_pas_contents(debut, fin), rc["pas_content_heures"], maintenant)
     return [
-        {"cle": "caisse", "libelle": f"Au plus {rc['caisses_retard_max']} caisse(s) comptée(s) après son jour",
-         "ok": len(c["retards"]) <= rc["caisses_retard_max"],
-         "mesure": "aucune caisse" if not c["total"] else
-                   f"{c['jour_meme']} / {c['total']} le jour même · {len(c['retards'])} après",
-         "detail": c},
+        {"cle": "appels", "libelle": f"Clients des listes du jour appelés au plus tard {quand} ≥ {pourcent(rc['appels_min'])}",
+         "ok": tenu(a["taux"], rc["appels_min"]),
+         "mesure": "aucune liste" if a["taux"] is None else
+                   f"{a['jour_meme']} / {a['clients']} clients appelés à temps ({pourcent(a['taux'], 1)})",
+         "detail": {k: a[k] for k in ("clients", "jour_meme")} | {"retards": a["retards"][:30]}},
+        {"cle": "commandes_web", "libelle": f"Commandes du site prises en main sous {rc['web_heures']} h ≥ {pourcent(rc['web_min'])}",
+         "ok": tenu(w["taux"], rc["web_min"]),
+         "mesure": "aucune commande du site" if w["taux"] is None else
+                   f"{w['a_temps']} / {w['total']} à temps ({pourcent(w['taux'], 1)})"
+                   + (f" · {w['attente']} dans le délai" if w["attente"] else ""),
+         "detail": {k: w[k] for k in ("a_temps", "total", "attente")} | {"en_retard": w["en_retard"][:30]}},
         {"cle": "rappels", "libelle": f"Rendez-vous annulés rappelés sous {rc['recontact_jours']} jours ≥ {pourcent(rc['recontact_min'])}",
          "ok": tenu(p["taux"], rc["recontact_min"]),
          "mesure": "aucun rendez-vous annulé" if p["taux"] is None else
                    f"{p['a_temps']} / {p['total']} à temps ({pourcent(p['taux'], 1)})"
                    + (f" · {p['attente']} dans le délai" if p["attente"] else ""),
          "detail": {k: p[k] for k in ("a_temps", "total", "attente")} | {"en_retard": p["en_retard"][:30]}},
+        {"cle": "caisse", "libelle": f"Au plus {rc['caisses_retard_max']} caisse(s) comptée(s) après son jour",
+         "ok": len(c["retards"]) <= rc["caisses_retard_max"],
+         "mesure": "aucune caisse" if not c["total"] else
+                   f"{c['jour_meme']} / {c['total']} le jour même · {len(c['retards'])} après",
+         "detail": c},
+        {"cle": "pas_content", "libelle": f"« Pas content » pris en charge sous {rc['pas_content_heures']} h ≥ {pourcent(rc['pas_content_min'])}",
+         "ok": tenu(pc["taux"], rc["pas_content_min"]),
+         "mesure": "aucun « Pas content »" if pc["taux"] is None else
+                   f"{pc['a_temps']} / {pc['total']} à temps ({pourcent(pc['taux'], 1)})"
+                   + (f" · {pc['attente']} dans le délai" if pc["attente"] else ""),
+         "detail": {k: pc[k] for k in ("a_temps", "total", "attente")} | {"en_retard": pc["en_retard"][:30]}},
     ]
 
 
+def _ligne(typ, mois, d, f, en_cours, **autres) -> dict:
+    return {"type": typ, "trimestre": trimestre_de(mois), "mois": str(mois)[:7], "debut": str(d), "fin": str(f),
+            "date_tache": str(f), "mois_payes": 1, "en_cours": en_cours, "part": 0.0, "client": None, **autres}
+
+
 def lignes(emp, annee: int, debut: str, fin: str, rc: dict, aujourd_hui=None) -> list[dict]:
-    """Les lignes de la prime « Relation client » de l'année : par mois écoulé ou en cours depuis la date de départ,
-    un bloc Rendez-vous et un bloc Suivi & caisse avec leurs conditions."""
+    """Les lignes de la prime « Relation client » de l'année, depuis la date de départ : par mois écoulé ou en cours,
+    le bloc Planning, le bloc Clients & caisse, les interventions en plus et les dettes encaissées après ses relances ;
+    puis ses designs d'emballage (validés dans l'année ; en attente de validation, à zéro)."""
     aujourd_hui = getdate(aujourd_hui or nowdate())
+    if not rc.get("depuis"):
+        return []
     borne = min(getdate(fin), aujourd_hui, getdate(f"{cint(annee)}-12-31"))
     debut = max(getdate(debut), getdate(f"{cint(annee)}-01-01"))
     user = _user(emp)
     out = []
-    for mois in mois_de(debut, borne, rc.get("depuis")):
+    for mois in mois_de(debut, borne, rc["depuis"]):
         d, f = max(mois, getdate(rc["depuis"])), min(getdate(get_last_day(mois)), borne)
         en_cours = aujourd_hui <= getdate(get_last_day(mois))
+        hier = _hier(aujourd_hui, f)
+        rempli = _remplissage(str(d), str(hier), rc["par_jour"]) if hier >= d else remplissage(0, 0, rc["par_jour"])
         for typ, plein, conditions in (
-            (LIGNE_BLOC_RDV, rc["bloc_rdv"], conditions_rdv(emp.name, user, str(d), str(f), rc, aujourd_hui)),
-            (LIGNE_BLOC_SUIVI, rc["bloc_suivi"], conditions_suivi(user, str(d), str(f), rc, aujourd_hui)),
+            (LIGNE_BLOC_RDV, rc["bloc_rdv"], conditions_rdv(emp.name, user, str(d), str(f), rc, aujourd_hui, rempli)),
+            (LIGNE_BLOC_SUIVI, rc["bloc_suivi"], conditions_suivi(emp.name, user, str(d), str(f), rc, aujourd_hui)),
         ):
             part = part_des_conditions(conditions)
-            out.append({"type": typ, "trimestre": trimestre_de(mois), "mois": str(mois)[:7], "debut": str(d),
-                        "fin": str(f), "date_tache": str(f), "plein": flt(plein, PRECISION), "part_bloc": part,
-                        "prime": flt(plein * part, PRECISION), "mois_payes": 1, "conditions": conditions,
-                        "en_cours": en_cours, "part": 0.0, "client": None})
+            out.append(_ligne(typ, mois, d, f, en_cours, plein=flt(plein, PRECISION), part_bloc=part,
+                              prime=flt(plein * part, PRECISION), conditions=conditions))
+        v = bonus_volume(rempli["interventions"], rempli["capacite"], rc["remplissage_min"], rc["bonus_intervention"])
+        out.append(_ligne(LIGNE_VOLUME, mois, d, f, en_cours, montant=rc["bonus_intervention"],
+                          interventions=rempli["interventions"], capacite=rempli["capacite"], **v))
+        enc = _encaissements(emp.name, str(d), str(f))
+        detail = dettes_apres_relance(enc, _relances_telephone(user, {e.client for e in enc}, str(f)),
+                                      rc["dette_age_min"], rc["dette_taux"])
+        out.append(_ligne(LIGNE_DETTE, mois, d, f, en_cours, prime=flt(sum(x["prime"] for x in detail), PRECISION),
+                          encaisse=flt(sum(x["valeur"] for x in detail), PRECISION),
+                          compte=flt(sum(x["valeur"] for x in detail if x["prime"]), PRECISION),
+                          taux=list(rc["dette_taux"]), encaissements=detail))
+    for row in _designs(user, annee):
+        montant = flt(row.montant) or rc["design_montant"]      # Currency vide = 0 en base : montant par défaut
+        e = etat_d_un_design({**row, "montant": montant}, rc["design_delais"], aujourd_hui)
+        if getdate(e["demande_le"]) < getdate(rc["depuis"]):
+            continue
+        valide = bool(e["valide_le"])
+        if not valide and aujourd_hui.year != cint(annee):
+            continue
+        jour = getdate(e["valide_le"] or e["envoye_le"])
+        out.append({**e, "type": LIGNE_DESIGN, "trimestre": trimestre_de(jour) if valide else None,
+                    "mois": str(jour)[:7], "date_tache": str(jour), "design": row.name,
+                    "produit": row.nom_produit or row.article, "prime": e["prime"] if valide else 0.0,
+                    "a_valider": not valide, "delais": list(rc["design_delais"]), "en_cours": not valide,
+                    "part": 0.0, "client": None})
     return out
 
 
@@ -391,18 +799,20 @@ def lignes(emp, annee: int, debut: str, fin: str, rc: dict, aujourd_hui=None) ->
 
 def base_annuelle(debut: str, fin: str) -> dict:
     """La base de sa prime de fin d'année : le CA HT livré (BL validés, retours en moins) des commandes rattachées à
-    une tâche d'entretien ou de réparation faite — ce que l'agenda qu'elle remplit rapporte. Par mois de BL."""
+    une tâche d'entretien ou de réparation faite — ce que l'agenda qu'elle remplit rapporte —, sans les machines
+    (déjà payées au vendeur) ni la livraison (sa décision du 09/12/2026). Par mois de BL."""
     rows = frappe.db.sql(f"""
         SELECT DATE_FORMAT(dn.posting_date, '%%Y-%%m') AS mois, SUM(i.base_net_amount) AS ht,
                COUNT(DISTINCT i.against_sales_order) AS commandes
         FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
         WHERE dn.docstatus = 1 AND dn.posting_date BETWEEN %(d)s AND %(f)s
+          AND IFNULL(i.item_group, '') NOT IN %(hors)s
           AND i.against_sales_order IN (
               SELECT t.commande_client FROM `tab{TACHE}` t
               WHERE t.status = 'Completed' AND t.custom_type_dintervention IN %(types)s
                 AND IFNULL(t.commande_client, '') != '')
         GROUP BY mois ORDER BY mois
-    """, {"d": debut, "f": fin, "types": TYPES_CA}, as_dict=True)
+    """, {"d": debut, "f": fin, "types": TYPES_CA, "hors": GROUPES_HORS_BASE}, as_dict=True)
     faites = dict(frappe.db.sql(f"""
         SELECT custom_type_dintervention, COUNT(*) FROM `tab{TACHE}`
         WHERE status = 'Completed' AND custom_type_dintervention IN %s AND DATE(starts_on) BETWEEN %s AND %s
@@ -412,3 +822,162 @@ def base_annuelle(debut: str, fin: str) -> dict:
     return {"total": flt(sum(m["ht"] for m in mois), PRECISION), "commandes": sum(m["commandes"] for m in mois),
             "entretiens": cint(faites.get("Entretien")), "reparations": cint(faites.get("Réparation")),
             "mois": mois, "debut": str(debut), "fin": str(fin)}
+
+
+# --------------------------------------------------------------------------- designs d'emballage : envoi et validation
+# Aujourd'hui « Plan prêt » / « À recomposer » basculent à chaque retouche dans le studio : rien n'enregistrait la
+# demande, la remise ni la validation. Trois gestes, sur la fiche Design Emballage (public/js/design_emballage_prime.js) :
+# elle « 📤 Envoie à la validation » ; la direction « ✅ Valide » ou fait « ↩ Reprendre » (le délai continue de courir).
+# Écritures sans toucher `modified` : le studio ouvert ne se retrouve pas en conflit.
+
+ROLE_VALIDATION = "System Manager"
+
+
+def _peut_valider() -> bool:
+    return ROLE_VALIDATION in frappe.get_roles()
+
+
+def _valideurs() -> list[str]:
+    """Les comptes de la direction prévenus d'un envoi (System Manager actifs, sans Administrator ni comptes techniques
+    en .local comme l'agent IA)."""
+    return [u for u in frappe.db.sql_list("""
+        SELECT DISTINCT u.name FROM `tabUser` u JOIN `tabHas Role` r ON r.parent = u.name AND r.parenttype = 'User'
+        WHERE r.role = %s AND u.enabled = 1 AND u.user_type = 'System User' AND u.name != 'Administrator'
+    """, ROLE_VALIDATION) if not u.endswith(".local")]
+
+
+def _prevenir(destinataires, name, sujet):
+    for u in {d for d in destinataires or [] if d and d != frappe.session.user}:
+        frappe.get_doc({"doctype": "Notification Log", "for_user": u, "type": "Alert", "document_type": DESIGN,
+                        "document_name": name, "subject": sujet, "from_user": frappe.session.user}).insert(ignore_permissions=True)
+
+
+def _design(name, droit="write"):
+    doc = frappe.get_doc(DESIGN, name)
+    doc.check_permission(droit)
+    return doc
+
+
+def _etat(doc, rc=None) -> dict:
+    rc = rc or config_enregistree()
+    # un champ Currency vide vaut 0 en base : 0 = le montant par défaut de Config Prime
+    montant = flt(doc.get("custom_prime_montant")) or rc["design_montant"]
+    e = etat_d_un_design({"creation": doc.creation, "demande_le": doc.get("custom_demande_le"),
+                          "envoye_le": doc.get("custom_envoye_le"), "valide_le": doc.get("custom_valide_le"),
+                          "montant": montant},
+                         rc["design_delais"], nowdate())
+    return {**e, "delais": list(rc["design_delais"]), "envoye_par": doc.get("custom_envoye_par"),
+            "valide_par": doc.get("custom_valide_par"), "avant_depart": bool(rc["depuis"] and getdate(e["demande_le"]) < getdate(rc["depuis"])),
+            "depuis": rc["depuis"]}
+
+
+def message_design(e: dict) -> tuple[str, str]:
+    """PURE. La phrase en tête de la fiche et sa couleur."""
+    j100, j50 = e["delais"]
+    montant = nombre(e["montant"])
+    if e["valide_le"]:
+        return (f"Prime du design : validé le {format_date(e['valide_le'])}, remis {e['jours']} jour(s) après la demande"
+                f" → {nombre(e['prime'], 1)} DT sur {montant}.", "green" if e["prime"] else "orange")
+    if e["envoye_le"]:
+        return (f"Prime du design : envoyé à la validation le {format_date(e['envoye_le'])}, {e['jours']} jour(s) après la"
+                f" demande → {nombre(e['prime'], 1)} DT si la direction le valide.", "blue")
+    reste = j100 - e["jours"]
+    if reste >= 0:
+        txt = f"{montant} DT s'il est envoyé d'ici {reste} jour(s)"
+    elif e["jours"] <= j50:
+        txt = f"{nombre(e['montant'] / 2, 1)} DT s'il est envoyé d'ici {j50 - e['jours']} jour(s)"
+    else:
+        txt = "plus de prime (délai dépassé)"
+    return (f"Prime du design : demandé le {format_date(e['demande_le'])}, jour {e['jours']} — {txt}.",
+            "orange" if reste < 0 else "blue")
+
+
+@frappe.whitelist()
+def etat_design(name):
+    doc = _design(name, "read")
+    e = _etat(doc)
+    texte, couleur = message_design(e)
+    if e["avant_depart"]:
+        texte, couleur = "Prime du design : demande antérieure au départ de la prime.", "gray"
+    elif not e["depuis"]:
+        texte += " (la prime ne court pas encore : date de départ à poser dans Config Prime)"
+    return {**e, "message": texte, "couleur": couleur,
+            "peut_envoyer": not e["envoye_le"] and not e["valide_le"] and doc.has_permission("write"),
+            "peut_valider": bool(e["envoye_le"] and not e["valide_le"] and _peut_valider()),
+            "peut_regler": _peut_valider() and not e["valide_le"]}
+
+
+@frappe.whitelist()
+def envoyer_design(name):
+    doc = _design(name)
+    if doc.get("custom_valide_le"):
+        frappe.throw("Ce design est déjà validé.")
+    if doc.get("custom_envoye_le"):
+        frappe.throw("Ce design attend déjà la validation.")
+    rc = config_enregistree()
+    valeurs = {"custom_envoye_le": now_datetime(), "custom_envoye_par": frappe.session.user,
+               "custom_demande_le": doc.get("custom_demande_le") or getdate(doc.creation)}
+    if not flt(doc.get("custom_prime_montant")):
+        valeurs["custom_prime_montant"] = rc["design_montant"]
+    frappe.db.set_value(DESIGN, name, valeurs, update_modified=False)
+    doc.reload()
+    e = _etat(doc, rc)
+    doc.add_comment("Comment", f"📤 Envoyé à la validation, {e['jours']} jour(s) après la demande du "
+                               f"{format_date(e['demande_le'])}.")
+    _prevenir(_valideurs(), name, f"Design à valider : {doc.get('nom_produit') or name} ({e['jours']} jour(s))")
+    return etat_design(name)
+
+
+@frappe.whitelist()
+def valider_design(name):
+    if not _peut_valider():
+        frappe.throw("Seule la direction valide un design.", frappe.PermissionError)
+    doc = _design(name, "read")
+    if not doc.get("custom_envoye_le") or doc.get("custom_valide_le"):
+        frappe.throw("Ce design n'attend pas de validation.")
+    frappe.db.set_value(DESIGN, name, {"custom_valide_le": now_datetime(), "custom_valide_par": frappe.session.user},
+                        update_modified=False)
+    doc.reload()
+    e = _etat(doc)
+    doc.add_comment("Comment", f"✅ Validé : remis {e['jours']} jour(s) après la demande, prime {nombre(e['prime'], 1)} DT.")
+    _prevenir([doc.get("custom_envoye_par")], name, f"Design validé : {doc.get('nom_produit') or name}"
+                                                     f" — prime {nombre(e['prime'], 1)} DT")
+    return etat_design(name)
+
+
+@frappe.whitelist()
+def reprendre_design(name, motif=None):
+    if not _peut_valider():
+        frappe.throw("Seule la direction renvoie un design.", frappe.PermissionError)
+    motif = (motif or "").strip()
+    if not motif:
+        frappe.throw("Dites ce qu'il faut reprendre.")
+    doc = _design(name, "read")
+    if not doc.get("custom_envoye_le") or doc.get("custom_valide_le"):
+        frappe.throw("Ce design n'attend pas de validation.")
+    envoye_par = doc.get("custom_envoye_par")
+    frappe.db.set_value(DESIGN, name, {"custom_envoye_le": None, "custom_envoye_par": None}, update_modified=False)
+    doc.add_comment("Comment", f"↩ À reprendre : {frappe.utils.escape_html(motif)} (le délai continue de courir).")
+    _prevenir([envoye_par], name, f"Design à reprendre : {doc.get('nom_produit') or name} — {motif[:80]}")
+    return etat_design(name)
+
+
+@frappe.whitelist()
+def regler_design(name, demande_le=None, montant=None):
+    """La direction corrige la date de la demande ou le montant de ce design (avant validation)."""
+    if not _peut_valider():
+        frappe.throw("Seule la direction règle la prime d'un design.", frappe.PermissionError)
+    doc = _design(name, "read")
+    if doc.get("custom_valide_le"):
+        frappe.throw("Ce design est déjà validé.")
+    valeurs = {}
+    if demande_le:
+        valeurs["custom_demande_le"] = getdate(demande_le)
+    if montant not in (None, ""):
+        valeurs["custom_prime_montant"] = flt(montant)
+    if valeurs:
+        frappe.db.set_value(DESIGN, name, valeurs, update_modified=False)
+        doc.add_comment("Comment", "⚙️ Prime du design réglée : "
+                        + ", ".join(f"{'demandé le ' + format_date(v) if k == 'custom_demande_le' else nombre(v, 1) + ' DT'}"
+                                    for k, v in valeurs.items()) + ".")
+    return etat_design(name)

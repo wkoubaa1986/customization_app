@@ -9,6 +9,7 @@ import unittest
 from datetime import date
 
 import frappe
+from frappe.utils import getdate
 
 from customization_app import prime_relation_client as P
 
@@ -25,21 +26,23 @@ class TestReglagesPur(unittest.TestCase):
         self.assertEqual(rc["depuis"], "2027-01-01")
         self.assertAlmostEqual(rc["appels_min"], 0.80)
         self.assertEqual(rc["caisses_retard_max"], 0)          # 0 saisi reste 0
-        self.assertEqual(rc["bloc_rdv"], 60.0)
-        self.assertEqual(rc["bloc_suivi"], 40.0)
-        self.assertEqual(rc["entretiens_min"], 130)
-        self.assertAlmostEqual(rc["rdv_tenus_min"], 0.75)
-        self.assertEqual(rc["recontact_jours"], 3)
-        self.assertEqual(set(P.DEFAUTS), {"date_relation_client", "bloc_rdv_mois", "appels_delai_jours", "appels_min",
-                                          "entretiens_mois_min", "rdv_tenus_min", "bloc_suivi_mois",
-                                          "caisses_en_retard_max", "recontact_jours", "recontact_min"})
+        self.assertEqual((rc["bloc_rdv"], rc["bloc_suivi"]), (60.0, 40.0))
+        self.assertEqual((rc["par_jour"], rc["retards_max"], rc["web_heures"]), (5, 2, 24))
+        self.assertAlmostEqual(rc["remplissage_min"], 0.85)
+        self.assertEqual(rc["dette_taux"], (0.03, 0.01, 0.005))   # ses taux du 09/12/2026
+        self.assertEqual(rc["dette_age_min"], 30)
+        self.assertEqual((rc["design_montant"], rc["design_delais"]), (50.0, (3, 7)))
+        self.assertEqual(rc["bonus_intervention"], 1.5)
+        self.assertNotIn("entretiens_mois_min", P.DEFAUTS)     # remplacé par le remplissage des techniciens
+        self.assertEqual(P.regles(rc)["dette_taux"], [0.03, 0.01, 0.005])
 
     def test_cases_de_sa_carte(self):
         c = P.cases()
-        self.assertEqual([x["cle"] for x in c], ["bloc_rdv", "bloc_suivi", "design", "dettes", "prospection"])
-        self.assertEqual({x["cle"] for x in c if x["etat"] == "à définir"}, {"dettes", "prospection"})
+        self.assertEqual([x["cle"] for x in c], ["bloc_rdv", "bloc_suivi", "volume", "dette", "design", "prospection"])
+        self.assertEqual({x["cle"] for x in c if x["etat"] == "à définir"}, {"prospection"})
+        self.assertEqual(set(P.TYPES), {x["cle"] for x in c} - {"prospection"})
         c[0]["titre"] = "x"
-        self.assertEqual(P.CASES[0]["titre"], "Rendez-vous")          # copie : la constante ne bouge pas
+        self.assertEqual(P.CASES[0]["titre"], "Planning")          # copie : la constante ne bouge pas
 
     def test_mois_depuis_le_depart(self):
         self.assertEqual(P.mois_de("2026-01-01", "2026-12-09", "2026-10-15"),
@@ -104,6 +107,78 @@ class TestMesuresPur(unittest.TestCase):
         self.assertEqual(j, {date(2026, 11, 1), date(2026, 11, 2)})
 
 
+class TestNouvellesMesuresPur(unittest.TestCase):
+    def test_jours_de_presence(self):
+        # semaine du lundi 30/11 au dimanche 06/12/2026 : 6 jours, moins un férié et un congé, entrée le mardi
+        j = P.jours_de_presence("2026-11-30", "2026-12-06", entree="2026-12-01", feries=["2026-12-03"],
+                                conges=[date(2026, 12, 5)])
+        self.assertEqual(j, [date(2026, 12, 1), date(2026, 12, 2), date(2026, 12, 4)])
+        self.assertEqual(P.jours_de_presence("2026-11-30", "2026-12-06", sortie="2026-11-30"), [date(2026, 11, 30)])
+
+    def test_remplissage_et_interventions_en_plus(self):
+        r = P.remplissage(44, 10, 5)
+        self.assertEqual((r["capacite"], r["taux"]), (50, 0.88))
+        v = P.bonus_volume(44, 50, 0.85, 1.5)                    # palier 43 (42,5 arrondi au-dessus)
+        self.assertEqual((v["palier"], v["en_plus"], v["prime"]), (43, 1, 1.5))
+        self.assertEqual(P.bonus_volume(40, 50, 0.85, 1.5)["prime"], 0.0)
+        self.assertEqual(P.bonus_volume(3, 0, 0.85, 1.5)["prime"], 0.0)
+        self.assertIsNone(P.remplissage(0, 0, 5)["taux"])
+
+    def test_echeance_saute_le_dimanche(self):
+        self.assertEqual(str(P.echeance("2026-12-02 10:00:00", 24)), "2026-12-03 10:00:00")   # mercredi
+        self.assertEqual(str(P.echeance("2026-12-05 18:00:00", 24)), "2026-12-07 18:00:00")   # samedi → lundi
+        self.assertEqual(str(P.echeance("2026-12-06 09:00:00", 24)), "2026-12-08 09:00:00")   # dimanche → mardi
+
+    def test_commandes_prises_en_main(self):
+        cmds = [{"name": "A", "creation": "2026-12-02 10:00:00"}, {"name": "B", "creation": "2026-12-02 10:00:00"},
+                {"name": "C", "creation": "2026-12-02 10:00:00"}, {"name": "D", "creation": "2026-12-08 09:00:00"}]
+        prem = {"A": "2026-12-02 11:00:00", "B": "2026-12-04 09:00:00"}
+        r = P.commandes_prises(cmds, prem, 24, "2026-12-08 12:00:00")
+        self.assertEqual((r["a_temps"], r["total"], r["attente"]), (1, 3, 1))   # D : délai pas fini
+        self.assertEqual([x["name"] for x in r["en_retard"]], ["B", "C"])
+
+    def test_pas_contents(self):
+        avis = [{"name": "1", "repondu_le": "2026-12-01 10:00:00", "traite": 1, "traite_le": "2026-12-02 09:00:00"},
+                {"name": "2", "repondu_le": "2026-12-01 10:00:00", "traite": 1, "traite_le": "2026-12-04 09:00:00"},
+                {"name": "3", "repondu_le": "2026-12-07 10:00:00", "traite": 0}]
+        r = P.pas_contents(avis, 48, "2026-12-08 12:00:00")
+        self.assertEqual((r["a_temps"], r["total"], r["attente"]), (1, 2, 1))
+
+    def test_taux_apres_relance_sa_regle(self):
+        t = (0.03, 0.01, 0.005)
+        self.assertEqual([P.taux_apres_relance(j, t) for j in (0, 7, 8, 30, 31, 60, 61)],
+                         [0.03, 0.03, 0.01, 0.01, 0.005, 0.005, 0.0])
+
+    def test_dettes_encaissees_apres_relance(self):
+        enc = [{"encaissement": "E1", "jour": "2026-11-10", "client": "C1", "valeur": 1000, "bl": "BL1", "bl_date": "2026-09-01"},
+               {"encaissement": "E2", "jour": "2026-11-10", "client": "C2", "valeur": 500, "bl": "BL2", "bl_date": "2026-11-01"},
+               {"encaissement": "E3", "jour": "2026-11-10", "client": "C3", "valeur": 200, "bl": "BL3", "bl_date": "2026-08-01"},
+               {"encaissement": "E4", "jour": "2026-11-10", "client": "C4", "valeur": 300, "bl": None, "bl_date": None},
+               {"encaissement": "E5", "jour": "2026-11-10", "client": "C5", "valeur": 400, "bl": "BL5", "bl_date": "2026-06-01"}]
+        rel = {"C1": [date(2026, 10, 1), date(2026, 11, 5)],    # dernière relance 5 jours avant : 3 %
+               "C2": [date(2026, 11, 8)],                        # dette de 7 jours à la relance : rien
+               "C4": [date(2026, 11, 9)],                        # BL inconnu : rien
+               "C5": [date(2026, 9, 1), date(2026, 11, 20)]}     # relance après l'encaissement ignorée : 70 j → rien
+        r = {x["encaissement"]: x for x in P.dettes_apres_relance(enc, rel, 30, (0.03, 0.01, 0.005))}
+        self.assertEqual((r["E1"]["jours"], r["E1"]["taux"], r["E1"]["prime"]), (5, 0.03, 30.0))
+        self.assertEqual(r["E2"]["prime"], 0.0)
+        self.assertIn("moins de 30 jours", r["E2"]["raison"])
+        self.assertIn("pas de relance", r["E3"]["raison"])
+        self.assertIn("inconnu", r["E4"]["raison"])
+        self.assertEqual((r["E5"]["jours"], r["E5"]["prime"]), (70, 0.0))
+
+    def test_design_sa_regle(self):
+        self.assertEqual([P.part_design(j, (3, 7)) for j in (0, 3, 4, 7, 8, None)], [1.0, 1.0, 0.5, 0.5, 0.0, 0.0])
+        e = P.etat_d_un_design({"creation": "2026-12-01 09:00:00", "demande_le": None, "envoye_le": "2026-12-05 17:00:00",
+                                "valide_le": None, "montant": 50}, (3, 7), "2026-12-09")
+        self.assertEqual((e["demande_le"], e["jours"], e["part"], e["prime"]), ("2026-12-01", 4, 0.5, 25.0))
+        e2 = P.etat_d_un_design({"creation": "2026-12-01", "demande_le": "2026-12-08", "envoye_le": None,
+                                 "valide_le": None, "montant": 50}, (3, 7), "2026-12-09")
+        self.assertEqual((e2["jours"], e2["prime"]), (1, 50.0))   # pas encore envoyé : ce qu'elle aurait aujourd'hui
+        texte, _couleur = P.message_design({**e2, "delais": [3, 7]})
+        self.assertIn("d'ici 2 jour(s)", texte)
+
+
 class TestSurLeSite(unittest.TestCase):
     """Lit le dev, n'écrit rien."""
 
@@ -116,19 +191,43 @@ class TestSurLeSite(unittest.TestCase):
     def test_lignes_forme_des_blocs(self):
         rc = P.config(frappe._dict(date_relation_client="2026-10-01"))
         out = P.lignes(self.emp, 2026, "2026-01-01", "2026-12-31", rc, aujourd_hui="2026-11-30")
-        self.assertEqual([(l["mois"], l["type"]) for l in out],
-                         [("2026-10", "bloc_rdv"), ("2026-10", "bloc_suivi"), ("2026-11", "bloc_rdv"), ("2026-11", "bloc_suivi")])
+        mois = [(l["mois"], l["type"]) for l in out if l["type"] != "design"]
+        self.assertEqual(mois, [(m, t) for m in ("2026-10", "2026-11") for t in ("bloc_rdv", "bloc_suivi", "volume", "dette")])
         for l in out:
-            self.assertEqual(l["trimestre"], "Q4")
-            self.assertEqual((l["part"], l["client"], l["mois_payes"]), (0.0, None, 1))
-            self.assertAlmostEqual(l["prime"], l["plein"] * l["part_bloc"], places=3)
-            self.assertEqual(len(l["conditions"]), 3 if l["type"] == "bloc_rdv" else 2)
-            for c in l["conditions"]:
-                self.assertTrue({"cle", "libelle", "ok", "mesure", "detail"} <= set(c))
+            self.assertIn(l["type"], P.TYPES)
+            self.assertEqual((l["part"], l["client"]), (0.0, None))
+            if l["type"].startswith("bloc_"):
+                self.assertEqual(l["trimestre"], "Q4")
+                self.assertAlmostEqual(l["prime"], l["plein"] * l["part_bloc"], places=3)
+                self.assertEqual(len(l["conditions"]), 3 if l["type"] == "bloc_rdv" else 5)
+                for c in l["conditions"]:
+                    self.assertTrue({"cle", "libelle", "ok", "mesure", "detail"} <= set(c))
+            if l["type"] == "dette":
+                self.assertAlmostEqual(l["prime"], sum(x["prime"] for x in l["encaissements"]), places=3)
         self.assertFalse(out[0]["en_cours"])
-        self.assertTrue(out[-1]["en_cours"])
+        self.assertTrue([l for l in out if l["mois"] == "2026-11"][0]["en_cours"])
         # une autre année que celle demandée ne déborde pas
-        self.assertEqual(P.lignes(self.emp, 2025, "2025-01-01", "2025-12-31", rc, aujourd_hui="2026-11-30"), [])
+        self.assertEqual([l for l in P.lignes(self.emp, 2025, "2025-01-01", "2025-12-31", rc, aujourd_hui="2026-11-30")
+                          if l["type"] != "design"], [])
+
+    def test_design_envoyer_reprendre_valider(self):
+        name = frappe.db.get_value(P.DESIGN, {"custom_envoye_le": ["is", "not set"], "custom_valide_le": ["is", "not set"]})
+        if not name:
+            self.skipTest("aucun design libre sur ce site")
+        frappe.set_user("Administrator")
+        e = P.envoyer_design(name)
+        self.assertTrue(e["envoye_le"] and not e["peut_envoyer"] and e["peut_valider"])
+        with self.assertRaises(frappe.ValidationError):
+            P.envoyer_design(name)                                   # déjà en attente
+        e = P.reprendre_design(name, "logo trop petit")
+        self.assertIsNone(e["envoye_le"])
+        P.envoyer_design(name)
+        e = P.valider_design(name)
+        self.assertTrue(e["valide_le"])
+        self.assertEqual(e["montant"], P.config_enregistree()["design_montant"])
+        self.assertIn(name, [d.name for d in P._designs("Administrator", getdate(e["valide_le"]).year)])
+        self.assertTrue(frappe.db.exists("Comment", {"reference_doctype": P.DESIGN, "reference_name": name,
+                                                     "content": ["like", "✅ Validé%"]}))
 
     def test_base_annuelle(self):
         b = P.base_annuelle("2026-01-01", "2026-12-31")

@@ -1126,6 +1126,8 @@ doctype_js = {
     "Address": ["public/js/address_sectorisation.js", "public/js/address_geocodage.js"],
     # Fiche client : bandeau « géré par le partenaire » + bouton pour (dé)marquer (partenaire_clients).
     "Customer": "public/js/customer_partenaire.js",
+    # Design d'emballage : envoi à la validation / validation, prime selon le délai (prime_relation_client, 09/12/2026).
+    "Design Emballage": "public/js/design_emballage_prime.js",
     # Facture d'achat : bouton « 📦 Rattacher des BL » (bons de livraison capturés en caisse,
     # en attente de leur facture — voir caisse_depenses.bls_en_attente) ; et le panneau qui
     # montre le scan pendant la saisie.
