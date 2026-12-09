@@ -34,6 +34,13 @@ class TestReglagesPur(unittest.TestCase):
                                           "entretiens_mois_min", "rdv_tenus_min", "bloc_suivi_mois",
                                           "caisses_en_retard_max", "recontact_jours", "recontact_min"})
 
+    def test_cases_de_sa_carte(self):
+        c = P.cases()
+        self.assertEqual([x["cle"] for x in c], ["bloc_rdv", "bloc_suivi", "design", "dettes", "prospection"])
+        self.assertEqual({x["cle"] for x in c if x["etat"] == "à définir"}, {"dettes", "prospection"})
+        c[0]["titre"] = "x"
+        self.assertEqual(P.CASES[0]["titre"], "Rendez-vous")          # copie : la constante ne bouge pas
+
     def test_mois_depuis_le_depart(self):
         self.assertEqual(P.mois_de("2026-01-01", "2026-12-09", "2026-10-15"),
                          [date(2026, 10, 1), date(2026, 11, 1), date(2026, 12, 1)])

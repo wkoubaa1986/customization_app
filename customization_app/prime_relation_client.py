@@ -42,6 +42,17 @@ DEFAUTS = {
     "bloc_rdv_mois": 60.0, "appels_delai_jours": 1, "appels_min": 85.0, "entretiens_mois_min": 130, "rdv_tenus_min": 75.0,
     "bloc_suivi_mois": 40.0, "caisses_en_retard_max": 1, "recontact_jours": 3, "recontact_min": 80.0,
 }
+#: Les cases de sa carte de prime, dans l'ordre (09/12/2026). « à définir » : la case est affichée, rien n'est calculé.
+#: Le design d'emballage est SA décision (50 DT par design ; 100 % dans les 3 jours, 50 % de 3 à 7 jours, rien après)
+#: mais le point de départ et d'arrivée du délai restent à confirmer avant d'être calculés.
+CASES = (
+    {"cle": LIGNE_BLOC_RDV, "titre": "Rendez-vous", "etat": "proposé"},
+    {"cle": LIGNE_BLOC_SUIVI, "titre": "Suivi & caisse", "etat": "proposé"},
+    {"cle": "design", "titre": "Designs d'emballage", "etat": "à brancher",
+     "regle": "50 DT par design validé : 100 % s'il est fait dans les 3 jours, 50 % de 3 à 7 jours, rien au-delà"},
+    {"cle": "dettes", "titre": "Dettes qui lui sont confiées", "etat": "à définir"},
+    {"cle": "prospection", "titre": "Prospection", "etat": "à définir"},
+)
 TACHE = "Tache de travail"
 LISTE = "Liste Appelle Entretien"
 LIGNE_LISTE = "Appelle Client"
@@ -79,6 +90,11 @@ def config(cfg) -> dict:
 def regles(rc: dict) -> dict:
     """Pour l'écran et le PDF : les réglages lisibles tels quels."""
     return dict(rc or {})
+
+
+def cases() -> list[dict]:
+    """Les cases de sa carte de prime, celles « à définir » comprises (affichées vides)."""
+    return [dict(c) for c in CASES]
 
 
 # --------------------------------------------------------------------------- pur
