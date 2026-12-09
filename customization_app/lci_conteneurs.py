@@ -40,6 +40,9 @@ TYPES = {
 TAUX_DEFAUT = 0.90       # part réellement chargeable
 TYPE_DEFAUT = "40' HC"
 MAX_CONTENEURS = 40      # garde-fou : une liste ne planifie pas une flotte
+# Ce qu'une packing list pose sur un conteneur (lci_packing_list.py, 09/12/2026) : n°, scellé, fichier, date, cartons,
+# m³. Relu avec le plan et réécrit tel quel : le dialogue garde ces clés sur ses conteneurs.
+EXTRAS_PL = ("numero", "scelle", "packing_list", "pl_le", "pl_cartons", "pl_volume")
 
 
 def capacite(type_conteneur=TYPE_DEFAUT, taux=TAUX_DEFAUT):
@@ -212,7 +215,8 @@ def appliquer_plan(docname, plan):
                         "capacite": flt(c.get("capacite")) or flt(plan.get("capacite")),
                         "volume": flt(c.get("volume")),
                         "montant": flt(c.get("montant")),
-                        "nb_lignes": len(c.get("lignes") or [])}
+                        "nb_lignes": len(c.get("lignes") or []),
+                        **{k: c.get(k) for k in EXTRAS_PL if c.get(k)}}
                        for c in plan.get("conteneurs") or []],
     }, ensure_ascii=False)
     # plan de paiement saisi conteneur par conteneur dans le dialogue (14/10/2026) : le montant des % se calcule
@@ -335,7 +339,8 @@ def plan_enregistre(doc):
         bloc = {"no": cint(c.get("no")), "type": c.get("type") or entete.get("type") or TYPE_DEFAUT,
                 "date": c.get("date") or "",
                 "capacite": flt(c.get("capacite")) or flt(entete.get("capacite")) or capacite(),
-                "volume": 0.0, "montant": 0.0, "lignes": []}
+                "volume": 0.0, "montant": 0.0, "lignes": [],
+                **{k: c.get(k) for k in EXTRAS_PL if c.get(k)}}
         conteneurs.append(bloc)
         par_no[bloc["no"]] = bloc
 

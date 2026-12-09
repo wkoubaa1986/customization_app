@@ -2901,6 +2901,17 @@ async function lci_conteneurs_dialog(frm) {
     secondary_action: () => enregistrer(false),
   });
   const $z = d.fields_dict.zone.$wrapper;
+  // Packing list du fournisseur (09/12/2026, lci_packing_list.py) : le plan en cours est d'abord enregistré, puis la
+  // packing list lue par l'IA l'ajuste ; le dialogue se recharge ensuite sur le plan écrit.
+  d.add_custom_action("📦 " + __("Packing list"), async () => {
+    if (etat.plan) await enregistrer(false);
+    lci_packing_list(frm, async () => {
+      await frm.reload_doc();
+      lci_render_table(frm);
+      lci_render_conteneurs(frm);
+      await charger();
+    });
+  });
 
   async function enregistrer(fermer) {
     if (!etat.plan) return;
@@ -3185,6 +3196,7 @@ async function lci_conteneurs_dialog(frm) {
           <b>C${c.no}</b>
           <span class="lci-ct-gab-l">${esc(c.type || etat.type)}</span>
           ${c.date ? `<span class="lci-ct-date-l">🗓 ${esc(frappe.datetime.str_to_user(c.date))}</span>` : ""}
+          ${c.packing_list ? `<span class="lci-ct-date-l" title="${__("Chargé d’après la packing list du fournisseur")} (${esc(c.pl_le || "")})">📦 ${esc(c.numero || __("packing list"))}${c.scelle ? ` · ${__("scellé")} ${esc(c.scelle)}` : ""}</span>` : ""}
           <span class="lci-ct-cap">${format_number(cc, null, 2)} m³ ${__("utiles")}</span>
           · ${(c.lignes || []).length} ${__("ligne(s)")}
           <span class="lci-ct-vol${plein ? " ko" : ""}">${format_number(flt(c.volume), null, 3)} /
@@ -3352,8 +3364,10 @@ async function lci_conteneurs_dialog(frm) {
       render();
     });
     $z.find("#lci-ct-calc").on("click", () => {
+      const charges = ((etat.plan || {}).conteneurs || []).filter((c) => c.packing_list).map((c) => "C" + c.no);
       frappe.confirm(
-        __("Recalculer repart de zéro : la répartition faite à la main est perdue (gabarits et dates sont gardés). Continuer ?"),
+        __("Recalculer repart de zéro : la répartition faite à la main est perdue (gabarits et dates sont gardés). Continuer ?")
+          + (charges.length ? `<br><b class="text-danger">${__("Y compris le chargement réel lu sur la packing list de {0} : il faudra la réimporter.", [charges.join(", ")])}</b>` : ""),
         calculer);
     });
     $z.find("#lci-ct-add").on("click", () => { lci_ct_ajouter(); render(); });
@@ -4395,4 +4409,192 @@ function lci_commandes_achat(frm) {
   const charger = () => frappe.call({ method: API + "commandes_de_la_liste", args: { liste: frm.doc.name }, freeze: true })
     .then((r) => { peindre(r.message); d.show(); });
   charger();
+}
+
+
+// ── Packing list du fournisseur → conteneurs (09/12/2026, lci_packing_list.py) ─────────────────────────────────────
+// « Dans répartition conteneur, est-ce qu'il y a moyen d'ajuster directement par rapport à la packing list du
+// fournisseur ? en utilisant l'IA » — « généralement c'est un PDF ». L'IA lit chaque page ; la marque des cartons est
+// notre code article. Aperçu (rien n'est écrit), corrections, puis « Appliquer à la liste ».
+function lci_packing_list(frm, apres) {
+  const API = "customization_app.lci_packing_list.";
+  const d0 = new frappe.ui.Dialog({
+    title: __("📦 Packing list du fournisseur"),
+    fields: [{ fieldtype: "HTML", fieldname: "f", options: `<label class="control-label">${__("Packing list (PDF ou Excel)")}</label>
+      <input type="file" class="form-control lci-pkl-fichier" accept=".pdf,.xlsx,.xlsm,.xls,application/pdf,application/vnd.ms-excel,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+      <p class="text-muted small" style="margin-top:6px">${__("L’IA lit chaque page (une dizaine de secondes par page) et retrouve nos lignes par la marque des cartons, sinon par la désignation. Rien n’est écrit avant votre validation dans l’aperçu.")}</p>` }],
+    primary_action_label: __("Lire"),
+    primary_action: async () => {
+      const f = (d0.$wrapper.find(".lci-pkl-fichier")[0] || {}).files;
+      const file = f && f[0];
+      if (!file) { frappe.msgprint(__("Choisissez le fichier.")); return; }
+      d0.hide();
+      frappe.dom.freeze(__("Envoi du fichier…"));
+      let url = null;
+      try {
+        const fd = new FormData();
+        fd.append("file", file, file.name);
+        fd.append("is_private", "1");
+        fd.append("doctype", frm.doc.doctype);
+        fd.append("docname", frm.doc.name);
+        const res = await fetch("/api/method/upload_file", { method: "POST", headers: { "X-Frappe-CSRF-Token": frappe.csrf_token }, body: fd });
+        url = ((await res.json()).message || {}).file_url;
+      } catch (e) { url = null; }
+      if (!url) { frappe.dom.unfreeze(); frappe.msgprint(__("Échec de l’envoi du fichier.")); return; }
+      $("#freeze .freeze-message p").text(__("Lecture de la packing list…"));
+      try {
+        const r = await frappe.call({ method: API + "lancer_lecture", args: { docname: frm.doc.name, file_url: url } });
+        const lu = await lci_pl_attendre(r.message && r.message.cle);
+        frappe.dom.unfreeze();
+        if (lu) lci_pl_apercu(frm, lu, file.name, apres);
+      } catch (e) {
+        frappe.dom.unfreeze();
+      }
+    },
+  });
+  d0.show();
+}
+
+async function lci_pl_attendre(cle) {
+  if (!cle) return null;
+  const debut = Date.now();
+  while (Date.now() - debut < 30 * 60 * 1000) {
+    await new Promise((ok) => setTimeout(ok, 2000));
+    const e = (await frappe.call({ method: "customization_app.lci_packing_list.etat_lecture", args: { cle } })).message || {};
+    if (e.etat === "termine") return e.resultat;
+    if (e.etat === "echec" || e.etat === "inconnu") {
+      frappe.msgprint({ title: __("Lecture impossible"), indicator: "red", message: frappe.utils.escape_html(e.erreur || __("La lecture a été perdue (worker redémarré ?). Relancez-la.")) });
+      return null;
+    }
+    const msg = e.etat === "en attente" ? __("En attente d’un worker…")
+      : e.etape === "appariement" ? __("Rapprochement de {0} lignes avec la liste…", [e.total])
+        : e.total ? __("Lecture par l’IA : page {0} / {1}…", [flt(e.fait) + 1, e.total]) : __("Lecture de la packing list…");
+    $("#freeze .freeze-message p").text(msg);
+  }
+  frappe.msgprint(__("La lecture n’a pas répondu à temps."));
+  return null;
+}
+
+function lci_pl_apercu(frm, lu, nom_fichier, apres) {
+  const esc = frappe.utils.escape_html;
+  const API = "customization_app.lci_packing_list.";
+  const n = (v, p = 0) => format_number(flt(v), null, p);
+  const q = (v) => format_number(flt(v), null, Math.abs(flt(v) - Math.round(flt(v))) > 1e-6 ? 2 : 0);   // pièces
+  const st = { affectation: {}, reliquat: "suivant", maj_cartons: 1, a: null };
+  const d = new frappe.ui.Dialog({
+    title: `📦 ${__("Packing list")} — ${nom_fichier}`,
+    size: "extra-large",
+    fields: [{ fieldtype: "HTML", fieldname: "zone" }],
+    primary_action_label: __("Appliquer à la liste"),
+    primary_action: () => {
+      const a = st.a || {};
+      const refaites = (a.conteneurs || []).filter((c) => c.commande && c.commande.docstatus === 0).map((c) => c.commande.name);
+      frappe.confirm(`${__("Appliquer la packing list à la répartition ?")}${refaites.length ? `<br>${__("Commande(s) en brouillon refaite(s) aux quantités chargées")} : <b>${refaites.map(esc).join(", ")}</b>` : ""}`, async () => {
+        const r = await frappe.call({ method: API + "appliquer", freeze: true, freeze_message: __("Écriture…"),
+          args: { docname: frm.doc.name, lecture: JSON.stringify(lu), affectation: JSON.stringify(st.affectation), reliquat: st.reliquat, maj_cartons: st.maj_cartons } });
+        const m = r.message || {};
+        const signales = (m.commandes || []).filter((c) => !c.refaite && ((c.ecarts || []).length || c.erreur));
+        frappe.show_alert({ message: __("Packing list appliquée aux conteneurs {0}", [(m.conteneurs || []).map((x) => "C" + x).join(", ")]), indicator: "green" }, 7);
+        if (signales.length) {
+          frappe.msgprint({ title: __("Commandes à reprendre"), indicator: "orange",
+            message: signales.map((c) => `<b>${esc(c.name)}</b> (C${c.no}) : ${c.erreur ? `${__("brouillon non refait")} — ${esc(c.erreur)}`
+              : c.ecarts.map((e) => `${esc(e.item_code)} ${q(e.commande)} → ${q(e.chargee)}`).join(", ")}`).join("<br>")
+              + `<br><span class="text-muted small">${__("La packing list est appliquée à la liste. Commande validée : rien n’y est modifié, un commentaire y signale les écarts.")}</span>` });
+        }
+        d.hide();
+        if (apres) await apres();
+      });
+    },
+  });
+  const $z = d.fields_dict.zone.$wrapper;
+
+  const calculer = async () => {
+    const r = await frappe.call({ method: API + "apercu", args: { docname: frm.doc.name, lecture: JSON.stringify(lu),
+      affectation: JSON.stringify(st.affectation), reliquat: st.reliquat } });
+    st.a = r.message;
+    st.affectation = Object.assign({}, st.a.affectation);
+    peindre(st.a);
+  };
+
+  const options_lignes = (a, choisie) => `<option value="">${__("— ignorer —")}</option>` + (a.lignes_liste || []).map((l) =>
+    `<option value="${esc(l.row)}"${l.row === choisie ? " selected" : ""}>${esc(l.item_code || "")} · ${esc((l.item_name || "").slice(0, 50))}</option>`).join("");
+
+  const peindre = (a) => {
+    const plan = a.plan || [];
+    const tous = Array.from(new Set(plan.concat(Object.values(a.affectation || {})))).sort((x, y) => x - y);
+    const prochain = (tous.length ? Math.max(...tous) : 0) + 1;
+    const blocs = (a.conteneurs || []).map((c) => {
+      const cde = c.commande;
+      const choix = tous.concat([prochain]).map((no) => `<option value="${no}"${no === c.no ? " selected" : ""}>C${no}${plan.includes(no) ? "" : " (" + __("nouveau") + ")"}${(a.fixes || []).includes(no) ? " — " + __("déjà chargé") : ""}</option>`).join("");
+      const lignes = c.lignes.map((l) => {
+        const ec = flt(l.ecart);
+        return `<tr${Math.abs(ec) > 1e-6 ? ` style="background:${ec < 0 ? "#fff7e6" : "#e6f4ff"}"` : ""}>
+          <td>${esc(l.item_code || "")}<div class="text-muted" style="font-size:11px">${esc(l.item_name || "")}</div>${l.abandonnee ? `<div class="text-danger small">${__("ligne abandonnée dans la liste : elle ne sera pas commandée")}</div>` : ""}</td>
+          <td class="text-right">${q(l.prevu)}</td><td class="text-right"><b>${q(l.charge)}</b></td>
+          <td class="text-right ${ec < 0 ? "text-warning" : ec > 0 ? "text-primary" : "text-muted"}">${Math.abs(ec) > 1e-6 ? (ec > 0 ? "+" : "") + q(ec) : "="}</td>
+          <td class="text-right">${l.cartons ? n(l.cartons) : ""}</td><td class="text-right">${l.cbm ? n(l.cbm, 3) : ""}</td></tr>`;
+      }).join("");
+      return `<div style="border:1px solid var(--border-color);border-radius:8px;padding:10px;margin-bottom:10px">
+        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+          <b>📦 ${esc(c.cle)}</b>${c.scelle ? `<span class="text-muted small">${__("scellé")} ${esc(c.scelle)}</span>` : ""}${c.type ? `<span class="text-muted small">${esc(c.type)}</span>` : ""}
+          <span>→</span><select class="form-control input-xs lci-pkl-aff" data-cle="${esc(c.cle)}" style="width:auto;display:inline-block">${choix}</select>
+          <span class="text-muted small">${c.nb_lignes_pl} ${__("ligne(s) lue(s)")} · ${n(c.cartons)} ${__("cartons")} · ${n(c.cbm, 2)} m³</span>
+          ${cde ? (cde.docstatus === 0 ? `<span class="text-warning small">${__("commande")} ${esc(cde.name)} ${__("en brouillon : refaite aux quantités chargées")}</span>`
+            : `<span class="${(cde.ecarts || []).length ? "text-danger" : "text-success"} small">${__("commande")} ${esc(cde.name)} ${__("validée")}${(cde.ecarts || []).length ? " : " + __("{0} écart(s), signalés sans la modifier", [cde.ecarts.length]) : " : " + __("conforme")}</span>`) : ""}
+        </div>
+        <table class="table table-condensed small" style="margin:0"><thead><tr><th>${__("Article")}</th><th class="text-right">${__("Prévu")}</th>
+          <th class="text-right">${__("Chargé")}</th><th class="text-right">${__("Écart")}</th><th class="text-right">${__("Cartons")}</th><th class="text-right">m³</th></tr></thead>
+          <tbody>${lignes || `<tr><td colspan="6" class="text-muted">${__("Aucune ligne reconnue pour ce conteneur.")}</td></tr>`}</tbody></table></div>`;
+    }).join("");
+    const liste = (titre, items, rendu, classe = "text-muted") => items && items.length
+      ? `<div class="small ${classe}" style="margin:4px 0"><b>${titre}</b> : ${items.map(rendu).join(" · ")}</div>` : "";
+    const nonReconnues = (lu.lignes || []).filter((l) => !l.row).length;
+    const toutes = (a.conteneurs || []).flatMap((c) => c.lignes);
+    const plus = toutes.filter((l) => flt(l.ecart) > 1e-6).length, moins = toutes.filter((l) => flt(l.ecart) < -1e-6).length;
+    const vers = Array.from(new Set((a.reliquats || []).map((x) => x.vers))).sort((x, y) => x - y);
+    const verdict = [
+      `<b>${(a.conteneurs || []).length} ${__("conteneur(s) lu(s)")}</b>`,
+      `${(lu.lignes || []).length - nonReconnues} ${__("ligne(s) reconnue(s)")}${nonReconnues ? ` · <span class="text-danger"><b>${nonReconnues} ${__("non reconnue(s)")}</b></span>` : ""}`,
+      plus || moins ? `${plus ? `<span class="text-primary">${plus} ${__("en plus")}</span>` : ""}${plus && moins ? " · " : ""}${moins ? `<span class="text-warning">${moins} ${__("en moins")}</span>` : ""}`
+        : `<span class="text-success">${__("tout est chargé comme prévu")}</span>`,
+      vers.length ? `${__("reste → ")}${vers.map((v) => "C" + v + (v === a.nouveau ? " (" + __("conteneur de plus") + ")" : "")).join(", ")}` : "",
+      (a.reductions || []).length ? `<span class="text-warning">${a.reductions.length} ${__("quantité(s) réduite(s)")}</span>` : "",
+    ].filter(Boolean).join(" · ");
+    const lues = (lu.lignes || []).map((l, i) => `<tr${l.row ? "" : ' style="background:#fff1f0"'}>
+        <td class="text-muted">${esc(l.conteneur)}</td><td>${esc(l.marque || "")}</td><td>${esc(l.code || "")}</td>
+        <td style="max-width:260px">${esc((l.designation || "").slice(0, 90))}</td><td class="text-right">${q(l.qty)}</td>
+        <td><select class="form-control input-xs lci-pkl-ligne" data-i="${i}">${options_lignes(a, l.row)}</select>
+          <span class="text-muted" style="font-size:10px">${esc(l.methode || (l.row ? "" : __("non reconnue")))}</span></td></tr>`).join("");
+    $z.html(`
+      <div style="padding:8px 12px;border-radius:8px;background:var(--subtle-fg);margin-bottom:8px">📦 ${verdict}</div>
+      <div class="text-muted small" style="margin-bottom:8px">${__("La packing list fait foi pour ses conteneurs. Les autres conteneurs s’ajustent : une ligne chargée en avance en est retirée ; un reliquat suit le choix ci-dessous. Rien n’est écrit avant « Appliquer à la liste ».")}</div>
+      <div style="display:flex;gap:16px;align-items:center;flex-wrap:wrap;margin-bottom:10px" class="small">
+        <label>${__("Moins chargé que prévu")} :
+          <select class="form-control input-xs lci-pkl-reliquat" style="width:auto;display:inline-block">
+            <option value="suivant"${st.reliquat === "suivant" ? " selected" : ""}>${__("le reste part dans le conteneur suivant")}</option>
+            <option value="reduire"${st.reliquat === "reduire" ? " selected" : ""}>${__("le fournisseur ne l’enverra pas (quantité réduite)")}</option>
+          </select></label>
+        <label><input type="checkbox" class="lci-pkl-cartons"${st.maj_cartons ? " checked" : ""}> ${__("reprendre les pièces par carton et le volume du carton")}</label>
+      </div>
+      ${blocs}
+      ${liste(__("Reliquats"), a.reliquats, (x) => `${esc(x.item_code)} ${q(x.qty)} → C${x.vers}${x.vers === a.nouveau ? " (" + __("conteneur de plus") + ")" : ""}`, "text-warning")}
+      ${liste(__("Quantités réduites (pas envoyées)"), a.reductions, (x) => `${esc(x.item_code)} ${q(x.qty_retenue)} → ${q(x.chargee)}`, "text-warning")}
+      ${liste(__("Chargé en avance, retiré de"), a.retraits, (x) => `${esc(x.item_code)} ${q(x.qty)} ${__("de")} C${x.de}`)}
+      ${liste(__("Plus que commandé (quantité retenue portée au chargé)"), a.depassements, (x) => `${esc(x.item_code)} ${q(x.qty_retenue)} → ${q(x.chargee)}`, "text-primary")}
+      ${st.maj_cartons ? liste(__("Cartons mis à jour"), a.cartons, (x) => `${esc(x.item_code)} ${n(x.avant[0])} → ${n(x.apres[0])} ${__("pcs")}${flt(x.apres[1]) ? `, ${n(x.apres[1], 4)} m³` : ""}`) : ""}
+      <details ${nonReconnues ? "open" : ""} style="margin-top:10px"><summary><b>${__("Lignes lues")}</b> (${(lu.lignes || []).length})${nonReconnues ? ` — <span class="text-danger">${nonReconnues} ${__("non reconnue(s) : choisissez la ligne de la liste, ou ignorez-la")}</span>` : ""}</summary>
+        <div style="max-height:320px;overflow:auto"><table class="table table-condensed small"><thead><tr><th>${__("Conteneur")}</th><th>${__("Marque")}</th><th>${__("Code")}</th><th>${__("Désignation")}</th><th class="text-right">${__("Qté")}</th><th>${__("Ligne de la liste")}</th></tr></thead>
+        <tbody>${lues}</tbody></table></div></details>`);
+    $z.find(".lci-pkl-aff").on("change", (e) => { st.affectation[$(e.target).attr("data-cle")] = cint($(e.target).val()); calculer(); });
+    $z.find(".lci-pkl-reliquat").on("change", (e) => { st.reliquat = $(e.target).val(); calculer(); });
+    $z.find(".lci-pkl-cartons").on("change", (e) => { st.maj_cartons = e.target.checked ? 1 : 0; peindre(st.a); });
+    $z.find(".lci-pkl-ligne").on("change", (e) => {
+      const l = lu.lignes[cint($(e.target).attr("data-i"))];
+      l.row = $(e.target).val() || null;
+      l.methode = l.row ? __("à la main") : null;
+      calculer();
+    });
+  };
+  d.show();
+  calculer();
 }

@@ -363,6 +363,77 @@ def _dernier_taux(devise: str) -> float | None:
     return flt(r[0][0]) if r else None
 
 
+def _a_commander(doc, no, rows=None) -> tuple[list, list, object]:
+    """Les lignes du conteneur `no` de la liste, ce qui sera commandé (composants des ensembles) et la date de besoin.
+    `rows` : les lignes de la liste en dicts (par défaut celles du document). Bloque si une ligne n'a pas d'article."""
+    plan = _plan(doc)
+    if plan and no not in {cint(c.get("no")) for c in plan}:
+        frappe.throw(_("Le plan de chargement de {0} n’a pas de conteneur {1}.").format(doc.name, no))
+    lignes = lignes_du_conteneur(rows if rows is not None else [r.as_dict() for r in doc.articles], no, bool(plan))
+    if not lignes:
+        frappe.throw(_("Rien à commander dans le conteneur {0}.").format(no))
+    sans = [l["item_name"] or l["ligne"] for l in lignes if not l["item_code"]]
+    if sans:
+        frappe.throw(_("Ces lignes n’ont pas d’article du catalogue : {0}. Créez ou choisissez l’article dans la liste, "
+                       "puis recommencez.").format(", ".join(sans)), title=_("Articles à créer"))
+    compo, problemes = compositions([l["item_code"] for l in lignes])
+    if problemes:
+        frappe.throw("<br>".join(frappe.utils.escape_html(p) for p in problemes), title=_("À régler avant de commander"))
+    c = next((x for x in plan if cint(x.get("no")) == no), {})
+    besoin = max(getdate(c.get("date")) if c.get("date") else getdate(nowdate()), getdate(nowdate()))
+    a_commander = lignes_de_commande(lignes, compo, _marques(doc), frappe.get_precision("Purchase Order Item", "rate") or 3)
+    return lignes, a_commander, besoin
+
+
+def _remplir(po, a_commander, besoin, magasin) -> None:
+    for x in a_commander:
+        po.append("items", {"item_code": x["item_code"], "qty": x["qty"], "rate": x["rate"], "schedule_date": besoin,
+                            "warehouse": magasin, "custom_marque_expedition": x["marque"],
+                            "custom_qte_par_carton": x["qte_par_carton"] or None, "custom_cartons": x["cartons"] or None,
+                            "custom_volume_m3": x["volume"] or None})
+
+
+def refaire_commande(po_name) -> str:
+    """La commande d'achat EN BROUILLON d'un conteneur, refaite d'après la liste (après une packing list,
+    lci_packing_list.py) : mêmes en-tête, taux et frais d'approche, lignes recalculées."""
+    po = frappe.get_doc(PO, po_name)
+    if po.docstatus != 0:
+        frappe.throw(_("La commande {0} est validée : elle ne se refait pas.").format(po.name))
+    doc = frappe.get_doc(LCI, po.custom_lci)
+    _lignes, a_commander, besoin = _a_commander(doc, cint(po.custom_lci_conteneur) or 1)
+    m = _magasin()
+    po.set("items", [])
+    po.schedule_date = besoin
+    _remplir(po, a_commander, besoin, m)
+    po.flags.dont_auto_add_taxes = True
+    po.save()
+    po.add_comment("Info", _("Lignes refaites d’après la liste {0} (packing list du conteneur {1}).").format(
+        doc.name, po.custom_lci_conteneur))
+    return po.name
+
+
+def ecarts_commande(po_name, doc, no, parts=None) -> list[dict]:
+    """Ce qui diffère, article par article, entre la commande d'un conteneur et ce que la liste y met (avec `parts`
+    {ligne: [{no, qty}]} à la place de la répartition enregistrée, pour un aperçu)."""
+    rows = []
+    for r in doc.articles:
+        d = r.as_dict()
+        if parts is not None:
+            d["repartition_conteneurs"] = json.dumps(parts.get(r.name) or [])
+        rows.append(d)
+    try:
+        _l, a_commander, _b = _a_commander(doc, cint(no), rows)
+    except frappe.ValidationError:
+        a_commander = []
+    voulu, commande = {}, {}
+    for x in a_commander:
+        voulu[x["item_code"]] = voulu.get(x["item_code"], 0.0) + flt(x["qty"])
+    for it in frappe.get_all("Purchase Order Item", filters={"parent": po_name}, fields=["item_code", "qty"]):
+        commande[it.item_code] = commande.get(it.item_code, 0.0) + flt(it.qty)
+    return [{"item_code": k, "commande": flt(commande.get(k), 6), "chargee": flt(voulu.get(k), 6)}
+            for k in sorted(set(voulu) | set(commande)) if abs(flt(voulu.get(k)) - flt(commande.get(k))) > EPS]
+
+
 @frappe.whitelist(methods=["POST"])
 def creer_commande_achat(liste, conteneur=1, taux=None):
     """Brouillon de commande d'achat pour un conteneur de la liste (ou la commande déjà créée). `taux` : 1 unité de la
@@ -375,22 +446,7 @@ def creer_commande_achat(liste, conteneur=1, taux=None):
         return existante.name
     if not doc.fournisseur:
         frappe.throw(_("La liste {0} n’a pas de fournisseur.").format(doc.name))
-    plan = _plan(doc)
-    if plan and no not in {cint(c.get("no")) for c in plan}:
-        frappe.throw(_("Le plan de chargement de {0} n’a pas de conteneur {1}.").format(doc.name, no))
-    lignes = lignes_du_conteneur([r.as_dict() for r in doc.articles], no, bool(plan))
-    if not lignes:
-        frappe.throw(_("Rien à commander dans le conteneur {0}.").format(no))
-    sans = [l["item_name"] or l["ligne"] for l in lignes if not l["item_code"]]
-    if sans:
-        frappe.throw(_("Ces lignes n’ont pas d’article du catalogue : {0}. Créez ou choisissez l’article dans la liste, "
-                       "puis recommencez.").format(", ".join(sans)), title=_("Articles à créer"))
-    compo, problemes = compositions([l["item_code"] for l in lignes])
-    if problemes:
-        frappe.throw("<br>".join(frappe.utils.escape_html(p) for p in problemes), title=_("À régler avant de commander"))
-    marques = _marques(doc)
-    c = next((x for x in plan if cint(x.get("no")) == no), {})
-    besoin = max(getdate(c.get("date")) if c.get("date") else getdate(nowdate()), getdate(nowdate()))
+    lignes, a_commander, besoin = _a_commander(doc, no)
     m = _magasin()
     po = frappe.new_doc(PO)
     po.supplier = doc.fournisseur
@@ -411,12 +467,7 @@ def creer_commande_achat(liste, conteneur=1, taux=None):
     po.set_warehouse = m
     po.custom_lci = doc.name
     po.custom_lci_conteneur = no
-    a_commander = lignes_de_commande(lignes, compo, marques, frappe.get_precision("Purchase Order Item", "rate") or 3)
-    for x in a_commander:
-        po.append("items", {"item_code": x["item_code"], "qty": x["qty"], "rate": x["rate"], "schedule_date": besoin,
-                            "warehouse": m, "custom_marque_expedition": x["marque"],
-                            "custom_qte_par_carton": x["qte_par_carton"] or None, "custom_cartons": x["cartons"] or None,
-                            "custom_volume_m3": x["volume"] or None})
+    _remplir(po, a_commander, besoin, m)
     po.insert()
     # Le prix retenu fait foi, même si une liste de prix d'achat ou une règle de prix en propose un autre.
     for it, x in zip(po.items, a_commander):
