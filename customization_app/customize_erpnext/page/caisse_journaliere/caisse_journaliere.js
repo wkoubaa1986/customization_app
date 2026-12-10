@@ -33,7 +33,10 @@ const RCJ_TOLERANCE_LECTURE = 0.05;
 // « 1% » seul = 1 % de `base` ; sinon « 4891*1% », « 4891-1% » (= 4891 − 1 % de 4891),
 // « (4891-1)/100 ». Jamais d'eval libre : seuls chiffres, opérateurs, parenthèses et « % ».
 function rcj_formule_montant(texte, base) {
-  let t = String(texte || "").trim().replace(/\s+/g, "").replace(/,/g, ".");
+  let t = String(texte || "").trim().replace(/\s+/g, "");
+  // « 1,758.136 » (montant recopié de l'écran) : la virgule y sépare les milliers ; seule, elle est
+  // la virgule décimale (« 58,136 »).
+  t = /,/.test(t) && /\./.test(t) ? t.replace(/,/g, "") : t.replace(/,/g, ".");
   if (!t) return null;
   if (/^[0-9.]+%$/.test(t)) return flt(flt(base) * parseFloat(t) / 100, 3);
   // « a-b% » / « a+b% » : b % DE a (usage courant : 4891-1%).
@@ -2964,7 +2967,7 @@ function rcj_depense(rapport, initial, refaire) {
         fieldtype: "Currency", fieldname: "retenue",
         label: __("Retenue à la source achat"),
         depends_on: 'eval:doc.type_depense!="Dépense non facturée"',
-        description: __("Proposée dès le seuil, hors timbre. Formule acceptée : « 1% » (du TTC hors timbre), « 4891*1% », « (4891-1)/100 ». Mettez 0 seulement si le fournisseur n-est pas assujetti : il vous sera demandé de le confirmer."),
+        description: __("Proposée dès le seuil, hors timbre. Formule acceptée : « 1% » (du TTC hors timbre), « 4891*1% », « (4891-1)/100 ». Mettez 0 seulement si le fournisseur n’est pas assujetti : il vous sera demandé de le confirmer."),
       },
       {
         // Ce que porte le CHÈQUE ou l'ordre de VIREMENT : c'est ce que la banque débitera,
@@ -3313,8 +3316,10 @@ function rcj_depense(rapport, initial, refaire) {
     // On ne réécrit JAMAIS une valeur que l-opérateur a corrigée à la main : la proposition
     // sert de point de départ, pas de verdict. Le montant payé saisi fait exception dans
     // l'autre sens : il RECALCULE la retenue.
-    if (!retenue_touchee || paye) d.set_value("retenue", r.retenue || 0);
+    if (!retenue_touchee || paye) await d.set_value("retenue", r.retenue || 0);
     if (!paye_touche) d.set_value("montant_paye", r.net || 0);
+    // En paiement fractionné, le reste reporté sur les lignes suit la retenue posée.
+    rendre_paiements.recalculer();
     const avert = (r.avertissements || []).map(
       (a) => `<div class="rcj-warn-banner" style="margin-top:6px">⚠️ ${frappe.utils.escape_html(a)}</div>`
     ).join("");
@@ -3323,7 +3328,7 @@ function rcj_depense(rapport, initial, refaire) {
       return;
     }
     const origine = r.origine === "paiement"
-      ? __("retenue déduite du montant payé") : __("la retenue reste due au Trésor et fera l-objet dun certificat");
+      ? __("retenue déduite du montant payé") : __("la retenue reste due au Trésor et fera l’objet d’un certificat");
     $z.html(`<div style="font-size:12.5px;color:var(--text-muted)">
         Net à régler : <b>${rcj_dt(r.net)}</b> — ${origine}.</div>${avert}`);
   }, 350);
@@ -3640,8 +3645,7 @@ function rcj_depense(rapport, initial, refaire) {
     const v = rcj_formule_montant(brut[champ], base_formule());
     brut[champ] = "";
     if (v === null) { frappe.show_alert({ message: __("Formule illisible : saisissez un montant."), indicator: "orange" }); return false; }
-    d.set_value(champ, v);
-    return true;
+    return d.set_value(champ, v).then(() => true);   // promesse : la valeur posée, la suite peut la lire
   };
   d.fields_dict.retenue.$input.on("input", (e) => {
     brut.retenue = $(e.currentTarget).val();
@@ -3649,7 +3653,10 @@ function rcj_depense(rapport, initial, refaire) {
     paye_touche = false;            // la retenue corrigée redonne le net à payer
     maj_retenue();
   });
-  d.fields_dict.retenue.$input.on("change", () => { appliquer_formule("retenue"); });
+  d.fields_dict.retenue.$input.on("change", async () => {
+    await appliquer_formule("retenue");
+    rendre_paiements.recalculer();     // le net change : le reste des règlements fractionnés aussi
+  });
   d.fields_dict.montant_paye.$input.on("input", (e) => {
     brut.montant_paye = $(e.currentTarget).val();
     paye_touche = true;
@@ -3707,10 +3714,14 @@ function rcj_depense(rapport, initial, refaire) {
   // Paiement fractionné : lignes de règlement rendues dans zone_paiements.
   // « Pas payé » possible par ligne pour les DEUX types facturés (paiement
   // partiel — la part non payée part en dette).
-  const rendre_paiements = rcj_zone_paiements(d, etat, () => flt(d.get_value("montant")),
+  // La cible est le NET : TTC − retenue, exactement ce que l'enregistrement exige des lignes
+  // (`a_regler`). Elle visait le TTC : « Somme : 1 700 / 1 775,885 » pour un net de 1 758,136
+  // (10/12/2026) — le reste affiché aurait été faux de la retenue.
+  const rendre_paiements = rcj_zone_paiements(d, etat,
+    () => flt(d.get_value("montant")) - flt(d.get_value("retenue") || 0),
     ["Espèces", "Chèque", "Carte de crédit", "Virement", "Traite bancaire", "Pas payé"]);
   d.fields_dict.fractionne.$input.on("change", () => { basculer_cheque(); rendre_paiements(); maj_retenue(); });
-  d.fields_dict.montant.$input.on("change", rendre_paiements);
+  d.fields_dict.montant.$input.on("change", () => rendre_paiements.recalculer());
 
   frappe.call({
     method: "customization_app.caisse_encaissement_dettes.banques",
@@ -5147,8 +5158,15 @@ function rcj_html_rapprochement(rap, fmt) {
 // ------------------------------------------------- paiement fractionné (UI)
 
 // Rend les lignes de règlement dans `zone_paiements` du dialogue. `etat` porte
-// `paiements` (les lignes) et `banques` ; `get_cible` rend le montant TTC visé.
-// Retourne la fonction de rendu (à appeler après show / au changement du Check).
+// `paiements` (les lignes) et `banques` ; `get_cible` rend le montant à régler (le net, si
+// une retenue est posée). Retourne la fonction de rendu (à appeler après show / au changement
+// du Check) ; sa propriété `recalculer` remet le reste à jour sans redessiner les lignes,
+// quand la cible bouge (montant, retenue).
+//
+// Le reste (demande utilisateur 10/12/2026) : une ligne dont le montant n'a pas été TAPÉ porte
+// d'elle-même ce qui reste à régler — la première ligne non tapée prend tout le reste, les
+// suivantes 0. Taper un montant le fixe ; vider la case rend la ligne au calcul. La case
+// accepte une formule : « 1700+58,136 », « 50% » (la moitié de la cible), « 4891-1% ».
 function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
   const esc = frappe.utils.escape_html;
   const $w = () => d.fields_dict.zone_paiements.$wrapper;
@@ -5156,17 +5174,48 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
   // caisse, le reste part en dette) — offert à la saisie, pas au règlement.
   const MODES_L = modes_lignes || ["Espèces", "Chèque", "Carte de crédit", "Virement", "Traite bancaire"];
 
+  // Le reste à régler tombe sur la première ligne dont le montant n'a pas été tapé.
+  function repartir() {
+    const fixe = etat.paiements.filter((p) => p.saisi).reduce((s, p) => s + flt(p.montant), 0);
+    let reste = flt(Math.max(0, flt(get_cible()) - fixe), 3);
+    etat.paiements.forEach((p) => {
+      if (!p.saisi) { p.montant = reste; reste = 0; }
+    });
+  }
+  const valeur_case = (p) => (flt(p.montant) ? String(flt(p.montant, 3)) : "");
+  const style_case = (p) => (!p.saisi && flt(p.montant) ? "background:#f6ffed;color:#135200;" : "");
+  const titre_case = (p) => (p.saisi ? __("Montant tapé. Videz la case pour qu'elle reprenne le reste.")
+    : __("Calculé : ce qui reste à régler. Tapez un montant (ou une formule) pour le fixer."));
+  function bilan() {
+    const cible = flt(get_cible());
+    const somme = flt(etat.paiements.reduce((s, p) => s + flt(p.montant), 0), 3);
+    const ecart = flt(cible - somme, 3);
+    const ok = Math.abs(ecart) <= 0.001;
+    const detail = ok ? "" : ecart > 0 ? ` — ${__("reste {0}", [rcj_dt(ecart)])}`
+      : ` — ${__("dépasse de {0}", [rcj_dt(-ecart)])}`;
+    return `<span class="rcj-pay-somme" style="margin-left:10px;font-weight:700;color:${ok ? "#135200" : "#a8071a"}">
+          ${__("Somme")} : ${rcj_dt(somme)} / ${rcj_dt(cible)}${detail}</span>`;
+  }
+  // Sans redessiner (le curseur reste où il est) : montants calculés et somme seulement.
+  function recalculer() {
+    if (!d.get_value("fractionne") || !etat.paiements.length) return;
+    repartir();
+    etat.paiements.forEach((p, i) => {
+      const $c = $w().find(`.rcj-pay-l[data-i="${i}"] .rcj-pay-montant`);
+      if (!p.saisi) $c.val(valeur_case(p));
+      $c.attr("style", "width:110px;text-align:right;" + style_case(p)).attr("title", titre_case(p));
+    });
+    $w().find(".rcj-pay-somme").replaceWith(bilan());
+  }
+
   function rendre() {
     const actif = !!d.get_value("fractionne");
     $w().toggle(actif);
     if (!actif) return;
     if (!etat.paiements.length) {
-      etat.paiements = [{ mode: "Espèces", montant: get_cible() || 0 },
-                        { mode: "Chèque", montant: 0 }];
+      etat.paiements = [{ mode: "Espèces", montant: 0 }, { mode: "Chèque", montant: 0 }];
     }
-    const cible = flt(get_cible());
-    const somme = etat.paiements.reduce((s, p) => s + flt(p.montant), 0);
-    const ok = Math.abs(somme - cible) <= 0.001;
+    repartir();
     const banques = etat.banques || [];
     const lignes = etat.paiements.map((p, i) => `
       <div class="rcj-pay-l" data-i="${i}"
@@ -5176,8 +5225,9 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
           ${MODES_L.map((m) =>
             `<option ${p.mode === m ? "selected" : ""}>${m}</option>`).join("")}
         </select>
-        <input type="number" step="any" min="0" class="form-control input-sm rcj-pay-montant"
-               style="width:110px;text-align:right" value="${p.montant || ""}" placeholder="${__("Montant")}">
+        <input type="text" autocomplete="off" class="form-control input-sm rcj-pay-montant"
+               style="width:110px;text-align:right;${style_case(p)}" value="${valeur_case(p)}"
+               title="${esc(titre_case(p))}" placeholder="${__("Montant")}">
         ${p.mode === "Chèque" ? `
           <input type="text" autocomplete="off" maxlength="7" class="form-control input-sm rcj-pay-cheque"
                  style="width:110px" value="${esc(p.n_cheque || "")}" placeholder="${__("N° chèque")}">
@@ -5210,9 +5260,9 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
       <div style="margin:4px 0">
         ${lignes}
         <button type="button" class="btn btn-default btn-xs rcj-pay-ajout">➕ ${__("Ajouter un règlement")}</button>
-        <span style="margin-left:10px;font-weight:700;color:${ok ? "#135200" : "#a8071a"}">
-          ${__("Somme")} : ${rcj_dt(somme)} / ${rcj_dt(cible)}
-        </span>
+        ${bilan()}
+        <div class="text-muted" style="font-size:11px;margin-top:4px">${
+          __("Le reste se reporte tout seul sur la ligne suivante. Formules acceptées : « 1700+58,136 », « 50% » (la moitié du total à régler).")}</div>
       </div>`);
 
     const ligne_de = (e) => cint($(e.currentTarget).closest(".rcj-pay-l").data("i"));
@@ -5220,7 +5270,23 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
       etat.paiements[ligne_de(e)].mode = $(e.currentTarget).val(); rendre();
     });
     $w().find(".rcj-pay-montant").on("change", (e) => {
-      etat.paiements[ligne_de(e)].montant = flt($(e.currentTarget).val()); rendre();
+      const p = etat.paiements[ligne_de(e)];
+      const texte = String($(e.currentTarget).val() || "").trim();
+      if (!texte) {
+        p.saisi = false;          // case vidée : la ligne reprend le reste
+      } else {
+        const v = rcj_formule_montant(texte, get_cible());
+        if (v === null || v < 0) {
+          frappe.show_alert({ message: __("Montant illisible : « {0} ». Tapez un nombre ou une formule (1700+58,136 · 50%).",
+            [texte]), indicator: "orange" }, 7);
+          $(e.currentTarget).val(valeur_case(p));
+          return;
+        }
+        p.montant = v;
+        p.saisi = true;
+        $(e.currentTarget).val(valeur_case(p));
+      }
+      recalculer();
     });
     $w().find(".rcj-pay-cheque").on("change", (e) => {
       etat.paiements[ligne_de(e)].n_cheque = $(e.currentTarget).val().trim();
@@ -5249,7 +5315,12 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
             if (lu.numero) p.n_cheque = lu.numero;
             if (lu.banque) p.banque = lu.banque;
             if (lu.echeance && p.mode === "Traite bancaire" && !p.echeance) p.echeance = lu.echeance;
-            if (lu.montant && !(flt(p.montant) > 0)) p.montant = lu.montant;
+            // Le montant lu ne remplace que le reste calculé, et seulement s'il s'en écarte
+            // au-delà de la précision de lecture (qui n'est pas au millime).
+            if (lu.montant && !p.saisi && Math.abs(flt(lu.montant) - flt(p.montant)) > RCJ_TOLERANCE_LECTURE) {
+              p.montant = flt(lu.montant, 3);
+              p.saisi = true;
+            }
             rendre();
           }, () => flt(p.montant));
         };
@@ -5261,10 +5332,11 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
       etat.paiements.splice(ligne_de(e), 1); rendre();
     });
     $w().find(".rcj-pay-ajout").on("click", () => {
-      etat.paiements.push({ mode: "Chèque", montant: Math.max(0, cible - somme) });
+      etat.paiements.push({ mode: "Chèque", montant: 0 });
       rendre();
     });
   }
+  rendre.recalculer = recalculer;
   return rendre;
 }
 
