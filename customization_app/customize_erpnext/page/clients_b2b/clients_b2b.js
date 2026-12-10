@@ -76,6 +76,153 @@ const B2B_ACTIONS = {
   pdf_liste: "PDF", rapport_ristourne: "rapport ristourne", familles: "familles",
 };
 
+const REPARTITION_API = "customization_app.repartition_commerciale";
+const rep_equipe = ligne => ligne.equipe.map(e => `${e.nom} (${e.part} %)`).join(", ") || "Sans commercial";
+
+class RepartitionCommerciale {
+  constructor($panel, page) {
+    this.$panel = $panel;
+    this.page = page;
+    this.selection = new Set();
+    this.visibles = [];
+    this.donnees = null;
+    $panel.on("click", ".rep-actualiser", () => this.charger());
+    $panel.on("input", ".rep-recherche", () => this.changer_filtre());
+    $panel.on("change", ".rep-filtre", () => this.changer_filtre());
+    $panel.on("change", ".rep-client", e => {
+      const nom = e.target.value;
+      if (e.target.checked) this.selection.add(nom); else this.selection.delete(nom);
+      this.actions();
+    });
+    $panel.on("change", ".rep-tous", e => {
+      this.selection = new Set(e.target.checked ? this.visibles.map(l => l.client) : []);
+      $panel.find(".rep-client").prop("checked", e.target.checked);
+      this.actions();
+    });
+    $panel.on("click", ".rep-affecter", () => this.dialogue());
+    $panel.on("click", ".rep-tournee", () => {
+      if (this.selection.size) page.planifier([...this.selection], this.donnees, () => {
+        this.charger();
+        page.charger();
+      });
+    });
+  }
+  async charger() {
+    if (this.charge || this.enregistrement) return;
+    this.charge = true;
+    this.selection.clear();
+    this.visibles = [];
+    this.donnees = null;
+    this.actions();
+    this.$panel.find(".rep-liste").empty();
+    this.$panel.find(".rep-message").text("Chargement des portefeuilles…");
+    try {
+      this.donnees = (await frappe.call({method: REPARTITION_API + ".tableau"})).message;
+      this.filtres();
+      this.$panel.find(".rep-message").empty();
+      this.rendre();
+    } catch {
+      this.donnees = null;
+      this.$panel.find(".rep-message").text("Impossible de lire la répartition. Cliquez sur Actualiser pour réessayer.");
+    } finally {
+      this.charge = false;
+      this.actions();
+    }
+  }
+  filtres() {
+    const lignes = this.donnees.lignes;
+    const compteurs = new Map(this.donnees.commerciaux.map(n => [n, 0]));
+    for (const l of lignes) {
+      for (const nom of new Set(l.equipe.map(e => e.nom))) compteurs.set(nom, (compteurs.get(nom) || 0) + 1);
+    }
+    const remplir = (cle, options) => {
+      const $select = this.$panel.find(`.rep-filtre[data-cle="${cle}"]`), avant = $select.val();
+      $select.find("option:not(:first)").remove();
+      for (const [valeur, texte] of options) $select.append(new Option(texte, valeur));
+      $select.val(options.some(([v]) => v === avant) ? avant : "");
+    };
+    const distincts = cle => [...new Set(lignes.map(l => l[cle]).filter(Boolean))].sort((a,b) => a.localeCompare(b, "fr")).map(v => [v,v]);
+    remplir("groupe", distincts("groupe"));
+    remplir("secteur", distincts("secteur"));
+    remplir("commercial", [
+      ["sans", `Sans commercial (${lignes.filter(l => !l.equipe.length).length})`],
+      ...[...compteurs].sort(([a],[b]) => a.localeCompare(b, "fr")).map(([n,k]) => ["v:"+n, `${n} (${k})`]),
+    ]);
+  }
+  changer_filtre() {
+    this.$panel.find(".rep-message").text(this.selection.size ? "Sélection effacée après le changement de filtre." : "");
+    this.selection.clear();
+    this.rendre();
+  }
+  rendre() {
+    if (!this.donnees) return;
+    const filtre = cle => this.$panel.find(`.rep-filtre[data-cle="${cle}"]`).val();
+    const groupe = filtre("groupe"), secteur = filtre("secteur"), commercial = filtre("commercial");
+    const recherche = this.$panel.find(".rep-recherche").val().trim().toLocaleLowerCase();
+    this.visibles = this.donnees.lignes.filter(l => (!groupe || groupe === l.groupe) && (!secteur || secteur === l.secteur)
+      && (!commercial || (commercial === "sans" ? !l.equipe.length : l.equipe.some(e => "v:"+e.nom === commercial)))
+      && (!recherche || [l.nom, l.client, l.ville].some(v => v.toLocaleLowerCase().includes(recherche))));
+    const esc = b2b_esc;
+    const rows = this.visibles.map(l => {
+      const zone = [l.secteur, l.ville].filter(Boolean).join(" · ");
+      return `<tr><td><label><input type="checkbox" class="rep-client" value="${esc(l.client)}"${this.selection.has(l.client) ? " checked" : ""}>${esc(l.nom)}</label>
+        <small class="rep-mobile">${esc([l.groupe,zone].filter(Boolean).join(" · "))}</small></td>
+        <td class="rep-groupe">${esc(l.groupe)}</td><td class="rep-zone">${esc(zone || "—")}</td><td>${esc(rep_equipe(l))}</td></tr>`;
+    });
+    this.$panel.find(".rep-liste").html(rows.length ? `<table class="b2b-table"><thead><tr><th>Client</th><th class="rep-groupe">Groupe</th><th class="rep-zone">Zone</th><th>Commercial actuel</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : "Aucun client pour ces filtres.");
+    this.actions();
+  }
+  actions() {
+    const nombre = this.selection.size, total = this.visibles.length;
+    this.$panel.find(".rep-compte").text(`${total} résultat(s) · ${nombre} sélectionné(s)`);
+    this.$panel.find(".rep-tous").prop("disabled", !total).prop("checked", nombre > 0 && nombre === total).prop("indeterminate", nombre > 0 && nombre < total);
+    this.$panel.find(".rep-tournee").prop("disabled", !nombre || this.enregistrement === true);
+    const interdit = this.visibles.some(l => this.selection.has(l.client) && !l.modifiable);
+    this.$panel.find(".rep-affecter").prop("disabled", !nombre || interdit || !this.donnees?.commerciaux.length || this.enregistrement === true)
+      .attr("title", interdit ? "Vous ne pouvez pas modifier toutes les fiches sélectionnées." : "");
+  }
+  dialogue() {
+    const lot = this.visibles.filter(l => this.selection.has(l.client));
+    if (!lot.length || lot.some(l => !l.modifiable)) return;
+    const clients = lot.map(l => l.client), versions = Object.fromEntries(lot.map(l => [l.client, l.version]));
+    const liste = lot.map(l => `<li>${b2b_esc(l.nom)} · ${b2b_esc(rep_equipe(l))}</li>`).join("");
+    const dlg = new frappe.ui.Dialog({
+      title: "Affecter les clients sélectionnés",
+      fields: [
+        {fieldname:"commercial", fieldtype:"Select", label:"Nouveau commercial", reqd:1,
+          options:["", ...this.donnees.commerciaux.map(n => ({label:b2b_esc(n), value:n}))]},
+        {fieldtype:"HTML", options:`<p>Le commercial choisi recevra 100 % de l’affectation sur chacune des ${lot.length} fiches. Cette action remplace leur équipe commerciale actuelle.</p><details open><summary>Clients concernés et affectations actuelles</summary><ul>${liste}</ul></details>`},
+        {fieldname:"message", fieldtype:"HTML"},
+      ],
+      primary_action_label:"Confirmer l’affectation",
+      primary_action: async valeurs => {
+        if (this.enregistrement) return;
+        this.enregistrement = true;
+        dlg.get_primary_btn().prop("disabled", true);
+        try {
+          const {message} = await frappe.call({method: REPARTITION_API + ".affecter", type:"POST",
+            args:{clients, versions, commercial:valeurs.commercial}, freeze:true});
+          const changements = new Map(message.lignes.map(l => [l.client, l]));
+          for (const l of this.donnees.lignes) if (changements.has(l.client)) Object.assign(l, changements.get(l.client));
+          this.selection.clear();
+          this.filtres();
+          this.rendre();
+          dlg.hide();
+          this.$panel.find(".rep-message").text(`${message.modifies} fiche(s) modifiée(s) · Commercial : ${valeurs.commercial}.`);
+          this.page.charger();
+        } catch (err) {
+          dlg.fields_dict.message.$wrapper.text(plafond_erreur(err)).attr("role", "alert");
+        } finally {
+          this.enregistrement = false;
+          dlg.get_primary_btn().prop("disabled", false);
+          this.actions();
+        }
+      },
+    });
+    dlg.show();
+  }
+}
+
 class ClientsB2B {
   constructor(wrapper) {
     this.$root = $(wrapper).find(".b2b-page");
@@ -91,6 +238,8 @@ class ClientsB2B {
       this.$root.find("#b2b-tab-ristournes").prop("hidden", false);
       this.$root.find("#b2b-recharger-ristournes").on("click", () => this.charger_ristournes());
     }
+    this.onglets.push("repartition");
+    this.repartition = new RepartitionCommerciale(this.$root.find("#b2b-panel-repartition"), this);
     this.plafonds = new PlafondsB2B(this.$root);
     this.conditions = new ConditionsPaiementB2B(this.$root);
     this.$root.on("reglages-clients-modifies", () => this.conditions.charger());
@@ -189,6 +338,8 @@ class ClientsB2B {
     });
     this.$root.find("#b2b-panel-activite").prop("hidden", nom !== "activite");
     this.$root.find("#b2b-panel-plafonds").prop("hidden", nom !== "plafonds");
+    this.$root.find("#b2b-panel-repartition").prop("hidden", nom !== "repartition");
+    if (nom === "repartition" && !this.repartition.donnees) this.repartition.charger();
     const $ristournes = this.$root.find("#b2b-panel-ristournes").prop("hidden", nom !== "ristournes");
     if (nom === "ristournes" && !$ristournes.find(".rs-wrap").data("charge")) this.charger_ristournes();
     if (nom === "plafonds" && !this.conditions.donnees) this.conditions.charger();
@@ -196,6 +347,7 @@ class ClientsB2B {
   }
 
   actualiser() {
+    if (this.onglet === "repartition") return this.repartition.charger();
     if (this.onglet === "ristournes") return this.charger_ristournes();
     if (this.onglet === "plafonds") return Promise.all([this.plafonds.charger(), this.conditions.charger()]);
     return this.charger();
@@ -566,9 +718,8 @@ class ClientsB2B {
 
   // ---------------------------------------------------------------- tournée commerciale
 
-  planifier(clients) {
+  planifier(clients, d = this.donnees || {}, apres = () => { this.selection.clear(); this.charger(); }) {
     if (!clients.length) return;
-    const d = this.donnees || {};
     const tournees = d.tournees || [];
     const opt_t = [""].concat(tournees.map((t) => t.name));
     const libelle_t = (n) => { const t = tournees.find((x) => x.name === n); return t ? `${t.name} — ${b2b_date(t.date)} · ${t.commercial || "?"} · ${t.nb_visites} visite(s)` : n; };
@@ -577,10 +728,10 @@ class ClientsB2B {
       title: `Mettre ${clients.length} client(s) en tournée`,
       fields: [
         { fieldname: "mode", fieldtype: "Select", label: "Tournée", options: ["Nouvelle tournée"].concat(tournees.length ? ["Tournée existante"] : []).join("\n"), default: "Nouvelle tournée", reqd: 1 },
-        { fieldname: "tournee", fieldtype: "Select", label: "Tournée existante (en cours)", options: opt_t.join("\n"),
-          depends_on: "eval:doc.mode=='Tournée existante'", description: tournees.map((t) => libelle_t(t.name)).join("<br>") },
-        { fieldname: "commercial", fieldtype: "Select", label: "Commercial", options: [""].concat(employes.map((e) => e.employee)).join("\n"),
-          depends_on: "eval:doc.mode=='Nouvelle tournée'", description: employes.map((e) => `${e.employee} = ${e.nom}`).join(" · ") },
+        { fieldname: "tournee", fieldtype: "Select", label: "Tournée existante (en cours)", options: opt_t.map(t => ({value:t, label:b2b_esc(libelle_t(t))})),
+          depends_on: "eval:doc.mode=='Tournée existante'" },
+        { fieldname: "commercial", fieldtype: "Select", label: "Commercial", options: [{label:"",value:""}, ...employes.map(e => ({label:b2b_esc(e.nom), value:e.employee}))],
+          depends_on: "eval:doc.mode=='Nouvelle tournée'" },
         { fieldname: "date_tournee", fieldtype: "Date", label: "Date de la tournée", default: frappe.datetime.add_days(frappe.datetime.get_today(), 1), depends_on: "eval:doc.mode=='Nouvelle tournée'" },
         { fieldname: "objectif", fieldtype: "Small Text", label: "Objectif (facultatif)", depends_on: "eval:doc.mode=='Nouvelle tournée'" },
         { fieldname: "liste", fieldtype: "HTML", options: `<div class="b2b-muted" style="font-size:12px">${clients.map((c) => b2b_esc(((d.lignes || []).find((l) => l.client === c) || {}).nom || c)).join(" · ")}</div>` },
@@ -590,11 +741,10 @@ class ClientsB2B {
         const existante = v.mode === "Tournée existante";
         if (existante && !v.tournee) { frappe.msgprint("Choisissez la tournée."); return; }
         if (!existante && !v.commercial) { frappe.msgprint("Choisissez le commercial."); return; }
-        dlg.hide();
-        const r = (await frappe.call({ method: B2B_API + ".planifier_visites", args: {
+        const r = (await frappe.call({ method: B2B_API + ".planifier_visites", type: "POST", freeze: true, args: {
           clients, tournee: existante ? v.tournee : null, commercial: existante ? null : v.commercial,
           date_tournee: existante ? null : v.date_tournee, objectif: existante ? null : v.objectif || "" } })).message || {};
-        this.selection.clear();
+        dlg.hide();
         frappe.msgprint({
           title: "Tournée planifiée", indicator: "green",
           message: `Tournée <b>${b2b_esc(r.tournee)}</b> du ${b2b_date(r.date)} : ${(r.ajoutes || []).length} client(s) ajouté(s)` +
@@ -602,7 +752,8 @@ class ClientsB2B {
             `.<br>${frappe.utils.get_form_link("Tache de travail", r.tache, true)} · ` +
             `<a href="/app/ma-tournee?tache=${encodeURIComponent(r.tache)}">🧭 Ouvrir Ma Tournée</a>`,
         });
-        this.charger();
+        this.repartition.donnees = null;
+        apres();
       },
     });
     dlg.show();
@@ -728,6 +879,7 @@ class ClientsB2B {
       primary_action: async (v) => {
         d.hide();
         await frappe.call({ method: B2B_API + ".rattacher_commercial", args: { client, sales_person: v.sales_person || null } });
+        this.repartition.donnees = null;
         frappe.show_alert({ message: v.sales_person ? `Rattaché à ${v.sales_person}.` : "Plus de commercial rattaché.", indicator: "green" });
         this.charger();
       },

@@ -148,13 +148,45 @@
       .b2b-conditions-table td { display:grid; grid-template-columns:35% minmax(0,1fr); gap:8px; border:0; padding:5px 0; }
       .b2b-conditions-table td::before { content:attr(data-label); color:var(--text-muted,#64748b); font-size:12px; }
     }
+    .rep-liste { max-height:60vh; overflow:auto; margin-top:10px; }
+    .rep-liste th { position:sticky; top:0; z-index:1; background:var(--card-bg,#fff); cursor:default; }
+    .rep-liste label { display:flex; gap:8px; align-items:baseline; margin:0; }
+    .rep-liste input { flex:none; }
+    .rep-actions { display:flex; gap:8px 14px; align-items:center; flex-wrap:wrap; margin-top:12px; }
+    .rep-actions label { margin:0; }
+    .rep-liste .rep-mobile { display:none; }
+    @media(max-width:640px) {
+      .rep-liste .rep-zone, .rep-liste .rep-groupe { display:none; }
+      .rep-liste .rep-mobile { display:block; margin-left:21px; }
+      .rep-liste td, .rep-liste th { padding:8px 4px; white-space:normal; }
+    }
   </style>
 
   <nav class="b2b-onglets" role="tablist" aria-label="Clients B2B">
     <button class="b2b-onglet actif" id="b2b-tab-activite" data-onglet="activite" role="tab" aria-selected="true" aria-controls="b2b-panel-activite">Activité clients</button>
     <button class="b2b-onglet" id="b2b-tab-plafonds" data-onglet="plafonds" role="tab" aria-selected="false" aria-controls="b2b-panel-plafonds" tabindex="-1">Plafond de dette &amp; accord de paiement</button>
     <button class="b2b-onglet" id="b2b-tab-ristournes" data-onglet="ristournes" role="tab" aria-selected="false" aria-controls="b2b-panel-ristournes" tabindex="-1" hidden>Ristournes</button>
+    <button class="b2b-onglet" id="b2b-tab-repartition" data-onglet="repartition" role="tab" aria-selected="false" aria-controls="b2b-panel-repartition" tabindex="-1">Répartition commerciale</button>
   </nav>
+  <section id="b2b-panel-repartition" role="tabpanel" aria-labelledby="b2b-tab-repartition" hidden>
+    <div class="b2b-card">
+      <div class="b2b-conditions-entete"><h4>Portefeuilles clients</h4><button type="button" class="btn btn-default btn-sm rep-actualiser">Actualiser</button></div>
+      <div class="bp-filtres">
+        <label>Rechercher un client<input class="form-control rep-recherche" placeholder="Nom, code ou ville"></label>
+        <label>Groupe<select class="form-control rep-filtre" data-cle="groupe"><option value="">Tous les groupes</option></select></label>
+        <label>Secteur<select class="form-control rep-filtre" data-cle="secteur"><option value="">Tous les secteurs</option></select></label>
+        <label>Commercial actuel<select class="form-control rep-filtre" data-cle="commercial"><option value="">Tous les portefeuilles</option></select></label>
+      </div>
+      <div class="rep-actions">
+        <label><input type="checkbox" class="rep-tous" disabled> Cocher les résultats</label>
+        <span class="rep-compte" role="status"></span>
+        <button type="button" class="btn btn-primary btn-sm rep-affecter" disabled>Affecter à un commercial</button>
+        <button type="button" class="btn btn-default btn-sm rep-tournee" disabled>Mettre en tournée</button>
+      </div>
+      <p class="rep-message" role="status"></p>
+      <div class="rep-liste"></div>
+    </div>
+  </section>
   <section id="b2b-panel-ristournes" role="tabpanel" aria-labelledby="b2b-tab-ristournes" hidden>
     <button type="button" class="btn btn-default btn-sm" id="b2b-recharger-ristournes">Recharger les ristournes</button>
     <div class="rs-wrap"></div>
