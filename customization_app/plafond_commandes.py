@@ -14,7 +14,7 @@ from frappe.utils import flt
 
 CHAMPS_PUBLICS = (
     "client", "nom", "groupe", "plafond_effectif", "source_plafond", "dette_livree",
-    "dette_non_livree", "a_rapprocher", "marge", "taux_utilisation", "etat",
+    "dette_non_livree", "dette_livree_non_datee", "a_rapprocher", "marge", "taux_utilisation", "etat",
     "atteint", "depasse", "ristourne_suspendue", "calcul_fiable",
 )
 

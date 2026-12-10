@@ -237,11 +237,13 @@ class TestSurLeSite(unittest.TestCase):
             regle = PP.regle_du_client(regles, v["client"], groupes.get(v["client"]))
             self.assertLessEqual(abs(ventilation["total"] - dettes[v["commande"]]["montant"]), .0011)
             self.assertAlmostEqual(ventilation["total"], sum(ventilation[k] for k in ("livree", "non_livree", "a_rapprocher")), places=3)
-            if not regle:
+            self.assertAlmostEqual(ventilation["livree"], ventilation.get("livree_non_datee", 0)
+                                   + sum(l["montant"] for l in ventilation["livraisons"]), places=3)
+            if not regle and not ventilation.get("livree_non_datee"):
                 self.assertIsNone(s)
             else:
-                self.assertIn(s["etat"], (PP.DELAI, PP.HORS, "a_rapprocher", "non_livree", "sous_seuil"))
-                self.assertLessEqual(s["montant_hors"], ventilation["livree"] + .001)
+                self.assertIn(s["etat"], (PP.DELAI, PP.HORS, "a_rapprocher", "a_verifier", "non_livree", "sous_seuil"))
+                self.assertLessEqual(s["montant_hors"], sum(l["montant"] for l in ventilation["livraisons"]) + .001)
             for lot in ventilation["livraisons"]:
                 self.assertEqual(str(frappe.db.get_value("Delivery Note", lot["bl"], "posting_date")), str(lot["jour"]))
         clients = [{"customer": c} for c in {v["client"] for v in ventes}]
@@ -299,7 +301,8 @@ class TestSurLeSite(unittest.TestCase):
             self.skipTest("aucune vente hors règle sur ce site")
         impayes = {v["client"] for v in ventes if v["situation"].get("motif") == "impaye"}
         negociables = [v for v in ventes if v["client"] not in impayes
-                       and not v["ventilation"]["a_rapprocher"] and v["situation"].get("motif") == "dette"]
+                       and not v["ventilation"]["a_rapprocher"] and not v["ventilation"].get("livree_non_datee")
+                       and v["situation"].get("motif") == "dette"]
         if not negociables:
             self.skipTest("aucune dette sans incident bancaire pour tester un délai négociable")
         v = max(negociables, key=lambda x: x["situation"]["retard"])

@@ -1,6 +1,6 @@
 """Expliquer une ventilation existante, sans déplacer ni recalculer la dette.
 
-Les frais identifiés sont un sous-ensemble du montant à rapprocher. Un paiement
+Les frais identifiés sont déjà compris dans le solde de dette. Un paiement
 partiel ne permet jamais de supposer que le timbre reste dû. La livraison totale
 d'une commande ne suffit pas non plus à dater son reliquat sur un BL arbitraire.
 """
@@ -69,9 +69,10 @@ def expliquer_rapprochement(donnees, ventilation):
     lecteur et du moteur sont toutes conservées dans ``motifs``.
     """
     inconnu = _montant(ventilation.get("a_rapprocher"))
+    affecte_commande = _montant(ventilation.get("livree_non_datee"))
     motifs = [str(m) for source in (donnees, ventilation) for m in source.get("anomalies") or []]
     preuves = []
-    resultat = {"frais_identifies": 0.0, "reste_a_expliquer": float(inconnu),
+    resultat = {"frais_identifies": 0.0, "frais_a_rapprocher": 0.0, "reste_a_expliquer": float(inconnu),
                 "commande_entierement_livree": False, "preuves": preuves, "motifs": motifs}
     commande, client = _nom(donnees.get("commande")), _nom(donnees.get("client"))
     lots = donnees.get("livraisons") or []
@@ -129,18 +130,23 @@ def expliquer_rapprochement(donnees, ventilation):
     frais_prouves = bool(entierement_livree and donnees.get("fifo_fiable", True)
                          and not couvertures and frais_documentes
                          and total_dettes == commercial + total_frais
-                         and inconnu >= total_frais)
+                         and inconnu + affecte_commande >= total_frais)
     if frais_prouves:
         resultat["frais_identifies"] = float(total_frais)
-        resultat["reste_a_expliquer"] = float(inconnu - total_frais)
+        resultat["frais_a_rapprocher"] = float(min(inconnu, total_frais))
+        resultat["reste_a_expliquer"] = float(inconnu - min(inconnu, total_frais))
         libelles = list(dict.fromkeys(_nom(f.get("description")) or _nom(f.get("compte")) for f in frais))
         preuves.append({"description": f"{total_frais:.3f} DT de frais fixes ({', '.join(libelles)}) sont identifiés "
-                        f"sur la commande {commande}, entièrement impayée. Ils sont déjà compris dans le solde à rapprocher.",
+                        f"sur la commande {commande}, entièrement impayée. Ils sont déjà compris dans son solde de dette.",
                         "documents": _documents(donnees, ajouter_livraisons=True)})
     elif frais and total_couvertures is not None and total_couvertures > ZERO:
         motifs.append("Des règlements couvrent déjà une partie de la commande : la part des frais restant due n’est pas déterminable.")
     elif frais and not frais_documentes:
         motifs.append("Les frais fixes ne sont pas suffisamment documentés pour être confirmés dans le solde dû.")
+
+    for affectation in ventilation.get("affectations_commandes") or []:
+        preuves.append({"description": affectation["preuve"],
+                        "documents": _documents(donnees, ajouter_livraisons=True)})
 
     if entierement_livree and resultat["reste_a_expliquer"] > 0:
         reste = _montant(resultat["reste_a_expliquer"])
@@ -158,5 +164,5 @@ def expliquer_rapprochement(donnees, ventilation):
                             "est retrouvé par ses références natives.",
                             "documents": _documents(donnees, facture=facture)})
     resultat["motifs"] = list(dict.fromkeys(motifs))
-    assert _montant(resultat["frais_identifies"]) + _montant(resultat["reste_a_expliquer"]) == inconnu
+    assert _montant(resultat["frais_a_rapprocher"]) + _montant(resultat["reste_a_expliquer"]) == inconnu
     return resultat

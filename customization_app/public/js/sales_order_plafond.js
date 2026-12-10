@@ -155,9 +155,10 @@
       }
       const couleur = r.niveau === "red" ? "var(--red-600,#c53030)" : r.niveau === "orange" ? "var(--orange-600,#ad5d00)" : "var(--text-color)";
       $p.html(`<div style="font-weight:600">Dette et accord de paiement</div>
-        ${accord}${r.comptant ? "<div>Dette autorisée pour cette commande · <b>0 DT</b></div>" : ""}<div>Plafond de dette du client : <b>${esc(montant(r.plafond_effectif))}</b> · Dette livrée : <b>${esc(montant(r.dette_livree))}</b> · Disponible : <b>${esc(montant(r.marge))}</b></div>
+        ${accord}${r.comptant ? "<div>Dette autorisée pour cette commande · <b>0 DT</b></div>" : ""}<div>Plafond de dette du client : <b>${esc(montant(r.plafond_effectif))}</b> · Dette sur commandes livrées : <b>${esc(montant(r.dette_livree))}</b> · Disponible : <b>${esc(montant(r.marge))}</b></div>
+        ${Number(r.dette_livree_non_datee) > 0.001 ? `<div class="text-muted" style="font-size:12px;margin-top:5px">Dont affecté aux commandes : <b>${esc(montant(r.dette_livree_non_datee))}</b>, sans rattachement à un bon de livraison daté.</div>` : ""}
         ${r.instruction ? `<div style="margin-top:7px;color:${couleur}">${esc(r.instruction)}</div>` : ""}
-        ${Number(r.a_rapprocher) > 0.001 ? '<div style="margin-top:8px"><button type="button" class="btn btn-sm btn-primary so-plafond-rapprochement">Voir le détail du rapprochement</button></div>' : ""}
+        ${Number(r.a_rapprocher) > 0.001 || Number(r.dette_livree_non_datee) > 0.001 ? '<div style="margin-top:8px"><button type="button" class="btn btn-sm btn-primary so-plafond-rapprochement">Voir le détail du rapprochement</button></div>' : ""}
         ${Number(r.montant_commande) > 0 ? `<div class="text-muted" style="font-size:12px;margin-top:5px">Si cette commande est entièrement livrée à crédit : ${esc(montant(r.encours_si_livree_a_credit))} d’encours. Le montant de cette commande n’est pas encore ajouté à la dette livrée.</div>` : ""}
         <button type="button" class="btn btn-xs btn-default so-plafond-revoir" style="margin-top:6px">Actualiser après un règlement</button>`);
       $p.find(".so-plafond-rapprochement").on("click", async function () {

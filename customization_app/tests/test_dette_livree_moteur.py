@@ -32,7 +32,9 @@ class TestDetteLivreeMoteur(unittest.TestCase):
             (Decimal(str(out[k])) for k in ("livree", "non_livree", "a_rapprocher")), Decimal("0")))
         self.assertTrue(all(out[k] >= 0 for k in ("livree", "non_livree", "a_rapprocher")))
         self.assertEqual(Decimal(str(out["livree"])), sum(
-            (Decimal(str(r["montant"])) for r in out["livraisons"]), Decimal("0")))
+            (Decimal(str(r["montant"])) for r in out["livraisons"]), Decimal(str(out["livree_non_datee"]))))
+        self.assertEqual(Decimal(str(out["livree_non_datee"])), sum(
+            (Decimal(str(r["montant"])) for r in out["affectations_commandes"]), Decimal("0")))
         return out
 
     def test_acompte_sur_livraison_partielle(self):

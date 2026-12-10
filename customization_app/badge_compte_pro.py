@@ -42,7 +42,8 @@ def noter(terme, montant, limite, jour, ouvert):
         terme["premier_retard"] = limite
 
 
-def evaluer_vente(vente, regle_lot, pieces, jour):
+def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
+    non_datee = flt((ventilation or {}).get("livree_non_datee"), 3) > 0
     termes = []
     for lot in vente["livraisons"]:
         regle = regle_lot(lot["jour"])
@@ -57,11 +58,18 @@ def evaluer_vente(vente, regle_lot, pieces, jour):
     couvert = sum(x["montant"] for x in couvertures)
     dette = sum(x["montant"] for x in vente["dettes"])
     # Un paiement manquant ou une écriture non affectée ne prouve aucun retard.
-    if abs(vente["total"] - couvert - dette) >= PP.SEUIL:
+    if not non_datee and abs(vente["total"] - couvert - dette) >= PP.SEUIL:
         return [], True
     for c in couvertures:
+        # Le rapprochement au niveau commande ne prouve pas l'échéance du
+        # reliquat. Garder seulement les dates de règlements explicitement
+        # rattachés à un BL, sans dater les paiements génériques par FIFO.
+        if non_datee and len(c["cibles"]) != 1:
+            continue
         piece = pieces.get(c["piece"])
         if piece is None or piece.mode_of_payment in PP.MODES_HORS:
+            if non_datee:
+                continue
             return [], True
         papier = PP.est_papier(piece.mode_of_payment)
         recu = getdate(piece.custom_reception_reglement_le) if piece.custom_reception_reglement_le else None
@@ -92,8 +100,14 @@ def evaluer_vente(vente, regle_lot, pieces, jour):
                     noter(t, part, t["limite"], recu, False)
             else:
                 noter(t, part, t["limite"], getdate(c["jour"]), False)
-        if c["cibles"] and reste >= PP.SEUIL:
+        if not non_datee and c["cibles"] and reste >= PP.SEUIL:
             return [], True
+    if non_datee:
+        # Les retards de règlements prouvés ci-dessus restent exploitables.
+        # La dette courante sera ajoutée uniquement par les BL datés du moteur.
+        for t in termes:
+            t["reste"] = 0
+        return termes, True
     if sum(t["reste"] for t in termes) < PP.SEUIL:
         for t in termes:
             t["reste"] = 0
@@ -102,14 +116,20 @@ def evaluer_vente(vente, regle_lot, pieces, jour):
     return termes, False
 
 
-def echeances_ouvertes_rapprochees(vente, config, accord, jour):
-    """Conserver les BL de dette prouvés même si l'historique soldé est incomplet."""
+def _ventilation_ouverte(vente, jour):
     from customization_app.dette_livree_moteur import ventiler_commande
+    try:
+        return ventiler_commande(vente, aujourdhui=jour)
+    except ValueError:
+        return None
+
+
+def echeances_ouvertes_rapprochees(vente, config, accord, jour, ventilation=None):
+    """Conserver les BL de dette prouvés même si l'historique soldé est incomplet."""
     from customization_app.echeances_paiement import contexte_par_bl
 
-    try:
-        ventilation = ventiler_commande(vente, aujourdhui=jour)
-    except ValueError:
+    ventilation = ventilation if ventilation is not None else _ventilation_ouverte(vente, jour)
+    if ventilation is None:
         return []
     ventilation["bases_echeances"] = contexte_par_bl(vente, ventilation)
     PP._situation_ventilee(ventilation, {"groupe": "Compte Pro"}, config, jour, accord)
@@ -121,16 +141,36 @@ def echeances_ouvertes_rapprochees(vente, config, accord, jour):
                 continue
             reste = t.get("montant_restant", lot["montant"])
             limite = getdate(t["limite"])
-            terme = dict(reste=reste, ouvert=0., tardif=0., retard=0, premier_retard=None)
+            terme = dict(bl=lot["bl"], numero=t.get("numero", 1), reste=reste,
+                         ouvert=0., tardif=0., retard=0, premier_retard=None)
             noter(terme, reste, limite, jour, True)
             termes.append(terme)
     return termes
 
 
-def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte=0):
+def _fusionner_echeances(termes):
+    """Une échéance payée tard puis encore ouverte reste un seul incident."""
+    fusion = {}
+    for terme in termes:
+        cle = (terme["bl"], terme["numero"])
+        if cle not in fusion:
+            fusion[cle] = dict(terme)
+            continue
+        cible = fusion[cle]
+        for champ in ("reste", "ouvert", "tardif"):
+            cible[champ] = flt(cible.get(champ, 0) + terme.get(champ, 0), 3)
+        for champ in ("retard", "retard_ouvert"):
+            cible[champ] = max(cible.get(champ, 0), terme.get(champ, 0))
+        dates = [d for d in (cible.get("premier_retard"), terme.get("premier_retard")) if d]
+        cible["premier_retard"] = min(dates) if dates else None
+    return list(fusion.values())
+
+
+def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte=0, non_datee=0):
     from customization_app.badges_client import badge_impaye
     if restant_impaye > 0 or perte > 0:
         return badge_impaye(restant_impaye, dette, perte)
+    doute = doute or flt(non_datee, 3) > 0
     debut = getdate(add_months(jour, -12))
     tard = [t for t in termes if flt(t["tardif"], 3) >= PP.SEUIL]
     recents = [t for t in tard if t["premier_retard"] and debut < t["premier_retard"] <= jour]
@@ -155,6 +195,8 @@ def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte
         texte += " Certaines pièces restent à rapprocher."
     if ouvert >= PP.SEUIL:
         texte += f" Solde en retard de {ouvert:.3f} DT, jusqu’à {jours} jours."
+    if flt(non_datee, 3) > 0:
+        texte += f" {non_datee:.3f} DT affectés à des commandes livrées ; échéances à vérifier sans BL daté attribué."
     return {"badge": badge, "detail": texte, "dette": dette}
 
 
@@ -210,17 +252,23 @@ def paiement(client, jour=None):
     for piece in pieces.values():
         piece.en_banque = piece.paid_to in banques
     termes, doute = [], facture_mixte or any(flt(pct) < 99.999 for pct in sur_facture.values())
+    non_datee = 0.
     for c, v in ventes.items():
+        ventilation = _ventilation_ouverte(v, jour) if any(flt(d.get("montant")) > 0 for d in v["dettes"]) else None
+        part_non_datee = flt((ventilation or {}).get("livree_non_datee"), 3)
+        non_datee = flt(non_datee + part_non_datee, 3)
+        doute |= part_non_datee > 0
         if (accords.get(c) or {}).get("aramex"):
-            lignes = echeances_ouvertes_rapprochees(v, config, accords[c], jour)
+            lignes = echeances_ouvertes_rapprochees(v, config, accords[c], jour, ventilation)
             termes.extend(lignes)
             doute |= bool(v["dettes"]) and not lignes
             continue
         def regle(date, accord=accords.get(c)):
             return PP.regle_vente(config, client, "Compte Pro", date, accord)
-        lignes, incertain = evaluer_vente(v, regle, pieces, jour)
+        lignes, incertain = evaluer_vente(v, regle, pieces, jour, ventilation)
         if incertain and v["dettes"]:
-            lignes = echeances_ouvertes_rapprochees(v, config, accords.get(c), jour)
+            ouvertes = echeances_ouvertes_rapprochees(v, config, accords.get(c), jour, ventilation)
+            lignes = _fusionner_echeances(lignes + ouvertes) if part_non_datee > 0 else ouvertes
         termes.extend(lignes)
         doute |= incertain and (bool(v["dettes"]) or any(getdate(l["jour"]) >= add_months(debut,-4) for l in v["livraisons"]))
     for f in lire_factures(factures_client, jour).values():
@@ -232,4 +280,5 @@ def paiement(client, jour=None):
                            ouvert=flt(ouvert), reste=flt(f["solde"]), retard=f["retard"]))
     if dette >= PP.SEUIL and not any(t.get("reste", t.get("ouvert", 0)) > 0 for t in termes):
         doute = True
-    return classer(termes, 0, doute, dette, jour, rejet_regle=any(i["regle_le"] > debut for i in regles))
+    return classer(termes, 0, doute, dette, jour, rejet_regle=any(i["regle_le"] > debut for i in regles),
+                   non_datee=non_datee)

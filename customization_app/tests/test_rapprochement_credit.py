@@ -27,6 +27,24 @@ class TestResumeRapprochement(TestCase):
         self.assertEqual(lignes, [])
         self.assertTrue(all(v == 0 for v in resume.values()))
 
+    def test_reliquat_affecte_a_sa_commande_impayee_jamais_a_une_soldee(self):
+        impayee = source()
+        impayee.update(company="SOCIETE", currency="TND")
+        soldee = deepcopy(impayee)
+        soldee.update(commande="SOLDEE", dettes=[], couvertures=[{"piece": "REGLEMENT", "montant": 276.962, "cibles": []}])
+        soldee["frais_fixes"][0]["name"] = "SOLDEE"
+        sources = {"SO": impayee, "SOLDEE": soldee}
+        avant = deepcopy(sources)
+        resume, lignes = R.resumer(sources, "2026-12-10")
+        self.assertEqual(sources, avant)
+        self.assertEqual((resume["total"], resume["livree"], resume["livree_non_datee"], resume["a_rapprocher"]),
+                         (276.962, 276.962, 1, 0))
+        par_commande = {l["commande"]: l for l in lignes}
+        self.assertEqual(par_commande["SO"]["affectations_commandes"][0]["commande"], "SO")
+        self.assertEqual(par_commande["SOLDEE"]["total"], 0)
+        self.assertEqual(par_commande["SOLDEE"]["affectations_commandes"], [])
+        self.assertEqual(resume["frais_identifies"], 1)
+
     def test_piece_synthetique_ne_devient_pas_lien_vers_un_paiement(self):
         data = source()
         data["dettes"][0]["piece"] = "solde:SO"

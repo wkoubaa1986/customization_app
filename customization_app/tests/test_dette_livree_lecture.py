@@ -82,10 +82,10 @@ class LectureFixture:
         self.bl = document("BL", 400, is_return=0)
         self.bl_items = [item("BL-L", 400, qty=4, stock_qty=4, conversion_factor=1,
                               against_sales_order="SO", so_detail="SO-L")]
-        self.payments = [row(name="D", party="CLIENT", payment_type="Receive", posting_date="2026-11-02",
+        self.payments = [row(name="D", party="CLIENT", company="A&S", payment_type="Receive", posting_date="2026-11-02",
                              paid_to="Dettes - A&S", paid_from="Clients", source_exchange_rate=1,
                              custom_source_sales_order="SO", reference_no="SO", mode_of_payment="Dettes"),
-                         row(name="P", party="CLIENT", payment_type="Receive", posting_date="2026-10-25",
+                         row(name="P", party="CLIENT", company="A&S", payment_type="Receive", posting_date="2026-10-25",
                              paid_to="Espèces - A&S", paid_from="Clients", source_exchange_rate=1,
                              custom_source_sales_order="SO", reference_no="SO", mode_of_payment="Espèces")]
         self.refs = [row(name="REF-D", parent="D", reference_doctype="Sales Order", reference_name="SO", allocated_amount=700),
@@ -97,10 +97,12 @@ class LectureFixture:
         self.known_bls = {"BL", "BL-EXTERNE"}
         self.returns = {}
         self.return_items = {}
+        self.order_taxes = []
+        self.journals = []
 
     def documents(self, kind, names):
         if kind == "Sales Order":
-            return ({}, {}, {}) if self.missing else ({"SO": self.order}, {"SO": self.order_items}, defaultdict(list))
+            return ({}, {}, {}) if self.missing else ({"SO": self.order}, {"SO": self.order_items}, {"SO": self.order_taxes})
         if kind == "Delivery Note":
             return {"BL": self.bl, **self.returns}, {"BL": self.bl_items, **self.return_items}, defaultdict(list)
         if kind == "Sales Invoice":
@@ -115,7 +117,7 @@ class LectureFixture:
         if "FROM `tabPayment Entry Reference`" in query:
             return self.refs
         if "FROM `tabJournal Entry`" in query:
-            return []
+            return self.journals
         raise AssertionError(query)
 
     def sql_list(self, query, args=None):
@@ -138,6 +140,41 @@ class LectureFixture:
 
 
 class TestLectureDetteLivree(ReaderTestCase):
+    def test_reliquat_refuse_si_societe_piece_dette_ou_couverture_incoherente(self):
+        def scenario():
+            fixture = LectureFixture()
+            fixture.order.base_grand_total = 1001
+            fixture.order_taxes = [row(charge_type="Actual", base_tax_amount_after_discount_amount=1,
+                                       account_head="Timbre", description="Timbre")]
+            fixture.bl.base_grand_total = fixture.bl_items[0].base_net_amount = 1000
+            fixture.bl_items[0].qty = fixture.bl_items[0].stock_qty = 10
+            fixture.payments[1].reference_no = "BL"
+            fixture.refs[1].allocated_amount = 301
+            return fixture
+
+        baseline = ventiler_commande(scenario().read(), "2026-12-08")
+        self.assertEqual((baseline["livree_non_datee"], baseline["a_rapprocher"]), (1, 0))
+        for index in (0, 1):
+            for company in ("AUTRE", "", None):
+                with self.subTest(piece=index, company=company):
+                    fixture = scenario()
+                    fixture.payments[index].company = company
+                    resultat = ventiler_commande(fixture.read(), "2026-12-08")
+                    self.assertEqual((resultat["livree_non_datee"], resultat["a_rapprocher"]), (0, 1))
+                    self.assertEqual(resultat["total"], baseline["total"])
+                    self.assertEqual(resultat["livraisons"], baseline["livraisons"])
+        fixture = scenario()
+        fixture.payments[0].party = "AUTRE CLIENT"
+        self.assertEqual(ventiler_commande(fixture.read(), "2026-12-08")["livree_non_datee"], 0)
+
+    def test_societe_et_client_decriture_diverse_conserves_sans_devise_inventee(self):
+        fixture = LectureFixture()
+        fixture.journals = [row(piece="JE", company="AUTRE", jour="2026-11-02", voucher_type="Journal Entry",
+                                ligne="JE-L", party="CLIENT", account="Clients", montant=5, dt="Sales Order", dn="SO")]
+        couverture = next(p for p in fixture.read()["couvertures"] if p["piece"] == "JE")
+        self.assertEqual((couverture["company"], couverture["client"], couverture["montant"]), ("AUTRE", "CLIENT", 5))
+        self.assertNotIn("currency", couverture)  # credit-debit est déjà en devise société.
+
     def test_bl_rejete_conserve_pour_verification_des_droits(self):
         fixture = LectureFixture()
         fixture.bl.company = "AUTRE SOCIETE"

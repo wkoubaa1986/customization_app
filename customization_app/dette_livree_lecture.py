@@ -151,7 +151,8 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
                           "complet": False, "fifo_fiable": False}
     if not orders:
         return missing
-    out = {c: {"commande": c, "client": h.customer, "total": 0.0, "montant_non_livre": 0.0,
+    out = {c: {"commande": c, "client": h.customer, "company": h.company, "currency": h.currency,
+               "total": 0.0, "montant_non_livre": 0.0,
                "livraisons": [], "dettes": [], "couvertures": [], "anomalies": [], "complet": False,
                "fifo_fiable": True, "frais_fixes": [], "preuves_rapprochement": [], "factures": []} for c, h in orders.items()}
 
@@ -297,7 +298,7 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
     piece_names = {d["piece"] for c in out for d in components.get(c, []) if d.get("piece")}
     clients = tuple({v["client"] for v in out.values()})
     payments = {r.name: r for r in frappe.db.sql(
-        "SELECT name, party, payment_type, posting_date, paid_to, paid_from, mode_of_payment, "
+        "SELECT name, party, company, payment_type, posting_date, paid_to, paid_from, mode_of_payment, "
         "source_exchange_rate, custom_source_sales_order, reference_no, remarks "
         "FROM `tabPayment Entry` WHERE docstatus=1 AND party_type='Customer' AND party IN %s "
         "AND (posting_date<=%s OR name IN %s)", (clients, today, tuple(piece_names) or ("",)), as_dict=True)}
@@ -307,7 +308,7 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
             payment_refs[r.parent].append(r)
     invoice_names = {r.reference_name for rr in payment_refs.values() for r in rr if r.reference_doctype == "Sales Invoice"}
     journals = frappe.db.sql(
-        "SELECT je.name AS piece, je.posting_date AS jour, je.voucher_type, a.name AS ligne, a.party, a.account, "
+        "SELECT je.name AS piece, je.company, je.posting_date AS jour, je.voucher_type, a.name AS ligne, a.party, a.account, "
         "a.credit-a.debit AS montant, a.reference_type AS dt, a.reference_name AS dn "
         "FROM `tabJournal Entry` je JOIN `tabJournal Entry Account` a ON a.parent=je.name "
         "WHERE je.docstatus=1 AND je.posting_date<=%s AND a.party_type='Customer' AND a.party IN %s "
@@ -412,6 +413,7 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
                 continue
             p = payments.get(name);targets, evidence = debt_targets(c, p, payment_refs.get(name, []))
             entry = combined.setdefault(name, {"piece": name, "montant": 0.0, "cibles": targets,
+                                               "company": p.company if p else None, "client": p.party if p else None,
                                                "nature": d.get("nature") or "Dettes", "preuve": evidence,
                                                "jour": str(d.get("jour") or (p.posting_date if p else ""))})
             entry["montant"] = flt(entry["montant"] + amount, 3)
@@ -424,13 +426,14 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
 
     coverage = defaultdict(dict)
 
-    def cover(c, piece, amount, targets, day, piece_type="Payment Entry"):
+    def cover(c, piece, amount, targets, day, company, client, piece_type="Payment Entry"):
         if amount < -EPS:
             flag([c], f"{piece} : remboursement ou débit client à rapprocher")
             return
         if amount <= 0:
             return
         entry = coverage[c].setdefault(piece, {"piece": piece, "piece_type": piece_type,
+                                              "company": company, "client": client,
                                               "montant": 0.0, "cibles": set(), "jour": str(day)})
         entry["montant"] += amount
         entry["cibles"].update(targets)
@@ -451,7 +454,7 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
             for c in cs:
                 targets = ([p.reference_no] if explicit_bl(p.reference_no)
                            else sorted(invoice_lots.get((r.reference_name, c), set()) & valid_lots[c]) if r.reference_doctype == "Sales Invoice" else [])
-                cover(c, name, _n(r.allocated_amount) * (_n(p.source_exchange_rate) or 1) * (1 if p.payment_type == "Receive" else -1), targets, p.posting_date)
+                cover(c, name, _n(r.allocated_amount) * (_n(p.source_exchange_rate) or 1) * (1 if p.payment_type == "Receive" else -1), targets, p.posting_date, p.company, p.party)
     for row in journals:
         if row.voucher_type == "Credit Note":
             # Le retour physique a déjà réduit la valeur livrée/commandée.
@@ -459,7 +462,7 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
         cs = destinations(row.dt, row.dn, client=row.party)
         for c in cs:
             targets = sorted(invoice_lots.get((row.dn, c), set()) & valid_lots[c]) if row.dt == "Sales Invoice" else []
-            cover(c, row.piece, _n(row.montant), targets, row.jour, "Journal Entry")
+            cover(c, row.piece, _n(row.montant), targets, row.jour, row.company, row.party, "Journal Entry")
     for c, v in out.items():
         v["couvertures"] = [dict(x, montant=flt(x["montant"], 3), cibles=sorted(x["cibles"])) for x in coverage[c].values()]
         v["anomalies"] = list(dict.fromkeys(v["anomalies"]))

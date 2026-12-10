@@ -57,27 +57,42 @@
       ${pieces ? `<div class="rc-pieces">${pieces}</div>` : ""}</li>`;
   }
 
+  function affectationCommande(row, pieces) {
+    const commande = row?.commande ? lien({doctype: "Sales Order", name: row.commande}) : "la commande concernée";
+    const piece = (Array.isArray(pieces) ? pieces : []).find(document => document.name === row?.piece);
+    return `<li><strong>${esc(montant(row?.montant))}</strong> affectés à ${commande}.
+      ${row?.piece ? `<div class="rc-pieces">${piece ? lien(piece) : "Pièce " + esc(row.piece)}</div>` : ""}
+      ${row?.preuve ? `<p>${esc(row.preuve)}</p>` : ""}</li>`;
+  }
+
   function commande(row) {
     const pieces = documents(row.documents, true);
     const motifs = raisons(row.motifs);
     const listePreuves = Array.isArray(row.preuves) ? row.preuves : [];
     const preuves = listePreuves.map(preuve).join("");
-    const explication = listePreuves.find(item => item?.description)?.description;
+    const affectations = (Array.isArray(row.affectations_commandes) ? row.affectations_commandes : []).filter(Boolean);
+    const explication = affectations.find(item => item.preuve)?.preuve || listePreuves.find(item => item?.description)?.description;
     const restant = Number(row.a_rapprocher);
     const connu = row.a_rapprocher != null && Number.isFinite(restant);
     const titre = row.commande ? lien({doctype: "Sales Order", name: row.commande}) : "Commande non consultable";
-    const statut = !connu ? "Montant à vérifier" : restant > 0.001 ? "Affectation à vérifier" : "Affectation identifiée";
+    const nonDatee = Number(row.livree_non_datee) > 0.001;
+    const statut = !connu ? "Montant à vérifier" : restant > 0.001 ? "Affectation à vérifier"
+      : nonDatee ? "Affecté à la commande" : "Affectation identifiée";
     return `<article class="rc-commande">
       <div class="rc-commande-tete"><strong>${titre}</strong>
         <span class="rc-statut ${!connu || restant > 0.001 ? "rc-attention" : ""}">${statut}</span></div>
       <dl class="rc-montants">
         <div><dt>Solde</dt><dd><bdi>${esc(montant(row.total))}</bdi></dd></div>
-        <div><dt>Rattaché aux livraisons</dt><dd><bdi>${esc(montant(row.livree))}</bdi></dd></div>
+        <div><dt>Dette sur commandes livrées</dt><dd><bdi>${esc(montant(row.livree))}</bdi></dd></div>
+        ${nonDatee ? `<div><dt>Dont affecté à la commande</dt><dd><bdi>${esc(montant(row.livree_non_datee))}</bdi></dd></div>` : ""}
         <div><dt>Non livré</dt><dd><bdi>${esc(montant(row.non_livree))}</bdi></dd></div>
         <div><dt>À rapprocher</dt><dd><bdi>${esc(montant(row.a_rapprocher))}</bdi></dd></div>
         ${row.frais_identifies != null && Number(row.frais_identifies) > 0 ? `<div><dt>Dont frais identifiés</dt><dd><bdi>${esc(montant(row.frais_identifies))}</bdi></dd></div>` : ""}
       </dl>
+      ${nonDatee ? '<p class="rc-note rc-non-datee">La part affectée à la commande est comprise dans la dette sur commandes livrées, sans rattachement à un bon de livraison daté.</p>' : ""}
       ${explication ? `<p class="rc-explication">${esc(explication)}</p>` : ""}
+      ${affectations.length ? `<details class="rc-affectations"><summary>Affectations aux commandes impayées (${affectations.length})</summary>
+        <ul>${affectations.map(affectation => affectationCommande(affectation, row.documents)).join("")}</ul></details>` : ""}
       ${pieces ? `<div class="rc-pieces">${pieces}</div>` : ""}
       ${motifs ? `<details class="rc-motifs"><summary>Points à vérifier (${row.motifs.filter(Boolean).length})</summary><ul>${motifs}</ul></details>` : ""}
       ${preuves ? `<details><summary>Voir les preuves de rattachement</summary><ul class="rc-preuves">${preuves}</ul></details>` : ""}
@@ -184,18 +199,20 @@
 
   function rendre(data) {
     const s = data.resume;
-    const mesures = [["Solde comptable", s.total], ["Rattaché aux livraisons", s.livree],
-      ["Non livré", s.non_livree], ["À rapprocher", s.a_rapprocher], ["Dont frais identifiés", s.frais_identifies]];
+    const mesures = [["Solde comptable", s.total], ["Dette sur commandes livrées", s.livree]];
+    if (s.livree_non_datee != null) mesures.push(["Dont affecté à la commande", s.livree_non_datee]);
+    mesures.push(["Non livré", s.non_livree], ["À rapprocher", s.a_rapprocher], ["Dont frais identifiés", s.frais_identifies]);
     const kpis = mesures.map(([nom, valeur]) => `<div class="rc-kpi"><span>${nom}</span><strong><bdi>${esc(montant(valeur))}</bdi></strong></div>`).join("");
     const anomalies = raisons(data.anomalies_client);
     const retrouves = liensRetrouves(data.liens_retrouves);
     const lectureSeule = Array.isArray(data.plan_liens?.liens_lecture_seule) ? data.plan_liens.liens_lecture_seule : [];
     return `${style}<section class="rc-rapport">
       <p class="rc-meta"><strong>${esc(data.nom || data.client)}</strong>${data.date ? " · Analyse du " + esc(frappe.datetime.str_to_user(data.date)) : ""}</p>
-      <p>Les références des pièces permettent de retrouver leurs liens. Un montant peut être identifié sur une commande tout en restant à affecter à une livraison précise.</p>
+      <p>Le rapport distingue les dettes rattachées à un bon de livraison et celles affectées à une commande entièrement livrée.</p>
       <p class="rc-note">L’analyse ne modifie aucun document.${planApplicable(data) ? " Seuls les liens prouvés peuvent être complétés avec le bouton prévu." : ""}</p>
       <div class="rc-resume">${kpis}</div>
-      <p class="rc-note">Les frais identifiés font partie du montant à rapprocher ; ils ne s’y ajoutent pas.</p>
+      ${Number(s.livree_non_datee) > 0.001 ? '<p class="rc-note rc-non-datee">La part affectée à la commande est déjà comprise dans la dette sur commandes livrées. Elle n’est pas attribuée à un bon de livraison daté.</p>' : ""}
+      <p class="rc-note">Les frais identifiés font partie du solde de dette ; ils ne s’y ajoutent pas.</p>
       ${anomalies ? `<div class="rc-motifs"><strong>Points à vérifier sur le compte client</strong><ul>${anomalies}</ul></div>` : ""}
       ${retrouves ? `<details class="rc-liens"><summary>Liens retrouvés dans les pièces (${data.liens_retrouves.length})</summary><ul>${retrouves}</ul></details>` : ""}
       ${lectureSeule.length ? `<details class="rc-lecture-seule"><summary>Liens consultables uniquement (${lectureSeule.length})</summary>

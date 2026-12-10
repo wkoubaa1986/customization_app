@@ -57,12 +57,14 @@ def _verifier_documents(documents):
 
 
 def resumer(sources, jour):
-    """PURE. Les frais identifiés sont inclus dans le montant à rapprocher."""
+    """PURE. Les frais et reliquats affectés sont déjà compris dans le solde."""
     lignes = []
     for name, source in sources.items():
         ventilation = ventiler_commande(source, jour)
         explication = ventilation["rapprochement"]
         lignes.append({"commande": name, **{k: ventilation[k] for k in ("total", "livree", "non_livree", "a_rapprocher")},
+                       "livree_non_datee": ventilation["livree_non_datee"],
+                       "affectations_commandes": ventilation["affectations_commandes"],
                        "frais_identifies": explication["frais_identifies"],
                        "reste_a_expliquer": explication["reste_a_expliquer"],
                        "commande_entierement_livree": explication["commande_entierement_livree"],
@@ -70,7 +72,7 @@ def resumer(sources, jour):
                        "documents": _documents_source(source)})
     lignes.sort(key=lambda l: (-l["a_rapprocher"], -l["total"], l["commande"]))
     resume = {k: float(sum((Decimal(str(l[k])) for l in lignes), Decimal(0)))
-              for k in ("total", "livree", "non_livree", "a_rapprocher", "frais_identifies", "reste_a_expliquer")}
+              for k in ("total", "livree", "livree_non_datee", "non_livree", "a_rapprocher", "frais_identifies", "reste_a_expliquer")}
     return resume, lignes
 
 

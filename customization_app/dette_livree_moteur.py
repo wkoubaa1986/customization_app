@@ -69,8 +69,10 @@ def ventiler_commande(donnees: dict, aujourdhui=None) -> dict:
     générique sur plusieurs livraisons ou une commande partiellement livrée,
     FIFO n'est permis que si les deux rapprochements se tiennent au millime :
     total = couvertures + dettes = livraisons nettes + non-livré. Les paiements
-    ciblés sont affectés avant les paiements génériques. Toute contradiction
-    ou portion impossible à attribuer reste « à rapprocher ».
+    ciblés sont affectés avant les paiements génériques. Un reliquat peut ensuite
+    être reconnu sur sa commande entièrement livrée si son TTC est rapproché
+    exactement, frais compris : il rejoint ``livree``, avec ``livree_non_datee``
+    comme sous-total sans BL ni date inventés. Le reste demeure « à rapprocher ».
     """
     today = _jour(aujourdhui) if aujourdhui is not None else date.today()
     if today is None:
@@ -263,6 +265,16 @@ def ventiler_commande(donnees: dict, aujourdhui=None) -> dict:
     resultat = {"commande": donnees.get("commande"), "client": donnees.get("client"),
                 "total": float(somme_dettes), "livree": float(livree), "non_livree": float(non_livree),
                 "a_rapprocher": float(a_rapprocher), "livraisons": lignes, "anomalies": sorted(anomalies)}
+    # Une commande entièrement livrée et rapprochée TTC peut porter un reliquat
+    # certain même si les règlements ne désignent pas un BL précis. Ce montant
+    # reste sur sa commande source impayée, sans créer de date ni déplacer de paiement.
+    from customization_app.rapprochement_commandes import affecter_reliquat
+    rattachement = affecter_reliquat(donnees, resultat, today)
+    reconnu = _montant(rattachement["montant"], "reliquat affecté à la commande")
+    assert ZERO <= reconnu <= a_rapprocher
+    resultat.update(livree=float(livree + reconnu), a_rapprocher=float(a_rapprocher - reconnu),
+                    livree_non_datee=float(reconnu), affectations_commandes=rattachement["affectations"])
+    assert somme_dettes == sum((_montant(resultat[k], k) for k in ("livree", "non_livree", "a_rapprocher")), ZERO)
     from customization_app.rapprochement_montants import expliquer_rapprochement
     resultat["rapprochement"] = expliquer_rapprochement(donnees, resultat)
     return resultat

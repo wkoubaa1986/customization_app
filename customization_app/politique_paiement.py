@@ -443,7 +443,10 @@ def _situation_ventilee(ventilation: dict, fiche: dict, r: dict, aujourdhui=None
     details = []
     # Le seuil historique porte sur la vente : plusieurs petits BL ne doivent pas
     # faire disparaître une dette livrée significative une fois additionnés.
-    seuil_lot = .001 if flt(ventilation.get("livree")) >= SEUIL else SEUIL
+    # La part reconnue sur une commande livrée sans BL daté compte au plafond,
+    # jamais pour rendre un petit solde daté artificiellement en retard.
+    montant_date = sum(lot["montant"] for lot in lots.values())
+    seuil_lot = .001 if flt(montant_date, 3) >= SEUIL else SEUIL
     for lot in sorted(lots.values(), key=lambda l: (l["jour"], l["bl"])):
         lot["montant"] = flt(lot["montant"], 3)
         regle = regle_vente(r, ventilation["client"], fiche.get("groupe"), lot["jour"], accord_commande)
@@ -475,6 +478,8 @@ def _situation_ventilee(ventilation: dict, fiche: dict, r: dict, aujourdhui=None
     elif flt(ventilation.get("a_rapprocher")) > .001 or any((l.get("situation") or {}).get("etat") == "a_rapprocher" for l in details):
         summary = dict(next((l["situation"] for l in details if (l.get("situation") or {}).get("etat") == "a_rapprocher"), {}))
         summary.update(etat="a_rapprocher", retard=0, motif="a_rapprocher")
+    elif flt(ventilation.get("livree_non_datee"), 3) > 0:
+        summary = {"etat": "a_verifier", "retard": 0, "motif": "livree_non_datee"}
     elif dans:
         summary = dict(min(dans, key=lambda l: l["situation"]["limite"])["situation"])
     elif any((l.get("situation") or {}).get("etat") == "suivi_facture" for l in details):
@@ -507,15 +512,16 @@ def dettes_livrees(commandes=None, aujourdhui=None, r=None) -> dict[str, dict]:
             from customization_app.rapport_prime import _dettes_ouvertes
             montant = flt((_dettes_ouvertes().get(commande) or {}).get("montant"), 3)
             ventilation = {"commande": commande, "client": d["client"], "total": montant,
-                           "livree": 0.0, "non_livree": 0.0, "a_rapprocher": montant,
-                           "livraisons": [], "anomalies": list(d.get("anomalies") or []) + [str(exc)]}
+                           "livree": 0.0, "livree_non_datee": 0.0, "non_livree": 0.0, "a_rapprocher": montant,
+                           "livraisons": [], "affectations_commandes": [],
+                           "anomalies": list(d.get("anomalies") or []) + [str(exc)]}
         from customization_app.echeances_paiement import contexte_par_bl
         ventilation["bases_echeances"] = contexte_par_bl(d, ventilation)
         fiche = fiches.get(d["client"], {})
         situation = _situation_ventilee(ventilation, fiche, regles_lues, aujourdhui, accords.get(commande))
         # Un groupe sans règle conserve la ventilation, sans inventer une conformité de délai.
         dates = [lot["jour"] for lot in ventilation.get("livraisons") or []]
-        if commande not in accords and not any(regle_du_client(regles_lues, d["client"], fiche.get("groupe"), jour)
+        if not flt(ventilation.get("livree_non_datee"), 3) and commande not in accords and not any(regle_du_client(regles_lues, d["client"], fiche.get("groupe"), jour)
                    for jour in dates or [aujourdhui or nowdate()]):
             situation = None
         out[commande] = {"commande": commande, "client": d["client"], "montant": ventilation["livree"],
@@ -572,7 +578,7 @@ def situations(ventes: list[dict], aujourdhui=None, r: dict | None = None) -> di
 
 
 def ventes_en_dette(aujourdhui=None) -> list[dict]:
-    """Soldes ouverts ventilés par livraison ; le montant jugé exclut non-livré et non-attribuable."""
+    """Soldes ouverts livrés ; seuls les BL datés peuvent être jugés sur leur délai."""
     return list(dettes_livrees(aujourdhui=aujourdhui).values())
 
 
@@ -587,11 +593,12 @@ def completer_relance(clients: list[dict]) -> None:
         ventilations = {}
         for vente in ventes:
             v = vente["ventilation"]
-            e = ventilations.setdefault(vente["client"], {"total": 0.0, "livree": 0.0, "non_livree": 0.0,
-                                                          "a_rapprocher": 0.0, "livraisons": [], "anomalies": []})
-            for k in ("total", "livree", "non_livree", "a_rapprocher"):
-                e[k] = flt(e[k] + flt(v[k]), 3)
+            e = ventilations.setdefault(vente["client"], {"total": 0.0, "livree": 0.0, "livree_non_datee": 0.0,
+                "non_livree": 0.0, "a_rapprocher": 0.0, "livraisons": [], "affectations_commandes": [], "anomalies": []})
+            for k in ("total", "livree", "livree_non_datee", "non_livree", "a_rapprocher"):
+                e[k] = flt(e[k] + flt(v.get(k)), 3)
             e["livraisons"].extend(v.get("livraisons") or [])
+            e["affectations_commandes"].extend(v.get("affectations_commandes") or [])
             e["anomalies"].extend(x for x in v.get("anomalies") or [] if x not in e["anomalies"])
         fiches = _clients(tuple({c["customer"] for c in clients or [] if c.get("customer")}))
         jour = getdate(nowdate())
@@ -600,8 +607,8 @@ def completer_relance(clients: list[dict]) -> None:
         return
     for c in clients or []:
         c["hors_regle"] = par_client.get(c.get("customer"))
-        v = ventilations.get(c.get("customer"), {"total": 0.0, "livree": 0.0, "non_livree": 0.0,
-                                               "a_rapprocher": 0.0, "livraisons": [], "anomalies": []})
+        v = ventilations.get(c.get("customer"), {"total": 0.0, "livree": 0.0, "livree_non_datee": 0.0,
+            "non_livree": 0.0, "a_rapprocher": 0.0, "livraisons": [], "affectations_commandes": [], "anomalies": []})
         # Certaines pièces du solde client ne sont rattachées à aucune commande : elles restent visibles.
         ecart = flt(flt(c.get("total", v["total"])) - v["total"], 3)
         if ecart > .001:
@@ -611,8 +618,8 @@ def completer_relance(clients: list[dict]) -> None:
         elif ecart < -.001:
             # Un crédit non affecté peut réduire le solde client sans identifier le BL soldé.
             # Le répartir arbitrairement fabriquerait une ancienneté et un montant à relancer.
-            v = {"total": flt(c["total"], 3), "livree": 0.0, "non_livree": 0.0,
-                 "a_rapprocher": flt(c["total"], 3), "livraisons": [],
+            v = {"total": flt(c["total"], 3), "livree": 0.0, "livree_non_datee": 0.0, "non_livree": 0.0,
+                 "a_rapprocher": flt(c["total"], 3), "livraisons": [], "affectations_commandes": [],
                  "anomalies": list(v["anomalies"]) + ["Solde des commandes supérieur au solde client : crédits à rapprocher."]}
             c["hors_regle"] = None
         c["dette_livree"] = v

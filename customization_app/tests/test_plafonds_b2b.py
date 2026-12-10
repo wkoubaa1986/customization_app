@@ -48,6 +48,17 @@ class TestCalculPlafonds(unittest.TestCase):
         l=P.calculer_ligne({'name':'C','customer_group':'Compte Pro'},1800,3600,60,{'livree':100,'non_livree':10000,'a_rapprocher':50,'total':10150})
         self.assertEqual(l['marge'],1400);self.assertFalse(l['ristourne_suspendue'])
 
+    def test_reliquat_commande_livree_consomme_plafond_une_seule_fois(self):
+        v={'total':2083.362,'livree':2083.362,'livree_non_datee':34.72,'non_livree':0,'a_rapprocher':0}
+        l=P.calculer_ligne({'name':'C','customer_group':'Compte Pro'},1800,3600,30,v,
+                          {'manuel_actif':1,'plafond_manuel':7500})
+        self.assertEqual(l['dette_livree'],2083.362)
+        self.assertEqual(l['dette_livree_non_datee'],34.72)
+        self.assertEqual(l['marge'],5416.638)
+        self.assertEqual(l['a_rapprocher'],0)
+        self.assertTrue(l['calcul_fiable'])
+        self.assertEqual(C.instruction_commande(l)['dette_livree_non_datee'],34.72)
+
 class TestInstructions(unittest.TestCase):
     def etat(self,dette=100,cap=500):
         return {'client':'C','groupe':'Compte Pro','dette_livree':dette,'plafond_effectif':cap,'ristourne_suspendue':dette>0 and dette>=cap,'marge':max(0,cap-dette)}

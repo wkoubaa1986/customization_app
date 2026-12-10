@@ -22,7 +22,7 @@ class TestExplicationRapprochement(TestCase):
         avant = deepcopy((data, ventilation))
         r = expliquer_rapprochement(data, ventilation)
         self.assertEqual((data, ventilation), avant)
-        self.assertAlmostEqual(r["frais_identifies"] + r["reste_a_expliquer"], ventilation["a_rapprocher"], places=9)
+        self.assertAlmostEqual(r["frais_a_rapprocher"] + r["reste_a_expliquer"], ventilation["a_rapprocher"], places=9)
         self.assertTrue(set(data.get("anomalies", []) + ventilation.get("anomalies", [])) <= set(r["motifs"]))
         return r
 
@@ -34,6 +34,15 @@ class TestExplicationRapprochement(TestCase):
         self.assertEqual(r["preuves"][0]["documents"], [
             {"doctype": "Sales Order", "name": "SO"}, {"doctype": "Payment Entry", "name": "PE"},
             {"doctype": "Delivery Note", "name": "DN"}])
+
+    def test_frais_affectes_a_commande_restent_inclus_dans_la_dette(self):
+        data = source()
+        data.update(company="SOCIETE", currency="TND")
+        v = ventiler_commande(data, "2026-12-10")
+        r = self.expliquer(data, v)
+        self.assertEqual((v["total"], v["livree"], v["livree_non_datee"], v["a_rapprocher"]), (276.962, 276.962, 1, 0))
+        self.assertEqual((r["frais_identifies"], r["frais_a_rapprocher"], r["reste_a_expliquer"]), (1, 0, 0))
+        self.assertTrue(any("affect" in p["description"].lower() for p in r["preuves"]))
 
     def test_ancienne_commande_partiellement_payee_ne_soustrait_pas_timbre(self):
         data = source()

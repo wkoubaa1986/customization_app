@@ -7,9 +7,12 @@ This app allows changing some functionalities in ERPNext
 Dans une fiche Client, Commande client ou Facture de vente, **Consulter → Rapprochement des pièces**
 retrouve les liens entre les commandes, les factures, les bons de livraison et les règlements.
 Le rapport explique les montants restant dus, les frais identifiés et les références qui demandent
-encore une vérification. « Dont frais identifiés » est compris dans « À rapprocher », jamais ajouté
-à la dette. Une commande entièrement livrée peut conserver un solde dont la répartition entre ses
-livraisons reste inconnue : aucune date d’échéance n’est inventée.
+encore une vérification. « Dont frais identifiés » est déjà compris dans le solde de dette.
+Un reliquat est affecté uniquement à sa commande source encore impayée lorsqu’elle est entièrement
+livrée et rapprochée TTC au millime, frais documentés comptés une seule fois. Il entre dans la dette
+livrée utilisée pour le plafond, sans modifier les règlements ni répartir de montant sur une commande
+soldée. La part sans BL précis reste distincte : aucune date d’échéance ni ancienneté n’est inventée.
+L’écart global du compte client ne sert pas de tolérance pour effacer une différence par commande.
 
 Les liens sont retrouvés par les identifiants déjà présents dans les pièces, avec vérification du
 client, de la société, de la devise et de la validation des documents. Un montant, une date ou un
