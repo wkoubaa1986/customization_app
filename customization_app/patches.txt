@@ -248,5 +248,6 @@ customization_app.patches.date_livraison_osm_selon_tache
 # Chèque/traite à la livraison : réception sous 2 jours et banque sous 7 jours.
 customization_app.patches.profil_cheque_livraison
 customization_app.patches.badges_paiement_tous_clients
+customization_app.patches.profils_initiaux_historique
 # Grosses commandes (> 1 000 DT livrés) relancées par celui qui les a créées ; Néjib et Wassim → Salma (10/12/2026).
 customization_app.patches.relance_commandes_createur

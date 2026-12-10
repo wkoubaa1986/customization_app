@@ -10,6 +10,8 @@ from customization_app.profils_paiement import ANCIENS_PROFILS, MODELES_FACTURE,
 CHAMP = "custom_condition_paiement_commande"
 FIGE = "custom_accord_paiement_valide"
 CHAMP_MODELE_ARAMEX = "custom_contre_remboursement_aramex"
+CHAMPS_ACCORD_VALIDE = ("profil_paiement", "type_profil", "depart_delai", "delais_tranches",
+                        "libelle_profil", "jours_dette", "jours_echeance", "accord", "accord_commande", "aramex")
 
 
 def modele_aramex(nom):
@@ -60,9 +62,7 @@ def figer(doc, method=None):
     if doc.docstatus == 0:
         doc.set(FIGE, None)
         return
-    champs = ("profil_paiement", "type_profil", "depart_delai", "delais_tranches", "libelle_profil",
-              "jours_dette", "jours_echeance", "accord", "accord_commande", "aramex")
-    doc.set(FIGE, json.dumps({k: regle[k] for k in champs if regle and k in regle}, ensure_ascii=False))
+    doc.set(FIGE, json.dumps({k: regle[k] for k in CHAMPS_ACCORD_VALIDE if regle and k in regle}, ensure_ascii=False))
 
 
 def accords_valides(commandes, customer=None):

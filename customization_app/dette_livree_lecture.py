@@ -38,7 +38,7 @@ def _documents(doctype, names):
     if not names:
         return {}, {}, {}
     dates = "transaction_date" if doctype == "Sales Order" else "posting_date"
-    extra = ", per_delivered" if doctype == "Sales Order" else ", is_return, return_against"
+    extra = ", per_delivered, per_billed" if doctype == "Sales Order" else ", is_return, return_against"
     headers = {r.name: r for r in frappe.db.sql(
         f"SELECT name, customer, company, {dates} AS jour, currency, conversion_rate, base_grand_total, "
         f"base_net_total, base_total_taxes_and_charges{extra} FROM `tab{doctype}` "
@@ -226,7 +226,7 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
     if not orders:
         return missing
     out = {c: {"commande": c, "client": h.customer, "company": h.company, "currency": h.currency,
-               "total": 0.0, "montant_non_livre": 0.0,
+               "total": 0.0, "montant_non_livre": 0.0, "pourcentage_facture": h.get("per_billed"),
                "livraisons": [], "dettes": [], "couvertures": [], "anomalies": [], "complet": False,
                "fifo_fiable": True, "frais_fixes": [], "preuves_rapprochement": [], "factures": []} for c, h in orders.items()}
 

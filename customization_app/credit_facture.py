@@ -9,6 +9,16 @@ from customization_app.politique_paiement import PORTEFEUILLES, est_papier
 from customization_app.plafonds_b2b import EXCLUS
 
 PAR_NOM = {nom: cle for cle, nom in MODELES_FACTURE.items()}
+PROFIL_INITIAL = "custom_profil_initial_echeance"
+
+
+def facture_pour_suivi(facture):
+    """Dates contractuelles du premier paramétrage, sans réécrire l'échéancier comptabilisé."""
+    profil = facture.get(PROFIL_INITIAL)
+    if profil not in MODELES_FACTURE or facture.payment_terms_template in PAR_NOM:
+        return facture
+    return frappe._dict(dict(facture, payment_terms_template=MODELES_FACTURE[profil],
+                             due_date=add_days(facture.posting_date, PROFILS[profil]["jours_banque"])))
 
 
 def comptes_bancaires_reglement():
@@ -205,13 +215,15 @@ def suivi(client: str = ""):
     from customization_app.profils_paiement import _lecture
     _lecture()
     jour = nowdate()
-    filtres = {"docstatus": 1, "is_return": 0, "payment_terms_template": ["in", list(PAR_NOM)],
-               "posting_date": ["<=", jour]}
+    filtres = {"docstatus": 1, "is_return": 0, "posting_date": ["<=", jour]}
     if client:
         filtres["customer"] = client
     factures = frappe.get_list("Sales Invoice", filters=filtres,
+                               or_filters={"payment_terms_template": ["in", list(PAR_NOM)],
+                                           PROFIL_INITIAL: ["in", list(MODELES_FACTURE)]},
                                fields=["name", "customer_name", "posting_date", "due_date", "payment_terms_template",
-                                       "currency", "debit_to"], order_by="posting_date desc, name desc", limit_page_length=0)
+                                       "currency", "debit_to", PROFIL_INITIAL], order_by="posting_date desc, name desc", limit_page_length=0)
+    factures = [facture_pour_suivi(f) for f in factures]
     bilans = lire(factures, jour)
     return [dict(bilans[f.name], client=f.customer_name, devise=frappe.get_cached_value("Account", f.debit_to, "account_currency"))
             for f in factures]

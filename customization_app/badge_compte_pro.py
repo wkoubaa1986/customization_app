@@ -6,7 +6,8 @@ from frappe.utils import add_months, flt, getdate, nowdate
 
 from customization_app import politique_paiement as PP
 from customization_app.accord_commande import accords_valides
-from customization_app.credit_facture import PAR_NOM, comptes_bancaires_reglement, lire as lire_factures
+from customization_app.credit_facture import (PAR_NOM, PROFIL_INITIAL, comptes_bancaires_reglement,
+                                             facture_pour_suivi, lire as lire_factures)
 from customization_app.dette_livree_lecture import lire_commandes
 from customization_app.echeances_paiement import projeter_tiers
 from customization_app.profils_paiement import presentation_condition
@@ -177,6 +178,14 @@ def _ventilation_ouverte(vente, jour):
         return None
 
 
+def montant_en_attente_facture(vente, ventilation, regle_lot):
+    """Un BL entièrement attribué peut attendre la première facture prévue par son accord."""
+    if vente.get("pourcentage_facture") != 0 or not ventilation or ventilation.get("anomalies"):
+        return 0.
+    return sum(lot["montant"] for lot in ventilation.get("livraisons", [])
+               if lot.get("bl") and lot.get("jour") and (regle_lot(lot["jour"]) or {}).get("type_profil") == "facture")
+
+
 def echeances_ouvertes_rapprochees(vente, config, accord, jour, ventilation=None, *, groupe):
     """Conserver les BL de dette prouvés même si l'historique soldé est incomplet."""
     from customization_app.echeances_paiement import contexte_par_bl
@@ -317,12 +326,13 @@ def paiement(client, jour=None, *, config=None, groupe=None):
         where bl.customer=%s and bl.docstatus=1 and bl.posting_date<=%s and so.docstatus=1""", (client, jour))
     factures = frappe.get_all("Sales Invoice", filters={"customer":client,"docstatus":1,"is_return":0,
             "is_opening":["!=","Yes"],"posting_date":["<=",jour],"base_grand_total":[">",0]},
-            fields=["name","posting_date","due_date","payment_terms_template","debit_to","outstanding_amount","is_pos","is_consolidated"])
+            fields=["name","posting_date","due_date","payment_terms_template",PROFIL_INITIAL,"debit_to","outstanding_amount","is_pos","is_consolidated"])
     liens, incertaines = _liens_factures(factures)
     noms_commandes = {c for ventes in liens.values() for c in ventes if c}
     accords = accords_valides(noms_commandes.union(commandes))
     factures_client, sur_facture, facture_mixte = [], {}, False
     for f in factures:
+        f = facture_pour_suivi(f)
         if f.name in incertaines:
             facture_mixte |= flt(f.outstanding_amount) >= PP.SEUIL or getdate(f.posting_date) >= debut
             continue
@@ -343,6 +353,7 @@ def paiement(client, jour=None, *, config=None, groupe=None):
             continue
         # Une facture avec un autre modèle ne reporte pas le délai fixé sur la commande.
         conflits = {c for c in ventes if (accords.get(c) or {}).get("profil_paiement")
+                    and not accords[c].get("parametrage_initial")
                     and accords[c]["profil_paiement"] != profil_facture}
         if conflits:
             facture_mixte |= len(conflits) != len(ventes) or any(
@@ -372,7 +383,7 @@ def paiement(client, jour=None, *, config=None, groupe=None):
             "consolidated_invoice":["is","not set"], "posting_date":["<=",jour], "outstanding_amount":[">=",PP.SEUIL]},
             pluck="name", limit_page_length=1):
         doute = True
-    non_datee = 0.
+    non_datee = en_attente_facture = 0.
     exemples_non_repartis = []
     for c, v in ventes.items():
         ventilation = _ventilation_ouverte(v, jour) if any(flt(d.get("montant")) > 0 for d in v["dettes"]) else None
@@ -386,6 +397,8 @@ def paiement(client, jour=None, *, config=None, groupe=None):
             continue
         def regle(date, accord=accords.get(c)):
             return PP.regle_vente(config, client, groupe, date, accord)
+        if c not in noms_commandes and not incertaines:
+            en_attente_facture += montant_en_attente_facture(v, ventilation, regle)
         lignes, incertain = evaluer_vente(v, regle, pieces, jour, ventilation)
         if incertain and v["dettes"] and (not lignes or part_non_datee > 0):
             ouvertes = echeances_ouvertes_rapprochees(v, config, accords.get(c), jour, ventilation, groupe=groupe)
@@ -408,10 +421,14 @@ def paiement(client, jour=None, *, config=None, groupe=None):
                            limite=getdate(f.get("limite_remise") or f["limite"]), banque=getdate(f["limite"]),
                            premier_retard=getdate(f["premier_retard"] or f["limite"]), tardif=f["montant_retard_total"],
                            ouvert=flt(ouvert), reste=flt(f["solde"]), retard=f["retard"]))
-    if dette >= PP.SEUIL and not any(t["reste"] > 0 or t.get("a_encaisser", 0) > 0 for t in termes):
+    if flt(dette - en_attente_facture, 3) >= PP.SEUIL and not any(t["reste"] > 0 or t.get("a_encaisser", 0) > 0 for t in termes):
         doute = True
     resultat = classer(termes, 0, doute, dette, jour, rejet_regle=any(i["regle_le"] > debut for i in regles),
                        non_datee=non_datee)
+    if en_attente_facture and resultat["badge"]:
+        attente = f"{en_attente_facture:.3f} DT livrés en attente de facturation. Le délai de paiement commence à la date de facture."
+        resultat["detail"] += " " + attente
+        resultat["infobulle"]["motifs"].append(attente)
     if resultat["badge"] == RAPPROCHER and exemples_non_repartis:
         exemple = max(exemples_non_repartis)[2]
         resultat["detail"] += " " + exemple
