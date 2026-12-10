@@ -53,6 +53,7 @@
   "construction_prix_public",
   "section_machines",
   "machines_construites",
+  "apercu_construction",
   "section_machines_retirees",
   "machines_retirees",
   "section_construction_employes",
@@ -392,7 +393,7 @@
   {
    "fieldname": "note_construction",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Prime de construction : chaque employé de la liste « Qui est payé » touche son pourcentage du <b>coût</b> des machines construites chez nous (le coût de sortie du stock, sur le bon de livraison validé), quel que soit le vendeur. La prime baisse avec le délai entre la commande du client et la livraison : entière, puis 50 %, puis 20 %, puis rien — les délais se règlent sur chaque ligne de machine. Un retour de machine vient en moins. Cette prime s’ajoute aux autres primes de l’employé et suit le coefficient du trimestre.</p>"
+   "options": "<p class=\"text-muted\">Prime de construction : chaque employé de la liste « Qui est payé » touche son pourcentage du <b>coût</b> des machines construites chez nous (le coût de sortie du stock, sur le bon de livraison validé), quel que soit le vendeur. La prime baisse avec le délai entre la commande du client et la fin de la construction (la clôture de la tâche « 🔧 Construction », avec ses photos et la transformation ; une machine construite d’avance pour le stock compte 0 jour ; sans tâche close, la livraison) : entière, puis 50 %, puis 20 %, puis rien — les délais se règlent sur chaque ligne de machine. Un retour de machine vient en moins. Cette prime s’ajoute aux autres primes de l’employé et suit le coefficient du trimestre.</p>"
   },
   {
    "fieldname": "date_construction",
@@ -422,7 +423,12 @@
    "fieldtype": "Table",
    "label": "Machines qui donnent la prime",
    "options": "Config Prime Machine",
-   "description": "Une ligne par famille : un groupe d’articles, ou un article précis (l’article l’emporte sur son groupe). « Si transformée » : pour les machines achetées prêtes que l’on modifie parfois (machines commerciales) — elle ne compte que si un « Reconditionnement » validé l’a produite avant sa livraison. Colonnes « 100% (j) », « 50% (j) », « 20% (j) » : jusqu’à combien de jours entre la commande et la livraison la prime est payée à 100 %, à 50 %, à 20 %. Colonne « 0% après » (remplie toute seule) : passé ce nombre de jours, plus de prime."
+   "description": "Une ligne par famille : un groupe d’articles, ou un article précis (l’article l’emporte sur son groupe). Un groupe peut avoir plusieurs lignes, avec des conditions (débit, mot du nom) : la ligne avec condition qui correspond l’emporte sur celle du groupe seul — ouvrez une ligne (✎) ou utilisez « Régler » dans l’aperçu en dessous. « Si transformée » : pour les machines achetées prêtes que l’on modifie parfois (machines commerciales) — elle ne compte que si un « Reconditionnement » validé l’a produite avant sa livraison. Colonnes « 100% (j) », « 50% (j) », « 20% (j) » : jusqu’à combien de jours entre la commande et la fin de la construction (clôture de la tâche « Construction » ; sans tâche close : la livraison) la prime est payée à 100 %, à 50 %, à 20 %. Colonne « 0% après » (remplie toute seule) : passé ce nombre de jours, plus de prime."
+  },
+  {
+   "fieldname": "apercu_construction",
+   "fieldtype": "HTML",
+   "label": "Aperçu des machines"
   },
   {
    "fieldname": "section_machines_retirees",
@@ -1032,7 +1038,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 01:30:00.000000",
+ "modified": "2026-12-10 14:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

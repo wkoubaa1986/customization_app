@@ -8,11 +8,21 @@
   "item_group",
   "item_code",
   "item_name",
+  "conditions",
+  "section_conditions",
+  "debit_min",
+  "column_break_debit",
+  "debit_max",
+  "column_break_nom",
+  "nom_contient",
+  "section_delais",
   "seulement_transformee",
   "jours_100",
   "jours_50",
   "jours_20",
-  "au_dela"
+  "au_dela",
+  "section_photos",
+  "photos"
  ],
  "fields": [
   {
@@ -22,7 +32,7 @@
    "label": "Groupe d’articles",
    "options": "Item Group",
    "columns": 2,
-   "description": "Le groupe exact (sans ses sous-groupes)."
+   "description": "Le groupe exact (sans ses sous-groupes). Plusieurs lignes du même groupe sont possibles avec des conditions différentes."
   },
   {
    "fieldname": "item_code",
@@ -30,7 +40,8 @@
    "in_list_view": 1,
    "label": "ou un article précis",
    "options": "Item",
-   "columns": 2
+   "columns": 1,
+   "description": "Un article précis l’emporte sur toutes les lignes de son groupe."
   },
   {
    "fetch_from": "item_code.item_name",
@@ -40,13 +51,57 @@
    "read_only": 1
   },
   {
+   "fieldname": "conditions",
+   "fieldtype": "Data",
+   "label": "Conditions",
+   "read_only": 1,
+   "in_list_view": 1,
+   "columns": 2,
+   "description": "Rempli tout seul à partir des conditions ci-dessous (débit, mot du nom)."
+  },
+  {
+   "fieldname": "section_conditions",
+   "fieldtype": "Section Break",
+   "label": "Conditions (facultatives, pour un groupe)"
+  },
+  {
+   "fieldname": "debit_min",
+   "fieldtype": "Int",
+   "label": "Débit à partir de (GPD)",
+   "description": "Le débit est lu dans le code ou la désignation de l’article (« 6000GPD », « 6 000 GPD », « 3 m³/h »). Un article dont le débit ne se lit pas n’est pas pris."
+  },
+  {
+   "fieldname": "column_break_debit",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "debit_max",
+   "fieldtype": "Int",
+   "label": "Débit jusqu’à (GPD)"
+  },
+  {
+   "fieldname": "column_break_nom",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "nom_contient",
+   "fieldtype": "Data",
+   "label": "Le code ou le nom contient",
+   "description": "Plusieurs mots séparés par des virgules : l’un d’eux suffit (ex. « Vontron, Dow »). Majuscules et accents ignorés."
+  },
+  {
+   "fieldname": "section_delais",
+   "fieldtype": "Section Break",
+   "label": "Prime selon le délai"
+  },
+  {
    "default": "0",
    "fieldname": "seulement_transformee",
    "fieldtype": "Check",
    "in_list_view": 1,
-   "columns": 2,
+   "columns": 1,
    "label": "Si transformée",
-   "description": "Coché : une machine vendue ne compte que si un « Reconditionnement » validé l’a produite avant sa livraison."
+   "description": "Coché : machine achetée prête que l’on modifie parfois — elle ne compte que si un « Reconditionnement » validé l’a produite avant sa livraison, et sa tâche « Construction » se crée à la main."
   },
   {
    "fieldname": "jours_100",
@@ -55,7 +110,7 @@
    "columns": 1,
    "label": "100% (j)",
    "default": "4",
-   "description": "Nombre de jours entre la commande et la livraison jusqu’où la prime est entière."
+   "description": "Nombre de jours entre la commande et la fin de la construction (clôture de la tâche « Construction » ; machine construite d’avance : 0 ; sans tâche close : la livraison) jusqu’où la prime est entière."
   },
   {
    "fieldname": "jours_50",
@@ -83,11 +138,22 @@
    "label": "0% après",
    "read_only": 1,
    "description": "Rempli tout seul : passé ce nombre de jours, la machine ne donne plus de prime."
+  },
+  {
+   "fieldname": "section_photos",
+   "fieldtype": "Section Break",
+   "label": "Photos de fin de construction"
+  },
+  {
+   "fieldname": "photos",
+   "fieldtype": "Small Text",
+   "label": "Photos demandées à la clôture (une par ligne)",
+   "description": "Vide : les 3 habituelles (vue de face, raccordements, en marche avec manomètre ou TDS visible)."
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-12-08 02:00:00.000000",
+ "modified": "2026-12-10 14:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime Machine",

@@ -7,6 +7,9 @@ Ses décisions :
   calendrier ;
 - la tâche se clôt sur 3 photos de la machine, prises par Sadok (le chef de la tâche), ET sur la transformation
   (reconditionnement : les composants sortent du stock, la machine y entre), faite par Hedi (en renfort) ;
+- (même jour, 2e demande) une famille se règle aussi par conditions — « osmoseur industriel et débit plus que
+  6000 GPD » : débit lu dans le code ou le nom, mot du nom — et chaque ligne peut avoir ses propres photos ;
+  l'écran de Config Prime montre, ligne par ligne, les machines prises, avec leur photo (`apercu_regles`) ;
 - le délai de la prime de construction court de la commande à la CLÔTURE de cette tâche (rapport_prime) ;
 - machine déjà prête : construite d'avance par nous (tâche « Construction » sans commande) → payée quand elle
   est vendue, prime entière ; achetée toute faite → ni tâche ni prime de construction.
@@ -40,15 +43,15 @@ HEURE_DEBUT = _dt.time(8, 30)
 DUREE_MINUTES = 120
 PAGE_TRANSFORMATION = "transformation-articles"
 
-#: les photos de clôture (cloture_tache.EXIGENCES) : 3 de la machine finie, prises par le constructeur.
-EXIGENCE_PHOTOS = {
-    "avant": 0, "apres": 3,
-    "slots": [
-        {"label": "Machine finie — vue de face", "champ": "apres"},
-        {"label": "Machine finie — raccordements (côté / arrière)", "champ": "apres"},
-        {"label": "Machine en marche — manomètre ou TDS visible", "champ": "apres"},
-    ],
-}
+#: les photos de clôture habituelles : 3 de la machine finie, prises par le constructeur. Chaque ligne de
+#: Config Prime → « Les machines construites chez nous » peut avoir les siennes (champ « photos », une par ligne).
+PHOTOS_DEFAUT = (
+    "Machine finie — vue de face",
+    "Machine finie — raccordements (côté / arrière)",
+    "Machine en marche — manomètre ou TDS visible",
+)
+EXIGENCE_PHOTOS = {"avant": 0, "apres": len(PHOTOS_DEFAUT),
+                   "slots": [{"label": p, "champ": "apres"} for p in PHOTOS_DEFAUT]}
 
 
 # --------------------------------------------------------------------------- règles pures
@@ -105,6 +108,22 @@ def echeance(date_commande, jours_100) -> _dt.date | None:
     return getdate(date_commande) + _dt.timedelta(days=cint(jours_100))
 
 
+def photos_demandees(regles: list[dict | None]) -> list[str]:
+    """PURE. Les photos de fin de construction d'une tâche : celles de chaque famille de ses machines, sans doublon,
+    dans l'ordre ; une famille sans photos réglées demande les 3 habituelles. Aucune machine connue : les habituelles."""
+    out = []
+    for regle in [r for r in regles if r] or [None]:
+        for photo in (regle or {}).get("photos") or PHOTOS_DEFAUT:
+            if photo not in out:
+                out.append(photo)
+    return out
+
+
+def exigence_de(photos: list[str]) -> dict:
+    """PURE. L'exigence de clôture (format cloture_tache.EXIGENCES) pour ces photos, toutes « après »."""
+    return {"avant": 0, "apres": len(photos), "slots": [{"label": p, "champ": "apres"} for p in photos]}
+
+
 def _qte(q) -> str:
     q = flt(q, 3)
     return str(int(q)) if q == int(q) else str(q).replace(".", ",")
@@ -125,8 +144,8 @@ def regles_machines() -> dict:
 
     cfg = _config_prime()
     if not cfg:
-        return {"groupes": {}, "articles": {}}
-    return RP._config_construction(cfg).get("machines") or {"groupes": {}, "articles": {}}
+        return {"groupes": {}, "articles": {}, "conditionnelles": {}}
+    return RP._config_construction(cfg).get("machines") or {"groupes": {}, "articles": {}, "conditionnelles": {}}
 
 
 def equipe() -> tuple[str | None, list[str]]:
@@ -145,29 +164,34 @@ def equipe() -> tuple[str | None, list[str]]:
     return chef, renforts
 
 
-def _regle_de(item_code: str, regles: dict, groupe: str | None = None) -> dict | None:
+def _regle_de(item_code: str, regles: dict, groupe: str | None = None, nom: str | None = None) -> dict | None:
     from customization_app import rapport_prime as RP
 
-    if groupe is None:
-        groupe = frappe.db.get_value("Item", item_code, "item_group")
-    return RP.regle_machine(groupe, item_code, regles)
+    if groupe is None or nom is None:
+        fiche = frappe.db.get_value("Item", item_code, ["item_group", "item_name"], as_dict=True) or {}
+        groupe = fiche.get("item_group") if groupe is None else groupe
+        nom = fiche.get("item_name") if nom is None else nom
+    return RP.regle_machine(groupe, item_code, regles, nom)
 
 
 def machines_de_commande(commande, seulement_auto: bool = False) -> tuple[dict, dict]:
     """({article: quantité}, {article: règle}) des machines construites chez nous dans la commande.
     `seulement_auto` : sans les familles « seulement si transformée » (créées à la main)."""
+    from customization_app import rapport_prime as RP
+
     regles = regles_machines()
-    if not (regles.get("groupes") or regles.get("articles")):
+    if not (RP.groupes_des_machines(regles) or regles.get("articles")):
         return {}, {}
     lignes = frappe.db.sql("""
-        SELECT soi.item_code, COALESCE(it.item_group, soi.item_group) AS item_group, SUM(soi.stock_qty) AS qte
+        SELECT soi.item_code, COALESCE(it.item_group, soi.item_group) AS item_group, SUM(soi.stock_qty) AS qte,
+               MAX(COALESCE(it.item_name, soi.item_name)) AS item_name
         FROM `tabSales Order Item` soi LEFT JOIN `tabItem` it ON it.name = soi.item_code
         WHERE soi.parent = %s AND IFNULL(it.is_stock_item, 0) = 1
         GROUP BY soi.item_code, COALESCE(it.item_group, soi.item_group) ORDER BY MIN(soi.idx)
     """, (commande,), as_dict=True)
     machines, par_article = {}, {}
     for l in lignes:
-        regle = _regle_de(l.item_code, regles, l.item_group)
+        regle = _regle_de(l.item_code, regles, l.item_group, l.item_name or "")
         if not regle or (seulement_auto and regle.get("transformee")):
             continue
         machines[l.item_code] = flt(machines.get(l.item_code)) + flt(l.qte)
@@ -336,6 +360,16 @@ def etat_transformation(doc) -> dict:
     return etat
 
 
+def exigence_photos(doc) -> dict:
+    """cloture_tache.exigence_du_doc pour une tâche « Construction » : les photos des familles de ses machines
+    (notées sur la tâche, sinon celles de sa commande, sinon celles que sa transformation a produites)."""
+    codes = list(machines_attendues(doc))
+    if not codes and doc.get(CHAMP_TRANSFORMATION):
+        codes = list(produites_par(doc.get(CHAMP_TRANSFORMATION)))
+    regles = regles_machines()
+    return exigence_de(photos_demandees([_regle_de(c, regles) for c in codes]))
+
+
 def _une_machine_parmi(produites: dict) -> bool:
     regles = regles_machines()
     return any(_regle_de(code, regles) for code in produites)
@@ -401,3 +435,53 @@ def lier_transformation(tache: str, stock_entry: str):
         texte += " " + _("(remplace {0})").format(ancien)
     _commenter(DOCTYPE_TACHE, tache, texte)
 
+
+# --------------------------------------------------------------------------- écran de réglage (Config Prime)
+
+
+LIMITE_APERCU = 400
+
+
+@frappe.whitelist()
+def apercu_regles(lignes=None):
+    """Config Prime → « Les machines construites chez nous », même pas encore enregistré : pour chaque ligne du
+    tableau, les articles qu'elle prend (photo, débit lu, stock), ses photos de fin de construction ; et, dans les
+    mêmes groupes, les articles qu'aucune ligne ne prend. Rien n'est écrit."""
+    from customization_app import rapport_prime as RP
+
+    frappe.has_permission("Config Prime", "read", throw=True)
+    lignes = frappe.parse_json(lignes) if isinstance(lignes, str) else (lignes or [])
+    cfg = frappe._dict(machines_construites=[frappe._dict(l) for l in lignes or [] if isinstance(l, dict)])
+    machines = RP._config_construction(cfg)["machines"]
+    groupes, codes = sorted(RP.groupes_des_machines(machines)), sorted(machines.get("articles") or ())
+    regles = ([r for r in (machines.get("groupes") or {}).values()]
+              + [r for liste in (machines.get("conditionnelles") or {}).values() for r in liste]
+              + [r for r in (machines.get("articles") or {}).values()])
+    par_ligne = {r["ligne"]: {"ligne": r["ligne"], "nom": r["nom"], "transformee": r["transformee"],
+                              "delais": list(r["delais"]), "photos": r["photos"] or list(PHOTOS_DEFAUT),
+                              "photos_defaut": not r["photos"], "conditions": RP.texte_conditions(r.get("conditions")),
+                              "articles": []} for r in regles}
+    hors, total = {}, 0
+    if groupes or codes:
+        articles = frappe.db.sql("""
+            SELECT i.name AS item_code, i.item_name, i.item_group, i.image, i.is_stock_item,
+                   IFNULL((SELECT SUM(b.actual_qty) FROM `tabBin` b WHERE b.item_code = i.name), 0) AS stock
+            FROM `tabItem` i
+            WHERE i.disabled = 0 AND i.has_variants = 0 AND (i.item_group IN %(g)s OR i.name IN %(a)s)
+            ORDER BY i.item_group, i.name LIMIT %(n)s
+        """, {"g": tuple(groupes) or ("",), "a": tuple(codes) or ("",), "n": LIMITE_APERCU + 1}, as_dict=True)
+        total = len(articles)
+        for a in articles[:LIMITE_APERCU]:
+            debit = RP.debit_gpd(a.item_code, a.item_name)
+            fiche = {"item_code": a.item_code, "item_name": a.item_name, "item_group": a.item_group, "image": a.image,
+                     "stock": flt(a.stock), "stocke": bool(cint(a.is_stock_item)), "debit": debit}
+            regle = RP.regle_machine(a.item_group, a.item_code, machines, a.item_name)
+            if regle and regle["ligne"] in par_ligne:
+                par_ligne[regle["ligne"]]["articles"].append(fiche)
+            else:
+                hors.setdefault(a.item_group, []).append(fiche)
+    chef, renforts = equipe()
+    nom = lambda e: frappe.db.get_value("Employee", e, "employee_name") or e
+    return {"regles": [par_ligne[k] for k in sorted(par_ligne)], "hors": hors, "tronque": total > LIMITE_APERCU,
+            "photos_defaut": list(PHOTOS_DEFAUT), "chef": nom(chef) if chef else None,
+            "renforts": [nom(e) for e in renforts]}

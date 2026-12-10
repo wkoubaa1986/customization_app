@@ -15,7 +15,8 @@ Exigences par type (décision utilisateur du 27/08/2026) :
   - Livraison    : produits envoyés + bordereau Aramex (n° de suivi) COLLÉ SUR les produits si
                    Aramex, toujours, étiquette API ou pas (décision 04/10/2026 : la photo prouve
                    que le bon colis part avec le bon numéro) ; produits livrés sinon
-  Construction   : 3 photos de la machine finie (après) ET la transformation (reconditionnement) qui la
+  Construction   : les photos de la machine finie (après ; 3 par défaut, réglables par famille dans Config Prime)
+                   ET la transformation (reconditionnement) qui la
                    produit — celle-ci n'est pas une preuve : aucun code ne la remplace (construction_machine.py)
   Visite, Autre et Tournée commerciale ne sont pas concernés (la tournée a déjà
   sa propre clôture verrouillée dans tournee.py).
@@ -126,8 +127,8 @@ def exigence_du_doc(doc):
     if type_i == "Livraison":
         return _exigence_livraison(doc)
     if type_i == "Construction":
-        from customization_app.construction_machine import EXIGENCE_PHOTOS
-        return EXIGENCE_PHOTOS
+        from customization_app.construction_machine import exigence_photos
+        return exigence_photos(doc)
     return EXIGENCES.get(type_i)
 
 

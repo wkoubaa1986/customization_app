@@ -623,15 +623,90 @@ def prime_au_paiement(livree_le, total: float = 0.0, reglements=(), dette: dict 
                                    "libelle": "Petit solde de dette connu toléré pour la prime, sans encaissement."} if toleree else None}
 
 
-def regle_machine(item_group: str | None, item_code: str | None, machines: dict) -> dict | None:
+def regle_machine(item_group: str | None, item_code: str | None, machines: dict, item_name: str | None = None) -> dict | None:
     """PURE. Cette ligne vendue est-elle une machine construite chez nous ? Rend sa règle
-    {"transformee": ne compte que si un reconditionnement l'a produite, "delais": (j100, j50, j20)}
-    ou None. `machines` : {"groupes": {groupe: règle}, "articles": {article: règle}}.
-    L'article précis l'emporte sur son groupe."""
+    {"transformee": ne compte que si un reconditionnement l'a produite, "delais": (j100, j50, j20), …}
+    ou None. `machines` : {"groupes": {groupe: règle}, "articles": {article: règle},
+    "conditionnelles": {groupe: [règle avec "conditions"]}}.
+    La ligne la plus précise l'emporte : l'article précis, puis une ligne de son groupe avec conditions
+    (débit, mot du nom — la première du tableau qui correspond), puis la ligne du groupe sans condition."""
     articles, groupes = machines.get("articles") or {}, machines.get("groupes") or {}
     if item_code in articles:
         return articles[item_code]
+    for regle in (machines.get("conditionnelles") or {}).get(item_group) or []:
+        if condition_remplie(regle.get("conditions"), item_code, item_name):
+            return regle
     return groupes.get(item_group)
+
+
+def groupes_des_machines(machines: dict) -> set:
+    """PURE. Tous les groupes d'articles qu'une ligne « machines construites » peut prendre (avec ou sans condition)."""
+    return set(machines.get("groupes") or ()) | set(machines.get("conditionnelles") or ())
+
+
+#: 1 m³/h = 264,172 gallons US × 24 h ; 1 L/h = 6,34 GPD.
+GPD_PAR_M3H = 6340.13
+
+
+def debit_gpd(item_code: str | None, item_name: str | None = None) -> float | None:
+    """PURE. Le débit d'une machine, en gallons par jour, lu dans son code puis dans sa désignation :
+    « Osl-6000GPD », « 1500 GPD », « 6 000 GPD » ; à défaut « 3 m³/h » ou « 250 L/h », convertis.
+    None si rien n'est lisible (pas de champ débit sur la fiche article : c'est le nom qui le porte)."""
+    nombre = r"(\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+(?:[.,]\d+)?)"
+    lire = lambda s: flt(re.sub(r"[ \u00a0\u202f]", "", s).replace(",", "."))
+    for texte in (item_code, item_name):
+        m = re.search(nombre + r"\s*GPD", texte or "", re.I)
+        if m:
+            return lire(m.group(1))
+    for motif, facteur in ((r"\s*m\s*[³3]\s*/\s*h", GPD_PAR_M3H), (r"\s*l\s*/\s*h", GPD_PAR_M3H / 1000.0)):
+        m = re.search(nombre + motif, item_name or "", re.I)
+        if m:
+            return float(round(lire(m.group(1)) * facteur))
+    return None
+
+
+def _sans_accents(texte: str) -> str:
+    import unicodedata
+
+    return "".join(c for c in unicodedata.normalize("NFD", texte or "") if unicodedata.category(c) != "Mn").lower()
+
+
+def condition_remplie(conditions: dict | None, item_code: str | None, item_name: str | None = None) -> bool:
+    """PURE. L'article remplit-il les conditions d'une ligne ? {"debit_min", "debit_max" (GPD, bornes comprises),
+    "contient" : mots séparés par des virgules — l'un d'eux dans le code ou la désignation, accents et majuscules
+    ignorés}. Une borne de débit posée exclut l'article dont le débit ne se lit pas. Aucune condition : vrai."""
+    conditions = conditions or {}
+    mini, maxi, mots = conditions.get("debit_min"), conditions.get("debit_max"), conditions.get("contient")
+    if mini or maxi:
+        debit = debit_gpd(item_code, item_name)
+        if debit is None or (mini and debit < flt(mini)) or (maxi and debit > flt(maxi)):
+            return False
+    if mots:
+        texte = _sans_accents(f"{item_code or ''} {item_name or ''}")
+        if not any(_sans_accents(m.strip()) in texte for m in mots.split(",") if m.strip()):
+            return False
+    return True
+
+
+def _nombre_fr(x) -> str:
+    """PURE. 6000 → « 6 000 » (espace fine insécable des milliers)."""
+    return f"{int(flt(x)):,}".replace(",", "\u202f") if flt(x) == int(flt(x)) else str(flt(x)).replace(".", ",")
+
+
+def texte_conditions(conditions: dict | None) -> str:
+    """PURE. Les conditions d'une ligne en clair : « débit ≥ 6 000 GPD · nom : Vontron » ; vide sans condition."""
+    conditions = conditions or {}
+    mini, maxi, mots = conditions.get("debit_min"), conditions.get("debit_max"), conditions.get("contient")
+    morceaux = []
+    if mini and maxi:
+        morceaux.append(f"débit {_nombre_fr(mini)} à {_nombre_fr(maxi)} GPD")
+    elif mini:
+        morceaux.append(f"débit ≥ {_nombre_fr(mini)} GPD")
+    elif maxi:
+        morceaux.append(f"débit ≤ {_nombre_fr(maxi)} GPD")
+    if mots:
+        morceaux.append("nom : " + " ou ".join(m.strip() for m in mots.split(",") if m.strip()))
+    return " · ".join(morceaux)
 
 
 def prix_ht(prix_ttc, taux_tva) -> float:
@@ -1055,14 +1130,22 @@ def _config_construction(cfg) -> dict:
             renfort = l.role == ROLE_RENFORT and (not ancien or ancien["renfort"])
             parts[l.employee] = {"taux": flt(l.taux) / 100.0 + (ancien["taux"] if ancien else 0.0),
                                  "role": l.role if not ancien else f"{ancien['role']} + {l.role}", "renfort": renfort}
-    machines = {"groupes": {}, "articles": {}}
-    for l in cfg.get("machines_construites") or []:
+    machines = {"groupes": {}, "articles": {}, "conditionnelles": {}}
+    for i, l in enumerate(cfg.get("machines_construites") or []):
+        conditions = {"debit_min": flt(l.get("debit_min")) or None, "debit_max": flt(l.get("debit_max")) or None,
+                      "contient": (l.get("nom_contient") or "").strip() or None}
         regle = {"transformee": bool(cint(l.seulement_transformee)),
-                 "delais": (cint(l.get("jours_100")), cint(l.get("jours_50")), cint(l.get("jours_20")))}
+                 "delais": (cint(l.get("jours_100")), cint(l.get("jours_50")), cint(l.get("jours_20"))),
+                 # 10/12/2026 : les photos de fin de construction de cette famille (vide : les 3 habituelles)
+                 "photos": [p.strip() for p in (l.get("photos") or "").splitlines() if p.strip()],
+                 "ligne": cint(l.get("idx")) or i + 1}
         if l.get("item_code"):
-            machines["articles"][l.item_code] = regle
+            machines["articles"][l.item_code] = dict(regle, nom=l.item_code)
+        elif l.get("item_group") and any(conditions.values()):
+            nom = f"{l.item_group} · {texte_conditions(conditions)}"
+            machines["conditionnelles"].setdefault(l.item_group, []).append(dict(regle, nom=nom, conditions=conditions))
         elif l.get("item_group"):
-            machines["groupes"][l.item_group] = regle
+            machines["groupes"][l.item_group] = dict(regle, nom=l.item_group)
     retirees = {(l.bl, l.item_code): {"remarque": l.remarque, "par": l.retire_par, "le": str(l.retire_le) if l.retire_le else None}
                 for l in cfg.get("machines_retirees") or [] if l.get("bl") and l.get("item_code")}
     return {"depuis": str(cfg.get("date_construction")) if cfg.get("date_construction") else None,
@@ -2663,12 +2746,13 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
     reclassement). Un retour reprend le délai de la livraison d'origine."""
     construction = config.get("construction") or {}
     depuis, machines = construction.get("depuis"), construction.get("machines") or {}
-    groupes, articles = tuple(machines.get("groupes") or ()), tuple(machines.get("articles") or ())
+    groupes, articles = tuple(groupes_des_machines(machines)), tuple(machines.get("articles") or ())
     if not depuis or not (groupes or articles) or str(fin) < str(depuis):
         return []
     rows = frappe.db.sql("""
         SELECT dn.name AS bl, dn.posting_date, dn.customer, dn.customer_name, dn.is_return, dn.return_against,
                i.item_code, i.item_name, COALESCE(it.item_group, i.item_group) AS item_group, i.qty,
+               COALESCE(it.item_name, i.item_name) AS nom_article,
                i.base_net_amount AS ht, i.incoming_rate, i.against_sales_order AS commande,
                so.transaction_date AS date_commande, origine.posting_date AS date_origine
         FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
@@ -2679,7 +2763,7 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
           AND (COALESCE(it.item_group, i.item_group) IN %(groupes)s OR i.item_code IN %(articles)s)
         ORDER BY dn.posting_date, dn.name, i.idx
     """, {"d": debut, "f": fin, "depuis": depuis, "groupes": groupes or ("",), "articles": articles or ("",)}, as_dict=True)
-    regles = {id(r): regle_machine(r.item_group, r.item_code, machines) for r in rows}
+    regles = {id(r): regle_machine(r.item_group, r.item_code, machines, r.nom_article) for r in rows}
     articles = tuple({r.item_code for r in rows if regles[id(r)]})
     couts, prix, tva = _couts_reels(articles), _prix_publics(articles), _tva_des_articles(articles)
     degression_depuis, retirees = construction.get("degression_depuis"), construction.get("retirees") or {}
@@ -3199,8 +3283,10 @@ def _ma_construction(config: dict, employee: str) -> dict | None:
 def _regles_machines(construction: dict) -> list[dict]:
     """[{nom, transformee, delais}] : les familles de machines réglées, pour l'écran (phrase et courbes des délais)."""
     machines = construction.get("machines") or {}
-    return [{"nom": n, "transformee": r["transformee"], "delais": list(r["delais"])}
-            for n, r in list((machines.get("groupes") or {}).items()) + list((machines.get("articles") or {}).items())]
+    regles = (list((machines.get("groupes") or {}).items())
+              + [(r.get("nom") or g, r) for g, liste in (machines.get("conditionnelles") or {}).items() for r in liste]
+              + list((machines.get("articles") or {}).items()))
+    return [{"nom": r.get("nom") or n, "transformee": r["transformee"], "delais": list(r["delais"])} for n, r in regles]
 
 
 def _regle_construction(config: dict) -> dict | None:

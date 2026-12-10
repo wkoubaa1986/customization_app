@@ -81,10 +81,27 @@ class ConfigPrime(Document):
         for l in self.get("machines_construites") or []:
             if bool(l.item_group) == bool(l.item_code):
                 frappe.throw(_("Machines construites, ligne {0} : choisissez un groupe d'articles OU un article précis.").format(l.idx))
-            cle = ("article", l.item_code) if l.item_code else ("groupe", l.item_group)
+            if l.item_code:
+                # Un article précis n'a pas de condition : il est pris tel quel.
+                l.debit_min = l.debit_max = l.nom_contient = None
+            if flt(l.get("debit_min")) < 0 or flt(l.get("debit_max")) < 0 or (
+                    flt(l.get("debit_min")) and flt(l.get("debit_max")) and flt(l.debit_min) > flt(l.debit_max)):
+                frappe.throw(_("Machines construites, ligne {0} : le débit « à partir de » doit être plus petit que « jusqu’à ».")
+                             .format(l.idx))
+            l.nom_contient = (l.get("nom_contient") or "").strip() or None
+            conditions = {"debit_min": flt(l.get("debit_min")) or None, "debit_max": flt(l.get("debit_max")) or None,
+                          "contient": l.nom_contient}
+            from customization_app.rapport_prime import texte_conditions
+            l.conditions = texte_conditions(conditions) or None
+            cle = (("article", l.item_code) if l.item_code
+                   else ("groupe", l.item_group, conditions["debit_min"], conditions["debit_max"],
+                         (l.nom_contient or "").lower()))
             if cle in vues:
-                frappe.throw(_("Machines construites : {0} apparaît deux fois.").format(l.item_code or l.item_group))
+                frappe.throw(_("Machines construites : {0} apparaît deux fois{1}.").format(
+                    l.item_code or l.item_group, _(" avec les mêmes conditions") if l.conditions else ""))
             vues.add(cle)
+            # Photos de fin de construction : une par ligne, sans lignes vides.
+            l.photos = "\n".join(p.strip() for p in (l.get("photos") or "").splitlines() if p.strip()) or None
             delais = [cint(l.get(c)) for c in ("jours_100", "jours_50", "jours_20")]
             if min(delais) < 0 or [x for x in delais if x] != sorted(x for x in delais if x):
                 frappe.throw(_("Machines construites, {0} : les délais doivent aller en augmentant (par exemple 4, 7, 14 jours).")
