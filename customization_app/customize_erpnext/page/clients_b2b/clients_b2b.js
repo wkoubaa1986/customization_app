@@ -1185,6 +1185,7 @@ class ConditionsPaiementB2B {
   async charger() {
     const sequence = ++this.sequence;
     if (this.$root.find("#b2b-suivi-factures").prop("open")) this.charger_factures();
+    if (!this.donnees) this.$root.find("#b2b-conditions-groupes").text("Chargement des profils…");
     this.$root.find("#b2b-conditions-message").text("Chargement des profils et des affectations…");
     this.$root.find("#b2b-conditions-actualiser, #b2b-conditions-ajouter").prop("disabled", true);
     try {
@@ -1196,7 +1197,8 @@ class ConditionsPaiementB2B {
       if (sequence !== this.sequence) return;
       this.donnees = null;
       this.$root.find("#b2b-modeles-commandes, #b2b-conditions-catalogue").text("Chargement impossible. Actualisez pour réessayer.");
-      this.$root.find("#b2b-conditions-groupes, #b2b-conditions-clients").empty();
+      this.$root.find("#b2b-conditions-clients").empty();
+      this.$root.find("#b2b-conditions-groupes").text("Impossible de charger les profils par groupe. Actualisez la page pour réessayer.");
       this.$root.find("#b2b-conditions-ajouter").prop("hidden", true);
       this.$root.find("#b2b-conditions-message").text("Conditions momentanément indisponibles. Actualisez pour réessayer.");
     } finally { if (sequence === this.sequence) this.$root.find("#b2b-conditions-actualiser").prop("disabled", false); }

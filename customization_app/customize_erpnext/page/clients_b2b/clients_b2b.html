@@ -5,8 +5,12 @@
                 padding: 12px 14px; margin-bottom: 12px; box-shadow: 0 1px 3px rgba(0,0,0,.05); }
     .b2b-intro { font-size: 12.5px; color: var(--text-muted,#475569); }
     .b2b-barre { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
-    .b2b-barre select, .b2b-barre input { height: 30px; font-size: 12.5px; }
+    .b2b-barre select, .b2b-barre input:not([type="checkbox"]) { height: 30px; font-size: 12.5px; }
     .b2b-barre input { max-width: 260px; }
+    .b2b-regroupement { display:inline-flex; align-items:center; gap:8px; min-height:32px; margin:0;
+                        font-size:12.5px; font-weight:600; cursor:pointer; }
+    .b2b-regroupement input:checked + .slider { background:var(--blue-600,#2563eb); }
+    .b2b-regroupement input:focus-visible + .slider { outline:2px solid var(--blue-600,#2563eb); outline-offset:2px; }
     .b2b-chip { display: inline-block; border: 1px solid var(--border-color,#cbd5e1); border-radius: 999px; padding: 3px 11px;
                 font-size: 12px; font-weight: 600; cursor: pointer; user-select: none; background: var(--bg-light-gray,#f8fafc); }
     .b2b-chip.actif { border-color: #2563eb; background: rgba(37,99,235,.10); color: #1d4ed8; }
@@ -127,6 +131,16 @@
       .bp-selection-compte { align-items:start; }
     }
 
+    .b2b-profils-groupe { padding:0; border-color:var(--orange-400,#eba66e); overflow:hidden; }
+    .b2b-profils-groupe > summary { display:flex; align-items:center; justify-content:space-between; gap:12px;
+      padding:12px 16px; background:var(--bg-orange,#fff1e7); color:var(--text-on-orange,#943b08);
+      font-size:15px; font-weight:600; cursor:pointer; }
+    .b2b-profils-groupe > summary::-webkit-details-marker { display:none; }
+    .b2b-profils-groupe > summary::after { content:""; width:9px; height:9px; margin-inline-end:3px;
+      border-right:2px solid currentColor; border-bottom:2px solid currentColor; transform:rotate(45deg); }
+    .b2b-profils-groupe[open] > summary::after { transform:rotate(225deg); }
+    .b2b-profils-groupe > summary:focus-visible { outline:2px solid currentColor; outline-offset:-4px; }
+    .b2b-profils-groupe > div { padding:8px 14px; }
     .b2b-profils-catalogue { display:grid; grid-template-columns:repeat(auto-fit,minmax(230px,1fr)); gap:10px; margin-top:12px; }
     .b2b-profil-card { border:1px solid var(--border-color,#dbe4ed); border-radius:9px; padding:12px; font-size:12px; line-height:1.55; }
     .b2b-profil-card h5 { margin:0 0 7px; font-size:14px; }
@@ -210,7 +224,10 @@
       <span class="b2b-muted" style="font-weight:600;">Zone :</span>
       <span id="b2b-secteurs"></span>
       <select class="form-control" id="b2b-ville" style="width:auto;"><option value="">Toutes les villes</option></select>
-      <label class="b2b-chip" id="b2b-grouper-lbl" title="Une section par secteur, avec « tout cocher » par secteur"><input type="checkbox" id="b2b-grouper" style="margin:0 5px 0 0;vertical-align:-1px;">Regrouper par secteur</label>
+      <label class="b2b-regroupement" for="b2b-grouper" title="Une section par secteur, avec « tout cocher » par secteur">
+        <span class="switch"><input type="checkbox" role="switch" id="b2b-grouper"><span class="slider round" aria-hidden="true"></span></span>
+        Regrouper par secteur
+      </label>
       <span id="b2b-autour"></span>
     </div>
   </div>
@@ -258,6 +275,10 @@
   <div class="b2b-card"><div class="b2b-scroll" id="b2b-liste"><div class="b2b-vide">Chargement…</div></div></div>
   </section>
   <section class="b2b-plafonds-panel" id="b2b-panel-plafonds" role="tabpanel" aria-labelledby="b2b-tab-plafonds" hidden>
+    <details class="b2b-card b2b-profils-groupe">
+      <summary>Profils par groupe</summary>
+      <div id="b2b-conditions-groupes"></div>
+    </details>
     <div class="b2b-card" id="b2b-plafonds-pilotage">
       <div class="b2b-conditions-entete">
         <h4 style="margin:0;font-size:16px;">Plafonds et réglages des clients</h4>
@@ -340,7 +361,6 @@
       <div class="b2b-client-factures"></div>
       <div id="b2b-factures-credit" class="b2b-scroll" aria-live="polite"></div>
     </details>
-    <div class="b2b-card"><h4 style="font-size:15px;">Profils par groupe</h4><div id="b2b-conditions-groupes"></div></div>
     <div class="b2b-card">
       <div class="b2b-conditions-entete"><h4 style="font-size:15px;">Accords particuliers des clients</h4></div>
       <input id="b2b-conditions-recherche" class="form-control" placeholder="Rechercher un client ou un groupe…" aria-label="Rechercher dans les accords clients" style="margin:10px 0;">
