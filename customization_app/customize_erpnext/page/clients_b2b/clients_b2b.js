@@ -817,6 +817,7 @@ class PlafondsB2B {
 
 const PROFILS_API = "customization_app.profils_paiement";
 const profil_tiers = (p) => p && p.type === "tiers";
+const profil_libelle = p => p?.libelle || p?.nom || "Profil à vérifier";
 const profil_description = p => p?.description || "Conditions à vérifier";
 function profil_date_exemple(jour, jours, fin_mois) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(jour || "") || !Number.isFinite(Number(jours))) return "—";
@@ -910,7 +911,7 @@ class ConditionsPaiementB2B {
   }
   regle_html(ligne) {
     const p = this.profil(ligne);
-    if (p) return `<b>${b2b_esc(p.nom)}</b><span class="b2b-profil-label">${b2b_esc(profil_description(p))}</span>`;
+    if (p) return `<b>${b2b_esc(profil_libelle(p))}</b><span class="b2b-profil-label">${b2b_esc(profil_description(p))}</span>`;
     const r = ligne && ligne.regle;
     return r ? `<span>Conditions personnalisées : remise sous ${b2b_esc(r.jours_dette)} j ; banque sous ${b2b_esc(r.jours_echeance)} j.</span>` : '<span class="b2b-muted">Aucune règle renseignée</span>';
   }
@@ -924,7 +925,7 @@ class ConditionsPaiementB2B {
     if (!modeles.children().length) modeles.text("Aucun modèle de commande accessible.");
     this.$root.find("#b2b-conditions-message").text(d.peut_modifier ? "Sélectionner un profil ne change aucune affectation avant enregistrement." : "Consultation des conditions. Leur modification est réservée aux personnes habilitées.");
     this.$root.find("#b2b-conditions-ajouter").prop("hidden", !d.peut_modifier).prop("disabled", !d.peut_modifier);
-    this.$root.find("#b2b-conditions-catalogue").html(d.profils.map(p => `<article class="b2b-profil-card"><h5>${b2b_esc(p.nom)}</h5><small><i>${b2b_esc(profil_description(p))}</i></small>${profil_tiers(p) ? '<p class="b2b-muted">Deux tiers puis le solde, ajusté au millime pour couvrir 100 % du montant.</p>' : ''}</article>`).join(""));
+    this.$root.find("#b2b-conditions-catalogue").html(d.profils.map(p => `<article class="b2b-profil-card"><h5>${b2b_esc(profil_libelle(p))}</h5><small><i>${b2b_esc(profil_description(p))}</i></small></article>`).join(""));
     this.$root.find("#b2b-conditions-groupes").html('<table class="b2b-table b2b-conditions-table"><thead><tr><th>Groupe</th><th>Profil applicable</th><th>Action</th></tr></thead><tbody>' + d.groupes.map(g => `<tr><td data-label="Groupe"><b>${b2b_esc(g.customer_group || "Tous les autres groupes")}</b></td><td data-label="Profil"><div>${this.regle_html(g)}</div></td><td data-label="Action"><div>${g.comptant_par_defaut ? "Accord par client uniquement" : d.peut_modifier ? `<button type="button" class="btn btn-default btn-xs b2b-profil-groupe" data-groupe="${b2b_esc(g.customer_group || "")}">Choisir le profil</button>` : "Consultation"}</div></td></tr>`).join("") + '</tbody></table>');
     this.rendre_clients();
   }
@@ -952,7 +953,7 @@ class ConditionsPaiementB2B {
     const optionsProfils = ctx => [
       {label:"Choisir un profil", value:""},
       ...donnees.profils.filter(p => !p.mensuel || (lot ? clients.every(c => c.client?.custom_generation_facture_mensuelle === "Oui") : ctx.client?.custom_generation_facture_mensuelle === "Oui"))
-        .map(p => ({label:p.nom, value:p.id}))
+        .map(p => ({label:profil_libelle(p), value:p.id}))
     ];
     let d, enregistrement = false, dernier_client = nom || "";
     const maj = () => {
@@ -970,11 +971,11 @@ class ConditionsPaiementB2B {
         : "Facultatif. Les livraisons après cette date suivent à nouveau le profil du groupe.");
       let aperçu = type === "client" ? `<p>${contexte.accord && contexte.accord.actif ? "Accord client actuellement prioritaire." : "Hérité du groupe " + b2b_esc((contexte.client || {}).customer_group || "à sélectionner") + "."}</p>` : '';
       if (p) {
-        aperçu += `<p><b>${b2b_esc(p.nom)}</b><br>${b2b_esc(profil_description(p))}</p>`;
+        aperçu += `<p><b>${b2b_esc(profil_libelle(p))}</b><br>${b2b_esc(profil_description(p))}</p>`;
         if (jour) {
           aperçu += `<p>Exemple pour une ${p.type === "facture" ? "facture" : "livraison"} du ${b2b_esc(b2b_date(jour))}<br>`;
-          aperçu += (p.type === "facture" && !p.mensuel) || p.paiement_unique || p.id === "comptant" ? `Solde à encaisser au plus tard le ${b2b_esc(profil_date_exemple(jour,p.jours_banque,false))}` : profil_tiers(p) ? p.delais.map((jours,i) => `${i === 2 ? "Solde" : "1/3"} : ${b2b_esc(profil_date_exemple(jour,jours,p.depart === "fin_mois"))}`).join("<br>")
-            : `Remise : ${b2b_esc(profil_date_exemple(jour,p.jours_remise,false))}<br>Banque : ${b2b_esc(profil_date_exemple(jour,p.jours_banque,false))}`;
+          aperçu += (p.type === "facture" && !p.mensuel) || p.paiement_unique || p.id === "comptant" ? `Paiement au plus tard le ${b2b_esc(profil_date_exemple(jour,p.jours_banque,false))}` : profil_tiers(p) ? p.delais.map((jours,i) => `${i === 2 ? "Solde" : "1/3"} : ${b2b_esc(profil_date_exemple(jour,jours,p.depart === "fin_mois"))}`).join("<br>")
+            : `Remise du chèque ou de la traite : ${b2b_esc(profil_date_exemple(jour,p.jours_remise,false))}<br>Encaissement : ${b2b_esc(profil_date_exemple(jour,p.jours_banque,false))}`;
           aperçu += '</p>';
         }
         if (p.type === "facture") aperçu += "<p>Le délai s’applique au solde de la facture. Le plafond en dinars se consulte dans l’onglet Plafonds pour les groupes professionnels concernés.</p>";

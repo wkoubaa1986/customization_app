@@ -61,22 +61,44 @@ def verifier_client_mensuel(profil, client):
         frappe.throw("Ce profil nécessite un client avec facturation mensuelle activée.")
 
 
+def _depart_libelle(profil):
+    if profil["depart"] == "fin_mois":
+        return "la fin du mois de livraison"
+    if profil["depart"] == "facture":
+        return "la facture mensuelle" if profil.get("mensuel") else "la facture"
+    return "la livraison"
+
+
+def libelle_court(profil):
+    """Titre affiché ; ``nom`` reste la valeur des commandes et modèles existants."""
+    banque, depart = profil["jours_banque"], _depart_libelle(profil)
+    if banque == 0:
+        return "Paiement comptant à la livraison"
+    if profil["type"] == "tiers":
+        return f"Paiement en 3 fois à 30/60/90 jours après {depart}"
+    if profil["jours_remise"] is None or profil.get("paiement_unique"):
+        return f"Paiement à {banque} jours après {depart}"
+    return f"Chèque ou traite à {banque} jours après {depart}"
+
+
 def description_courte(profil):
     banque = profil["jours_banque"]
     if banque == 0:
-        return "Le client règle la totalité à la livraison."
+        return "Le client règle la totalité du montant à la livraison."
     if profil["type"] == "tiers":
         depart = "la fin du mois de livraison" if profil["depart"] == "fin_mois" else "chaque livraison"
-        return f"Un tiers à 30 jours, un tiers à 60, le solde à 90 depuis {depart}."
-    depart = "la facture" if profil["depart"] == "facture" else "la livraison"
+        return f"Le client règle un tiers à 30 jours, un tiers à 60 jours et le solde à 90 jours, à compter de {depart}."
+    depart = _depart_libelle(profil)
     if profil["jours_remise"] is None or profil.get("paiement_unique"):
-        return f"Solde à encaisser en une fois, sous {banque} jours après {depart}."
-    return f"Depuis {depart} · chèque ou traite sous {profil['jours_remise']} j · en banque sous {banque} j."
+        return f"Le client règle le solde en une fois sous {banque} jours, à compter de {depart}."
+    return (f"Le client remet le chèque ou la traite sous {profil['jours_remise']} jours et le montant est encaissé "
+            f"sous {banque} jours, à compter de {depart}.")
 
 
 def catalogue():
     """PURE : une copie, afin qu'un appelant ne modifie pas le catalogue partagé."""
-    return [dict(deepcopy(profil), id=identifiant, description=description_courte(profil)) for identifiant, profil in PROFILS.items()]
+    return [dict(deepcopy(profil), id=identifiant, libelle=libelle_court(profil), description=description_courte(profil))
+            for identifiant, profil in PROFILS.items()]
 
 
 @frappe.whitelist()
@@ -91,7 +113,7 @@ def conditions_vente(customer=None):
         client = frappe.get_doc("Customer", customer)
         client.check_permission("read")
         mensuel = client.get("custom_generation_facture_mensuelle") == "Oui"
-    return [{"nom": p["nom"], "description": p["description"]} for p in catalogue()
+    return [{"nom": p["nom"], "libelle": p["libelle"], "description": p["description"]} for p in catalogue()
             if mensuel is not False or not p.get("mensuel")]
 
 
@@ -115,7 +137,9 @@ def presentation_condition(regle):
             nom = f"Règlement à {remise} jours"
             if banque:
                 nom += f" · banque à {banque} jours"
-    return {"condition_paiement": nom, "source_condition": "Accord individuel" if regle.get("accord") else "Règle de groupe"}
+    profil = next((p for p in (*PROFILS.values(), *ANCIENS_PROFILS.values()) if p["nom"] == nom), None)
+    return {"condition_paiement": libelle_court(profil) if profil else nom,
+            "source_condition": "Accord individuel" if regle.get("accord") else "Règle de groupe"}
 
 
 def appliquer_profil(regle):

@@ -39,18 +39,18 @@
     const courant = choix.find(p => p.nom === valeur);
     const menu = $('<details class="so-choix-condition" hidden></details>').data("cle", cle).appendTo($zone);
     const titre = $('<summary></summary>').attr("aria-label", "Condition particulière à cette commande").appendTo(menu);
-    $("<span>").text(valeur || "Utiliser l’accord du client").appendTo(titre);
+    $("<span>").text(courant?.libelle || valeur || "Utiliser l’accord du client").appendTo(titre);
     $("<small>").append($("<em>").text(courant?.description || "")).appendTo(titre);
     const liste = $('<div class="so-choix-options" role="group" aria-label="Conditions disponibles"></div>').appendTo(menu);
     choix.forEach(p => {
       const bouton = $('<button type="button"></button>').attr("aria-pressed", p.nom === valeur ? "true" : "false").appendTo(liste);
-      $("<span>").text(p.nom || "Utiliser l’accord du client").appendTo(bouton);
+      $("<span>").text(p.libelle || p.nom || "Utiliser l’accord du client").appendTo(bouton);
       $("<small>").append($("<em>").text(p.description)).appendTo(bouton);
       bouton.on("click", () => {
         menu.prop("open", false);
         titre.trigger("focus");
         frm.set_value(nom, p.nom);
-        titre.children("span").text(p.nom || "Utiliser l’accord du client");
+        titre.children("span").text(p.libelle || p.nom || "Utiliser l’accord du client");
         titre.find("small em").text(p.description);
       });
     });

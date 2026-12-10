@@ -103,7 +103,7 @@ def etat_commande(customer, montant_commande=0, commande=None, condition=None, m
         resultat.update(presentation_condition(heritee), comptant=comptant, aramex=bool((appliquee or {}).get("aramex")),
                         condition_appliquee=presentation_condition(appliquee)["condition_paiement"])
         if not commande or doc.docstatus == 0:
-            resultat["conditions_disponibles"] = [{"nom": p["nom"], "description": p["description"]} for p in catalogue()
+            resultat["conditions_disponibles"] = [{"nom": p["nom"], "libelle": p["libelle"], "description": p["description"]} for p in catalogue()
                                                 if not p.get("mensuel") or fiche.get("custom_generation_facture_mensuelle") == "Oui"]
         if not etat:
             from customization_app.api import _repartition_par_compte
