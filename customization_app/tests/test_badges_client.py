@@ -187,18 +187,19 @@ class TestLegende(unittest.TestCase):
 
     def test_tous_les_badges_sont_expliques(self):
         vus = [b["badge"] for f in BC.legende_des_badges() for b in f["badges"]]
-        self.assertEqual(vus, [BC.IMPAYE, BC.RETOUR_ARAMEX, "En retard", "À rapprocher", BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
+        self.assertEqual(vus, [BC.IMPAYE, BC.RETOUR_ARAMEX, "En retard", "À rapprocher", BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.EN_REGLE, BC.AUCUN_ACHAT, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
                                BC.FAIT_SEUL, BC.HORS, BC.PARTENAIRE])
         self.assertTrue(all(b["phrase"] for f in BC.legende_des_badges() for b in f["badges"]))
 
     def test_les_seuils_regles_sont_dans_le_texte(self):
         paiement, entretien = BC.legende_des_badges(45, 120, 4, 3, 2.5, 8)
         phrases = {b["badge"]: b["phrase"] for b in paiement["badges"] + entretien["badges"]}
-        self.assertIn("plus de 45 jours (120 pour une société ou un client pro)", phrases[BC.MAUVAIS])
+        self.assertNotIn("45 jours", phrases[BC.MAUVAIS])
         self.assertIn("même partiellement", phrases[BC.IMPAYE])
         self.assertIn("deux échéances distinctes en retard sur 12 mois", phrases[BC.MAUVAIS])
-        self.assertIn("plus de 45 jours", phrases[BC.SURVEILLER])
-        self.assertIn("4 relances de paiement", phrases[BC.SURVEILLER])
+        self.assertIn("régularisé dans les 12 derniers mois", phrases[BC.SURVEILLER])
+        self.assertIn("Chaque client, particulier ou professionnel", paiement["sous_titre"])
+        self.assertIn("tout l’historique", phrases[BC.AUCUN_ACHAT])
         self.assertIn("plus de 2,5 relances par entretien payé", phrases[BC.COUTEUX])
         self.assertIn("8 relances sans aucun entretien", phrases[BC.COUTEUX])
         self.assertIn("3 rendez-vous annulés", phrases[BC.COUTEUX])

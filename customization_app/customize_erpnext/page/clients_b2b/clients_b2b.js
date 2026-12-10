@@ -909,7 +909,7 @@ function plafond_erreur(error) {
 
 function plafond_ligne_html(l, selectionne = false) {
   const e = b2b_esc, nom = l.nom || l.client;
-  const badge = window.aw_badges?.pastille(l.badge_paiement, l.detail_badge) || e(l.badge_paiement || "Sans badge");
+  const badge = window.aw_badges?.pastille(l.badge_paiement, l.detail_badge) || e(l.badge_paiement || "Badge à actualiser");
   const etat = plafond_situation(l);
   const modifier = (droit, champ, label) => plafond_peut(l, droit) ? `<button type="button" class="btn btn-xs btn-default bp-modifier-reglages" data-champ="${champ}" aria-label="Modifier ${label} de ${e(nom)}">Modifier</button>` : "";
   return `<tr class="b2b-plafond-ligne" data-client="${e(l.client)}">
@@ -1009,7 +1009,7 @@ class PlafondsB2B {
       if (!message || !Array.isArray(message.lignes) || !Array.isArray(message.groupes)) throw new Error("Tableau indisponible");
       this.donnees = message;
       const $b = this.$root.find("#b2b-filtre-badge"), badge = $b.val();
-      $b.html('<option value="">Tous les badges</option><option value="aucun">Sans badge</option>' + (message.badges || []).map(x => `<option value="${b2b_esc(x)}">${b2b_esc(x)}</option>`).join("")).val(badge || "");
+      $b.html('<option value="">Tous les badges</option><option value="aucun">Badge à actualiser</option>' + (message.badges || []).map(x => `<option value="${b2b_esc(x)}">${b2b_esc(x)}</option>`).join("")).val(badge || "");
       if (message.guide_badges) this.$root.find("#b2b-legende-paiement").html(`<p>${b2b_esc(message.guide_badges.sous_titre)}</p>` + (message.guide_badges.badges || []).map(b => `<p><b>${b2b_esc(b.badge)}</b> · ${b2b_esc(b.phrase)}</p>`).join(""));
       const $g = this.$root.find("#b2b-plafonds-groupe"), choix = $g.val();
       $g.html('<option value="">Tous les groupes</option>' + message.groupes.map(g => `<option value="${b2b_esc(g)}">${b2b_esc(g)}</option>`).join("")).val(choix || "");

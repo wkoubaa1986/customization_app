@@ -5,7 +5,7 @@ import frappe
 from frappe.utils import getdate
 
 from customization_app.aramex_stock import TERMES_ARAMEX
-from customization_app.profils_paiement import MODELES_FACTURE, PROFILS, appliquer_profil, regle_comptant, verifier_client_mensuel
+from customization_app.profils_paiement import ANCIENS_PROFILS, MODELES_FACTURE, PROFILS, appliquer_profil, regle_comptant, verifier_client_mensuel
 
 CHAMP = "custom_condition_paiement_commande"
 FIGE = "custom_accord_paiement_valide"
@@ -69,13 +69,18 @@ def accords_valides(commandes):
     if not commandes or not frappe.get_meta("Sales Order").has_field(FIGE):
         return {}
     rows = frappe.get_all("Sales Order", filters={"name": ["in", list(commandes)], "docstatus": 1},
-                          fields=["name", "payment_terms_template", "custom_retour_colis", FIGE])
+                          fields=["name", "payment_terms_template", "custom_retour_colis", CHAMP, FIGE])
     accords = {r.name: json.loads(r[FIGE]) for r in rows if r.get(FIGE)}
+    noms = {p["nom"]: cle for cle, p in {**ANCIENS_PROFILS, **PROFILS}.items()}
     # Pour l'historique, seul le modèle natif a toujours eu cette signification.
     # Une affectation faite aujourd'hui sur un autre modèle vaut à la prochaine validation.
     for r in rows:
-        if r.name not in accords and (r.payment_terms_template == TERMES_ARAMEX or r.custom_retour_colis):
+        if not accords.get(r.name) and (r.payment_terms_template == TERMES_ARAMEX or r.custom_retour_colis):
             accords[r.name] = condition_aramex()
+        elif not accords.get(r.name) and r.get(CHAMP) in noms:
+            # Certaines ventes anciennes conservent le choix vendeur sans copie figée.
+            accords[r.name] = appliquer_profil(dict(profil_paiement=noms[r[CHAMP]], accord_commande=True,
+                                                     jours_dette=0, jours_echeance=0))
     # Le bordereau peut être créé après la validation. Le COD réellement confié
     # au transporteur fait foi, y compris si le client a déjà versé un acompte.
     autres = [r.name for r in rows if not accords.get(r.name, {}).get("aramex")]

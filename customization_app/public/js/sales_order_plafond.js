@@ -195,7 +195,7 @@
     if (!b || b.client !== frm.doc.customer) { $valeur.text("Lecture…"); return; }
     if (!b.paiement) { $valeur.text("Indisponible"); return; }
     const badges = [b.paiement, b.retour_aramex].filter(x => x?.badge);
-    $valeur.html(badges.map(x => window.aw_badges?.pastille(x.badge, x.detail) || esc(x.badge)).join(" ") || "Sans badge");
+    $valeur.html(badges.map(x => window.aw_badges?.pastille(x.badge, x.detail) || esc(x.badge)).join(" ") || "Badge à actualiser");
   }
 
   function planifier(frm) {

@@ -25,7 +25,7 @@ class RelancePaiements {
 		this.debt_sel = {};
 		this.histo = {};
 		// 🏷 Badges de paiement (badges_client) : mauvais payeur / dette en cours sur chaque ligne, et la liste des
-		// clients « à surveiller », qui ne doivent plus rien et ne sont donc pas dans le tableau.
+		// clients « À surveiller », y compris ceux dont la dette a été soldée.
 		this.badges = {};
 		this.surveiller = [];
 		this.surveiller_ouvert = false;
@@ -269,7 +269,11 @@ class RelancePaiements {
 				{ value: 'Attention impayé', label: __('Attention impayé') },
 				{ value: 'À surveiller', label: __('À surveiller') },
 				{ value: 'Mauvais payeur', label: __('Mauvais payeurs') },
-				{ value: 'Dette en cours', label: __('Dette en cours (récente)') },
+				{ value: 'En retard', label: __('En retard') },
+				{ value: 'À rapprocher', label: __('À rapprocher') },
+				{ value: 'Dette en cours', label: __('Dette en cours') },
+				{ value: 'En règle', label: __('En règle') },
+				{ value: 'Aucun achat', label: __('Aucun achat') },
 			],
 			change: () => { this.apply_filters(); this.render_kpis(); },
 		}, 170);
@@ -340,7 +344,7 @@ class RelancePaiements {
 				<li>Les indicateurs en haut résument le total global et le nombre de clients.</li>
 				<li><b>⛔ Attention impayé</b> · Un chèque ou une traite rejeté présente encore un solde, même après un règlement partiel. Une perte clôturée affiche « passé en perte » sur la fiche.</li>
                 <li><b>🟡 À surveiller</b> · Un titre rejeté a été intégralement régularisé ou un autre incident de paiement est suivi.</li>
-                <li><b>🔴 Mauvais payeur</b> · Retards répétés pour un Compte Pro ou dette ancienne pour les autres clients.</li>
+                <li><b>🔴 Mauvais payeur</b> · Au moins deux échéances distinctes en retard au cours des 12 derniers mois. Chaque vente suit son accord de paiement.</li>
 			</ul>
 
 			<h4>2 · Filtrer</h4>
@@ -519,7 +523,7 @@ class RelancePaiements {
 			<td>${this.esc(c.detail || '')}</td></tr>`).join('');
 		this.$surveiller.html(`<div class="rp-surveiller">
 			<div class="titre">🟡 ${__('À surveiller')} — ${this.surveiller.length}
-				<span>${__('Ils ne doivent plus rien aujourd’hui, mais un incident de paiement dans l’année. Pas de bon de réduction sans la direction.')}</span></div>
+				<span>${__('Un rejet régularisé ou une échéance réglée en retard au cours des 12 derniers mois. Pas de bon de réduction sans la direction.')}</span></div>
 			<table class="rp-table"><thead><tr><th>${__('Client')}</th><th>${__('Groupe')}</th><th>${__('Téléphone')}</th><th>${__('Pourquoi')}</th></tr></thead>
 			<tbody>${lignes || `<tr><td colspan="4" class="rp-empty">${__('Aucun client à surveiller.')}</td></tr>`}</tbody></table></div>`);
 	}
@@ -746,8 +750,7 @@ class RelancePaiements {
 		d.show();
 	}
 
-	// 🏷 « Mauvais payeurs » : doivent depuis plus de 60 jours (90 pour une société) ou ont un chèque / une traite sans
-	// provision. « À surveiller » : ne doivent plus rien, incident dans l'année.
+	// Le compteur reprend le badge de paiement enregistré sur la fiche.
 	kpi_badges_html() {
 		const mauvais = this.clients.filter((c) => this.badge_paiement(c.customer) === 'Mauvais payeur');
 		const somme = mauvais.reduce((t, c) => t + (c.total || 0), 0);

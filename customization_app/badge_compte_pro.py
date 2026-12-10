@@ -5,44 +5,45 @@ import frappe
 from frappe.utils import add_months, flt, getdate, nowdate
 
 from customization_app import politique_paiement as PP
-from customization_app.accord_commande import CHAMP, FIGE, accords_valides
-from customization_app.clients_b2b import GROUPES_B2B
+from customization_app.accord_commande import accords_valides
 from customization_app.credit_facture import PAR_NOM, lire as lire_factures
 from customization_app.dette_livree_lecture import lire_commandes
 from customization_app.echeances_paiement import projeter_tiers
 from customization_app.plafonds_b2b import EXCLUS
 from customization_app.profils_paiement import presentation_condition
+from customization_app.rapprochement_liens import CHAMPS_LIENS, charger_liens_factures
 
 RETARD = "En retard"
 RAPPROCHER = "À rapprocher"
 
 
 def clients_sous_profil(config, client=None):
-    """Même périmètre à l'ouverture d'une fiche et pour le recalcul des listes."""
-    accords = config.get("accords") or {}
+    """Le badge selon les conditions de vente s'applique désormais à toutes les fiches."""
     if client:
-        if client in accords or frappe.get_cached_value("Customer", client, "customer_group") in GROUPES_B2B:
-            return {client}
-        suivis = set()
-    else:
-        suivis = set(accords)
-        suivis.update(frappe.get_all("Customer", filters={"customer_group": ["in", GROUPES_B2B]}, pluck="name"))
+        return {client} if frappe.db.exists("Customer", client) else set()
+    return set(frappe.get_all("Customer", pluck="name", limit_page_length=0))
 
-    filtre = "AND customer = %(client)s" if client else ""
-    params = {"client": client, "modeles": tuple(PAR_NOM)}
-    if frappe.get_meta("Sales Order").has_field(FIGE):
-        # Le choix explicite et l'accord client figé survivent au retrait du profil sur la fiche.
-        suivis.update(frappe.db.sql_list(f"""
-            SELECT DISTINCT customer FROM `tabSales Order`
-            WHERE docstatus = 1 {filtre} AND (COALESCE({CHAMP}, '') != ''
-                OR JSON_VALUE({FIGE}, '$.accord') IN ('true', '1')
-                OR JSON_VALUE({FIGE}, '$.accord_commande') IN ('true', '1'))
-        """, params))
-    suivis.update(frappe.db.sql_list(f"""
-        SELECT DISTINCT customer FROM `tabSales Invoice`
-        WHERE docstatus = 1 AND is_return = 0 AND payment_terms_template IN %(modeles)s {filtre}
-    """, params))
-    return suivis
+
+def clients_avec_achat(client=None, jour=None):
+    """Clients ayant réalisé un achat à la date donnée, sur tout l’historique."""
+    date = ["<=", jour or nowdate()]
+    sources = (
+        ("Delivery Note", {"is_return": 0, "posting_date": date}),
+        ("Sales Invoice", {"is_return": 0, "is_opening": ["!=", "Yes"], "posting_date": date}),
+        ("POS Invoice", {"is_return": 0, "is_opening": ["!=", "Yes"], "posting_date": date}),
+        ("Sales Order", {"custom_type_de_transaction": "Vente directe sans BL et Facture",
+                         "custom_retour_colis": 0, "transaction_date": date}),
+    )
+    acheteurs = set()
+    for doctype, filtres in sources:
+        filtres.update(docstatus=1, base_grand_total=[">", 0])
+        if client:
+            filtres["customer"] = client
+        acheteurs.update(frappe.get_all(doctype, filters=filtres, pluck="customer", distinct=True, order_by="",
+                                        limit_page_length=1 if client else 0))
+        if client and acheteurs:
+            break
+    return acheteurs
 
 
 def _profil_echeance(regle):
@@ -261,6 +262,20 @@ def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte
     return {"badge": badge, "detail": texte, "dette": dette}
 
 
+def _liens_factures(factures):
+    """Séparer une facture autonome d'une facture dont la commande reste à identifier."""
+    if not factures:
+        return {}, set()
+    resolution = charger_liens_factures([f.name for f in factures])
+    noms = {c for commandes in resolution["commandes"].values() for c in commandes}
+    taux = dict(frappe.db.sql("SELECT name, per_billed FROM `tabSales Order` WHERE name IN %s",
+                              (tuple(noms),))) if noms else {}
+    liens = {f: {c: taux.get(c) for c in commandes} for f, commandes in resolution["commandes"].items()}
+    avec_reference = {l["facture"] for l in resolution["lignes"].values() if any(l.get(k) for k in CHAMPS_LIENS)}
+    incertaines = {f for f in avec_reference if not resolution["factures_fiables"][f]}
+    return liens, incertaines
+
+
 def paiement(client, jour=None, *, config=None, groupe=None):
     jour = getdate(jour or nowdate())
     debut = getdate(add_months(jour, -12))
@@ -277,54 +292,68 @@ def paiement(client, jour=None, *, config=None, groupe=None):
         groupe = frappe.get_cached_value("Customer", client, "customer_group")
     # Inclut les BL récents sur d'anciennes commandes et toutes les dettes encore ouvertes.
     commandes = frappe.db.sql_list("""
-        select distinct so.name from `tabSales Order` so inner join `tabDelivery Note Item` i on i.against_sales_order=so.name
-        inner join `tabDelivery Note` bl on bl.name=i.parent where so.docstatus=1 and so.customer=%s
-        and bl.docstatus=1 and bl.posting_date<=%s""", (client, jour))
+        select distinct so.name from `tabDelivery Note` bl
+        join `tabDelivery Note Item` i on i.parent=bl.name
+        left join `tabSales Order Item` oi on oi.name=i.so_detail and coalesce(i.against_sales_order,'')=''
+        join `tabSales Order` so on so.name=coalesce(nullif(i.against_sales_order,''),oi.parent) and so.customer=bl.customer
+        where bl.customer=%s and bl.docstatus=1 and bl.posting_date<=%s and so.docstatus=1""", (client, jour))
     factures = frappe.get_all("Sales Invoice", filters={"customer":client,"docstatus":1,"is_return":0,
-            "payment_terms_template":["in",list(PAR_NOM)],"posting_date":["<=",jour]},
-            fields=["name","posting_date","due_date","payment_terms_template","debit_to"])
-    liens = {}
-    if factures:
-        for facture, commande, taux in frappe.db.sql("""
-            select distinct i.parent, so.name, so.per_billed
-            from `tabSales Invoice Item` i left join `tabDelivery Note Item` di on di.name=i.dn_detail
-            left join `tabSales Order Item` oi on oi.name=coalesce(nullif(i.so_detail,''),di.so_detail)
-            left join `tabSales Order` so on so.name=coalesce(nullif(i.sales_order,''),nullif(di.against_sales_order,''),oi.parent)
-            where i.parent in %s""", (tuple(f.name for f in factures),)):
-            liens.setdefault(facture, {})[commande] = taux
+            "is_opening":["!=","Yes"],"posting_date":["<=",jour],"base_grand_total":[">",0]},
+            fields=["name","posting_date","due_date","payment_terms_template","debit_to","outstanding_amount","is_pos","is_consolidated"])
+    liens, incertaines = _liens_factures(factures)
     noms_commandes = {c for ventes in liens.values() for c in ventes if c}
     accords = accords_valides(noms_commandes.union(commandes))
     factures_client, sur_facture, facture_mixte = [], {}, False
     for f in factures:
+        if f.name in incertaines:
+            facture_mixte |= flt(f.outstanding_amount) >= PP.SEUIL or getdate(f.posting_date) >= debut
+            continue
         ventes = liens.get(f.name, {})
+        profil_facture = PAR_NOM.get(f.payment_terms_template)
         cod = {c for c in ventes if (accords.get(c) or {}).get("aramex")}
         if cod:
-            # Une facture qui mélange transporteur et crédit client ne permet pas
-            # d'imputer la date d'encaissement globale à la part du client.
+            # L'encaissement global d'une facture mixte ne distingue pas la part du transporteur.
             facture_mixte |= len(cod) != len(ventes)
             continue
+        if not profil_facture and (ventes or f.is_pos or f.is_consolidated):
+            # Une vente liée suit sa commande. Un ticket ou une facture dont le
+            # modèle attendu manque ne fournit pas la date contractuelle à lui seul.
+            if flt(f.outstanding_amount) >= PP.SEUIL and (
+                not ventes or any(c not in commandes or (accords.get(c) or {}).get("type_profil") == "facture" for c in ventes)
+            ):
+                facture_mixte = True
+            continue
         # Une facture avec un autre modèle ne reporte pas le délai fixé sur la commande.
-        profil_facture = PAR_NOM.get(f.payment_terms_template)
         conflits = {c for c in ventes if (accords.get(c) or {}).get("profil_paiement")
                     and accords[c]["profil_paiement"] != profil_facture}
         if conflits:
             facture_mixte |= len(conflits) != len(ventes) or any(
                 accords[c].get("type_profil") == "facture" for c in conflits)
+            if flt(f.outstanding_amount) >= PP.SEUIL and any(c not in commandes for c in conflits):
+                facture_mixte = True
+            continue
+        if not f.due_date:
+            facture_mixte = True
             continue
         factures_client.append(f)
         sur_facture.update({c: pct for c, pct in ventes.items() if c})
     commandes = [c for c in commandes if c not in sur_facture]
     from customization_app.rapport_prime import _dettes_ouvertes
-    dettes_clients = _dettes_ouvertes()
+    dettes_clients = _dettes_ouvertes() if any((accords.get(c) or {}).get("aramex") for c in commandes) else {}
     commandes = [c for c in commandes if not (accords.get(c) or {}).get("aramex") or c in dettes_clients]
-    ventes = lire_commandes(commandes, aujourdhui=jour, inclure_soldees=True)
+    ventes = lire_commandes(commandes, aujourdhui=jour, inclure_soldees=True) if commandes else {}
     noms = {c["piece"] for v in ventes.values() for c in v["couvertures"]}
     pieces = {p.name:p for p in frappe.get_all("Payment Entry", filters={"name":["in",list(noms)]},
               fields=["name","mode_of_payment","paid_to","reference_date","clearance_date","custom_reception_reglement_le"])} if noms else {}
-    banques = set(frappe.get_all("Bank Account", filters={"is_company_account":1}, pluck="account")) - EXCLUS
+    banques = set(frappe.get_all("Bank Account", filters={"is_company_account":1}, pluck="account")) - EXCLUS if pieces else set()
     for piece in pieces.values():
         piece.en_banque = piece.paid_to in banques
     termes, doute = [], facture_mixte or any(flt(pct) < 99.999 for pct in sur_facture.values())
+    # Avant consolidation, le ticket peut encore porter un solde non repris sur facture.
+    if frappe.get_all("POS Invoice", filters={"customer":client, "docstatus":1, "is_return":0,
+            "consolidated_invoice":["is","not set"], "posting_date":["<=",jour], "outstanding_amount":[">=",PP.SEUIL]},
+            pluck="name", limit_page_length=1):
+        doute = True
     non_datee = 0.
     for c, v in ventes.items():
         ventilation = _ventilation_ouverte(v, jour) if any(flt(d.get("montant")) > 0 for d in v["dettes"]) else None
@@ -351,7 +380,8 @@ def paiement(client, jour=None, *, config=None, groupe=None):
             doute = True
             continue
         ouvert = f["montant_hors"]
-        termes.append(dict(facture=f.get("facture"), profil=f.get("libelle_profil"), source="Profil sur facture",
+        source = "Profil sur facture" if f.get("libelle_profil") in PAR_NOM else "Échéance de la facture"
+        termes.append(dict(facture=f.get("facture"), profil=f.get("libelle_profil"), source=source,
                            limite=getdate(f.get("limite_remise") or f["limite"]), banque=getdate(f["limite"]),
                            premier_retard=getdate(f["premier_retard"] or f["limite"]), tardif=f["montant_retard_total"],
                            ouvert=flt(ouvert), reste=flt(f["solde"]), retard=f["retard"]))

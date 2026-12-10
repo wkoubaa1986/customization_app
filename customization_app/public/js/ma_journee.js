@@ -121,6 +121,8 @@ frappe.provide("frappe.views");
         .mj-paie.rouge { background:#fee2e2; border:1px solid #fca5a5; color:#7f1d1d; }
         .mj-paie.orange { background:#ffedd5; border:1px solid #fdba74; color:#7c2d12; }
         .mj-paie.jaune { background:#fef9c3; border:1px solid #fde047; color:#713f12; }
+        .mj-paie.vert { background:#dcfce7; border:1px solid #86efac; color:#14532d; }
+        .mj-paie.gris { background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; }
         .mj-badge.gris { background:#eef2f7; color:#64748b; }
         .mj-tel { display:inline-block; margin:0 8px 4px 0; font-size:14px;
                   font-weight:600; }
@@ -420,8 +422,8 @@ frappe.provide("frappe.views");
             return `<div class="mj-carte ${reprise ? "reprise" : faite ? "faite" : ""} ${al ? "mj-" + (al.genre === "nouvelle" ? "nouvelle" : "modifiee") : ""} ${
                 this.cible && this.cible === l.tache ? "mj-cible" : ""}" data-carte="${esc(l.tache)}">
               ${bandeau}
-              ${l.paiement && l.paiement.badge ? `<div class="mj-paie ${{ "Attention impayé": "rouge", "Mauvais payeur": "rouge", "Dette en cours": "orange" }[l.paiement.badge] || "jaune"}">
-                ${{ "Attention impayé": "⛔", "Mauvais payeur": "🔴", "Dette en cours": "🟠" }[l.paiement.badge] || "🟡"} ${window.aw_badges && window.aw_badges.arabe(l.paiement.badge)
+              ${l.paiement && l.paiement.badge ? `<div class="mj-paie ${{ "Attention impayé": "rouge", "Mauvais payeur": "rouge", "Dette en cours": "orange", "En règle": "vert", "Aucun achat": "gris" }[l.paiement.badge] || "jaune"}">
+                ${{ "Attention impayé": "⛔", "Mauvais payeur": "🔴", "Dette en cours": "🟠", "En règle": "✓", "Aucun achat": "○" }[l.paiement.badge] || "🟡"} ${window.aw_badges && window.aw_badges.arabe(l.paiement.badge)
                   ? `<b dir="rtl" lang="ar" style="font-size:15px">${esc(window.aw_badges.arabe(l.paiement.badge))}</b><br><span style="font-size:11.5px">${esc(__(l.paiement.badge))}${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}</span>`
                   : `<b>${esc(__(l.paiement.badge))}</b>${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}`}</div>` : ""}
               <div class="mj-tete">

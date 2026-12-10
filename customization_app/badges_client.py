@@ -4,8 +4,7 @@ comportement, et connaître les mauvais payeurs ».
 DEUX badges, parce que payer et venir à l'entretien sont deux choses : un client peut venir sans relance et payer tard.
 
 **Badge Paiement** : un titre rejeté avec un solde à régulariser donne « Attention impayé ».
-Un rejet régularisé relève de « À surveiller ». Les clients B2B ou sous accord sont évalués selon les échéances
-de chaque vente. Les autres clients gardent le suivi par ancienneté de la dette.
+Un rejet régularisé relève de « À surveiller ». Tous les clients sont évalués selon les échéances de chaque vente.
 Le badge « À surveiller · Retour Aramex » indique séparément un retour physique constaté au magasin.
 
 **Badge Entretien** (clients particuliers suivis par un échéancier), sur 24 mois :
@@ -52,7 +51,9 @@ PARTENAIRE = "Suivi par le partenaire"   # pas un jugement : une mention (grise)
 # règles rangeaient à tort en « Nouveau » (311) ou « À relancer » (124) — on leur proposait un technicien.
 FAIT_SEUL = "Fait lui-même"
 MAIN_OEUVRE = ("M-E-", "M-I-", "M-R-")      # entretien, installation, réparation — « M-75 » est une membrane, pas un service
-PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER, "En retard", "À rapprocher")
+EN_REGLE, AUCUN_ACHAT = "En règle", "Aucun achat"
+DESCRIPTION_PAIEMENT = "Calculé selon les achats validés et les échéances convenues sur chaque vente."
+PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER, "En retard", "À rapprocher", EN_REGLE, AUCUN_ACHAT)
 ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, FAIT_SEUL, HORS, PARTENAIRE)
 
 JOURNAL = "Badge Client Journal"
@@ -296,51 +297,20 @@ def _clients_du_partenaire(clients: list | None = None) -> set:
     return set(frappe.get_all("Customer", filters=filtres, pluck="name", limit_page_length=0))
 
 
-def _candidats_paiement(deja: set | None = None) -> set:
-    """Les clients dont le paiement mérite d'être regardé : ceux de /app/relance-paiements (ils doivent de l'argent),
-    ceux qui ont un incident dans l'année (deux ans pour un chèque ou une traite sans provision), et ceux qui portent
-    déjà un badge (il faut pouvoir le retirer)."""
-    from customization_app import api
-    from customization_app import relance_trace as RT
-
-    depuis = add_days(nowdate(), -FP.PERIODE_JOURS)
-    out = set(deja or ())
-    out |= {c["customer"] for c in (api.get_relance_clients() or {}).get("clients", [])}
-    out |= {r[0] for r in frappe.db.sql(
-        """SELECT DISTINCT d.emmeteur FROM `tabListe Dettes` d
-           JOIN `tabEncaissement Paiement` e ON e.name = d.parent
-           WHERE e.docstatus = 1 AND e.creation >= %s""", (depuis,))}
-    out |= {r[0] for r in frappe.db.sql(
-        """SELECT DISTINCT reference_name FROM `tabComment`
-           WHERE reference_doctype = 'Customer' AND comment_type = 'Comment' AND content LIKE %s AND creation >= %s""",
-        ("%" + RT.MARQUEUR + "%", depuis))}
-    out |= {r[0] for r in frappe.db.sql(
-        """SELECT DISTINCT pe.party FROM `tabGL Entry` gle
-           JOIN `tabPayment Entry` pe ON pe.name = gle.voucher_no AND gle.voucher_type = 'Payment Entry'
-           WHERE gle.is_cancelled = 0 AND gle.account IN %s AND gle.debit > 0 AND pe.party_type = 'Customer'
-             AND gle.posting_date >= %s""", (FP.CHEQUES, add_days(nowdate(), -FP.PERIODE_INCIDENT_JOURS)))}
-    out |= {r[0] for r in frappe.db.sql(
-        """SELECT DISTINCT so.customer FROM `tabSales Order` so
-           WHERE so.docstatus = 1 AND so.status = 'Closed' AND so.per_delivered = 0 AND so.transaction_date >= %s
-             AND EXISTS (SELECT 1 FROM `tabDelivery Note` r JOIN `tabDelivery Note Item` ri ON ri.parent = r.name
-                         WHERE r.docstatus = 1 AND r.is_return = 1 AND ri.against_sales_order = so.name)""", (depuis,))}
-    out.discard(None)
-    out.discard("")
-    return out
 
 
-def paiement_en_direct(client: str, cfg: dict | None = None, *, politique=None, sous_profil=None) -> dict:
-    """Le badge de paiement relu à l'instant (fiche client, commande)."""
-    from customization_app import badge_compte_pro, politique_paiement
-    if politique is None:
-        politique = politique_paiement.regles()
-    if sous_profil is None:
-        sous_profil = badge_compte_pro.clients_sous_profil(politique, client)
-    if client in sous_profil:
-        return badge_compte_pro.paiement(client, config=politique)
-    cfg = cfg or reglages()
-    etat, faits, jours = FP.etat_detaille(client, cfg)
-    return badge_paiement(etat, faits, jours, int(flt(cfg.get("jours_retard")) or FP.JOURS_RETARD))
+def paiement_en_direct(client: str, cfg: dict | None = None, *, politique=None, sous_profil=None, acheteurs=None) -> dict:
+    """Le badge de chaque client suit les échéances convenues sur ses ventes."""
+    from customization_app import badge_compte_pro
+
+    resultat = badge_compte_pro.paiement(client, config=politique)
+    if resultat["badge"]:
+        return resultat
+    if acheteurs is None:
+        acheteurs = badge_compte_pro.clients_avec_achat(client)
+    if client in acheteurs:
+        return dict(resultat, badge=EN_REGLE, detail="Achat confirmé. Aucun incident de paiement relevé.")
+    return dict(resultat, badge=AUCUN_ACHAT, detail="Aucun achat de montant positif retrouvé dans les livraisons, factures, tickets de caisse et ventes directes validés.")
 
 
 # ── Écriture ─────────────────────────────────────────────────────────────────
@@ -393,20 +363,19 @@ def recalculer_paiement(journal: bool | None = None) -> dict:
     """Le badge Paiement de tous les clients concernés (chaque heure de la journée)."""
     if not _champs_presents():
         return {"ecrits": 0, "journal": 0}
-    cfg = reglages()
-    journal = (not _premier_passage()) if journal is None else journal
-    deja = {r[0] for r in frappe.db.sql("SELECT name FROM `tabCustomer` WHERE IFNULL(custom_badge_paiement, '') <> ''")}
     from customization_app import badge_compte_pro, politique_paiement
+
+    journal = (not _premier_passage()) if journal is None else journal
     politique = politique_paiement.regles()
-    sous_profil = badge_compte_pro.clients_sous_profil(politique)
-    candidats = [c for c in _candidats_paiement(deja | sous_profil) if frappe.db.exists("Customer", c)]
+    acheteurs = badge_compte_pro.clients_avec_achat()
+    ecrits = _ecrits()
     calcules = {}
-    for client in candidats:
-        b = paiement_en_direct(client, cfg, politique=politique, sous_profil=sous_profil)
+    for client in ecrits:
+        b = paiement_en_direct(client, politique=politique, acheteurs=acheteurs)
         calcules[client] = {"custom_badge_paiement": b["badge"], "custom_badge_paiement_detail": b["detail"]}
-    r = _appliquer(calcules, _ecrits(candidats) if candidats else {}, journal)
+    r = _appliquer(calcules, ecrits, journal)
     frappe.db.commit()
-    return dict(r, candidats=len(candidats))
+    return dict(r, candidats=len(ecrits))
 
 
 def recalculer_entretien(journal: bool | None = None) -> dict:
@@ -436,11 +405,14 @@ def recalculer_tout(journal: bool | None = None) -> dict:
 
 
 def run_cron_nuit():
-    return run_safely("Cron - badges des clients (entretien et paiement)", recalculer_tout)
+    run_cron_heure()
+    return run_safely("Cron - badges des clients (entretien)", recalculer_entretien)
 
 
 def run_cron_heure():
-    return run_safely("Cron - badges des clients (paiement)", recalculer_paiement)
+    # Le calcul inclut toutes les fiches et peut dépasser les cinq minutes du cron.
+    return frappe.enqueue("customization_app.badges_client.recalculer_paiement", queue="long", timeout=3600,
+                          job_id="badges-paiement-clients", deduplicate=True)
 
 
 # ── Pour les écrans ──────────────────────────────────────────────────────────
@@ -514,18 +486,16 @@ def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_
     de fiabilite_paiement.juger) : si un réglage change, l'explication affichée change avec lui. PURE."""
     par = ("%g" % flt(relances_par_entretien)).replace(".", ",")
     return [
-        {"famille": "Paiement", "sous_titre": "Pour les clients B2B et les clients ayant un accord de paiement, chaque vente suit le profil validé sur la commande. À défaut, l’accord du client puis la règle du groupe déterminent le délai. Un profil sur facture suit la date de la facture. Une échéance compte à partir de 5 DT de retard. Sans badge, aucun signalement enregistré.", "badges": [
+        {"famille": "Paiement", "sous_titre": "Chaque client, particulier ou professionnel, est évalué selon les conditions de ses ventes. Le profil validé sur la commande est prioritaire. À défaut, l’accord du client puis la règle du groupe déterminent le délai. Un profil sur facture suit la date de la facture. Une échéance compte à partir de 5 DT de retard.", "badges": [
             {"badge": IMPAYE, "phrase": "Un chèque ou une traite rejeté reste à régulariser, même partiellement. Un titre passé en perte conserve le badge avec la mention « passé en perte »."},
             {"badge": RETOUR_ARAMEX, "phrase": "Un retour de colis Aramex a été constaté au magasin. Ce badge peut accompagner le badge de paiement."},
             {"badge": "En retard", "phrase": "Une échéance convenue est dépassée et un montant reste à encaisser ou un titre reste à recevoir."},
             {"badge": "À rapprocher", "phrase": "Les pièces disponibles ne permettent pas de rattacher un montant à une échéance fiable."},
-            {"badge": MAUVAIS, "phrase": "Clients suivis selon leurs profils de paiement : au moins deux échéances distinctes en retard sur 12 mois. Autres clients : dette depuis plus de %d jours (%d pour une société ou un client pro)." % (jours, jours_pros)},
-            {"badge": DOIT, "phrase": "Il doit de l’argent, mais il est encore dans les délais."},
-            {"badge": SURVEILLER, "phrase": "Un rejet régularisé dans les 12 derniers mois reste prioritaire sur les retards tant qu’aucun titre ne reste impayé ou passé en perte. Pour un client suivi selon ses profils, une échéance régularisée en retard sur 12 mois donne aussi ce badge. Autres clients : dette sous le seuil et, depuis un an, un règlement de plus de %d jours (%d si délai long), %d "
-                                            "relances de paiement ou plus, une commande livrée puis entièrement retournée (hors retour de colis Aramex constaté), "
-                                            "ou un chèque sans provision qu’il a réglé (gardé deux ans s’il a mis plus de "
-                                            "%d jours ou s’il a recommencé) — préférer espèces, carte ou virement."
-                                            % (jours, jours_pros, relances_paiement, jours)},
+            {"badge": MAUVAIS, "phrase": "Au moins deux échéances distinctes en retard sur 12 mois."},
+            {"badge": DOIT, "phrase": "Le montant restant à encaisser est dans le délai convenu."},
+            {"badge": SURVEILLER, "phrase": "Un rejet régularisé dans les 12 derniers mois reste prioritaire sur les autres retards. Une seule échéance régularisée en retard sur cette période donne aussi ce badge."},
+            {"badge": EN_REGLE, "phrase": "Le client a effectué au moins un achat. Aucun incident ni solde à suivre ne ressort de ses ventes."},
+            {"badge": AUCUN_ACHAT, "phrase": "Aucun achat de montant positif retrouvé dans les livraisons, factures, tickets de caisse et ventes directes validés, sur tout l’historique."},
         ]},
         {"famille": "Entretien", "sous_titre": "Ce qu’il nous coûte en relances, sur 2 ans (SMS et appels).", "badges": [
             {"badge": FIABLE, "phrase": "Il fait ses entretiens sans qu’on insiste : une relance au plus par entretien payé, "

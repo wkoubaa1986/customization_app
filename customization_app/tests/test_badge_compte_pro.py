@@ -88,17 +88,17 @@ class TestDetteReconnueSansDate(TestCase):
         self.assertEqual(B.classer([], 0, False, 1, JOUR, non_datee=1)["badge"], B.RAPPROCHER)
 
     def test_facture_mensuelle_echue_garde_son_retard_independant(self):
-        facture = frappe._dict(name="INV", posting_date="2026-10-01", due_date="2026-11-01")
+        facture = frappe._dict(name="INV", posting_date="2026-10-01", due_date="2026-11-01",
+                               payment_terms_template=profils.MODELES_FACTURE["facture_30"])
         source_non_datee = source()
         source_non_datee["dettes"][0]["montant"] = 34.720
         db = MagicMock()
         db.sql_list.return_value = ["SO"]
-        db.sql.return_value = [("INV", "SO-MENSUELLE", 100)]
 
         def lire(doctype, **kwargs):
             if doctype == "Sales Invoice":
                 return [facture]
-            if doctype == "Bank Account":
+            if doctype in ("Bank Account", "POS Invoice"):
                 return []
             raise AssertionError(doctype)
 
@@ -107,6 +107,7 @@ class TestDetteReconnueSansDate(TestCase):
              patch("customization_app.fiabilite_paiement.titres_rejetes", return_value=(0, 0, [])), \
              patch("customization_app.rapport_prime._dettes_ouvertes", return_value={"SO": {"montant": 34.720}}), \
              patch.object(B.PP, "regles", return_value=CONFIG), \
+             patch.object(B, "_liens_factures", return_value=({"INV":{"SO-MENSUELLE":100}}, set())), \
              patch.object(B, "accords_valides", return_value={}), \
              patch.object(B, "lire_commandes", return_value={"SO": source_non_datee}), \
              patch.object(B, "_ventilation_ouverte", return_value=ventilation(non_datee=34.720)), \
@@ -122,26 +123,43 @@ class TestDetteReconnueSansDate(TestCase):
 
 
 class TestBadgeSelonProfil(TestCase):
-    def test_perimetre_partage_entre_fiche_et_recalcul(self):
-        config = {"accords": {"Individuel avec accord": {}}}
-        b2b = {f"B2B {g}": g for g in B.GROUPES_B2B}
-        def pieces(sql, args):
-            nom = "Commande seule" if "Sales Order" in sql else "Facture seule"
-            return [nom] if not args["client"] or args["client"] == nom else []
-        with patch.object(frappe, "get_cached_value", side_effect=lambda dt, c, champ: b2b.get(c, "Individuel")), \
-                patch.object(frappe, "get_all", return_value=list(b2b)), patch.object(frappe, "get_meta"), \
-                patch.object(frappe.db, "sql_list", side_effect=pieces), \
-                patch.object(B, "paiement", return_value={"badge":"En retard"}) as par_profil, \
-                patch.object(BC.FP, "etat_detaille", return_value=({}, {}, 60)) as ancien:
-            tous = B.clients_sous_profil(config)
-            self.assertEqual(tous, set(b2b) | set(config["accords"]) | {"Commande seule", "Facture seule"})
-            for client in sorted(tous | {"Comptant sans accord"}):
-                direct = BC.paiement_en_direct(client, {"jours_retard":60}, politique=config)
-                lot = BC.paiement_en_direct(client, {"jours_retard":60}, politique=config, sous_profil=tous)
-                self.assertEqual(direct, lot)
-                self.assertEqual(direct["badge"], "En retard" if client in tous else "")
-            self.assertEqual(par_profil.call_count, len(tous) * 2)
-            self.assertEqual(ancien.call_count, 2)
+    def test_tous_les_clients_suivent_les_echeances_meme_sans_accord_explicitement_saisi(self):
+        attendu = {"badge": B.RETARD, "detail": "Échéance dépassée.", "dette": 50}
+        with patch.object(B, "paiement", return_value=attendu), patch.object(B, "clients_avec_achat") as achats:
+            for client in ("Particulier", "Technicien", "Sans groupe"):
+                self.assertEqual(BC.paiement_en_direct(client, politique={}), attendu)
+                self.assertEqual(BC.paiement_en_direct(client, politique={}, sous_profil=set(), acheteurs=set()), attendu)
+            achats.assert_not_called()
+
+    def test_deux_etats_sans_incident_et_parite_avec_le_lot(self):
+        with patch.object(B, "paiement", return_value={"badge":"", "detail":"", "dette":0}):
+            for verifie, attendu in ((set(), BC.AUCUN_ACHAT), ({"Client"}, BC.EN_REGLE)):
+                with self.subTest(attendu=attendu), patch.object(B, "clients_avec_achat", return_value=verifie) as lire:
+                    direct = BC.paiement_en_direct("Client")
+                    lot = BC.paiement_en_direct("Client", acheteurs=verifie)
+                    self.assertEqual((direct["badge"], lot), (attendu, direct))
+                    lire.assert_called_once_with("Client")
+
+    def test_achat_sans_limite_d_anciennete_dans_tous_les_canaux(self):
+        docs = ("Delivery Note", "Sales Invoice", "POS Invoice", "Sales Order")
+        for preuve in (*docs, None):
+            with self.subTest(preuve=preuve), patch.object(frappe, "get_all",
+                    side_effect=lambda dt, **kw: ["C"] if dt == preuve else []) as lire:
+                self.assertEqual(B.clients_avec_achat("C", JOUR), {"C"} if preuve else set())
+                for appel in lire.call_args_list:
+                    dt, = appel.args
+                    filtres = appel.kwargs["filters"]
+                    self.assertEqual((filtres["docstatus"], filtres["base_grand_total"], filtres["customer"]), (1, [">",0], "C"))
+                    if dt == "Sales Order":
+                        self.assertEqual(filtres["transaction_date"], ["<=", JOUR])
+                        self.assertEqual(filtres["custom_type_de_transaction"], "Vente directe sans BL et Facture")
+                        self.assertEqual(filtres["custom_retour_colis"], 0)
+                    else:
+                        self.assertEqual((filtres["posting_date"], filtres["is_return"]), (["<=", JOUR], 0))
+                        if dt != "Delivery Note":
+                            self.assertEqual(filtres["is_opening"], ["!=", "Yes"])
+                if not preuve:
+                    self.assertEqual([a.args[0] for a in lire.call_args_list], list(docs))
 
     def test_deux_commandes_du_meme_client_gardent_leurs_conditions(self):
         base = {"jours_dette": 0, "jours_echeance": 0}
@@ -172,12 +190,41 @@ class TestBadgeSelonProfil(TestCase):
         terme = dict(facture="FAC", reste=50, ouvert=0, tardif=0, retard=0)
         self.assertEqual(B.classer([terme], 0, False, 0, JOUR)["badge"], "Dette en cours")
 
+    def test_facture_autonome_et_facture_avec_reference_incomplete(self):
+        ventes = {"SEULE": [], "LIEN-CASSE": [], "RATTACHEE": ["SO"]}
+        resolution = dict(commandes=ventes, factures_fiables={"SEULE":False, "LIEN-CASSE":False, "RATTACHEE":True},
+                          lignes={"1":{"facture":"SEULE"}, "2":{"facture":"LIEN-CASSE","delivery_note":"BL"},
+                                  "3":{"facture":"RATTACHEE","so_detail":"LIGNE"}})
+        with patch.object(B, "charger_liens_factures", return_value=resolution), \
+                patch.object(frappe.db, "sql", return_value=[("SO",100)]):
+            liens, incertaines = B._liens_factures([frappe._dict(name=n) for n in ventes])
+        self.assertEqual(incertaines, {"LIEN-CASSE"})
+        self.assertEqual(liens["RATTACHEE"], {"SO":100})
+        self.assertEqual(liens["SEULE"], {})
+
+    def test_facture_ordinaire_autonome_non_payee_particulier(self):
+        facture = frappe._dict(name="FAC", posting_date="2026-11-01", due_date="2026-12-01",
+                               outstanding_amount=55, is_pos=0, is_consolidated=0)
+        bilan = dict(etat="hors", facture="FAC", montant_hors=55, montant_retard_total=55,
+                     solde=55, retard=9, premier_retard="2026-12-01", limite="2026-12-01")
+        with patch.object(frappe.db, "sql_list", return_value=[]), \
+                patch.object(frappe, "get_all", side_effect=lambda dt, **kw: [facture] if dt == "Sales Invoice" else []), \
+                patch("customization_app.api._repartition_par_compte", return_value={"total":0}), \
+                patch("customization_app.fiabilite_paiement.titres_rejetes", return_value=(0,0,[])), \
+                patch.object(B, "_liens_factures", return_value=({"FAC":{}},set())), \
+                patch.object(B, "lire_factures", return_value={"FAC":bilan}) as factures:
+            statut = B.paiement("Particulier", JOUR, config={}, groupe="Individuel")
+        self.assertEqual(statut["badge"], "En retard")
+        self.assertIn("55.000 DT", statut["detail"])
+        self.assertIn("Échéance de la facture", statut["detail"])
+        factures.assert_called_once_with([facture], JOUR)
+
     def test_facture_avec_autre_modele_ne_reporte_pas_la_derogation_commande(self):
         facture = frappe._dict(name="FAC", payment_terms_template=profils.MODELES_FACTURE["facture_60"])
         accord = profils.appliquer_profil({"profil_paiement":"2_7", "accord_commande":True})
         vente = dict(source(), dettes=[dict(montant=100)])
         with patch.object(frappe.db, "sql_list", return_value=["SO"]), \
-                patch.object(frappe.db, "sql", return_value=[("FAC","SO",100)]), \
+                patch.object(B, "_liens_factures", return_value=({"FAC":{"SO":100}}, set())), \
                 patch.object(frappe, "get_all", side_effect=lambda dt, **kw: [facture] if dt == "Sales Invoice" else []), \
                 patch("customization_app.api._repartition_par_compte", return_value={"total":100}), \
                 patch("customization_app.fiabilite_paiement.titres_rejetes", return_value=(0,0,[])), \

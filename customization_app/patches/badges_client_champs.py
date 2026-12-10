@@ -17,7 +17,7 @@ def execute():
 		{"fieldname": "custom_badge_paiement", "fieldtype": "Select", "label": "Badge Paiement",
 		 "options": "\n" + "\n".join(BC.PAIEMENTS), "insert_after": "custom_sms_reveil_le", "read_only": 1, "no_copy": 1,
 		 "in_standard_filter": 1, "in_list_view": 1, "module": MODULE, "translatable": 0,
-		 "description": "Calculé tout seul : mauvais payeur, dette en cours, ou à surveiller. Vide = il paie bien."},
+		 "description": BC.DESCRIPTION_PAIEMENT},
 		{"fieldname": "custom_badge_paiement_detail", "fieldtype": "Small Text", "label": "Paiement : pourquoi",
 		 "insert_after": "custom_badge_paiement", "read_only": 1, "no_copy": 1, "module": MODULE, "translatable": 0,
 		 "depends_on": "eval:doc.custom_badge_paiement"},

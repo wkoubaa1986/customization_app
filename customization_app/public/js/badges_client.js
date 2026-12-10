@@ -17,6 +17,8 @@
     "À rapprocher": ["?", "#f1f5f9", "#94a3b8", "#334155"],
     "Dette en cours": ["🟠", "#ffedd5", "#fdba74", "#7c2d12"],
     "À surveiller": ["🟡", "#fef9c3", "#fde047", "#713f12"],
+    "En règle": ["✓", "#dcfce7", "#86efac", "#14532d"],
+    "Aucun achat": ["○", "#f1f5f9", "#cbd5e1", "#334155"],
     "Fiable": ["🟢", "#dcfce7", "#86efac", "#14532d"],
     "À relancer": ["🔵", "#dbeafe", "#93c5fd", "#1e3a8a"],
     "Coûteux": ["🟤", "#ffedd5", "#fdba74", "#7c2d12"],
@@ -35,6 +37,8 @@
     "Mauvais payeur": "ما يخلّصش فيسع",          // « ne paie pas vite » : sa correction du 05/12/2026
     "Dette en cours": "عليه فلوس",
     "À surveiller": "ردّ بالك",
+    "En règle": "أمورو منظّمة",
+    "Aucun achat": "ما شرى شي",
     "Fiable": "مضمون",
     "À relancer": "فكّرو",
     "Coûteux": "يتعّب",

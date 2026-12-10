@@ -9,6 +9,17 @@ from customization_app.tests.test_credit_facture import facture
 
 
 class TestAccordsCommande(TestCase):
+    def test_derogation_historique_particulier_avec_et_sans_copie_figee(self):
+        choix = P.PROFILS["livraison_30"]["nom"]
+        rows = [frappe._dict({"name":"SANS-COPIE", A.CHAMP:choix}),
+                frappe._dict({"name":"HISTORIQUE", A.CHAMP:P.ANCIENS_PROFILS["30_100"]["nom"]}),
+                frappe._dict({"name":"AVEC-COPIE", A.CHAMP:choix, A.FIGE:'{"profil_paiement":"2_7","accord_commande":true}'})]
+        with patch.object(frappe, "get_meta"), patch.object(frappe, "get_all", side_effect=[rows, []]):
+            accords = A.accords_valides([r.name for r in rows])
+        for commande, identifiant in (("SANS-COPIE","livraison_30"), ("HISTORIQUE","30_100"), ("AVEC-COPIE","2_7")):
+            regle = B.PP.regle_vente({}, "Particulier", "Individuel", "2026-12-10", accords[commande])
+            self.assertEqual((regle["profil_paiement"], regle["accord_commande"]), (identifiant, True))
+
     def test_cheque_livraison_reception_j2_et_banque_j7_depuis_le_meme_bl(self):
         doc = frappe._dict({A.CHAMP: P.PROFILS["2_7"]["nom"]})
         regle = A.regle_choisie(doc, P.regle_comptant())
@@ -50,7 +61,8 @@ class TestAccordsCommande(TestCase):
         self.assertEqual((situation["montant_hors"], situation["retard"]), (10, 1))
 
     def test_anciens_modeles_et_bordereau_cod_cree_apres_validation(self):
-        rows = [frappe._dict(name="historique", payment_terms_template=A.TERMES_ARAMEX),
+        rows = [frappe._dict({"name":"historique", "payment_terms_template":A.TERMES_ARAMEX,
+                              A.FIGE:"{}", A.CHAMP:P.PROFILS["livraison_7"]["nom"]}),
                 frappe._dict(name="autre", payment_terms_template="Cash"),
                 frappe._dict({"name": "bascule", A.FIGE: '{"profil_paiement":"comptant"}'})]
         with patch.object(frappe, "get_meta"), patch.object(frappe, "get_all", side_effect=[rows, ["bascule"]]) as get:
