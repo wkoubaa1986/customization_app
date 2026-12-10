@@ -130,6 +130,7 @@ class RelancePaiements {
 		.rp-part-pourquoi { font-size:10.5px; color:#64748b; white-space:normal; max-width:190px; }
 		.rp-pas-livre { display:inline-block; margin-top:3px; font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:8px; background:#e2e8f0; color:#334155; white-space:nowrap; }
 		tr.rp-row-pas-livre > td { background:#f8fafc; color:#64748b; }
+		a.rp-fiche { color:inherit; } a.rp-fiche:hover b { text-decoration:underline; color:#1d4ed8; }
 		.rp-amt-relancer { font-size:11px; font-weight:600; color:#334155; white-space:nowrap; }
 		.rp-resp.pas-livre { background:#f8fafc; border-style:dashed; }
 		.rp-surveiller { background:#fff; border:1px solid #fde047; border-radius:10px; margin-bottom:18px; overflow:auto; }
@@ -543,7 +544,7 @@ class RelancePaiements {
 	render_surveiller() {
 		if (!this.surveiller_ouvert) { this.$surveiller.empty(); return; }
 		const lignes = this.surveiller.map((c) => `<tr>
-			<td><b>${this.esc(c.customer_name || c.customer)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}</td>
+			<td>${this.lien_client(c.customer, c.customer_name || c.customer)} ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}</td>
 			<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
 			<td>${this.esc(c.telephone || '')}</td>
 			<td>${this.esc(c.detail || '')}</td></tr>`).join('');
@@ -893,7 +894,7 @@ class RelancePaiements {
 					return `
 					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}${this.rien_a_relancer(c) ? ' rp-row-pas-livre' : ''}">
 						<td><input type="checkbox" class="rp-row-check" ${checked}></td>
-						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.hors_regle_html(c)}
+						<td>${this.lien_client(c.customer, c.customer_name)} ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.hors_regle_html(c)}
 							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false, c.customer, c.customer_name,
 								this.badge_paiement(c.customer) === 'À rapprocher' ? __('Échéances de paiement') : '') : ''}${this.resume_client(c)}</td>
 						<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
@@ -921,6 +922,12 @@ class RelancePaiements {
 		}
 
 		this.bind_table_events();
+	}
+
+	/** Le nom du client, lien vers sa fiche (nouvel onglet : la liste, ses filtres et ses panneaux restent ouverts). */
+	lien_client(customer, nom) {
+		return `<a class="rp-fiche" href="/app/customer/${encodeURIComponent(customer)}" target="_blank" rel="noopener"
+			title="${__('Ouvrir la fiche client')}"><b>${this.esc(nom)}</b></a>`;
 	}
 
 	/** Tout « Pas livré » : le client reste dans la liste, grisé, sans rien à relancer. */
