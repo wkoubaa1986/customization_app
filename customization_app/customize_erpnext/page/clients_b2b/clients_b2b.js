@@ -58,6 +58,7 @@ class ClientsB2B {
     this.onglet = "activite";
     this.plafonds = new PlafondsB2B(this.$root);
     this.conditions = new ConditionsPaiementB2B(this.$root);
+    this.$root.on("reglages-clients-modifies", () => this.conditions.charger());
     this.$root.on("accord-modifie", () => { this.plafonds.selection.clear(); this.plafonds.charger(); });
     this.$root.on("click", ".b2b-onglet", (e) => this.ouvrir_onglet(e.currentTarget.dataset.onglet));
     this.$root.on("keydown", ".b2b-onglet", (e) => {
@@ -675,145 +676,262 @@ class ClientsB2B {
 }
 
 const PLAFONDS_API = "customization_app.plafonds_b2b";
-const plafond_m = (v) => format_currency(Number(v) || 0, "TND", 3);
+const REGLAGES_CLIENTS_API = "customization_app.reglages_clients_b2b";
+const plafond_m = v => v == null || !Number.isFinite(Number(v)) ? "À vérifier" : format_currency(Number(v), "TND", 3);
+const plafond_peut = (l, droit) => l?.[droit] === true;
+const plafond_selectionnable = l => ["peut_modifier_plafond", "peut_modifier_accord", "peut_modifier_facturation", "peut_modifier_acces"].some(droit => plafond_peut(l, droit));
+const plafond_oui = v => v === true || v === 1 || v === "Oui";
+const plafond_binaire = v => v == null ? "À vérifier" : plafond_oui(v) ? "Oui" : "Non";
+const plafond_situation = l => l.depasse ? "Dépassé" : l.atteint ? "Atteint" : l.a_rapprocher > .001 ? "À rapprocher" : Number(l.plafond_effectif) === 0 ? "Paiement avant livraison" : "Disponible";
 
-function plafond_ligne_html(l, modification, selectionne = false) {
-  const d = modification || { actif: !!l.manuel_actif, montant: l.plafond_manuel, remarque: l.remarque || "" };
-  const e = b2b_esc;
-  const label = l.depasse ? "Dépassé" : l.atteint ? "Atteint" : l.a_rapprocher > 0.001 ? "À rapprocher" : !l.plafond_effectif ? "Paiement avant livraison" : "Disponible";
+function plafond_erreur(error) {
+  try {
+    const messages = JSON.parse(error?.responseJSON?._server_messages || "[]").map(message => {
+      try { return JSON.parse(message).message; } catch { return message; }
+    }).filter(message => typeof message === "string");
+    if (messages.length) return messages.join(" ");
+  } catch { /* Le message de secours ne dévoile pas les détails techniques. */ }
+  return "Enregistrement non confirmé. Actualisez le tableau avant de réessayer si les réglages ont changé.";
+}
+
+function plafond_ligne_html(l, selectionne = false) {
+  const e = b2b_esc, nom = l.nom || l.client;
   const badge = window.aw_badges?.pastille(l.badge_paiement, l.detail_badge) || e(l.badge_paiement || "Sans badge");
+  const etat = plafond_situation(l);
+  const modifier = (droit, champ, label) => plafond_peut(l, droit) ? `<button type="button" class="btn btn-xs btn-default bp-modifier-reglages" data-champ="${champ}" aria-label="Modifier ${label} de ${e(nom)}">Modifier</button>` : "";
   return `<tr class="b2b-plafond-ligne" data-client="${e(l.client)}">
-    <td>${l.peut_modifier_accord ? `<input type="checkbox" class="bp-selection" aria-label="Sélectionner ${e(l.nom)}" ${selectionne ? "checked" : ""}> ` : ""}<b>${e(l.nom)}</b><br><span class="b2b-muted">${e(l.groupe)}${l.facture_mensuelle ? " · Facturation mensuelle" : ""}</span>
-      ${l.detail_badge ? `<details class="bp-badge"><summary>${badge}</summary>${e(l.detail_badge)}</details>` : `<div class="bp-badge b2b-muted">${badge}</div>`}
-      ${l.retour_aramex && window.aw_badges ? "<br>" + window.aw_badges.pastille(l.retour_aramex.badge, l.retour_aramex.detail) : ""}
-      <details style="margin-top:7px"><summary>Détail du calcul</summary>
-      <div style="min-width:250px;font-size:12px;margin:6px 0">90 jours : ${e(plafond_m(l.encaissements_90))} ÷ 3 = ${e(plafond_m(l.mensuel_90))}<br>
-      180 jours : ${e(plafond_m(l.encaissements_180))} ÷ 6 = ${e(plafond_m(l.mensuel_180))}<br>
-      Moyenne mensuelle la plus élevée · <b>${e(plafond_m(l.base_mensuelle))}</b><br>
-      Plafond brut : ${e(plafond_m(l.base_mensuelle))} × ${e(l.jours_dette)} ÷ 30 = ${e(plafond_m(l.plafond_brut))}<br>
-      Arrondi au palier supérieur de ${e(l.palier)} DT : <b>${e(plafond_m(l.plafond_calcule))}</b></div></details>
-      ${(l.anomalies || []).length ? `<details><summary>Montants à vérifier</summary><div style="max-width:320px;white-space:normal">${l.anomalies.map(e).join("<br>")}</div></details>` : ""}</td>
-    <td>${e(l.condition_paiement)}<br><span class="b2b-muted">${e(l.source_condition)}</span>
-      ${l.peut_modifier_accord ? `<br><button type="button" class="btn btn-xs btn-default b2b-profil-client" data-client="${e(l.client)}">Régler l’accord</button>` : ""}</td>
-    <td class="num">${e(plafond_m(l.plafond_calcule))}</td>
-    <td style="min-width:210px"><label><input type="checkbox" class="bp-manuel" ${d.actif ? "checked" : ""}> Montant manuel</label>
-      <input type="number" class="form-control bp-montant" step="0.001" min="0" value="${e(d.montant == null ? "" : d.montant)}" ${d.actif ? "" : "disabled"} aria-label="Plafond manuel de ${e(l.nom)}">
-      <input class="form-control bp-remarque" value="${e(d.remarque || "")}" placeholder="Motif (facultatif)" aria-label="Motif pour ${e(l.nom)}" style="margin-top:4px">
-      <button class="btn btn-xs btn-primary bp-enregistrer" style="margin-top:5px">Enregistrer</button>
-      <button class="btn btn-xs btn-default bp-auto" style="margin-top:5px">Revenir au calcul</button>
-      <div class="bp-message b2b-muted" role="status" style="margin-top:4px">${modification ? "Modification non enregistrée" : ""}</div>
-      ${l.manuel_modifie_par ? `<div class="b2b-muted" style="font-size:11px">Réglage par ${e(l.manuel_modifie_par)} · ${e(l.manuel_modifie_le)}</div>` : ""}</td>
-    <td class="num"><b>${e(plafond_m(l.plafond_effectif))}</b><br><span class="b2b-muted">${l.manuel_actif ? "manuel" : "calculé"}</span></td>
-    <td class="num">${e(plafond_m(l.dette_livree))}<br><span class="b2b-muted">${l.taux_utilisation == null ? "—" : e(l.taux_utilisation) + " %"}</span></td>
-    <td class="num">${e(plafond_m(l.marge))}</td>
-    <td style="min-width:220px"><span class="b2b-badge ${l.atteint ? "a3" : l.a_rapprocher > 0.001 ? "a2" : "ok"}">${label}</span>
-      <div style="margin-top:5px">Ristourne : <b>${l.ristourne_suspendue ? "suspendue" : "utilisable si disponible"}</b></div>
-      <div class="b2b-muted" style="white-space:normal;margin-top:5px">${e(l.instruction || "")}</div>
-      ${l.dette_non_livree ? `<div>Non livré : ${e(plafond_m(l.dette_non_livree))}</div>` : ""}
-      ${l.a_rapprocher ? `<div>À rapprocher : ${e(plafond_m(l.a_rapprocher))}</div>` : ""}</td>
+    <td class="bp-client" data-label="Client">
+      <div class="bp-client-titre"><input type="checkbox" class="bp-selection" aria-label="Sélectionner ${e(nom)}" ${selectionne ? "checked" : ""} ${plafond_selectionnable(l) ? "" : 'disabled title="Consultation uniquement"'}>
+        <a href="/app/customer/${encodeURIComponent(l.client)}"><b>${e(nom)}</b></a></div>
+      <div class="b2b-muted">${e(l.groupe)}</div>
+      ${l.detail_badge ? `<details class="bp-badge"><summary>${badge}</summary><div>${e(l.detail_badge)}</div></details>` : `<div class="bp-badge b2b-muted">${badge}</div>`}
+      ${l.retour_aramex && window.aw_badges ? window.aw_badges.pastille(l.retour_aramex.badge, l.retour_aramex.detail) : ""}
+    </td>
+    <td class="bp-accord" data-label="Accord de paiement"><div>${e(l.condition_paiement || "À vérifier")}</div><div class="b2b-muted">${e(l.source_condition)}</div>
+      ${plafond_peut(l, "peut_modifier_accord") ? `<button type="button" class="btn btn-xs btn-default b2b-profil-client" data-client="${e(l.client)}">Modifier l’accord</button>` : ""}</td>
+    <td class="num bp-plafond" data-label="Plafond autorisé"><strong>${e(plafond_m(l.plafond_effectif))}</strong><div class="b2b-muted">${l.manuel_actif ? "Manuel" : "Calculé"}</div>
+      ${l.manuel_actif ? `<div class="b2b-muted">Calculé : ${e(plafond_m(l.plafond_calcule))}</div>` : ""}
+      ${plafond_peut(l, "peut_modifier_plafond") ? `<button type="button" class="btn btn-xs btn-default bp-modifier-plafond" aria-label="Modifier le plafond de ${e(nom)}">Modifier</button>` : ""}
+      <details class="bp-calcul"><summary>Détail du calcul</summary><div class="b2b-plafonds-calcul">
+        <dl><dt>Encaissements sur 90 jours</dt><dd>${e(plafond_m(l.encaissements_90))}</dd><dt>Moyenne sur 3 mois</dt><dd>${e(plafond_m(l.mensuel_90))}</dd>
+        <dt>Encaissements sur 180 jours</dt><dd>${e(plafond_m(l.encaissements_180))}</dd><dt>Moyenne sur 6 mois</dt><dd>${e(plafond_m(l.mensuel_180))}</dd>
+        <dt>Base mensuelle retenue</dt><dd>${e(plafond_m(l.base_mensuelle))}</dd><dt>Jours de référence</dt><dd>${e(l.jours_dette)}</dd>
+        <dt>Plafond brut</dt><dd>${e(plafond_m(l.plafond_brut))}</dd><dt>Palier</dt><dd>${e(plafond_m(l.palier))}</dd><dt>Plafond calculé</dt><dd>${e(plafond_m(l.plafond_calcule))}</dd></dl>
+        ${l.remarque ? `<p>Motif : ${e(l.remarque)}</p>` : ""}${l.manuel_modifie_par ? `<p>Réglé par ${e(l.manuel_modifie_par)} · ${e(l.manuel_modifie_le)}</p>` : ""}</div></details></td>
+    <td class="num" data-label="Dette livrée"><strong>${e(plafond_m(l.dette_livree))}</strong>${l.taux_utilisation != null ? `<div class="b2b-muted">${e(l.taux_utilisation)} % utilisé</div>` : ""}</td>
+    <td class="num" data-label="Disponible"><strong>${e(plafond_m(l.marge))}</strong></td>
+    <td class="bp-reglage" data-label="Facturation mensuelle"><span>${plafond_binaire(l.facture_mensuelle)}</span>${modifier("peut_modifier_facturation", "facture_mensuelle", "la facturation mensuelle")}</td>
+    <td class="bp-reglage" data-label="Accès B2B"><span>${plafond_binaire(l.acces_b2b)}</span>${modifier("peut_modifier_acces", "acces_b2b", "l’accès B2B")}</td>
+    <td class="bp-situation" data-label="Situation"><span class="b2b-badge ${l.atteint ? "a3" : l.a_rapprocher > .001 ? "a2" : "ok"}">${e(etat)}</span>
+      <div class="b2b-muted">Ristourne ${l.ristourne_suspendue ? "suspendue" : "utilisable si disponible"}</div>
+      ${Number(l.a_rapprocher) > .001 ? `<div class="bp-attention">À rapprocher : ${e(plafond_m(l.a_rapprocher))}</div>` : ""}
+      ${l.instruction || l.dette_non_livree || l.dette_livree_non_datee || (l.anomalies || []).length ? `<details><summary>Voir le détail</summary><div>${e(l.instruction || "")}
+        ${l.dette_non_livree ? `<p>Non livré : ${e(plafond_m(l.dette_non_livree))}</p>` : ""}
+        ${l.dette_livree_non_datee ? `<p>Dont affecté à la commande, sans BL daté : ${e(plafond_m(l.dette_livree_non_datee))}</p>` : ""}
+        ${(l.anomalies || []).length ? `<ul>${l.anomalies.map(a => `<li>${e(a)}</li>`).join("")}</ul>` : ""}</div></details>` : ""}</td>
   </tr>`;
 }
 
 class PlafondsB2B {
   constructor($root) {
-    this.$root = $root; this.donnees = null; this.modifications = new Map(); this.sauvegardes = new Set(); this.sequence = 0;
-    this.selection = new Set();
-    this.visibles = [];
+    this.$root = $root; this.donnees = null; this.selection = new Set(); this.visibles = []; this.sequence = 0;
+    this.page = 1; this.taille = 25; this.tri = "nom_asc"; this.chargement = false; this.ecriture = false;
     $root.find("#b2b-plafonds-rafraichir").on("click", () => this.charger());
-    const filtrer = () => { this.selection.clear(); this.rendre(); };
-    $root.find("#b2b-plafonds-groupe, #b2b-plafonds-etat, #b2b-filtre-mensuel, #b2b-filtre-badge").on("change", filtrer);
-    $root.find("#b2b-plafonds-recherche").on("input", filtrer);
+    $root.find("#b2b-plafonds-groupe, #b2b-plafonds-etat, #b2b-filtre-mensuel, #b2b-filtre-badge, #b2b-filtre-acces, #b2b-filtre-mode").on("change", () => this.changer_vue("de filtre"));
+    $root.find("#b2b-plafonds-recherche").on("input", () => this.changer_vue("de recherche"));
+    $root.find("#b2b-plafonds-tri").on("change", e => { this.tri = e.target.value; this.changer_vue("de tri"); });
+    $root.find("#b2b-plafonds-taille").on("change", e => { this.taille = Number(e.target.value) || 25; this.changer_vue("du nombre de lignes"); });
+    $root.find("#b2b-page-precedente, #b2b-page-suivante").on("click", e => {
+      this.vider_selection("Sélection effacée après changement de page.");
+      this.page += e.currentTarget.id === "b2b-page-suivante" ? 1 : -1; this.rendre();
+    });
+    $root.on("click", ".bp-trier", e => {
+      const cle = e.currentTarget.dataset.tri;
+      this.tri = this.tri === cle + "_asc" ? cle + "_desc" : cle + "_asc";
+      $root.find("#b2b-plafonds-tri").val(this.tri); this.changer_vue("de tri");
+    });
     $root.on("change", ".bp-selection", e => {
       const client = e.target.closest("tr").dataset.client;
-      if (e.target.checked) this.selection.add(client);
-      else this.selection.delete(client);
+      if (e.target.checked && this.visibles.includes(client)) this.selection.add(client); else this.selection.delete(client);
       this.etat_selection();
     });
     $root.find("#b2b-cocher-tous").on("change", e => {
       this.selection = new Set(e.target.checked ? this.visibles : []);
-      $root.find(".bp-selection").prop("checked", e.target.checked);
-      this.etat_selection();
+      $root.find(".bp-selection:not(:disabled)").prop("checked", e.target.checked); this.etat_selection();
     });
+    $root.find("#b2b-effacer-selection").on("click", () => { this.vider_selection("Sélection effacée."); this.rendre(); });
     $root.find("#b2b-affecter-selection").on("click", () => {
-      if (this.selection.size) $root.trigger("choisir-profil-selection", [Array.from(this.selection)]);
+      if (this.selection_autorisee("peut_modifier_accord")) $root.trigger("choisir-profil-selection", [Array.from(this.selection)]);
     });
-    $root.on("input change", ".bp-manuel, .bp-montant, .bp-remarque", (ev) => {
-      const $row = $(ev.currentTarget).closest(".b2b-plafond-ligne"), client = $row.attr("data-client");
-      const actif = $row.find(".bp-manuel").prop("checked");
-      $row.find(".bp-montant").prop("disabled", !actif);
-      this.modifications.set(client, { actif, montant: $row.find(".bp-montant").val(), remarque: $row.find(".bp-remarque").val() });
-      $row.find(".bp-message").text("Modification non enregistrée");
-    });
-    $root.on("click", ".bp-enregistrer, .bp-auto", (ev) => this.enregistrer($(ev.currentTarget).closest(".b2b-plafond-ligne").attr("data-client"), $(ev.currentTarget).hasClass("bp-auto")));
+    $root.find("#b2b-plafond-selection").on("click", () => this.dialogue_plafond([...this.selection]));
+    $root.find("#b2b-calcul-selection").on("click", () => this.dialogue_plafond([...this.selection], true));
+    $root.find("#b2b-reglages-selection").on("click", () => this.dialogue_reglages([...this.selection]));
+    $root.on("click", ".bp-modifier-plafond", e => this.dialogue_plafond([e.currentTarget.closest("tr").dataset.client]));
+    $root.on("click", ".bp-modifier-reglages", e => this.dialogue_reglages([e.currentTarget.closest("tr").dataset.client], e.currentTarget.dataset.champ));
+  }
+  ligne(client) { return this.donnees?.lignes.find(l => l.client === client); }
+  selection_autorisee(droit, clients = [...this.selection]) {
+    return !!clients.length && clients.every(client => plafond_peut(this.ligne(client), droit));
+  }
+  message(texte, erreur = false) {
+    this.$root.find("#b2b-selection-message").text(texte).toggleClass("b2b-plafonds-erreur", erreur).attr("role", erreur ? "alert" : "status");
+  }
+  vider_selection(texte) { if (this.selection.size && texte) this.message(texte); this.selection.clear(); }
+  changer_vue(raison) { this.vider_selection("Sélection effacée après changement " + raison + "."); this.page = 1; this.rendre(); }
+  verrouiller() {
+    const busy = this.chargement || this.ecriture;
+    this.$root.find("#b2b-plafonds-rafraichir, #b2b-plafonds-pilotage select, #b2b-plafonds-recherche, .bp-trier, .bp-modifier-plafond, .bp-modifier-reglages, #b2b-plafonds-liste .b2b-profil-client").prop("disabled", busy);
+    this.$root.find(".bp-selection").each((_i, el) => { el.disabled = busy || !plafond_selectionnable(this.ligne(el.closest("tr").dataset.client)); });
+    if (busy) this.$root.find("#b2b-page-precedente, #b2b-page-suivante").prop("disabled", true);
+    this.etat_selection();
   }
   async charger() {
-    const seq = ++this.sequence;
-    this.$root.find("#b2b-actions-selection, #b2b-defaut-groupe").prop("hidden", true);
-    this.$root.find("#b2b-plafonds-liste").html('<div class="b2b-vide">Calcul des plafonds et lecture des dettes livrées…</div>');
+    if (this.ecriture) return;
+    const seq = ++this.sequence; this.chargement = true;
+    this.vider_selection("Sélection effacée après actualisation du tableau."); this.verrouiller();
+    this.$root.find("#b2b-plafonds-liste").html('<div class="b2b-vide" role="status">Lecture des plafonds et des réglages des clients…</div>');
     try {
-      const { message } = await frappe.call({ method: PLAFONDS_API + ".tableau" });
+      const {message} = await frappe.call({method: PLAFONDS_API + ".tableau"});
       if (seq !== this.sequence) return;
-      this.donnees = message || { lignes: [], groupes: [] };
+      if (!message || !Array.isArray(message.lignes) || !Array.isArray(message.groupes)) throw new Error("Tableau indisponible");
+      this.donnees = message;
       const $b = this.$root.find("#b2b-filtre-badge"), badge = $b.val();
-      $b.html('<option value="">Tous les badges de paiement</option><option value="aucun">Sans badge</option>' +
-        (this.donnees.badges || []).map(x => `<option value="${b2b_esc(x)}">${b2b_esc(x)}</option>`).join("")).val(badge || "");
-      const guide = this.donnees.guide_badges;
-      if (guide) this.$root.find("#b2b-legende-paiement").html(`<p>${b2b_esc(guide.sous_titre)}</p>` +
-        guide.badges.map(b => `<p><b>${b2b_esc(b.badge)}</b> · ${b2b_esc(b.phrase)}</p>`).join(""));
+      $b.html('<option value="">Tous les badges</option><option value="aucun">Sans badge</option>' + (message.badges || []).map(x => `<option value="${b2b_esc(x)}">${b2b_esc(x)}</option>`).join("")).val(badge || "");
+      if (message.guide_badges) this.$root.find("#b2b-legende-paiement").html(`<p>${b2b_esc(message.guide_badges.sous_titre)}</p>` + (message.guide_badges.badges || []).map(b => `<p><b>${b2b_esc(b.badge)}</b> · ${b2b_esc(b.phrase)}</p>`).join(""));
       const $g = this.$root.find("#b2b-plafonds-groupe"), choix = $g.val();
-      $g.html('<option value="">Tous les groupes</option>' + this.donnees.groupes.map(g => `<option value="${b2b_esc(g)}">${b2b_esc(g)}</option>`).join("")).val(choix || "");
-      this.$root.find("#b2b-plafonds-date").text("Calcul au " + b2b_date(this.donnees.date));
-      this.rendre();
-    } catch (e) {
-      if (seq === this.sequence) this.$root.find("#b2b-plafonds-liste").html('<div class="b2b-vide">Le calcul des plafonds est indisponible. Cliquez sur « Rafraîchir les plafonds » pour réessayer.</div>');
-    }
+      $g.html('<option value="">Tous les groupes</option>' + message.groupes.map(g => `<option value="${b2b_esc(g)}">${b2b_esc(g)}</option>`).join("")).val(choix || "");
+      this.$root.find("#b2b-plafonds-date").text("Calcul au " + b2b_date(message.date)); this.rendre();
+    } catch {
+      if (seq !== this.sequence) return;
+      this.donnees = null; this.visibles = []; this.selection.clear();
+      this.$root.find("#b2b-plafonds-stats, #b2b-plafonds-pagination").empty();
+      this.$root.find("#b2b-actions-selection, #b2b-defaut-groupe").prop("hidden", true);
+      this.$root.find("#b2b-plafonds-liste").html('<div class="b2b-vide" role="alert">Le tableau est indisponible. Cliquez sur « Actualiser » pour réessayer.</div>');
+    } finally { if (seq === this.sequence) { this.chargement = false; if (this.donnees) this.rendre(); this.verrouiller(); } }
   }
   rendre() {
     if (!this.donnees) return;
-    const groupe = this.$root.find("#b2b-plafonds-groupe").val(), etat = this.$root.find("#b2b-plafonds-etat").val();
-    const mensuel = this.$root.find("#b2b-filtre-mensuel").val(), badge = this.$root.find("#b2b-filtre-badge").val();
-    const recherche = String(this.$root.find("#b2b-plafonds-recherche").val() || "").toLocaleLowerCase();
+    const valeur = id => this.$root.find(id).val() || "";
+    const groupe = valeur("#b2b-plafonds-groupe"), etat = valeur("#b2b-plafonds-etat"), mensuel = valeur("#b2b-filtre-mensuel"), badge = valeur("#b2b-filtre-badge"), acces = valeur("#b2b-filtre-acces"), mode = valeur("#b2b-filtre-mode");
+    const recherche = String(valeur("#b2b-plafonds-recherche")).trim().toLocaleLowerCase();
     const rows = this.donnees.lignes.filter(l => (!groupe || groupe === l.groupe) && (!recherche || `${l.nom} ${l.client}`.toLocaleLowerCase().includes(recherche)) &&
-      (!mensuel || l.facture_mensuelle === (mensuel === "oui")) && (!badge || l.badge_paiement === badge || l.retour_aramex?.badge === badge || (badge === "aucun" && !l.badge_paiement && !l.retour_aramex)) &&
-      (!etat || (etat === "manuel" ? l.manuel_actif : etat === "atteint" ? l.atteint : etat === "a_rapprocher" ? l.a_rapprocher > .001 : etat === "comptant" ? l.plafond_effectif === 0 : l.etat === etat)));
-    this.$root.find("#b2b-plafonds-stats").text(`${rows.length} client(s) · ${rows.filter(l => l.atteint).length} plafond(s) atteint(s) · ${rows.filter(l => l.manuel_actif).length} réglage(s) manuel(s)`);
-    this.visibles = rows.filter(l => l.peut_modifier_accord).map(l => l.client);
+      (!mensuel || l.facture_mensuelle != null && plafond_oui(l.facture_mensuelle) === (mensuel === "oui")) &&
+      (!acces || l.acces_b2b != null && plafond_oui(l.acces_b2b) === (acces === "oui")) && (!mode || !!l.manuel_actif === (mode === "manuel")) &&
+      (!badge || l.badge_paiement === badge || l.retour_aramex?.badge === badge || badge === "aucun" && !l.badge_paiement && !l.retour_aramex) &&
+      (!etat || (etat === "atteint" ? l.atteint : etat === "a_rapprocher" ? l.a_rapprocher > .001 : etat === "comptant" ? Number(l.plafond_effectif) === 0 : l.etat === etat)));
+    const [cle, sens] = this.tri.split("_"), direction = sens === "desc" ? -1 : 1;
+    const champs = {plafond: "plafond_effectif", dette: "dette_livree", disponible: "marge"};
+    const ordreEtat = {depasse: 0, atteint: 1, a_rapprocher: 2, comptant: 3, disponible: 4};
+    rows.sort((a, b) => {
+      const resultat = cle === "nom" ? String(a.nom || a.client).localeCompare(String(b.nom || b.client), "fr", {numeric: true})
+        : cle === "etat" ? (ordreEtat[a.etat] ?? 9) - (ordreEtat[b.etat] ?? 9) : Number(a[champs[cle]] || 0) - Number(b[champs[cle]] || 0);
+      return resultat * direction || String(a.client).localeCompare(String(b.client), "fr", {numeric: true});
+    });
+    const pages = Math.max(1, Math.ceil(rows.length / this.taille)); this.page = Math.max(1, Math.min(this.page, pages));
+    const debut = (this.page - 1) * this.taille, affichees = rows.slice(debut, debut + this.taille);
+    this.visibles = affichees.filter(plafond_selectionnable).map(l => l.client);
     this.selection = new Set(this.visibles.filter(c => this.selection.has(c)));
-    this.$root.find("#b2b-plafonds-liste").html(rows.length ? `<table class="b2b-table"><thead><tr><th>Client et badge de paiement</th><th>Accord de paiement</th><th>Calculé</th><th>Réglage manuel</th><th>Plafond retenu</th><th>Dette livrée</th><th>Disponible</th><th>Situation</th></tr></thead><tbody>${rows.map(l => plafond_ligne_html(l, this.modifications.get(l.client), this.selection.has(l.client))).join("")}</tbody></table>` : '<div class="b2b-vide">Aucun client pour ces filtres.</div>');
-    this.$root.find("#b2b-defaut-groupe").prop("hidden", !groupe || !this.donnees.lignes.some(l => l.peut_modifier_accord));
+    this.$root.find("#b2b-plafonds-stats").text(`${rows.length} client${rows.length === 1 ? "" : "s"} · ${rows.filter(l => l.atteint).length} plafond(s) atteint(s) · ${rows.filter(l => l.manuel_actif).length} manuel(s)`);
+    const entete = (texte, key) => `<th aria-sort="${cle === key ? sens === "desc" ? "descending" : "ascending" : "none"}"><button type="button" class="bp-trier" data-tri="${key}">${texte}${cle === key ? sens === "desc" ? " ↓" : " ↑" : ""}</button></th>`;
+    this.$root.find("#b2b-plafonds-liste").html(affichees.length ? `<table class="b2b-table b2b-plafonds-table"><thead><tr>${entete("Client", "nom")}<th>Accord de paiement</th>${entete("Plafond autorisé", "plafond")}${entete("Dette livrée", "dette")}${entete("Disponible", "disponible")}<th>Facturation mensuelle</th><th>Accès B2B</th>${entete("Situation", "etat")}</tr></thead><tbody>${affichees.map(l => plafond_ligne_html(l, this.selection.has(l.client))).join("")}</tbody></table>` : '<div class="b2b-vide">Aucun client pour ces filtres.</div>');
+    this.$root.find("#b2b-plafonds-pagination").text(rows.length ? `${debut + 1}–${debut + affichees.length} sur ${rows.length} clients · page ${this.page}/${pages}` : "Aucun client affiché");
+    this.$root.find("#b2b-page-precedente").prop("disabled", this.page <= 1 || this.ecriture || this.chargement);
+    this.$root.find("#b2b-page-suivante").prop("disabled", this.page >= pages || this.ecriture || this.chargement);
+    this.$root.find("#b2b-defaut-groupe").prop("hidden", !groupe || !this.donnees.lignes.some(l => l.groupe === groupe && plafond_peut(l, "peut_modifier_accord")));
     this.etat_selection();
   }
   etat_selection() {
-    const n = this.selection.size;
-    this.$root.find("#b2b-actions-selection").prop("hidden", !this.visibles.length);
-    this.$root.find("#b2b-cocher-tous").prop("checked", n > 0 && n === this.visibles.length).prop("indeterminate", n > 0 && n < this.visibles.length);
-    this.$root.find("#b2b-affecter-selection").prop("disabled", !n);
-    this.$root.find("#b2b-total-selection").text(n === 1 ? "1 client sélectionné" : `${n} clients sélectionnés`);
+    const n = this.selection.size, busy = this.ecriture || this.chargement;
+    this.$root.find("#b2b-actions-selection").prop("hidden", !this.donnees || !this.visibles.length);
+    this.$root.find("#b2b-cocher-tous").prop("disabled", busy || !this.visibles.length).prop("checked", n > 0 && n === this.visibles.length).prop("indeterminate", n > 0 && n < this.visibles.length);
+    this.$root.find("#b2b-affecter-selection").prop("disabled", busy || !this.selection_autorisee("peut_modifier_accord"));
+    this.$root.find("#b2b-plafond-selection, #b2b-calcul-selection").prop("disabled", busy || !this.selection_autorisee("peut_modifier_plafond"));
+    this.$root.find("#b2b-reglages-selection").prop("disabled", busy || !(this.selection_autorisee("peut_modifier_facturation") || this.selection_autorisee("peut_modifier_acces")));
+    this.$root.find("#b2b-effacer-selection").prop("disabled", busy || !n);
+    this.$root.find("#b2b-total-selection").text(n === 1 ? "1 client sélectionné sur cette page" : `${n} clients sélectionnés sur cette page`);
   }
-  async enregistrer(client, automatique) {
-    if (this.sauvegardes.has(client)) return;
-    const l = this.donnees.lignes.find(x => x.client === client);
-    const d = this.modifications.get(client) || { actif: l.manuel_actif, montant: l.plafond_manuel, remarque: l.remarque };
-    const actif = automatique ? false : !!d.actif;
-    const montant = Number(String(d.montant == null ? "" : d.montant).replace(",", "."));
-    const ligne = () => this.$root.find(".b2b-plafond-ligne").filter((_i, el) => el.dataset.client === client);
-    if (actif && (d.montant === "" || !Number.isFinite(montant) || montant < 0)) {
-      ligne().find(".bp-message").text("Saisissez un montant positif ou zéro."); return;
-    }
-    this.sauvegardes.add(client); ligne().find("button").prop("disabled", true);
-    try {
-      const { message } = await frappe.call({ method: PLAFONDS_API + ".enregistrer_manuel", type: "POST", args: {
-        client, actif: actif ? 1 : 0, montant: Number.isFinite(montant) ? montant : 0,
-        modifie_le: l.manuel_modifie_le || "", remarque: d.remarque || "",
+  apercu_clients(clients) {
+    const liste = clients.map(c => `<li>${b2b_esc(this.ligne(c)?.nom || c)}</li>`).join("");
+    return `<p><strong>${clients.length} client${clients.length === 1 ? "" : "s"} concerné${clients.length === 1 ? "" : "s"}</strong></p><details class="bp-dialog-clients"><summary>Voir les clients concernés</summary><ul>${liste}</ul></details>`;
+  }
+  dialogue_plafond(clients, automatique = false) {
+    if (this.ecriture || this.chargement || !this.selection_autorisee("peut_modifier_plafond", clients)) return;
+    const seules = clients.length === 1, ligne = this.ligne(clients[0]);
+    const versions = Object.fromEntries(clients.map(c => [c, this.ligne(c).manuel_modifie_le || ""]));
+    let d;
+    const fields = [{fieldtype: "HTML", options: this.apercu_clients(clients) + (automatique ? "<p>Chaque client retrouvera son propre plafond calculé.</p>" : seules ? "<p>Choisissez le plafond calculé ou un montant manuel pour ce client.</p>" : "<p>Le même plafond autorisé sera appliqué à chaque client sélectionné.</p>")}];
+    if (seules && !automatique) fields.push({fieldname: "mode", fieldtype: "Select", label: "Mode du plafond", options: [{label: "Montant manuel", value: "manuel"}, {label: "Plafond calculé", value: "calcul"}], default: ligne.manuel_actif ? "manuel" : "calcul", onchange: () => {
+      if (!d) return;
+      const manuel = d.get_value("mode") === "manuel";
+      d.set_df_property("montant", "reqd", manuel ? 1 : 0); d.set_df_property("montant", "hidden", !manuel);
+      d.set_df_property("remarque", "hidden", !manuel);
+    }});
+    if (!automatique) fields.push({fieldname: "montant", fieldtype: "Currency", label: "Plafond autorisé par client (DT)", reqd: 1, default: seules ? ligne.plafond_effectif : undefined, precision: 3, description: "Saisissez un montant positif ou zéro. Ce montant s’applique à chaque client."});
+    if (!automatique) fields.push({fieldname: "remarque", fieldtype: "Small Text", label: "Motif (facultatif)", default: seules ? ligne.remarque || "" : "", description: seules ? "" : "Laisser vide conserve le motif existant de chaque client."});
+    fields.push({fieldname: "message", fieldtype: "HTML"});
+    d = new frappe.ui.Dialog({title: automatique ? "Revenir au plafond calculé" : "Modifier le plafond autorisé", fields,
+      primary_action_label: automatique ? "Revenir au calcul" : "Enregistrer le plafond", secondary_action_label: "Annuler", secondary_action: () => d.hide(),
+      primary_action: async valeurs => {
+        if (this.ecriture) return;
+        const calcul = automatique || seules && valeurs.mode === "calcul";
+        const montant = calcul ? 0 : Number(valeurs.montant);
+        if (!calcul && (valeurs.montant == null || valeurs.montant === "" || !Number.isFinite(montant) || montant < 0)) {
+          d.fields_dict.message.$wrapper.text("Saisissez un montant positif ou zéro."); return;
+        }
+        const args = {clients, actif: calcul ? 0 : 1, montant, versions};
+        if (!calcul && (seules || String(valeurs.remarque || "").trim())) args.remarque = String(valeurs.remarque || "").trim();
+        await this.enregistrer_dialogue(d, PLAFONDS_API + ".enregistrer_manuels", args, clients, false);
       }});
-      this.donnees.lignes[this.donnees.lignes.findIndex(x => x.client === client)] = message;
-      this.modifications.delete(client);
-      ligne().replaceWith(plafond_ligne_html(message, null, this.selection.has(client)));
-      ligne().find(".bp-message").text("Réglage enregistré");
-    } catch (e) { ligne().find(".bp-message").text("Non enregistré. Vérifiez le message puis rafraîchissez si le plafond a changé."); }
-    finally { this.sauvegardes.delete(client); ligne().find("button").prop("disabled", false); }
+    if (seules && !automatique) d.fields_dict.mode.df.onchange();
+    d.show(); return d;
+  }
+  dialogue_reglages(clients, champ = "") {
+    if (this.ecriture || this.chargement || !clients.length) return;
+    const champs = [
+      {nom: "facture_mensuelle", droit: "peut_modifier_facturation", label: "Facturation mensuelle du client"},
+      {nom: "acces_b2b", droit: "peut_modifier_acces", label: "Accès à la plateforme B2B"},
+    ].filter(c => (!champ || champ === c.nom) && this.selection_autorisee(c.droit, clients));
+    if (!champs.length) return;
+    const versions = Object.fromEntries(clients.map(c => [c, this.ligne(c).client_modifie_le]));
+    const fields = [{fieldtype: "HTML", options: this.apercu_clients(clients) + "<p>Choisissez uniquement les paramètres à modifier. Les autres réglages seront conservés.</p>"}];
+    champs.forEach(c => fields.push({fieldname: c.nom, fieldtype: "Select", label: c.label,
+      options: [{label: "Ne pas modifier", value: ""}, {label: "Oui", value: "1"}, {label: "Non", value: "0"}], default: "",
+      description: clients.length === 1 ? "Actuellement : " + plafond_binaire(this.ligne(clients[0])[c.nom]) : "La valeur choisie s’applique à chaque client sélectionné."}));
+    fields.push({fieldname: "message", fieldtype: "HTML"});
+    const d = new frappe.ui.Dialog({title: "Modifier les réglages clients", fields, primary_action_label: "Enregistrer les réglages", secondary_action_label: "Annuler", secondary_action: () => d.hide(),
+      primary_action: async valeurs => {
+        if (this.ecriture) return;
+        const changements = {};
+        champs.forEach(c => { if (["0", "1"].includes(valeurs[c.nom])) changements[c.nom] = valeurs[c.nom] === "1"; });
+        if (!Object.keys(changements).length) { d.fields_dict.message.$wrapper.text("Choisissez au moins un réglage à modifier."); return; }
+        await this.enregistrer_dialogue(d, REGLAGES_CLIENTS_API + ".enregistrer", {clients, valeurs: changements, versions}, clients, true);
+      }});
+    d.show(); return d;
+  }
+  async enregistrer_dialogue(dialogue, methode, args, clients, reglages) {
+    this.ecriture = true; this.verrouiller(); dialogue.get_primary_btn().prop("disabled", true);
+    dialogue.fields_dict.message.$wrapper.text("Enregistrement en cours…");
+    try {
+      const {message} = await frappe.call({method: methode, type: "POST", args});
+      if (!message || !Array.isArray(message.lignes) || !Number.isInteger(message.modifies) || message.modifies < 0
+          || message.modifies > clients.length || message.lignes.length !== clients.length
+          || new Set(message.lignes.map(l => l.client)).size !== clients.length || message.lignes.some(l => !clients.includes(l.client))) throw new Error("Résultat non confirmé");
+      message.lignes.forEach(nouvelle => { const i = this.donnees.lignes.findIndex(l => l.client === nouvelle.client); if (i >= 0) this.donnees.lignes[i] = {...this.donnees.lignes[i], ...nouvelle}; });
+      this.selection.clear();
+      if (reglages) await this.$root.triggerHandler("reglages-clients-modifies");
+      dialogue.hide(); this.rendre();
+      this.message(`${message.modifies} client${message.modifies === 1 ? "" : "s"} mis à jour.`, false);
+    } catch (error) {
+      const texte = plafond_erreur(error);
+      dialogue.fields_dict.message.$wrapper.text(texte).attr("role", "alert"); this.message(texte, true);
+      if (error?.responseJSON?.exc_type === "TimestampMismatchError") dialogue.__version_perimee = true;
+    } finally {
+      this.ecriture = false; dialogue.get_primary_btn().prop("disabled", !!dialogue.__version_perimee); this.verrouiller();
+      if (this.donnees) this.rendre();
+    }
   }
 }
+
 
 const PROFILS_API = "customization_app.profils_paiement";
 const profil_tiers = (p) => p && p.type === "tiers";

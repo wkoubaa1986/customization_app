@@ -1,6 +1,7 @@
 import unittest
+from copy import deepcopy
 from decimal import Decimal
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import frappe
 from customization_app import plafonds_b2b as P, plafond_commandes as C, plafond_ristourne as R
 
@@ -182,3 +183,209 @@ class TestEncaissements(unittest.TestCase):
         with patch.object(frappe,'get_all',side_effect=all_),patch.object(frappe.db,'sql',return_value=rows):
             valeurs=P._encaissements({'C'},'2026-12-08')['C']
         self.assertEqual(valeurs,[Decimal(130),Decimal(330)])
+
+
+class PlafondMemoire(frappe._dict):
+    """Documents et transaction simulés, sans connexion ni écriture ERP."""
+    def __init__(self, environnement, **valeurs):
+        super().__init__(valeurs)
+        object.__setattr__(self, "environnement", environnement)
+
+    def check_permission(self, action):
+        e = self.environnement
+        client = self.get("customer") or self.get("name")
+        e.evenements.append(("droit", self.doctype, client, action))
+        if (self.doctype, client, action) in e.interdits:
+            raise frappe.PermissionError(action)
+
+    def save(self):
+        e = self.environnement
+        e.evenements.append(("save", self.customer))
+        if self.customer == e.erreur_sauvegarde:
+            raise RuntimeError("Échec de sauvegarde simulé")
+        self.name = self.customer
+        self.modified = "2026-12-10 15:00:00"
+        e.reglages[self.customer] = dict(self)
+
+
+class TestPlafondsGroupes(unittest.TestCase):
+    def setUp(self):
+        self.clients = {
+            nom: dict(doctype="Customer", name=nom, customer_group="Compte Pro")
+            for nom in ("A", "B")
+        }
+        self.reglages = {
+            "B": dict(doctype=P.DT, name="B", customer="B", modified="2026-12-09 12:00:00",
+                      manuel_actif=1, plafond_manuel=900, remarque="Motif existant", owner="direction")
+        }
+        self.versions = {"A": "", "B": self.reglages["B"]["modified"]}
+        self.evenements, self.interdits = [], set()
+        self.erreur_sauvegarde = None
+        self.points = {}
+        self.db = MagicMock()
+        self.db.exists.side_effect = lambda dt, nom: nom in self.reglages
+        self.db.sql.side_effect = lambda query, args: self.evenements.append(("verrou", args[0]))
+        self.db.savepoint.side_effect = lambda nom: self.points.update({nom: deepcopy(self.reglages)})
+        self.db.rollback.side_effect = self.annuler
+        self.enterContext(patch.object(frappe, "db", self.db))
+        local_avant = getattr(frappe.local, "flags", None)
+        def restaurer_flags():
+            if local_avant is None:
+                try:
+                    del frappe.local.flags
+                except AttributeError:
+                    pass
+            else:
+                frappe.local.flags = local_avant
+        self.addCleanup(restaurer_flags)
+        frappe.local.flags = frappe._dict(in_test=False)
+        self.enterContext(patch.object(frappe, "flags", frappe._dict(_plafonds_b2b_ancien={}, intact=True)))
+        self.enterContext(patch.object(frappe, "session", frappe._dict(user="direction")))
+        self.roles = self.enterContext(patch.object(frappe, "get_roles", return_value=["Responsable B2B"]))
+        self.permissions = self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+        self.enterContext(patch.object(frappe, "throw", side_effect=self.erreur))
+        self.enterContext(patch.object(frappe, "generate_hash", return_value="TEST"))
+        self.enterContext(patch.object(frappe, "get_doc", side_effect=self.document))
+        self.enterContext(patch.object(frappe, "new_doc", side_effect=lambda dt: PlafondMemoire(self, doctype=dt)))
+        self.cache = self.enterContext(patch.object(frappe, "clear_document_cache"))
+        self.recalcul = self.enterContext(patch.object(P, "_lignes", side_effect=self.lignes))
+
+    def erreur(self, message, exception=frappe.ValidationError, **kwargs):
+        raise exception(message)
+
+    def document(self, dt, nom=None, **kwargs):
+        if isinstance(dt, dict):
+            return PlafondMemoire(self, **dt)
+        valeurs = self.clients[nom] if dt == "Customer" else self.reglages[nom]
+        return PlafondMemoire(self, **deepcopy(valeurs))
+
+    def annuler(self, save_point):
+        self.reglages = deepcopy(self.points[save_point])
+
+    def lignes(self):
+        return [dict(client=nom, **{k: v for k, v in doc.items() if k != "doctype"})
+                for nom, doc in sorted(self.reglages.items())]
+
+    def enregistrer(self, **kwargs):
+        valeurs = dict(clients=["B", "A"], actif=1, montant="100.1235", versions=self.versions)
+        valeurs.update(kwargs)
+        return P.enregistrer_manuels(**valeurs)
+
+    def test_meme_plafond_ordres_stables_tous_controles_avant_ecritures(self):
+        resultat = self.enregistrer(remarque="  Décision commune  ")
+        self.assertEqual(resultat["modifies"], 2)
+        self.assertEqual([ligne["client"] for ligne in resultat["lignes"]], ["B", "A"])
+        self.assertEqual([e for e in self.evenements if e[0] == "verrou"], [("verrou", "A"), ("verrou", "B")])
+        premier_save = next(i for i, e in enumerate(self.evenements) if e[0] == "save")
+        self.assertTrue(all(i < premier_save for i, e in enumerate(self.evenements) if e[0] == "droit"))
+        self.assertIn(("droit", P.DT, "A", "create"), self.evenements)
+        self.assertIn(("droit", P.DT, "B", "write"), self.evenements)
+        for doc in self.reglages.values():
+            self.assertEqual((doc["manuel_actif"], doc["plafond_manuel"], doc["remarque"]), (1, 100.124, "Décision commune"))
+        self.assertEqual(self.reglages["B"]["owner"], "direction")
+        self.recalcul.assert_called_once_with()
+        self.db.commit.assert_not_called()
+        self.db.rollback.assert_not_called()
+        self.assertNotIn("_plafonds_b2b_ancien", frappe.flags)
+        self.assertTrue(frappe.flags.intact)
+
+    def test_version_obsolete_au_second_client_aucune_ecriture(self):
+        avant = deepcopy(self.reglages)
+        with self.assertRaises(frappe.TimestampMismatchError):
+            self.enregistrer(versions={"A": "", "B": ""})
+        self.assertFalse(any(e[0] == "save" for e in self.evenements))
+        self.assertEqual(self.reglages, avant)
+        self.db.rollback.assert_called_once_with(save_point="plafonds_b2b_TEST")
+        self.recalcul.assert_not_called()
+
+    def test_creation_attendue_ou_suppression_concurrente_refusees(self):
+        for versions in ({"A": "version supprimée", "B": self.versions["B"]}, {"A": "", "B": ""}):
+            with self.subTest(versions=versions), self.assertRaises(frappe.TimestampMismatchError):
+                self.enregistrer(versions=versions)
+        self.assertFalse(any(e[0] == "save" for e in self.evenements))
+
+    def test_droits_de_chaque_client_et_reglage_avant_ecriture(self):
+        for droit in (("Customer", "B", "read"), (P.DT, "B", "read"),
+                      (P.DT, "B", "write"), (P.DT, "A", "create")):
+            self.evenements.clear()
+            self.interdits = {droit}
+            with self.subTest(droit=droit), self.assertRaises(frappe.PermissionError):
+                self.enregistrer()
+            self.assertFalse(any(e[0] == "save" for e in self.evenements))
+
+    def test_client_hors_groupe_annule_tout_le_lot(self):
+        self.clients["B"]["customer_group"] = "Individuel"
+        with self.assertRaises(frappe.ValidationError):
+            self.enregistrer()
+        self.assertFalse(any(e[0] == "save" for e in self.evenements))
+
+    def test_erreur_second_save_annule_le_premier(self):
+        avant = deepcopy(self.reglages)
+        self.erreur_sauvegarde = "B"
+        with self.assertRaisesRegex(RuntimeError, "sauvegarde"):
+            self.enregistrer()
+        self.assertEqual([e for e in self.evenements if e[0] == "save"], [("save", "A"), ("save", "B")])
+        self.assertEqual(self.reglages, avant)
+        self.db.rollback.assert_called_once_with(save_point="plafonds_b2b_TEST")
+        self.db.commit.assert_not_called()
+
+    def test_erreur_recalcul_annule_toutes_les_ecritures(self):
+        avant = deepcopy(self.reglages)
+        self.recalcul.side_effect = RuntimeError("Dette indisponible")
+        with self.assertRaisesRegex(RuntimeError, "Dette"):
+            self.enregistrer()
+        self.assertEqual(self.reglages, avant)
+        self.assertEqual(self.cache.call_count, 2)
+        self.db.commit.assert_not_called()
+
+    def test_selection_versions_et_montants_invalides_sans_transaction(self):
+        cas = [dict(clients=[]), dict(clients=["A", "A"]), dict(clients=["A", 1]),
+               dict(clients="{illisible"), dict(versions=None), dict(versions={"A": ""}),
+               dict(versions={"A": "", "B": None}), dict(versions={**self.versions, "C": ""}),
+               dict(actif=2), dict(montant=None), dict(montant=""), dict(montant=-1),
+               dict(montant="NaN"), dict(montant="Infinity"), dict(montant="1e100"), dict(remarque=[])]
+        for valeurs in cas:
+            with self.subTest(valeurs=valeurs), self.assertRaises(frappe.ValidationError):
+                self.enregistrer(**valeurs)
+        self.db.savepoint.assert_not_called()
+        self.db.sql.assert_not_called()
+
+    def test_zero_explicite_et_reprise_du_calcul_conservent_motif_omis(self):
+        resultat = self.enregistrer(montant=0)
+        self.assertTrue(all(l["manuel_actif"] and l["plafond_manuel"] == 0 for l in resultat["lignes"]))
+        self.assertEqual(self.reglages["B"]["remarque"], "Motif existant")
+        versions = {nom: doc["modified"] for nom, doc in self.reglages.items()}
+        resultat = self.enregistrer(actif=0, montant=None, versions=versions)
+        self.assertTrue(all(not l["manuel_actif"] for l in resultat["lignes"]))
+        self.assertEqual(self.reglages["B"]["remarque"], "Motif existant")
+
+    def test_remarque_vide_explicite_efface_seulement_si_demandee(self):
+        self.enregistrer(remarque="")
+        self.assertEqual(self.reglages["B"]["remarque"], "")
+
+    def test_json_et_api_unitaire_compatibles(self):
+        resultat = self.enregistrer(clients='["A"]', versions='{"A":""}')
+        self.assertEqual(resultat["modifies"], 1)
+        ligne = P.enregistrer_manuel("B", 1, 250, modifie_le=self.versions["B"])
+        self.assertEqual(ligne["client"], "B")
+        self.assertEqual(ligne["plafond_manuel"], 250)
+
+    def test_role_et_lecture_doctype_obligatoires(self):
+        self.roles.return_value = ["Sales Manager"]
+        with self.assertRaises(frappe.PermissionError):
+            self.enregistrer()
+        self.roles.return_value = ["Responsable B2B"]
+        self.permissions.side_effect = frappe.PermissionError("Lecture plafond interdite")
+        with self.assertRaises(frappe.PermissionError):
+            self.enregistrer()
+        self.db.savepoint.assert_not_called()
+
+    def test_permission_ligne_distingue_creation_ecriture_et_lecture_client(self):
+        droits = dict(read=True, create=False, write=True)
+        self.assertFalse(P._peut_modifier_plafond("A", None, droits))
+        self.assertTrue(P._peut_modifier_plafond("B", self.reglages["B"], droits))
+        self.permissions.side_effect = lambda dt, **kw: dt != "Customer"
+        self.assertFalse(P._peut_modifier_plafond("B", self.reglages["B"], droits))
+        self.assertFalse(P._peut_modifier_plafond("B", self.reglages["B"], dict(read=False, create=True, write=True)))
+        self.roles.return_value = ["Sales User"]
+        self.assertEqual(P._permissions_plafond(), dict(read=False, create=False, write=False))
