@@ -157,8 +157,26 @@
       $p.html(`<div style="font-weight:600">Dette et accord de paiement</div>
         ${accord}${r.comptant ? "<div>Dette autorisée pour cette commande · <b>0 DT</b></div>" : ""}<div>Plafond de dette du client : <b>${esc(montant(r.plafond_effectif))}</b> · Dette livrée : <b>${esc(montant(r.dette_livree))}</b> · Disponible : <b>${esc(montant(r.marge))}</b></div>
         ${r.instruction ? `<div style="margin-top:7px;color:${couleur}">${esc(r.instruction)}</div>` : ""}
+        ${Number(r.a_rapprocher) > 0.001 ? '<div style="margin-top:8px"><button type="button" class="btn btn-sm btn-primary so-plafond-rapprochement">Voir le détail du rapprochement</button></div>' : ""}
         ${Number(r.montant_commande) > 0 ? `<div class="text-muted" style="font-size:12px;margin-top:5px">Si cette commande est entièrement livrée à crédit : ${esc(montant(r.encours_si_livree_a_credit))} d’encours. Le montant de cette commande n’est pas encore ajouté à la dette livrée.</div>` : ""}
         <button type="button" class="btn btn-xs btn-default so-plafond-revoir" style="margin-top:6px">Actualiser après un règlement</button>`);
+      $p.find(".so-plafond-rapprochement").on("click", async function () {
+        if (client !== frm.doc.customer) return actualiser(frm);
+        const bouton = $(this).prop("disabled", true);
+        try {
+          if (typeof window.customization_app?.rapprochement_credit?.ouvrir !== "function") {
+            await $.ajax({url: "/assets/customization_app/js/rapprochement_credit.js",
+              dataType: "script", cache: false, timeout: 10000});
+          }
+          if (client !== frm.doc.customer) return actualiser(frm);
+          // Le bandeau porte sur toute la dette du client, même sur une nouvelle commande.
+          window.customization_app.rapprochement_credit.ouvrir({customer: client});
+        } catch {
+          frappe.msgprint("Le détail du rapprochement n’a pas pu être ouvert. Rechargez la page puis réessayez.");
+        } finally {
+          bouton.prop("disabled", false);
+        }
+      });
       $p.find(".so-plafond-revoir").on("click", () => {
         // Le script de ristourne relit aussi sa disponibilité et sa suspension.
         frm.trigger("refresh");
