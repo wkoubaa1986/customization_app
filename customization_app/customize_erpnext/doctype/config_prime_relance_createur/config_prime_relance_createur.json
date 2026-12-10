@@ -1,0 +1,62 @@
+{
+ "actions": [],
+ "creation": "2026-12-10 20:00:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 1,
+ "engine": "InnoDB",
+ "field_order": [
+  "createur",
+  "createur_nom",
+  "employee",
+  "employee_name"
+ ],
+ "fields": [
+  {
+   "fieldname": "createur",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Commandes créées par",
+   "options": "Employee",
+   "reqd": 1,
+   "columns": 2
+  },
+  {
+   "fetch_from": "createur.employee_name",
+   "fieldname": "createur_nom",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Nom",
+   "read_only": 1,
+   "columns": 3
+  },
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "in_list_view": 1,
+   "label": "Relancées par",
+   "options": "Employee",
+   "reqd": 1,
+   "columns": 2
+  },
+  {
+   "fetch_from": "employee.employee_name",
+   "fieldname": "employee_name",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "label": "Nom",
+   "read_only": 1,
+   "columns": 3
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-10 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Config Prime Relance Createur",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

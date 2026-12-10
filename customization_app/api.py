@@ -2996,8 +2996,15 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
         c["derniere_relance"] = relances.get(c["customer"])
         c["commentaires"] = commentaires.get(c["customer"])
 
+    # Politique de paiement (Config Prime) : les clients dont une vente a dépassé le délai de leur groupe, et la
+    # ventilation de leur dette livré / pas livré / à rapprocher — AVANT les responsables, qui s'en servent.
+    from customization_app import politique_paiement
+
+    politique_paiement.completer_relance(result)
+
     # Qui relance la dette de qui (Config Prime, onglet « Suivi des paiements ») : le responsable de chaque
-    # client et le résumé par personne. La page doit rester utilisable même si ce calcul échoue.
+    # client, la part de chacun (grosse commande → celui qui l'a créée, 10/12/2026), la part « Pas livré » qui ne se
+    # relance pas, et le résumé par personne. La page doit rester utilisable même si ce calcul échoue.
     suivi = {"responsables": [], "jours": None, "ras": None}
     try:
         from customization_app import relance_responsable
@@ -3005,11 +3012,6 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
         suivi = relance_responsable.completer(result)
     except Exception:
         frappe.log_error(frappe.get_traceback(), "Relance paiements : responsable des dettes")
-
-    # Politique de paiement (Config Prime) : les clients dont une vente a dépassé le délai de leur groupe.
-    from customization_app import politique_paiement
-
-    politique_paiement.completer_relance(result)
 
     # Tri par total décroissant
     result.sort(key=lambda x: x["total"], reverse=True)
@@ -3023,6 +3025,9 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
         "total_livre": round(sum((c.get("dette_livree") or {}).get("livree", 0) for c in result), 3),
         "total_non_livre": round(sum((c.get("dette_livree") or {}).get("non_livree", 0) for c in result), 3),
         "total_a_rapprocher": round(sum((c.get("dette_livree") or {}).get("a_rapprocher", 0) for c in result), 3),
+        # Ce qui se relance : la dette livrée + à rapprocher (sa demande du 10/12/2026 : pas le non livré).
+        "total_relancable": round(sum(c.get("relancable", c["total"]) for c in result), 3),
+        "nb_pas_livre": sum(1 for c in result if (c.get("pas_livre") or 0) > 0.009),
     }
 
     return {"clients": result, "kpi": kpi, "suivi": suivi}
@@ -3200,7 +3205,19 @@ def get_relance_detail(customer):
             "commentaires": commentaires.get(r.voucher_no, []),
             "restant_impaye": (restants.get(r.voucher_no, 0)
                                if r.account == IMPAYES and not r.origine_impaye else None),
+            "commandes": sorted(line_orders),
         })
+
+    # 📦 Une dette dont TOUTES les commandes ne sont pas encore livrées ne se relance pas (sa demande du 10/12/2026) :
+    # marquée « pas livré », décochée par défaut à l'écran et écartée des messages. Une panne ici ne marque rien.
+    try:
+        from customization_app.relance_responsable import commandes_pas_livrees, piece_pas_livree
+
+        pas_livrees = commandes_pas_livrees(all_orders)
+        for x in detail:
+            x["pas_livre"] = (x["debit"] - x["credit"]) > 0.009 and piece_pas_livree(x["commandes"], pas_livrees)
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Relance paiements : dettes pas livrées")
 
     return detail
 
@@ -3477,6 +3494,11 @@ def preparer_messages_relance(customers, selections=None):
         if not c:
             continue
         pieces = selections.get(cust)
+        if pieces is None and (c.get("pas_livre") or 0) > 0.009:
+            # 📦 Rien de choisi à l'écran : on relance tout SAUF la dette sur des produits pas encore livrés.
+            pieces = _pieces_livrees_a_relancer(cust)
+            if pieces is not None and not pieces:
+                continue  # tout est « pas livré » : rien à relancer
         if pieces is None:
             montants, retenues = c, None
         else:
@@ -3497,6 +3519,20 @@ def preparer_messages_relance(customers, selections=None):
             "message": _build_relance_message(montants, retenues),
         })
     return out
+
+
+def _pieces_livrees_a_relancer(customer):
+    """Les dettes d'un client à relancer quand l'écran n'en a pas choisi : toutes ses dettes sauf celles « pas livré »
+    (`get_relance_detail`). None si aucune n'est marquée « pas livré » (ou si la lecture échoue) : toutes ses dettes."""
+    try:
+        rows = get_relance_detail(customer)
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Relance paiements : dettes pas livrées (messages)")
+        return None
+    dettes = [x for x in rows if ((x["restant_impaye"] if x.get("restant_impaye") is not None else x["debit"] - x["credit"])) > 0.009]
+    if not any(x.get("pas_livre") for x in dettes):
+        return None
+    return [x["voucher_no"] for x in dettes if not x.get("pas_livre")]
 
 
 @frappe.whitelist()

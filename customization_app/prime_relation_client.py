@@ -689,7 +689,7 @@ def _pas_contents(debut, fin) -> list:
 
 def _encaissements(employee, debut, fin) -> list:
     """Les dettes encaissées dans [debut, fin] (Encaissement Paiement validé) des clients qui lui sont confiés."""
-    from customization_app.relance_responsable import responsables
+    from customization_app.relance_responsable import responsables, responsables_commandes
 
     # « bl » porte un bon de livraison, ou le plus souvent la COMMANDE : la dette date alors de son premier BL validé
     # (à défaut, de la commande elle-même).
@@ -709,7 +709,31 @@ def _encaissements(employee, debut, fin) -> list:
     """, (debut, f"{fin} 23:59:59"), as_dict=True)
     clients = list({r.client for r in rows if r.client})
     resp = responsables(clients, "dette") if clients else {}
-    return [r for r in rows if (resp.get(r.client) or {}).get("employee") == employee]
+    # 10/12/2026 : une grosse commande (valeur livrée au-dessus du seuil de Config Prime) est relancée par celui qui
+    # l'a créée (Néjib, Wassim → Salma) ; son encaissement compte pour cette personne, pas pour celle du client — sauf
+    # client affecté à la main, qui garde sa personne pour tout.
+    commande_de = _commandes_des_lignes([r.bl for r in rows if r.bl])
+    par_commande = responsables_commandes(list(set(commande_de.values()))) if commande_de else {}
+
+    def qui(r):
+        du_client = resp.get(r.client) or {}
+        commande = par_commande.get(commande_de.get(r.bl)) if du_client.get("raison") != "client" else None
+        return (commande or du_client).get("employee")
+
+    return [r for r in rows if qui(r) == employee]
+
+
+def _commandes_des_lignes(pieces) -> dict:
+    """{pièce : sa commande} — une ligne de dette porte une commande, ou un BL (sa commande = la 1re de ses lignes)."""
+    pieces = tuple({p for p in pieces or [] if p})
+    if not pieces:
+        return {}
+    out = {n: n for n in frappe.db.sql_list("SELECT name FROM `tabSales Order` WHERE name IN %s", (pieces,))}
+    for bl, commande in frappe.db.sql("""SELECT parent, MIN(against_sales_order) FROM `tabDelivery Note Item`
+                                         WHERE parent IN %s AND IFNULL(against_sales_order, '') != ''
+                                         GROUP BY parent""", (pieces,)):
+        out.setdefault(bl, commande)
+    return out
 
 
 def _relances_telephone(user, clients, fin) -> dict:

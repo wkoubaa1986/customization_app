@@ -526,7 +526,10 @@ def dettes_livrees(commandes=None, aujourdhui=None, r=None) -> dict[str, dict]:
                    for jour in dates or [aujourdhui or nowdate()]):
             situation = None
         out[commande] = {"commande": commande, "client": d["client"], "montant": ventilation["livree"],
-                         "montant_comptable": ventilation["total"], "situation": situation, "ventilation": ventilation}
+                         "montant_comptable": ventilation["total"], "situation": situation, "ventilation": ventilation,
+                         # Ce qui a été livré sur la commande (BL validés TTC, retours déduits) : le seuil de la règle
+                         # « grosse commande → celui qui l'a créée » (relance_responsable, 10/12/2026).
+                         "valeur_livree": flt(sum(flt(l.get("montant")) for l in d.get("livraisons") or []), 3)}
     return out
 
 
@@ -595,9 +598,14 @@ def completer_relance(clients: list[dict]) -> None:
         for vente in ventes:
             v = vente["ventilation"]
             e = ventilations.setdefault(vente["client"], {"total": 0.0, "livree": 0.0, "livree_non_datee": 0.0,
-                "non_livree": 0.0, "a_rapprocher": 0.0, "livraisons": [], "affectations_commandes": [], "anomalies": []})
+                "non_livree": 0.0, "a_rapprocher": 0.0, "livraisons": [], "affectations_commandes": [], "anomalies": [],
+                "commandes": []})
             for k in ("total", "livree", "livree_non_datee", "non_livree", "a_rapprocher"):
                 e[k] = flt(e[k] + flt(v.get(k)), 3)
+            # Par commande : qui relance quoi (relance_responsable.repartir) et ce qui n'est pas livré.
+            e["commandes"].append({"commande": vente["commande"], "livree": flt(v.get("livree"), 3),
+                                   "non_livree": flt(v.get("non_livree"), 3), "a_rapprocher": flt(v.get("a_rapprocher"), 3),
+                                   "valeur_livree": flt(vente.get("valeur_livree"), 3)})
             e["livraisons"].extend(v.get("livraisons") or [])
             e["affectations_commandes"].extend(v.get("affectations_commandes") or [])
             e["anomalies"].extend(x for x in v.get("anomalies") or [] if x not in e["anomalies"])

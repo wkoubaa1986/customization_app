@@ -12,6 +12,14 @@ cette affectation passe avant toute la règle, pour la dette comme pour la reten
 Pour la retenue, un client non affecté va à la personne réglée pour les retenues, sinon à la
 règle de la dette. Les deux pages se filtrent par personne.
 
+Depuis le 10/12/2026 (sa demande) : une COMMANDE dont la valeur livrée dépasse le seuil réglé (1 000 DT TTC) est
+relancée par la personne qui l'a créée ; les commandes de certains créateurs sont confiées à quelqu'un d'autre (celles
+de Néjib → Salma). La règle se juge commande par commande : un client peut avoir plusieurs responsables, chacun pour
+sa part (`repartir`). Un client affecté à la main garde sa personne pour tout. Et on ne relance que ce qui est LIVRÉ :
+la dette sur des produits pas encore livrés reste visible (« Pas livré ») mais ne compte ni dans la part à relancer
+ni dans le résumé par personne. La part « à rapprocher » (dette qu'on ne sait pas rattacher à une livraison) se
+relance, selon la règle du client.
+
 Les fonctions marquées PURE ne lisent rien : elles se testent sans site.
 """
 
@@ -26,6 +34,10 @@ JOURS_RELANCE_DEFAUT = 15
 MARQUEUR_PAIEMENT = "[RELANCE-PAIEMENT]"
 SANS_RESPONSABLE = "Personne (à régler)"
 CHAMP_CLIENT = "custom_relance_par"
+SEUIL_CREATEUR_DEFAUT = 1000.0
+RAISON_CREATEUR = "createur"                # a créé la grosse commande
+RAISON_CREATEUR_CONFIE = "createur_confie"  # grosse commande d'un créateur dont les relances sont confiées
+MILLIEME = 0.0005
 
 
 def responsable_de(vendeurs, renvois: dict, employes_des_vendeurs: dict, defaut: str | None, affecte: str | None = None) -> dict:
@@ -44,6 +56,73 @@ def responsable_de(vendeurs, renvois: dict, employes_des_vendeurs: dict, defaut:
     premier = (vendeurs or [None])[0]
     # Sans vendeur, ou vendeur sans fiche Employé active (parti) : la personne par défaut.
     return {"employee": defaut or None, "vendeur": premier, "raison": "sans_vendeur" if not premier else "vendeur_parti"}
+
+
+def responsable_commande(createur: str | None, valeur_livree, seuil, renvois_createurs: dict) -> dict | None:
+    """PURE. Qui relance UNE commande : celui qui l'a créée (`createur` = sa fiche Employé ACTIVE), ou la personne à
+    qui ses commandes sont confiées (`renvois_createurs` : {créateur: employé}), si sa valeur livrée dépasse le seuil.
+    None : la commande suit la règle du client (règle arrêtée, commande au seuil ou en dessous, créée par un compte qui
+    n'est pas un employé actif)."""
+    if not createur or flt(seuil) <= 0 or flt(valeur_livree, 3) <= flt(seuil):
+        return None
+    if (renvois_createurs or {}).get(createur):
+        return {"employee": renvois_createurs[createur], "raison": RAISON_CREATEUR_CONFIE, "createur": createur}
+    return {"employee": createur, "raison": RAISON_CREATEUR, "createur": createur}
+
+
+def repartir(relancable, commandes, qui_client: dict, seuil, renvois_createurs: dict) -> list[dict]:
+    """PURE. Les parts de la dette À RELANCER d'un client, la plus grosse d'abord :
+    [{"employee", "montant", "raison", "commandes", "createurs", "regle_client"}].
+    `relancable` : sa dette livrée + à rapprocher (le non livré ne se relance pas) ; `commandes` : ses commandes en
+    dette [{"commande", "livree", "valeur_livree", "createur"}] ; `qui_client` : son responsable (`responsable_de`).
+    Une grosse commande va à son créateur (ou à qui ses commandes sont confiées), pour sa part LIVRÉE ; le reste
+    (petites commandes, part à rapprocher) suit la règle du client. Un client affecté à la main garde tout.
+    `raison` d'une part : celle de sa plus grosse portion ; `regle_client` : la raison de la règle du client si la part
+    en contient (sinon None)."""
+    reste = max(flt(relancable, 3), 0.0)
+    parts: dict[str, dict] = {}
+
+    def ajouter(employee, montant, raison, commande=None, createur=None):
+        p = parts.setdefault(employee or "", {"employee": employee or "", "montant": 0.0, "raison": raison, "_max": 0.0,
+                                              "commandes": [], "createurs": [], "regle_client": None})
+        p["montant"] = flt(p["montant"] + montant, 3)
+        if montant > p["_max"]:
+            p["_max"], p["raison"] = montant, raison
+        if commande and commande not in p["commandes"]:
+            p["commandes"].append(commande)
+        if createur and createur not in p["createurs"]:
+            p["createurs"].append(createur)
+        if not commande:
+            p["regle_client"] = raison
+
+    if (qui_client or {}).get("raison") != "client":
+        for c in sorted(commandes or [], key=lambda c: str(c.get("commande") or "")):
+            qui = responsable_commande(c.get("createur"), c.get("valeur_livree"), seuil, renvois_createurs)
+            montant = min(flt(c.get("livree"), 3), reste)
+            if not qui or montant <= MILLIEME:
+                continue
+            ajouter(qui["employee"], montant, qui["raison"], c.get("commande"), qui["createur"])
+            reste = flt(reste - montant, 3)
+    if reste > MILLIEME:
+        ajouter((qui_client or {}).get("employee"), reste, (qui_client or {}).get("raison"))
+    out = sorted(parts.values(), key=lambda p: (-p["montant"], p["employee"]))
+    for p in out:
+        p.pop("_max", None)
+    return out
+
+
+def commande_pas_livree(v: dict) -> bool:
+    """PURE. Une commande en dette dont RIEN de la dette n'est livré : tout est « non livré » (ni livré, ni à
+    rapprocher). `v` : sa ventilation ({"livree", "non_livree", "a_rapprocher"})."""
+    return (flt(v.get("non_livree"), 3) > 0.009 and flt(v.get("livree"), 3) <= 0.009
+            and flt(v.get("a_rapprocher"), 3) <= 0.009)
+
+
+def piece_pas_livree(commandes_de_la_piece, pas_livrees) -> bool:
+    """PURE. Une dette (pièce de paiement) ne se relance pas si elle porte sur des commandes, et que TOUTES ne sont pas
+    livrées. Une dette sans commande connue (ou dont une commande est livrée) se relance."""
+    commandes = [c for c in commandes_de_la_piece or [] if c]
+    return bool(commandes) and all(c in pas_livrees for c in commandes)
 
 
 def responsable_ras(dette: dict, ras: str | None) -> dict:
@@ -72,16 +151,22 @@ def resume_par_responsable(clients: list[dict]) -> list[dict]:
     (`responsable`, `responsable_nom`, `total`, `a_relancer`, `jours_sans_relance`)."""
     par = {}
     for c in clients:
-        cle = c.get("responsable") or ""
-        r = par.setdefault(cle, {"employee": cle, "employee_name": c.get("responsable_nom") or SANS_RESPONSABLE,
-                                 "dette": 0.0, "clients": 0, "a_relancer": 0, "dette_a_relancer": 0.0, "jamais": 0})
-        r["dette"] += flt(c.get("total"))
-        r["clients"] += 1
-        if c.get("a_relancer"):
-            r["a_relancer"] += 1
-            r["dette_a_relancer"] += flt(c.get("total"))
-        if c.get("jours_sans_relance") is None:
-            r["jamais"] += 1
+        # Depuis le 10/12/2026 un client peut avoir plusieurs responsables (`parts`), chacun compté pour sa part ; un
+        # client sans part (tout « Pas livré ») n'est chez personne. Sans `parts` : tout le client à son responsable.
+        parts = c.get("parts")
+        if parts is None:
+            parts = [{"employee": c.get("responsable") or "", "nom": c.get("responsable_nom"), "montant": c.get("total")}]
+        for p in parts:
+            cle = p.get("employee") or ""
+            r = par.setdefault(cle, {"employee": cle, "employee_name": p.get("nom") or SANS_RESPONSABLE,
+                                     "dette": 0.0, "clients": 0, "a_relancer": 0, "dette_a_relancer": 0.0, "jamais": 0})
+            r["dette"] += flt(p.get("montant"))
+            r["clients"] += 1
+            if c.get("a_relancer"):
+                r["a_relancer"] += 1
+                r["dette_a_relancer"] += flt(p.get("montant"))
+            if c.get("jours_sans_relance") is None:
+                r["jamais"] += 1
     out = sorted(par.values(), key=lambda r: -r["dette"])
     for r in out:
         r["dette"], r["dette_a_relancer"] = flt(r["dette"], 3), flt(r["dette_a_relancer"], 3)
@@ -93,11 +178,17 @@ def resume_par_responsable(clients: list[dict]) -> list[dict]:
 def reglage() -> dict:
     """Le réglage de « Config Prime » : {defaut, ras, renvois {vendeur: employé}, jours}."""
     if not frappe.db.exists("DocType", "Config Prime"):
-        return {"defaut": None, "ras": None, "renvois": {}, "jours": JOURS_RELANCE_DEFAUT}
+        return {"defaut": None, "ras": None, "renvois": {}, "jours": JOURS_RELANCE_DEFAUT, "seuil_createur": 0.0,
+                "renvois_createurs": {}}
     cfg = frappe.get_cached_doc("Config Prime")
+    # Champ jamais enregistré (avant la migration qui le pose) : le seuil qu'il a dit, 1 000 DT.
+    seuil = cfg.get("seuil_commande_createur")
     return {"defaut": cfg.get("paiements_defaut") or None, "ras": cfg.get("paiements_ras") or None,
             "renvois": {l.sales_person: l.employee for l in cfg.get("paiements_renvois") or [] if l.sales_person and l.employee},
-            "jours": cint(cfg.get("jours_relance")) or JOURS_RELANCE_DEFAUT}
+            "jours": cint(cfg.get("jours_relance")) or JOURS_RELANCE_DEFAUT,
+            "seuil_createur": SEUIL_CREATEUR_DEFAUT if seuil is None else flt(seuil),
+            "renvois_createurs": {l.createur: l.employee for l in cfg.get("paiements_renvois_createurs") or []
+                                  if l.createur and l.employee}}
 
 
 def _employes_des_vendeurs() -> dict[str, str]:
@@ -129,6 +220,59 @@ def _affectations(clients: list[str]) -> dict[str, str]:
     return dict(frappe.db.sql(f"""SELECT c.name, c.`{CHAMP_CLIENT}` FROM `tabCustomer` c
                                   JOIN `tabEmployee` e ON e.name = c.`{CHAMP_CLIENT}` AND e.status = 'Active'
                                   WHERE c.name IN %s""", (tuple(clients),)))
+
+
+def _createurs(commandes) -> dict[str, str]:
+    """{commande: la fiche Employé ACTIVE du compte qui l'a créée}. Une commande du site, ou créée par un compte sans
+    fiche Employé active (employé parti), n'y figure pas : elle suit la règle du client."""
+    commandes = tuple({c for c in commandes or [] if c})
+    if not commandes:
+        return {}
+    return dict(frappe.db.sql("""SELECT so.name, e.name FROM `tabSales Order` so
+                                 JOIN `tabEmployee` e ON e.user_id = so.owner AND e.status = 'Active'
+                                 WHERE so.name IN %s""", (commandes,)))
+
+
+def valeurs_livrees(commandes) -> dict[str, float]:
+    """{commande: valeur livrée TTC} — ses BL validés, retours déduits, comme la ventilation de la dette livrée
+    (`dette_livree_lecture.lire_commandes`), y compris pour une commande déjà soldée."""
+    commandes = [c for c in dict.fromkeys(commandes or []) if c]
+    if not commandes:
+        return {}
+    from customization_app.dette_livree_lecture import lire_commandes
+
+    lues = lire_commandes(commandes=commandes, inclure_soldees=True)
+    return {c: flt(sum(flt(l.get("montant")) for l in (d.get("livraisons") or [])), 3) for c, d in lues.items()}
+
+
+def responsables_commandes(commandes, valeurs: dict | None = None) -> dict[str, dict]:
+    """{commande: {"employee", "raison", "createur"}} pour les seules commandes au-dessus du seuil réglé, créées par
+    un employé actif ; les autres suivent la règle du client. `valeurs` : valeurs livrées déjà connues (sinon lues).
+    Ne tient pas compte d'un client affecté à la main : à l'appelant de le faire passer avant."""
+    r = reglage()
+    if flt(r["seuil_createur"]) <= 0:
+        return {}
+    createurs = _createurs(commandes)
+    if not createurs:
+        return {}
+    valeurs = valeurs if valeurs is not None else valeurs_livrees(list(createurs))
+    out = {}
+    for c, createur in createurs.items():
+        qui = responsable_commande(createur, valeurs.get(c), r["seuil_createur"], r["renvois_createurs"])
+        if qui:
+            out[c] = qui
+    return out
+
+
+def commandes_pas_livrees(commandes) -> set[str]:
+    """Parmi ces commandes, celles en dette dont rien n'est livré (`commande_pas_livree`), selon la ventilation de la
+    dette livrée (`politique_paiement.dettes_livrees`)."""
+    commandes = tuple({c for c in commandes or [] if c})
+    if not commandes:
+        return set()
+    from customization_app.politique_paiement import dettes_livrees
+
+    return {c for c, d in dettes_livrees(commandes).items() if commande_pas_livree(d.get("ventilation") or {})}
 
 
 def peut_affecter() -> bool:
@@ -210,22 +354,56 @@ def _dernieres_relances(clients: list[str]) -> dict[str, object]:
 
 def completer(clients: list[dict], jour=None) -> dict:
     """Ajoute à chaque client de la page « Relance paiements » son responsable (`responsable`,
-    `responsable_nom`, `responsable_raison`, `vendeur`), le nombre de jours depuis sa dernière
-    relance et s'il est à relancer ; rend {"responsables": résumé par personne, "jours": rythme,
-    "ras": qui relance les retenues à la source}."""
+    `responsable_nom`, `responsable_raison`, `vendeur` : celui de la plus grosse part), ses `parts` (qui relance
+    quoi, voir `repartir`), `relancable` (sa dette livrée + à rapprocher), `pas_livre`, le nombre de jours depuis sa
+    dernière relance et s'il est à relancer (il faut une part à relancer) ; rend {"responsables": résumé par personne,
+    "jours": rythme, "seuil_createur", "pas_livre": {clients, montant}, "ras": qui relance les retenues à la source}.
+    À appeler APRÈS `politique_paiement.completer_relance` (la ventilation livré / pas livré)."""
     r = reglage()
     jour = jour or nowdate()
     noms = [c["customer"] for c in clients]
     dernieres = _dernieres_relances(noms)
     trouves = responsables(noms, "dette")
+    # Les commandes en dette de chaque client, ventilées livré / pas livré par `politique_paiement.completer_relance`
+    # (appelé AVANT) : sans cette ventilation (panne), tout le solde se relance, selon la règle du client.
+    createurs = _createurs([x.get("commande") for c in clients for x in ((c.get("dette_livree") or {}).get("commandes") or [])])
+    seuil = r["seuil_createur"] if r["seuil_createur"] > 0 else 0.0
+    parts_par_client = {}
+    for c in clients:
+        v = c.get("dette_livree")
+        if v:
+            relancable = flt(flt(v.get("livree")) + flt(v.get("a_rapprocher")), 3)
+            pas_livre = flt(v.get("non_livree"), 3)
+            commandes = [dict(x, createur=createurs.get(x.get("commande"))) for x in v.get("commandes") or []]
+        else:
+            relancable, pas_livre, commandes = flt(c.get("total"), 3), 0.0, []
+        parts_par_client[c["customer"]] = (relancable, pas_livre,
+                                           repartir(relancable, commandes, trouves[c["customer"]], seuil, r["renvois_createurs"]))
+    ids = {p["employee"] for _r, _n, parts in parts_par_client.values() for p in parts if p["employee"]}
+    ids |= {e for _r, _n, parts in parts_par_client.values() for p in parts for e in p["createurs"]}
+    if r["ras"]:
+        ids.add(r["ras"])
     noms_employes = {q["employee"]: q["nom"] for q in trouves.values() if q["employee"]}
-    if r["ras"] and r["ras"] not in noms_employes:
-        noms_employes[r["ras"]] = frappe.db.get_value("Employee", r["ras"], "employee_name") or ""
+    manquants = [e for e in ids if e not in noms_employes]
+    if manquants:
+        noms_employes.update(dict(frappe.get_all("Employee", filters={"name": ["in", manquants]},
+                                                 fields=["name", "employee_name"], as_list=True)))
+    pas_livre_total = {"clients": 0, "montant": 0.0}
     for c in clients:
         qui = trouves[c["customer"]]
+        relancable, pas_livre, parts = parts_par_client[c["customer"]]
+        for p in parts:
+            p["nom"] = noms_employes.get(p["employee"]) or ""
+            p["createurs_noms"] = [noms_employes.get(e) or e for e in p["createurs"]]
         jours = jours_sans_relance(dernieres.get(c["customer"]), jour)
-        c.update({"responsable": qui["employee"], "responsable_nom": qui["nom"],
-                  "responsable_raison": qui["raison"], "vendeur": qui["vendeur"],
-                  "jours_sans_relance": jours, "a_relancer": a_relancer(jours, r["jours"])})
+        principal = parts[0] if parts else {"employee": qui["employee"], "nom": qui["nom"], "raison": qui["raison"]}
+        c.update({"responsable": principal["employee"], "responsable_nom": principal["nom"],
+                  "responsable_raison": principal["raison"], "vendeur": qui["vendeur"], "parts": parts,
+                  "relancable": relancable, "pas_livre": pas_livre,
+                  "jours_sans_relance": jours, "a_relancer": relancable > 0.009 and a_relancer(jours, r["jours"])})
+        if pas_livre > 0.009:
+            pas_livre_total["clients"] += 1
+            pas_livre_total["montant"] = flt(pas_livre_total["montant"] + pas_livre, 3)
     return {"responsables": resume_par_responsable(clients), "jours": r["jours"], "peut_affecter": peut_affecter(),
+            "seuil_createur": seuil, "pas_livre": pas_livre_total,
             "ras": {"employee": r["ras"], "employee_name": noms_employes.get(r["ras"]) or ""} if r["ras"] else None}

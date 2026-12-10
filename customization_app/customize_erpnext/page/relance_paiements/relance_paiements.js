@@ -126,6 +126,12 @@ class RelancePaiements {
 		.rp-qui-edit:hover { color:#0f172a; }
 		.rp-qui-sous { font-size:11px; color:#64748b; white-space:nowrap; }
 		.rp-qui-sous.rouge { color:#b91c1c; font-weight:600; } .rp-qui-sous.vert { color:#15803d; }
+		.rp-part { font-size:11.5px; white-space:nowrap; } .rp-part b { font-weight:600; } .rp-part .m { color:#475569; }
+		.rp-part-pourquoi { font-size:10.5px; color:#64748b; white-space:normal; max-width:190px; }
+		.rp-pas-livre { display:inline-block; margin-top:3px; font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:8px; background:#e2e8f0; color:#334155; white-space:nowrap; }
+		tr.rp-row-pas-livre > td { background:#f8fafc; color:#64748b; }
+		.rp-amt-relancer { font-size:11px; font-weight:600; color:#334155; white-space:nowrap; }
+		.rp-resp.pas-livre { background:#f8fafc; border-style:dashed; }
 		.rp-surveiller { background:#fff; border:1px solid #fde047; border-radius:10px; margin-bottom:18px; overflow:auto; }
 		.rp-surveiller .titre { padding:10px 12px; font-weight:700; background:#fefce8; border-bottom:1px solid #fde047; }
 		.rp-surveiller .titre span { font-weight:400; color:#64748b; font-size:12px; }
@@ -349,7 +355,13 @@ class RelancePaiements {
 			<h4>1 · Comprendre le tableau</h4>
 			<ul>
 				<li><b>Dettes / Chèques / Traites</b> : montant restant dû par type de problème.</li>
-				<li><b>Total</b> : somme à relancer pour le client.</li>
+				<li><b>Solde comptable</b> : tout ce que le client doit. <b>Seul le livré se relance</b> : une dette sur des produits
+					pas encore livrés est marquée <b>📦 Pas livré</b>, n'est pas cochée et ne part pas dans les SMS / e-mails
+					(on peut la cocher à la main). Le tableau est trié sur ce qui se relance.</li>
+				<li><b>Qui relance</b> : une commande de plus de 1 000 DT livrés (seuil réglable dans Config Prime) est relancée
+					par celui qui l'a créée (celles de Néjib et de Wassim par Salma) ; le reste du client suit la règle d'avant
+					(client affecté à la main, sinon son vendeur, sinon la personne réglée). Un client peut donc avoir deux
+					personnes, chacune pour sa part.</li>
 				<li>Les indicateurs en haut résument le total global et le nombre de clients.</li>
 				<li><b>⛔ Attention impayé</b> · Un chèque ou une traite rejeté présente encore un solde, même après un règlement partiel. Une perte clôturée affiche « passé en perte » sur la fiche.</li>
                 <li><b>🟡 À surveiller</b> · Un titre rejeté a été intégralement régularisé ou un autre incident de paiement est suivi.</li>
@@ -550,7 +562,7 @@ class RelancePaiements {
 
 		this.filtered = this.clients.filter((c) => {
 			if (grp && c.customer_group !== grp) return false;
-			if (this.filtre_resp !== null && String(c.responsable || '') !== this.filtre_resp) return false;
+			if (this.filtre_resp !== null && !this.est_a(c, this.filtre_resp)) return false;
 			if (paie && this.badge_paiement(c.customer) !== paie) return false;
 			if (type === 'dettes' && c.dettes <= 0.009) return false;
 			if (type === 'cheques' && c.cheques <= 0.009) return false;
@@ -564,10 +576,18 @@ class RelancePaiements {
 			return true;
 		});
 
-		this.filtered.sort((a, b) =>
-			this.sort_desc ? b.total - a.total : a.total - b.total
-		);
+		// Tri sur ce qui se RELANCE (dette livrée + à rapprocher) : un client tout « Pas livré » descend en bas.
+		const cle = (c) => (c.relancable ?? c.total) || 0;
+		this.filtered.sort((a, b) => (this.sort_desc ? cle(b) - cle(a) : cle(a) - cle(b)) || (b.total - a.total));
 		this.render_table();
+	}
+
+	/** Le client est-il « à » cette personne : une de ses parts (grosse commande → son créateur, le reste → la règle
+	 *  du client) ; « __pas_livre__ » : il a une dette sur des produits pas encore livrés. */
+	est_a(c, qui) {
+		if (qui === '__pas_livre__') return (c.pas_livre || 0) > 0.009;
+		const parts = c.parts || [{ employee: c.responsable }];
+		return parts.some((p) => String(p.employee || '') === qui);
 	}
 
 	// ---------------------------------------------------------------
@@ -581,8 +601,8 @@ class RelancePaiements {
 			<div class="rp-kpi dettes"><div class="lbl">Compte de dette</div><div class="val">${this.tnd(k.total_dettes)}</div></div>
 			<div class="rp-kpi cheques"><div class="lbl">Chèques sans provision</div><div class="val">${this.tnd(k.total_cheques)}</div></div>
 			<div class="rp-kpi traites"><div class="lbl">Traites sans provision</div><div class="val">${this.tnd(k.total_traites)}</div></div>
-			${k.total_livre === undefined ? '' : `<div class="rp-kpi dettes"><div class="lbl">Dette livrée</div><div class="val">${this.tnd(k.total_livre)}</div>
-				<div class="sous">Non livrée : ${this.tnd(k.total_non_livre)}<br>À rapprocher : ${this.tnd(k.total_a_rapprocher)}</div></div>`}
+			${k.total_livre === undefined ? '' : `<div class="rp-kpi dettes"><div class="lbl">${__('À relancer')}</div><div class="val">${this.tnd(k.total_relancable ?? k.total_livre)}</div>
+				<div class="sous">${__('Dette livrée')} : ${this.tnd(k.total_livre)}<br>${__('À rapprocher')} : ${this.tnd(k.total_a_rapprocher)}<br>📦 ${__('Pas livré')} : ${this.tnd(k.total_non_livre)} — ${__('ne se relance pas')}</div></div>`}
 			${this.kpi_badges_html()}
 		`);
 	}
@@ -594,7 +614,8 @@ class RelancePaiements {
 		if (this.resp_field) {
 			const voulu = this.filtre_resp === null ? '' : this.filtre_resp === '' ? '__personne__' : this.filtre_resp;
 			this.resp_field.df.options = [{ value: '', label: __('Tout le monde') }].concat(liste.map((r) => (
-				{ value: r.employee || '__personne__', label: `${r.employee_name} (${r.clients})` })));
+				{ value: r.employee || '__personne__', label: `${r.employee_name} (${r.clients})` })).concat(
+				this.pas_livre_resume().clients ? [{ value: '__pas_livre__', label: `📦 ${__('Pas livré')} (${this.pas_livre_resume().clients})` }] : []));
 			this.resp_field.refresh();
 			if ((this.resp_field.get_value() || '') !== voulu) this.resp_field.$input.val(voulu);
 		}
@@ -610,14 +631,31 @@ class RelancePaiements {
 				<div class="val">${this.tnd(r.dette)}</div>
 				<div class="sous">${r.clients} client${r.clients > 1 ? 's' : ''} · ${retard}</div></div>`;
 		}).join('');
+		const pl = this.pas_livre_resume();
+		const pas_livre = pl.clients
+			? `<div class="rp-resp pas-livre${this.filtre_resp === '__pas_livre__' ? ' actif' : ''}" data-resp="__pas_livre__" title="${__('Cliquer pour ne voir que ces clients')}">
+				<div class="nom">📦 ${__('Pas livré')}</div><div class="val">${this.tnd(pl.montant)}</div>
+				<div class="sous">${pl.clients} client${pl.clients > 1 ? 's' : ''} · ${__('dette sur des produits pas encore livrés : ne se relance pas')}</div></div>`
+			: '';
 		const ras = this.suivi.ras
 			? `<div class="rp-resp ras"><div class="nom">🧾 ${__('Retenues à la source')}</div>
 				<div class="sous">${__('Certificats réclamés par')} <b>${this.esc(this.suivi.ras.employee_name)}</b></div>
 				<div class="sous"><a href="/app/retenue-source-vente">${__('Voir les certificats manquants')}</a></div></div>`
 			: '';
+		const seuil = Number(this.suivi.seuil_createur) || 0;
+		const regle = (seuil ? `${__('une commande de plus de')} ${this.seuil_txt()} ${__('livrés : celui qui l’a créée ;')} ` : '')
+			+ __('sinon le client affecté à quelqu’un, sinon son vendeur, sinon la personne réglée — seul le livré se relance, tous les');
 		this.$resp.html(`<div class="rp-resp-titre">👤 ${__('Qui relance')}
-				<span>${__('le client affecté à quelqu’un, sinon son vendeur, sinon la personne réglée — une dette se relance tous les')} ${jours} ${__('jours')}</span></div>
-			<div class="rp-resps">${cartes}${ras}</div>`);
+				<span>${regle} ${jours} ${__('jours')}</span></div>
+			<div class="rp-resps">${cartes}${pas_livre}${ras}</div>`);
+	}
+
+	/** 📦 Les clients qui ont une dette sur des produits pas encore livrés : {clients, montant}. */
+	pas_livre_resume() {
+		const p = (this.suivi && this.suivi.pas_livre) || null;
+		if (p) return p;
+		const l = (this.clients || []).filter((c) => (c.pas_livre || 0) > 0.009);
+		return { clients: l.length, montant: l.reduce((t, c) => t + c.pas_livre, 0) };
 	}
 
 	// Cellule « Responsable » d'un client : qui doit le relancer, et depuis quand il ne l'a pas été.
@@ -632,7 +670,43 @@ class RelancePaiements {
 		const crayon = this.suivi.peut_affecter
 			? ` <button type="button" class="rp-qui-edit" title="${__('Affecter ce client à quelqu’un')}">✎</button>` : '';
 		const affecte = c.responsable_raison === 'client' ? `<span class="rp-qui-main" title="${__('Affecté à la main')}">📌</span> ` : '';
-		return `<div class="rp-qui-ligne">${affecte}${qui}${crayon}</div><div class="rp-qui-sous ${c.a_relancer ? 'rouge' : 'vert'}" title="${this.esc(pourquoi)}">${quand}</div>`;
+		const sous = `<div class="rp-qui-sous ${c.a_relancer ? 'rouge' : 'vert'}" title="${this.esc(pourquoi)}">${quand}</div>`;
+		const parts = c.parts || [];
+		if (!parts.length && (c.pas_livre || 0) > 0.009) {
+			return `<div class="rp-qui-ligne"><div class="rp-qui" style="color:#64748b">${__('Personne')}</div>${crayon}</div>
+				<div class="rp-part-pourquoi">📦 ${__('Pas livré : rien à relancer')}</div>`;
+		}
+		if (parts.length > 1) {
+			const lignes = parts.map((p) => `<div class="rp-part" title="${this.esc(this.part_txt(p, true))}"><b>${this.esc(p.nom || __('Personne'))}</b>
+				<span class="m">· ${this.fmt(p.montant)}</span></div><div class="rp-part-pourquoi" title="${this.esc(this.part_txt(p, true))}">${this.esc(this.part_txt(p))}</div>`).join('');
+			return `<div class="rp-qui-ligne">${affecte}<span class="rp-qui">${parts.length} ${__('personnes')}</span>${crayon}</div>${lignes}${sous}`;
+		}
+		const pourquoi_part = parts.length && (parts[0].commandes || []).length
+			? `<div class="rp-part-pourquoi" title="${this.esc(this.part_txt(parts[0], true))}">${this.esc(this.part_txt(parts[0]))}</div>` : '';
+		return `<div class="rp-qui-ligne">${affecte}${qui}${crayon}</div>${pourquoi_part}${sous}`;
+	}
+
+	/** Pourquoi cette personne relance cette part : la grosse commande qu'elle a créée (ou celle d'un créateur dont les
+	 *  commandes lui sont confiées), et / ou le reste du client. Court sous le nom ; `long` (infobulle) : les numéros. */
+	part_txt(p, long = false) {
+		const cmd = p.commandes || [];
+		const out = [];
+		if (cmd.length) {
+			const autres = (p.createurs_noms || []).filter((n, i) => (p.createurs || [])[i] !== p.employee).map((n) => String(n).split(' ')[0]);
+			out.push(`${cmd.length} ${cmd.length > 1 ? __('commandes') : __('commande')} > ${this.seuil_txt()}`
+				+ (autres.length ? ` ${__('de')} ${autres.join(', ')}` : ` ${__('créée(s) par lui/elle')}`)
+				+ (long ? ` : ${cmd.join(', ')}` : ''));
+		}
+		if (p.regle_client) {
+			const r = this.raison_txt({ responsable_raison: p.regle_client, vendeur: '' });
+			out.push(cmd.length ? __('+ le reste du client') + (long && r ? ` (${r})` : '') : r);
+		}
+		return out.filter(Boolean).join(' ');
+	}
+
+	/** Le seuil des grosses commandes, en dinars ronds (« 1 000 DT »). */
+	seuil_txt() {
+		return `${Math.round(Number(this.suivi.seuil_createur) || 0).toLocaleString('fr-FR')} DT`;
 	}
 
 	// Politique de paiement (Config Prime) : ce client a une vente qui a dépassé le délai de son groupe.
@@ -741,7 +815,8 @@ class RelancePaiements {
 	}
 
 	raison_txt(c) {
-		return { client: __('affecté à la main'), confie: `${__('client de')} ${c.vendeur}`, vendeur: __('son vendeur'),
+		return { client: __('affecté à la main'), confie: c.vendeur ? `${__('client de')} ${c.vendeur}` : __('client confié'), vendeur: __('son vendeur'),
+			createur: __('a créé la grosse commande'), createur_confie: __('grosse commande confiée'),
 			sans_vendeur: __('client sans vendeur'), vendeur_parti: `${__('vendeur')} ${c.vendeur} ${__('sans fiche active')}` }[c.responsable_raison] || '';
 	}
 
@@ -799,7 +874,7 @@ class RelancePaiements {
 				<th class="num">Dettes</th>
 				<th class="num">Chèques</th>
 				<th class="num">Traites</th>
-				<th class="num rp-th-sort">Solde comptable ${this.sort_desc ? '▼' : '▲'}</th>
+				<th class="num rp-th-sort" title="${__('Trié sur ce qui se relance : dette livrée + à rapprocher. Le pas livré ne se relance pas.')}">Solde comptable ${this.sort_desc ? '▼' : '▲'}</th>
 				<th style="width:160px">Actions</th>
 			</tr>
 		`);
@@ -815,7 +890,7 @@ class RelancePaiements {
 						: `<span class="rp-no-phone">— manquant —</span>`;
 					const ouvert = this.expanded.has(c.customer);
 					return `
-					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}">
+					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}${this.rien_a_relancer(c) ? ' rp-row-pas-livre' : ''}">
 						<td><input type="checkbox" class="rp-row-check" ${checked}></td>
 						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.hors_regle_html(c)}
 							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false, c.customer, c.customer_name,
@@ -826,7 +901,7 @@ class RelancePaiements {
 						<td class="num rp-amt-dettes">${c.dettes > 0.009 ? this.fmt(c.dettes) : '—'}</td>
 						<td class="num rp-amt-cheques">${c.cheques > 0.009 ? this.fmt(c.cheques) : '—'}</td>
 						<td class="num rp-amt-traites">${c.traites > 0.009 ? this.fmt(c.traites) : '—'}</td>
-						<td class="num rp-amt-total">${this.fmt(c.total)}</td>
+						<td class="num rp-amt-total">${this.fmt(c.total)}${this.relancer_html(c)}</td>
 						<td>
 							<button class="rp-btn-mini rp-detail">${ouvert ? '▾' : '▸'} Détails</button>
 							<button class="rp-btn-mini rp-relance-one">📣 Relancer</button>
@@ -845,6 +920,19 @@ class RelancePaiements {
 		}
 
 		this.bind_table_events();
+	}
+
+	/** Tout « Pas livré » : le client reste dans la liste, grisé, sans rien à relancer. */
+	rien_a_relancer(c) {
+		return c.relancable !== undefined && c.relancable <= 0.009 && (c.pas_livre || 0) > 0.009;
+	}
+
+	/** Sous le solde comptable, quand une part ne se relance pas : la part « Pas livré » et ce qui reste à relancer
+	 *  (dette livrée + à rapprocher). Rien quand tout se relance. */
+	relancer_html(c) {
+		if (c.relancable === undefined || (c.pas_livre || 0) <= 0.009) return '';
+		return `<div><span class="rp-pas-livre" title="${__('Dette sur des produits pas encore livrés : on ne la relance pas')}">📦 ${__('Pas livré')} ${this.fmt(c.pas_livre)}</span></div>
+			<div class="rp-amt-relancer">${__('à relancer')} : ${c.relancable > 0.009 ? this.fmt(c.relancable) : '—'}</div>`;
 	}
 
 	bind_table_events() {
@@ -995,7 +1083,8 @@ class RelancePaiements {
 				// Tout est coché à l'ouverture : relancer sur TOUT est le geste courant, décocher
 				// est l'exception. L'inverse obligerait à cocher six cases pour le cas normal.
 				if (!this.debt_sel[customer]) {
-					this.debt_sel[customer] = new Set(this.dettes_de(rows).map((x) => x.voucher_no));
+					// 📦 Sauf la dette sur des produits pas encore livrés : elle ne se relance pas (on peut la cocher).
+					this.debt_sel[customer] = new Set(this.dettes_de(rows).filter((x) => !x.pas_livre).map((x) => x.voucher_no));
 				}
 				this.refresh_detail(customer);
 			},
@@ -1086,7 +1175,7 @@ class RelancePaiements {
 						${x.restant_impaye > 0 ? `<button class="rp-btn-mini rp-encaisser-impaye"
 							data-client="${this.esc(customer)}" data-piece="${this.esc(x.voucher_no)}">
 							${__('Régulariser')} (${this.fmt(x.restant_impaye)})</button><br>` : ''}
-						${refs}${x.remarks ? `<div>${this.esc(x.remarks)}</div>` : ''}
+						${x.pas_livre ? `<span class="rp-pas-livre" title="${__('Commande pas encore livrée : cette dette ne se relance pas')}">📦 ${__('Pas livré')}</span><br>` : ''}${refs}${x.remarks ? `<div>${this.esc(x.remarks)}</div>` : ''}
 					</td>
 				</tr>${noteRow}`;
 			})
@@ -1282,9 +1371,9 @@ class RelancePaiements {
 						const refs = (x.references || []).filter((r) => r.reference_doctype !== 'Payment Entry')
 							.map((r) => this.esc(r.reference_name)).join(', ');
 						return `<label><input type="checkbox" class="rp-tel-dette" data-piece="${this.esc(x.voucher_no)}"
-							${!sel || sel.has(x.voucher_no) ? 'checked' : ''}>
+							${(sel ? sel.has(x.voucher_no) : !x.pas_livre) ? 'checked' : ''}>
 							<span class="d">${this.esc(x.posting_date)}</span>
-							<span class="p">${this.esc(refs || x.voucher_no)}</span>
+							<span class="p">${this.esc(refs || x.voucher_no)}${x.pas_livre ? ` <span class="rp-pas-livre">📦 ${__('Pas livré')}</span>` : ''}</span>
 							<span class="l">${this.esc(x.account_label)}</span>
 							<b>${this.fmt(x.restant_impaye ?? ((x.debit || 0) - (x.credit || 0)))}</b></label>`;
 					}).join('')}
@@ -1530,6 +1619,9 @@ class RelancePaiements {
 			'Chèques sans provision',
 			'Traites sans provision',
 			'Total',
+			'À relancer (livré)',
+			'Pas livré',
+			'Relancé par',
 		];
 		const data = this.filtered.map((c) => [
 			c.customer_name,
@@ -1540,6 +1632,9 @@ class RelancePaiements {
 			c.cheques,
 			c.traites,
 			c.total,
+			c.relancable ?? c.total,
+			c.pas_livre || 0,
+			(c.parts || []).map((p) => `${p.nom || 'Personne'} ${this.fmt(p.montant)}`).join(' ; ') || c.responsable_nom || '',
 		]);
 		frappe.tools.downloadify([headers, ...data], null, 'Relance_Paiements');
 	}
