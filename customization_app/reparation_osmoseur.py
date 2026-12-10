@@ -1377,11 +1377,13 @@ def _inserer_tache_annexe(tache, machine: str):
 
 def _synchroniser_livraison(machine: str, courant: str) -> str:
     """Dossier en restitution par livraison : la tâche Livraison clôturée rend la machine ; disparue ou
-    annulée, le dossier revient « Réparée » (à rendre). « Prête au magasin » ne bouge pas tout seul."""
+    annulée, le dossier revient « Réparée » (à rendre). « Prête au magasin » ne bouge pas tout seul.
+    Tâche déplacée au calendrier : le dossier prend sa nouvelle date (10/12/2026 — OSM-2026-0018, livraison
+    repoussée du 09/12 au 12/12, gardait le 09/12 et sonnait « livraison prévue il y a 1 j, pas clôturée »)."""
     tache = frappe.db.get_value(DOCTYPE, machine, "tache_livraison")
     if courant != S_LIVRAISON or not tache:
         return courant
-    etat = frappe.db.get_value(DOCTYPE_TACHE, tache, ["status", "custom_choix_du_staff"], as_dict=True)
+    etat = frappe.db.get_value(DOCTYPE_TACHE, tache, ["status", "custom_choix_du_staff", "starts_on"], as_dict=True)
     if etat and etat.status == "Completed":
         nom = frappe.db.get_value("Employee", etat.custom_choix_du_staff, "employee_name") or etat.custom_choix_du_staff or ""
         frappe.db.set_value(DOCTYPE, machine, {"statut": S_RENDUE, "date_rendue": now_datetime(),
@@ -1391,6 +1393,8 @@ def _synchroniser_livraison(machine: str, courant: str) -> str:
         frappe.db.set_value(DOCTYPE, machine, {"statut": S_REPAREE, "tache_livraison": None, "date_livraison_prevue": None,
                                                "mode_restitution": None})
         return S_REPAREE
+    if etat.starts_on and getdate(etat.starts_on) != getdate(frappe.db.get_value(DOCTYPE, machine, "date_livraison_prevue")):
+        frappe.db.set_value(DOCTYPE, machine, "date_livraison_prevue", getdate(etat.starts_on), update_modified=False)
     return courant
 
 

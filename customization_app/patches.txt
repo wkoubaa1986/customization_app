@@ -244,3 +244,4 @@ customization_app.patches.accords_paiement_commande
 customization_app.patches.modele_contre_remboursement
 customization_app.patches.grille_credit_clients
 customization_app.patches.reclasser_titres_rejetes
+customization_app.patches.date_livraison_osm_selon_tache
