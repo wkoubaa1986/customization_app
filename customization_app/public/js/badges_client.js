@@ -188,18 +188,18 @@
   }
 
   // Les lignes conservent aussi le motif visible pour la personne qui appelle le client.
-  function badges_client(b, entretien, client, nom, avec_detail) {
+  function badges_client(b, entretien, client, nom, avec_detail, prefixePaiement) {
     if (!b) return "";
     return ["paiement", "retour_aramex", ...(entretien === false ? [] : ["entretien"])].map(famille => {
       const info = b[famille];
       if (!info?.badge) return "";
       const pas = afficher(info, {famille, client: b.client ? null : client, nom: nom || client,
-        prefixe: famille === "entretien" ? __("Entretien") : ""});
+        prefixe: famille === "entretien" ? __("Entretien") : famille === "paiement" ? prefixePaiement : ""});
       return avec_detail ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${pas}
         <span>${esc(info.detail)}</span></div>` : pas;
     }).filter(Boolean).join(" ");
   }
-  const pastilles = (b, entretien, client, nom) => badges_client(b, entretien, client, nom, false);
+  const pastilles = (b, entretien, client, nom, prefixePaiement) => badges_client(b, entretien, client, nom, false, prefixePaiement);
   const lignes = (b, entretien, client, nom) => badges_client(b, entretien, client, nom, true);
 
   function activer_infobulles() {

@@ -644,10 +644,16 @@ class RelancePaiements {
 	dette_livree_resume_html(c) {
 		const v = c.dette_livree;
 		if (!v) return '';
-		return `<div class="rp-dette-livree-resume"><b>${__('Dette livrée')} : ${this.tnd(v.livree)}</b>`
+		const rattachee = this.badge_paiement(c.customer) === 'À rapprocher'
+			&& v.total > 0 && v.total === v.livree && v.non_livree === 0 && v.a_rapprocher === 0
+			&& v.livree_non_datee === 0 && !v.anomalies?.length
+			&& v.livraisons?.length && v.livraisons.every(l => l.bl && l.jour);
+		const titre = rattachee ? __('Dette livrée entièrement rattachée aux BL') : __('Dette livrée');
+		return `<div class="rp-dette-livree-resume"><b>${titre} : ${this.tnd(v.livree)}</b>`
 			+ (Number(v.non_livree) > 0.0005 ? `<br>${__('Non livrée')} : ${this.tnd(v.non_livree)}` : '')
-			+ (Number(v.a_rapprocher) > 0.0005 ? `<br><span class="alerte">${__('À rapprocher')} : ${this.tnd(v.a_rapprocher)}</span>` : '')
-			+ ((v.anomalies || []).length ? `<br><span class="alerte">${__('Rapprochement à vérifier dans les détails')}</span>` : '')
+			+ (Number(v.livree_non_datee) > 0.0005 ? `<br><span class="alerte">${__('Dont dette livrée sans BL daté')} : ${this.tnd(v.livree_non_datee)}</span>` : '')
+			+ (Number(v.a_rapprocher) > 0.0005 ? `<br><span class="alerte">${__('Dette à attribuer')} : ${this.tnd(v.a_rapprocher)}</span>` : '')
+			+ ((v.anomalies || []).length ? `<br><span class="alerte">${__('Affectation de la dette à vérifier dans les détails')}</span>` : '')
 			+ '</div>';
 	}
 
@@ -812,7 +818,8 @@ class RelancePaiements {
 					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}">
 						<td><input type="checkbox" class="rp-row-check" ${checked}></td>
 						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.hors_regle_html(c)}
-							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false, c.customer, c.customer_name) : ''}${this.resume_client(c)}</td>
+							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false, c.customer, c.customer_name,
+								this.badge_paiement(c.customer) === 'À rapprocher' ? __('Échéances de paiement') : '') : ''}${this.resume_client(c)}</td>
 						<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
 						<td>${this.responsable_html(c)}</td>
 						<td>${phone}</td>
@@ -1030,7 +1037,10 @@ class RelancePaiements {
 	detail_html(customer) {
 		const rows = this.details[customer];
 		const factures = this.suivi.peut_affecter ? `<button type="button" class="btn btn-default btn-xs rp-factures-credit" data-client="${this.esc(customer)}">Voir ses échéances sur facture</button>` : '';
-		const ventilation = factures + this.dette_livree_detail_html(this.clients.find((c) => c.customer === customer));
+		const paiement = this.badges[customer]?.paiement;
+		const motif = paiement?.badge === 'À rapprocher' && paiement.detail
+			? `<p class="rp-dette-livree-detail"><b>${__('Échéances de paiement à vérifier')}</b><br>${this.esc(paiement.detail)}</p>` : '';
+		const ventilation = factures + motif + this.dette_livree_detail_html(this.clients.find((c) => c.customer === customer));
 		if (!rows) return ventilation + `<div class="rp-empty">${__('Chargement…')}</div>`;
 		if (!rows.length) return ventilation + `<div class="rp-empty">${__('Aucune écriture.')}</div>`;
 
