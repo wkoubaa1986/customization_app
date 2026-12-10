@@ -1094,6 +1094,7 @@ class RapportPrime {
     const date = (v) => v ? frappe.datetime.str_to_user(v) : "date à vérifier";
     // La synthèse reprend la part livrée la plus en retard ; chaque BL garde son propre délai dans le détail.
     const depuis = pp && pp.depart ? `la livraison du ${date(pp.depart)}` : "chaque livraison";
+    if (pp?.etat === "suivi_facture") b.push('<span class="rp-badge attente">Délai suivi sur la facture</span>');
     if (pp && pp.etat === "hors") {
       const regle = pp.type_profil === "tiers"
         ? `${pp.libelle_profil || "Trois échéances"} : 1/3, 1/3, puis solde à ${(pp.delais_tranches || []).join(" / ")} jours depuis ${pp.depart_delai === "fin_mois" ? "la fin du mois de chaque livraison" : "chaque livraison"}. Le détail distingue les échéances de chaque BL.`
@@ -1112,7 +1113,7 @@ class RapportPrime {
     if (this._rapprochement_a_verifier(pp)) b.push('<span class="rp-badge attente" title="Montant à attribuer ou livraison à vérifier : aucun délai fiable n’est calculé sur cette part">À rapprocher</span>');
     if (pp && (pp.etat === "non_livree" || Number((pp.ventilation || {}).non_livree) > 0.0005)) b.push('<span class="rp-badge attente" title="Le délai commence à la livraison : cette part n’est pas encore livrée">Dette non livrée</span>');
     if (pp && pp.etat === "sous_seuil") b.push('<span class="rp-badge attente" title="Solde encore ouvert, sous le seuil d’alerte : ce statut ne signifie pas que la vente est payée">Sous le seuil d’alerte</span>');
-    if (pp && pp.accord && pp.etat !== "ok") b.push(`<span class="rp-badge accord" title="${esc(pp.type_profil === "tiers" ? `Accord : ${pp.libelle_profil || "trois échéances"}, 1/3, 1/3, solde à ${(pp.delais_tranches || []).join(" / ")} jours depuis ${pp.depart_delai === "fin_mois" ? "la fin du mois de chaque livraison" : "chaque livraison"}` : `Ce client a un accord : ${Number(pp.jours_dette) || 0} jours pour la remise du chèque ou de la traite à partir de chaque livraison${pp.jours_echeance ? `, ${Number(pp.jours_echeance)} jours pour la réception en banque` : ""}`)}">Accord</span>`);
+    if (pp && pp.accord && pp.etat !== "ok" && pp.type_profil !== "facture") b.push(`<span class="rp-badge accord" title="${esc(pp.type_profil === "tiers" ? `Accord : ${pp.libelle_profil || "trois échéances"}, 1/3, 1/3, solde à ${(pp.delais_tranches || []).join(" / ")} jours depuis ${pp.depart_delai === "fin_mois" ? "la fin du mois de chaque livraison" : "chaque livraison"}` : `Ce client a un accord : ${Number(pp.jours_dette) || 0} jours pour la remise du chèque ou de la traite à partir de chaque livraison${pp.jours_echeance ? `, ${Number(pp.jours_echeance)} jours pour la réception en banque` : ""}`)}">Accord</span>`);
     const pc = (x) => `${flt(100 * x, 1)} %`;
     if (!bloquee && !annulee && part_unique && l.complement) {
       const declencheur = { livraison: "à la livraison", reglement: "au règlement", livraison_et_reglement: "après livraison et règlement" }[l.complement.declencheur];
@@ -1230,7 +1231,7 @@ class RapportPrime {
       const s = l.situation;
       const etat = !s ? "Règle non évaluée" : s.etat === "hors"
         ? (s.motif === "impaye" ? "Hors règle · impayé" : `Hors règle · ${Number(s.retard) || 0} j`)
-        : ({ couverte: "Échéances couvertes", delai: "Délai en cours", ok: s.type_profil === "tiers" ? "Couverture constatée" : "Réglée dans le délai", retard: s.type_profil === "tiers" ? "Retard constaté" : "Réglée en retard", a_rapprocher: "À rapprocher", non_livree: "Non livrée", sous_seuil: "Sous le seuil d’alerte" })[s.etat] || "À vérifier";
+        : ({ suivi_facture: "Délai suivi sur la facture", couverte: "Échéances couvertes", delai: "Délai en cours", ok: s.type_profil === "tiers" ? "Couverture constatée" : "Réglée dans le délai", retard: s.type_profil === "tiers" ? "Retard constaté" : "Réglée en retard", a_rapprocher: "À rapprocher", non_livree: "Non livrée", sous_seuil: "Sous le seuil d’alerte" })[s.etat] || "À vérifier";
       const limites = s && s.type_profil === "tiers" ? (s.echeances || []).map((e,i) => {
         const montant = s.echeances_fiables && e.montant_restant != null ? this._fmt(e.montant_restant) + " DT" : "à vérifier";
         const statut = ({couverte:"Échéance couverte",delai:"Délai en cours",hors:"À régulariser",a_rapprocher:"À vérifier",sous_seuil:"Petit solde à régler"})[e.etat] || "À vérifier";

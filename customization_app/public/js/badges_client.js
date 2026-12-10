@@ -1,5 +1,5 @@
 // 🏷 Badges de comportement des clients (05/12/2026) — customization_app.badges_client.
-// Deux badges : Paiement (Chèque impayé / Mauvais payeur / Dette en cours / À surveiller ; rien = il paie bien) et Entretien (Fiable /
+// Deux badges : Paiement (Attention impayé / Mauvais payeur / Dette en cours / À surveiller ; rien = il paie bien) et Entretien (Fiable /
 // À relancer / Coûteux / Nouveau / Hors service ; « Suivi par le partenaire » = une mention grise, pas un jugement).
 // Toute la règle est côté serveur ; ici on ne fait qu'afficher — le nom
 // en tunisien (écrit en arabe) d'abord, le nom français en dessous, plus petit :
@@ -10,8 +10,11 @@
   const M = "customization_app.badges_client.";
   const esc = (v) => frappe.utils.escape_html(v == null ? "" : String(v));
   const STYLES = {
-    "Chèque impayé": ["⛔", "#fecaca", "#ef4444", "#7f1d1d"],
+    "À surveiller · Retour Aramex": ["📦", "#fffbeb", "#fcd34d", "#92400e"],
+    "Attention impayé": ["⛔", "#fecaca", "#ef4444", "#7f1d1d"],
     "Mauvais payeur": ["🔴", "#fee2e2", "#fca5a5", "#7f1d1d"],
+    "En retard": ["⏱", "#ffedd5", "#f97316", "#7c2d12"],
+    "À rapprocher": ["?", "#f1f5f9", "#94a3b8", "#334155"],
     "Dette en cours": ["🟠", "#ffedd5", "#fdba74", "#7c2d12"],
     "À surveiller": ["🟡", "#fef9c3", "#fde047", "#713f12"],
     "Fiable": ["🟢", "#dcfce7", "#86efac", "#14532d"],
@@ -28,7 +31,7 @@
   // pastille, le nom français reste en dessous, plus petit. Les valeurs enregistrées, les filtres et le journal
   // gardent le nom français : ici on ne change que l'affichage.
   const ARABE = {
-    "Chèque impayé": "شيك راجع",                      // « chèque revenu » : sans provision, non réglé après 60 jours
+    "Attention impayé": "انتباه: مبلغ غير مدفوع",
     "Mauvais payeur": "ما يخلّصش فيسع",          // « ne paie pas vite » : sa correction du 05/12/2026
     "Dette en cours": "عليه فلوس",
     "À surveiller": "ردّ بالك",
@@ -58,6 +61,7 @@
   function pastilles(b, entretien) {
     if (!b) return "";
     return [pastille((b.paiement || {}).badge, (b.paiement || {}).detail),
+            pastille((b.retour_aramex || {}).badge, (b.retour_aramex || {}).detail),
             entretien === false ? "" : pastille((b.entretien || {}).badge, (b.entretien || {}).detail, __("Entretien"))]
       .filter(Boolean).join(" ");
   }
@@ -66,10 +70,11 @@
   // où l'on doit savoir à qui l'on parle sans survoler une pastille (sur téléphone, une infobulle ne s'affiche pas).
   function lignes(b, entretien) {
     if (!b) return "";
-    const p = b.paiement || {}, e = b.entretien || {};
+    const p = b.paiement || {}, e = b.entretien || {}, r = b.retour_aramex || {};
     const ligne = (pas, detail) => `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${pas}
       <span>${esc(detail || "")}</span></div>`;
     return [p.badge ? ligne(pastille(p.badge, p.detail), p.detail) : "",
+            r.badge ? ligne(pastille(r.badge, r.detail), r.detail) : "",
             entretien !== false && e.badge ? ligne(pastille(e.badge, e.detail, __("Entretien")), e.detail) : ""].join("");
   }
 
@@ -77,17 +82,13 @@
   function bandeau(frm, b, entretien) {
     const $zone = frm.$wrapper.find(".form-layout").first();
     $zone.find("> .aw-badges-fiche").remove();
-    const lignes = [];
-    const p = (b || {}).paiement || {}, e = (b || {}).entretien || {};
-    if (p.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${pastille(p.badge, p.detail)}
-      <span>${esc(p.detail)}</span></div>`);
-    if (entretien !== false && e.badge) lignes.push(`<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-      ${pastille(e.badge, e.detail, __("Entretien"))}<span>${esc(e.detail)}</span></div>`);
-    if (!lignes.length) return;
-    const rouge = p.badge === "Mauvais payeur" || p.badge === "Chèque impayé";
+    const contenu = lignes(b, entretien);
+    if (!contenu) return;
+    const p = b.paiement || {};
+    const rouge = p.badge === "Mauvais payeur" || p.badge === "Attention impayé";
     $zone.prepend(`<div class="aw-badges-fiche" style="margin:10px 15px 0;padding:8px 12px;border-radius:8px;font-size:13px;
       display:flex;flex-direction:column;gap:6px;background:${rouge ? "#fef2f2" : "var(--bg-light-gray,#f8fafc)"};
-      border:1px solid ${rouge ? "#fca5a5" : "var(--border-color,#e2e8f0)"}">${lignes.join("")}</div>`);
+      border:1px solid ${rouge ? "#fca5a5" : "var(--border-color,#e2e8f0)"}">${contenu}</div>`);
   }
 
   async function lire(client) {
@@ -114,10 +115,13 @@
     const client = frm.doc.customer;
     if (!client) return;
     const b = await lire(client);
-    if (frm.doc.customer !== client || !b) return;
+    if (frm.doc.customer !== client) return;
+    frm.__badge_client_commande = {client, paiement:b?.paiement, retour_aramex:b?.retour_aramex};
+    frm.layout.wrapper.trigger("badge-paiement-lu");
+    if (!b) return;
     bandeau(frm, b, false);
     const p = b.paiement || {};
-    if (alerte && (p.badge === "Chèque impayé" || p.badge === "Mauvais payeur" || p.badge === "Dette en cours"))
+    if (alerte && (p.badge === "Attention impayé" || p.badge === "Mauvais payeur" || p.badge === "Dette en cours"))
       frappe.show_alert({ message: `<b>${esc(__(p.badge))}</b> — ${esc(p.detail)}`, indicator: p.badge === "Dette en cours" ? "orange" : "red" }, 12);
   }
   frappe.ui.form.on("Sales Order", {

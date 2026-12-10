@@ -34,7 +34,7 @@ def arrondir_plafond(montant, palier):
 def calculer_ligne(client, enc90, enc180, jours, ventilation=None, manuel=None):
     v, manuel = ventilation or {}, manuel or {}
     e90, e180 = max(Decimal(0), Decimal(str(enc90))), max(Decimal(0), Decimal(str(enc180)))
-    m = min(e90 / 3, e180 / 6)
+    m = max(e90 / 3, e180 / 6)
     brut = m * montant_decimal(jours) / 30
     calcule = arrondir_plafond(brut, PALIERS[client["customer_group"]])
     actif = bool(cint(manuel.get("manuel_actif")))
@@ -101,11 +101,15 @@ def _encaissements(clients, jour):
 
 def _lignes(aujourdhui=None):
     from customization_app.politique_paiement import regles, regle_du_client
+    from customization_app.profils_paiement import base_plafond
     from customization_app.api import get_relance_clients
     jour = getdate(aujourdhui or nowdate())
-    clients = frappe.get_all("Customer", filters={"customer_group":["in",GROUPES_B2B]}, fields=["name","customer_name","customer_group"], order_by="customer_name")
+    from customization_app.clients_b2b import _champs_badge_paiement
+    clients = frappe.get_all("Customer", filters={"customer_group":["in",GROUPES_B2B]}, fields=["name","customer_name","customer_group","custom_generation_facture_mensuelle", *_champs_badge_paiement()], order_by="customer_name")
     if not clients:
         return []
+    from customization_app.badges_client import retours_aramex_des_clients
+    retours_aramex = retours_aramex_des_clients([c.name for c in clients])
     enc = _encaissements({c.name for c in clients},jour)
     relance = get_relance_clients()["clients"]
     if any("dette_livree" not in c for c in relance):
@@ -113,7 +117,19 @@ def _lignes(aujourdhui=None):
     dettes = {c["customer"]:c["dette_livree"] for c in relance}
     manuels = {m.customer:m for m in frappe.get_all(DT,fields=["customer","manuel_actif","plafond_manuel","modified","modified_by","remarque"])} if frappe.db.table_exists(DT) else {}
     r = regles()
-    return [calculer_ligne(c,*enc[c.name],(regle_du_client(r,c.name,c.customer_group,jour) or {}).get("jours_dette",0),dettes.get(c.name),manuels.get(c.name)) for c in clients]
+    from customization_app.profils_paiement import presentation_condition
+    from customization_app.relance_responsable import peut_affecter
+
+    lignes = []
+    autorise = peut_affecter()
+    for c in clients:
+        regle = regle_du_client(r, c.name, c.customer_group, jour)
+        ligne = calculer_ligne(c, *enc[c.name], base_plafond(regle), dettes.get(c.name), manuels.get(c.name))
+        ligne.update(presentation_condition(regle), peut_modifier_accord=autorise, facture_mensuelle=c.custom_generation_facture_mensuelle == "Oui",
+                     retour_aramex=retours_aramex.get(c.name),
+                     badge_paiement=c.get("custom_badge_paiement"), detail_badge=c.get("custom_badge_paiement_detail"))
+        lignes.append(ligne)
+    return lignes
 
 
 def etat_client(client, aujourdhui=None, actualiser=False):
@@ -134,8 +150,9 @@ def etat_client(client, aujourdhui=None, actualiser=False):
 @frappe.whitelist()
 def tableau():
     _guard()
+    from customization_app.badges_client import PAIEMENTS, RETOUR_ARAMEX, legende
     lignes = _lignes()
-    return {"date":nowdate(),"groupes":list(PALIERS),"lignes":lignes,"kpi":{
+    return {"date":nowdate(),"groupes":list(PALIERS),"badges":(*PAIEMENTS, RETOUR_ARAMEX),"guide_badges":legende()[0],"lignes":lignes,"kpi":{
         "clients":len(lignes),"atteints":sum(l["atteint"] for l in lignes),"manuels":sum(l["manuel_actif"] for l in lignes),
         "dette_livree":flt(sum(l["dette_livree"] for l in lignes),3)}}
 

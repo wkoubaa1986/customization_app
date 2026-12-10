@@ -71,7 +71,7 @@ def _etat(client):
 
 
 @frappe.whitelist()
-def etat_commande(customer, montant_commande=0, commande=None):
+def etat_commande(customer, montant_commande=0, commande=None, condition=None, modele=None):
     """Données nécessaires au vendeur, sans l'historique des encaissements du client."""
     if frappe.session.user == "Guest":
         frappe.throw("Connexion requise.", frappe.PermissionError)
@@ -82,9 +82,31 @@ def etat_commande(customer, montant_commande=0, commande=None):
             frappe.throw("Le client ne correspond pas à la commande.", frappe.PermissionError)
     elif not frappe.has_permission("Sales Order", ptype="create"):
         frappe.throw("Accès aux commandes requis.", frappe.PermissionError)
-    frappe.get_doc("Customer", customer).check_permission("read")
+    fiche = frappe.get_doc("Customer", customer)
+    fiche.check_permission("read")
+    from customization_app.accord_commande import CHAMP, accords_valides, regle_choisie, regle_client
+    from customization_app.profils_paiement import catalogue, presentation_condition
+
     try:
-        return instruction_commande(_etat(customer), montant_commande)
+        etat = _etat(customer)
+        heritee = regle_client(customer)
+        if commande and doc.docstatus == 1:
+            appliquee = accords_valides([commande]).get(commande, heritee)
+        else:
+            saisie = frappe._dict({"customer": customer, CHAMP: condition if condition is not None else (doc.get(CHAMP) if commande else None),
+                                   "payment_terms_template": modele if modele is not None else (doc.payment_terms_template if commande else None)})
+            appliquee = regle_choisie(saisie, heritee)
+        comptant = (appliquee or {}).get("profil_paiement") == "comptant"
+        resultat = instruction_commande(etat, 0 if comptant or (commande and doc.docstatus == 1) else montant_commande)
+        resultat.update(presentation_condition(heritee), comptant=comptant, aramex=bool((appliquee or {}).get("aramex")),
+                        condition_appliquee=presentation_condition(appliquee)["condition_paiement"])
+        if not commande or doc.docstatus == 0:
+            resultat["conditions_disponibles"] = [{"nom": p["nom"], "description": p["description"]} for p in catalogue()
+                                                if not p.get("mensuel") or fiche.get("custom_generation_facture_mensuelle") == "Oui"]
+        if not etat:
+            from customization_app.api import _repartition_par_compte
+            resultat["dette_comptable"] = flt(_repartition_par_compte(customer).get("total"), 3)
+        return resultat
     except ValueError as exc:
         frappe.throw(str(exc))
 
@@ -102,7 +124,8 @@ def avertir_commande(doc, method=None):
     etat = _etat(doc.customer)
     if not etat:
         return
-    resultat = instruction_commande(etat, max(0, flt(doc.get("base_grand_total"))))
+    montant = 0 if doc.flags.get("condition_comptant") else max(0, flt(doc.get("base_grand_total")))
+    resultat = instruction_commande(etat, montant)
     if resultat.get("instruction"):
         doc.flags.plafond_consigne_affichee = True
         frappe.msgprint(escape(resultat["instruction"]), title="Plafond de dette livrée",

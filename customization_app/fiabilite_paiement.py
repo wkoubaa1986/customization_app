@@ -14,7 +14,7 @@ CHÈQUE OU TRAITE SANS PROVISION DÉJÀ RÉGULARISÉ (décision du 05/12/2026 : 
 c'était réglé, l'information est utile » — pour savoir comment se faire payer, pas pour refuser le client). L'incident
 laisse le client « à surveiller » UN an ; DEUX ans s'il a mis plus de 60 jours à le régulariser ou s'il y en a eu au
 moins deux en deux ans. La raison dit la date, le délai de régularisation et quoi faire (« préférer espèces, carte ou
-virement »). Tant qu'il n'est PAS régularisé, c'est une dette : voir le badge « Chèque impayé » de badges_client.
+virement »). Tant qu'il n'est PAS régularisé, c'est une dette : voir le badge « Attention impayé » de badges_client.
 - **ok** : rien à signaler.
 
 D'OÙ VIENT L'HISTORIQUE. Une dette réglée à la caisse disparaît du compte « Dettes - A&S » (« Traitement des
@@ -175,52 +175,84 @@ def _pire_delai(client: str, depuis) -> int:
         return 0
     pieces = [l.piece for l in lignes if l.piece]
     nees = {}
+    remises_transporteur = set()
     if pieces:
+        from customization_app.livraison_aramex import COMPTE_ARAMEX
         for nom, data in frappe.db.sql(
                 "SELECT deleted_name, data FROM `tabDeleted Document` WHERE deleted_doctype = 'Payment Entry' "
                 "AND deleted_name IN %s", (tuple(pieces),)):
             try:
-                nees[nom] = json.loads(data).get("posting_date")
+                ancien = json.loads(data)
+                nees[nom] = ancien.get("posting_date")
+                if ancien.get("paid_to") == COMPTE_ARAMEX:
+                    remises_transporteur.add(nom)
             except Exception:
                 pass
-        for nom, jour in frappe.db.sql("SELECT name, posting_date FROM `tabPayment Entry` WHERE name IN %s", (tuple(pieces),)):
+        for nom, jour, compte in frappe.db.sql("SELECT name, posting_date, paid_to FROM `tabPayment Entry` WHERE name IN %s", (tuple(pieces),)):
             nees.setdefault(nom, jour)
+            if compte == COMPTE_ARAMEX:
+                remises_transporteur.add(nom)
     pire = 0
     for l in lignes:
+        if l.piece in remises_transporteur:
+            continue
         nee = nees.get(l.piece) or l.commande_le
         if nee:
             pire = max(pire, date_diff(l.regle_le, getdate(nee)))
     return pire
 
 
-def _incidents_regles(client: str, jour=None) -> list[dict]:
-    """Les chèques / traites sans provision de ce client depuis deux ans qui ont été RÉGULARISÉS : [{le, jours, age}].
+def titres_rejetes(client, jour=None):
+    """Restant à régulariser, montant passé en perte et titres effectivement payés."""
+    from customization_app.caisse_impayes import pieces_soldees_par_journal
+    from customization_app.plafonds_b2b import EXCLUS
 
-    L'incident = la pièce de paiement du client qui débite « Chèques / Traite sans provision » ; sa régularisation =
-    les pièces qui créditent ce compte en la citant (`custom_impaye_origine`, écrites par la caisse). Cette fonction
-    n'est appelée que pour un client qui ne doit plus rien : un incident sans régularisation citée a donc été réglé
-    autrement, délai inconnu (jours = None)."""
     jour = getdate(jour or nowdate())
-    depuis = add_days(jour, -PERIODE_INCIDENT_JOURS)
-    incidents = frappe.db.sql(
-        """SELECT pe.name, MIN(gle.posting_date) AS le, SUM(gle.debit) AS montant FROM `tabGL Entry` gle
-           JOIN `tabPayment Entry` pe ON pe.name = gle.voucher_no AND gle.voucher_type = 'Payment Entry'
-           WHERE gle.is_cancelled = 0 AND gle.account IN %s AND gle.debit > 0
-             AND pe.party_type = 'Customer' AND pe.party = %s AND gle.posting_date >= %s
-           GROUP BY pe.name""", (CHEQUES, client, depuis), as_dict=True)
-    if not incidents:
-        return []
-    regles = {}
-    if frappe.db.has_column("Payment Entry", "custom_impaye_origine"):
-        for origine, le in frappe.db.sql(
-                """SELECT pe.custom_impaye_origine, MAX(gle.posting_date) FROM `tabGL Entry` gle
-                   JOIN `tabPayment Entry` pe ON pe.name = gle.voucher_no AND gle.voucher_type = 'Payment Entry'
-                   WHERE gle.is_cancelled = 0 AND gle.account IN %s AND gle.credit > 0
-                     AND pe.custom_impaye_origine IN %s GROUP BY pe.custom_impaye_origine""",
-                (CHEQUES, tuple(i.name for i in incidents))):
-            regles[origine] = le
-    return [{"le": getdate(i.le), "jours": date_diff(regles[i.name], i.le) if regles.get(i.name) else None,
-             "age": date_diff(jour, i.le)} for i in incidents]
+    origines = frappe.db.sql("""
+        SELECT pe.name, g.account, MIN(g.posting_date) AS le, SUM(g.debit - g.credit) AS montant
+        FROM `tabPayment Entry` pe JOIN `tabGL Entry` g ON g.voucher_type='Payment Entry' AND g.voucher_no=pe.name
+        WHERE pe.docstatus=1 AND pe.party_type='Customer' AND pe.party=%s
+          AND g.account IN %s AND g.is_cancelled=0 AND g.posting_date<=%s
+        GROUP BY pe.name, g.account HAVING montant>0
+    """, (client, CHEQUES, jour), as_dict=True)
+    if not origines:
+        return 0.0, 0.0, []
+    noms = tuple(o.name for o in origines)
+    # Les anciens transferts en espèces portaient le nom de la pièce dans reference_no.
+    # Pour un chèque redéposé ou remplacé, la date en banque peut suivre la date de saisie.
+    paiements = frappe.db.sql("""
+        SELECT origine, account, SUM(montant) AS transfere,
+               SUM(IF(encaisse_le<=%(jour)s, montant, 0)) AS encaisse,
+               MAX(IF(encaisse_le<=%(jour)s, encaisse_le, NULL)) AS le
+        FROM (
+            SELECT COALESCE(NULLIF(tr.custom_impaye_origine,''),tr.reference_no) AS origine, g.account,
+                   g.credit-g.debit AS montant,
+                   CASE WHEN COALESCE(a.account_type,'') NOT IN ('Cash','Bank') OR tr.paid_to IN %(exclus)s THEN NULL
+                        WHEN a.account_type='Bank' AND LOWER(COALESCE(tr.mode_of_payment,'')) REGEXP '^(chèque|cheque|traite)'
+                        THEN COALESCE(tr.clearance_date, GREATEST(g.posting_date,COALESCE(tr.reference_date,g.posting_date)))
+                        ELSE g.posting_date END AS encaisse_le
+            FROM `tabPayment Entry` tr JOIN `tabGL Entry` g ON g.voucher_type='Payment Entry' AND g.voucher_no=tr.name
+            JOIN tabAccount a ON a.name=tr.paid_to
+            WHERE tr.docstatus=1 AND tr.payment_type='Internal Transfer' AND tr.paid_from=g.account
+              AND COALESCE(NULLIF(tr.custom_impaye_origine,''),tr.reference_no) IN %(noms)s
+              AND g.account IN %(comptes)s AND g.is_cancelled=0 AND g.posting_date<=%(jour)s
+        ) r GROUP BY origine, account
+    """, {"noms": noms, "comptes": CHEQUES, "jour": jour, "exclus": tuple(EXCLUS)}, as_dict=True)
+    regles = {(p.origine, p.account): p for p in paiements}
+    pertes = pieces_soldees_par_journal(au=jour)
+    ouvert, perte, incidents = 0.0, 0.0, []
+    for o in origines:
+        paiement = regles.get((o.name, o.account))
+        reste = flt(o.montant - (paiement.encaisse if paiement else 0), 3)
+        if reste > 0:
+            abandon = max(0, flt(o.montant - (paiement.transfere if paiement else 0), 3)) if o.name in pertes else 0
+            perte += abandon
+            ouvert += max(0, reste - abandon)
+        elif paiement:
+            incidents.append({"le": getdate(o.le), "jours": date_diff(paiement.le, o.le),
+                              "age": date_diff(jour, o.le), "age_reglement": date_diff(jour, paiement.le),
+                              "regle_le": getdate(paiement.le)})
+    return flt(ouvert, 3), flt(perte, 3), incidents
 
 
 def _commande_retournee(client: str, depuis):
@@ -228,7 +260,7 @@ def _commande_retournee(client: str, depuis):
     r = frappe.db.sql(
         """SELECT so.name FROM `tabSales Order` so
            WHERE so.customer = %s AND so.docstatus = 1 AND so.status = 'Closed' AND so.per_delivered = 0
-             AND so.transaction_date >= %s
+             AND so.transaction_date >= %s AND coalesce(so.custom_retour_colis, 0) = 0
              AND EXISTS (SELECT 1 FROM `tabDelivery Note` r JOIN `tabDelivery Note Item` ri ON ri.parent = r.name
                          WHERE r.docstatus = 1 AND r.is_return = 1 AND ri.against_sales_order = so.name)
            ORDER BY so.transaction_date DESC LIMIT 1""", (client, depuis))
@@ -238,16 +270,16 @@ def _commande_retournee(client: str, depuis):
 def faits(client: str) -> dict:
     jour = nowdate()
     depuis = add_days(jour, -PERIODE_JOURS)
-    dette, nee, sans_provision, impaye_le = _dette_en_cours(client)
+    dette, nee, _, impaye_le = _dette_en_cours(client)
+    sans_provision, perte, regles = titres_rejetes(client, jour)
     out = {"dette": dette, "depuis_jours": date_diff(jour, nee) if nee else None, "relances_dette": 0,
-           "sans_provision": sans_provision,
+           "sans_provision": sans_provision, "perte_titres": perte,
            "sans_provision_jours": date_diff(jour, impaye_le) if impaye_le else None,
-           "pire_delai": 0, "incidents": [], "relances_an": 0, "retour": None}
+           "pire_delai": 0, "incidents": regles, "relances_an": 0, "retour": None}
     if dette > 0:
         out["relances_dette"] = _relances(client, nee or depuis)
         return out                                   # il doit de l'argent : le reste ne change pas le verdict
     out["pire_delai"] = _pire_delai(client, depuis)
-    out["incidents"] = _incidents_regles(client, jour)
     out["relances_an"] = _relances(client, depuis)
     out["retour"] = _commande_retournee(client, depuis)
     return out

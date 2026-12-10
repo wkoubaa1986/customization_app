@@ -37,9 +37,9 @@
    "fieldname": "profil_paiement",
    "fieldtype": "Select",
    "label": "Profil de paiement",
-   "options": "\n30_100\n15_100\n15_45\n15_60\ntiers_livraison\ntiers_fin_mois",
+   "options": "\ncomptant\nlivraison_7\nlivraison_15\nlivraison_30\n15_30\n15_60\n15_90\ntiers_livraison\ntiers_fin_mois\nfacture_30\nfacture_60\nfacture_15_30\nfacture_15_60\nfacture_15_90",
    "in_list_view": 0,
-   "description": "Affectation gérée dans Clients B2B → Conditions de paiement. Le profil du client prime sur celui du groupe pendant sa validité. Pour trois tiers, le délai de dette existant reste la base du plafond.",
+   "description": "Affectation gérée dans Clients B2B → Plafond de dette et accord de paiement. Le profil du client prime sur celui du groupe pendant sa validité. Pour trois tiers, le délai de dette existant reste la base du plafond.",
    "hidden": 1,
    "read_only": 1
   },
@@ -48,7 +48,7 @@
    "fieldtype": "HTML",
    "label": "Conditions de paiement",
    "depends_on": "eval:!!doc.profil_paiement",
-   "options": "<p>Ce profil et ses échéances se règlent dans <a href=\"/app/clients-b2b\">Clients B2B</a> → Conditions de paiement.</p>"
+   "options": "<p>Ce profil et ses échéances se règlent dans <a href=\"/app/clients-b2b\">Clients B2B</a> → Plafond de dette et accord de paiement.</p>"
   },
   {
    "fieldname": "jours_dette",

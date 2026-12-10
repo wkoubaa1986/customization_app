@@ -266,7 +266,8 @@ class RelancePaiements {
 			label: __('Paiement'),
 			options: [
 				{ value: '', label: __('Tous') },
-				{ value: 'Chèque impayé', label: __('Chèques impayés (plus de 60 jours)') },
+				{ value: 'Attention impayé', label: __('Attention impayé') },
+				{ value: 'À surveiller', label: __('À surveiller') },
 				{ value: 'Mauvais payeur', label: __('Mauvais payeurs') },
 				{ value: 'Dette en cours', label: __('Dette en cours (récente)') },
 			],
@@ -337,14 +338,9 @@ class RelancePaiements {
 				<li><b>Dettes / Chèques / Traites</b> : montant restant dû par type de problème.</li>
 				<li><b>Total</b> : somme à relancer pour le client.</li>
 				<li>Les indicateurs en haut résument le total global et le nombre de clients.</li>
-				<li><b>⛔ Chèque impayé</b> : un chèque ou une traite sans provision n’est toujours pas réglé après plus de
-					60 jours — une classe à part, à récupérer. Le filtre « Paiement » ne garde qu’eux.</li>
-				<li><b>🔴 Mauvais payeur</b> : le client doit de l’argent depuis plus de 60 jours (90 pour une société), ou il a
-					un chèque ou une traite sans provision depuis moins de 60 jours. <b>🟠 Dette en cours</b> : dette plus récente.
-					Cliquer sur la carte « Mauvais payeurs » ne garde qu’eux.</li>
-				<li><b>🟡 À surveiller</b> : la carte ouvre la liste des clients qui ne doivent plus rien mais ont eu un incident
-					dans l’année (règlement trop long, trois relances, commande entièrement retournée) ou un chèque sans provision
-					qu’ils ont réglé (gardé deux ans s’ils ont mis plus de 60 jours ou s’ils ont recommencé).</li>
+				<li><b>⛔ Attention impayé</b> · Un chèque ou une traite rejeté présente encore un solde, même après un règlement partiel. Une perte clôturée affiche « passé en perte » sur la fiche.</li>
+                <li><b>🟡 À surveiller</b> · Un titre rejeté a été intégralement régularisé ou un autre incident de paiement est suivi.</li>
+                <li><b>🔴 Mauvais payeur</b> · Retards répétés pour un Compte Pro ou dette ancienne pour les autres clients.</li>
 			</ul>
 
 			<h4>2 · Filtrer</h4>
@@ -441,6 +437,11 @@ class RelancePaiements {
 		this.$selbar = this.$body.find('.rp-selbar');
 		this.$thead = this.$body.find('.rp-table thead');
 		this.$tbody = this.$body.find('.rp-table tbody');
+		this.$tbody.on('click', '.rp-factures-credit', (e) => {
+			e.stopPropagation();
+			frappe.route_options = {onglet_b2b:'conditions', factures_client:e.currentTarget.dataset.client};
+			frappe.set_route('clients-b2b');
+		});
 		this.$tbody.on('click', '.rp-accord-btn, .rp-accord', (e) => {
 			e.stopPropagation();
 			if (!this.suivi.peut_affecter) return;
@@ -642,7 +643,7 @@ class RelancePaiements {
 			const s = l.situation;
 			const etat = !s ? __('Règle non évaluée') : s.etat === 'hors'
 				? (s.motif === 'impaye' ? __('Hors règle · impayé') : `${__('Hors règle')} · ${Number(s.retard) || 0} j`)
-				: ({ couverte: __('Échéances couvertes'), delai: __('Délai en cours'), ok: s.type_profil === 'tiers' ? __('Couverture constatée') : __('Réglée dans le délai'), retard: s.type_profil === 'tiers' ? __('Retard constaté') : __('Réglée en retard'), a_rapprocher: __('À rapprocher'), non_livree: __('Non livrée'), sous_seuil: __('Sous le seuil d’alerte') })[s.etat] || __('À vérifier');
+				: ({ suivi_facture: __('Délai suivi sur la facture'), couverte: __('Échéances couvertes'), delai: __('Délai en cours'), ok: s.type_profil === 'tiers' ? __('Couverture constatée') : __('Réglée dans le délai'), retard: s.type_profil === 'tiers' ? __('Retard constaté') : __('Réglée en retard'), a_rapprocher: __('À rapprocher'), non_livree: __('Non livrée'), sous_seuil: __('Sous le seuil d’alerte') })[s.etat] || __('À vérifier');
 			const limites = s && s.type_profil === 'tiers' ? (s.echeances || []).map((e,i) => {
                 const montant = s.echeances_fiables && e.montant_restant != null ? this.fmt(e.montant_restant) : __('À vérifier');
                 const statut = ({couverte:__('Échéance couverte'),delai:__('Délai en cours'),hors:__('À régulariser'),a_rapprocher:__('À vérifier'),sous_seuil:__('Petit solde à régler')})[e.etat] || __('À vérifier');
@@ -668,15 +669,15 @@ class RelancePaiements {
 		if (a === undefined) return '';
 		if (!a) return peut ? ` <button type="button" class="rp-accord-btn" title="${__('Poser un accord de paiement avec ce client')}">🤝</button>` : '';
 		const fin = a.valable_jusqu_au ? ` · ${__('jusqu’au')} ${frappe.datetime.str_to_user(a.valable_jusqu_au)}` : '';
-		const detail = a.type_profil === 'tiers' ? `${a.remarque || ''} — ${a.libelle_profil || 'Trois échéances'} : 1/3, 1/3, solde à ${(a.delais_tranches || []).join(' / ')} jours depuis ${a.depart_delai === 'fin_mois' ? 'la fin du mois de livraison' : 'la livraison'}` : `${a.remarque || ''} — ${__('dette acceptée')} ${a.jours_dette} j`
+		const detail = a.type_profil === 'facture' ? a.libelle_profil : a.type_profil === 'tiers' ? `${a.remarque || ''} — ${a.libelle_profil || 'Trois échéances'} : 1/3, 1/3, solde à ${(a.delais_tranches || []).join(' / ')} jours depuis ${a.depart_delai === 'fin_mois' ? 'la fin du mois de livraison' : 'la livraison'}` : `${a.remarque || ''} — ${__('dette acceptée')} ${a.jours_dette} j`
 			+ (a.jours_echeance ? `, ${__('chèque / traite en banque')} ${a.jours_echeance} j` : '')
 			+ (a.accorde_par ? ` (${a.accorde_par}${a.accorde_le ? ', ' + frappe.datetime.str_to_user(a.accorde_le) : ''})` : '');
-		return `<div><span class="rp-accord${a.actif ? '' : ' fini'}${peut ? ' clic' : ''}" title="${this.esc(detail)}">🤝 ${a.actif ? __('Accord') : __('Accord terminé')} · ${a.type_profil === 'tiers' ? this.esc(a.libelle_profil || 'Trois échéances') : a.jours_dette + ' j'}${a.actif ? fin : ''}</span></div>`;
+		return `<div><span class="rp-accord${a.actif ? '' : ' fini'}${peut ? ' clic' : ''}" title="${this.esc(detail)}">🤝 ${a.actif ? __('Accord') : __('Accord terminé')} · ${['facture','tiers'].includes(a.type_profil) ? this.esc(a.libelle_profil) : a.jours_dette + ' j'}${a.actif ? fin : ''}</span></div>`;
 	}
 
 	accord_client(c) {
 		const a = c.accord, g = c.regle_groupe;
-		if ((a && a.type_profil === 'tiers') || (g && g.type_profil === 'tiers')) {
+		if ([a, g].some(r => r && ['tiers','facture'].includes(r.type_profil))) {
 			frappe.route_options = Object.assign({}, frappe.route_options, {onglet_b2b:'conditions'});
 			frappe.set_route('clients-b2b');
 			return;
@@ -755,7 +756,7 @@ class RelancePaiements {
 			<div class="rp-kpi mauvais ${filtre ? 'actif' : ''}" title="${__('Cliquer pour ne voir qu’eux')}"><div class="lbl">🔴 ${__('Mauvais payeurs')}</div>
 				<div class="val">${mauvais.length}</div><div class="sous">${this.tnd(somme)}</div></div>
 			<div class="rp-kpi surv ${this.surveiller_ouvert ? 'actif' : ''}" title="${__('Cliquer pour voir la liste')}"><div class="lbl">🟡 ${__('À surveiller')}</div>
-				<div class="val">${this.surveiller.length}</div><div class="sous">${__('ne doivent plus rien')}</div></div>`;
+				<div class="val">${this.surveiller.length}</div><div class="sous">${__('clients à suivre')}</div></div>`;
 	}
 
 	// ---------------------------------------------------------------
@@ -1012,7 +1013,8 @@ class RelancePaiements {
 	// droite casse un gabarit de Page Desk.
 	detail_html(customer) {
 		const rows = this.details[customer];
-		const ventilation = this.dette_livree_detail_html(this.clients.find((c) => c.customer === customer));
+		const factures = this.suivi.peut_affecter ? `<button type="button" class="btn btn-default btn-xs rp-factures-credit" data-client="${this.esc(customer)}">Voir ses échéances sur facture</button>` : '';
+		const ventilation = factures + this.dette_livree_detail_html(this.clients.find((c) => c.customer === customer));
 		if (!rows) return ventilation + `<div class="rp-empty">${__('Chargement…')}</div>`;
 		if (!rows.length) return ventilation + `<div class="rp-empty">${__('Aucune écriture.')}</div>`;
 

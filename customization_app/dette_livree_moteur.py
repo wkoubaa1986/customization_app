@@ -131,7 +131,7 @@ def ventiler_commande(donnees: dict, aujourdhui=None) -> dict:
             return ZERO
         capacites[bl] -= montant
         affectations.append({"bl": bl, "jour": dates[bl], "montant": montant,
-                             "piece": dette["piece"], "nature": dette.get("nature") or "Dettes",
+                             "piece": dette["piece"], "jour_dette": dette.get("jour"), "nature": dette.get("nature") or "Dettes",
                              "methode": methode, "preuve": dette.get("preuve") or ""})
         return montant
 

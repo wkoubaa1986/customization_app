@@ -73,7 +73,7 @@ class TestAEnvoyer(unittest.TestCase):
     def test_garde_fous_du_client(self):
         self.assertIsNone(self._retard([]))
         self.assertEqual(self._retard([], badge_paiement="Mauvais payeur"), "paiement")
-        self.assertEqual(self._retard([], badge_paiement="Chèque impayé"), "paiement")
+        self.assertEqual(self._retard([], badge_paiement="Attention impayé"), "paiement")
         self.assertIsNone(self._retard([], badge_paiement="Dette en cours"))           # un pro achète à crédit
         self.assertEqual(self._retard([], refus_sms=True), "refus_sms")
         self.assertEqual(self._retard([], numero=""), "sans_mobile")

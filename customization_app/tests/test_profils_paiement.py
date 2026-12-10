@@ -45,17 +45,19 @@ class TestCatalogueProfils(TestCase):
             for field in ("jours_dette", "jours_echeance"):
                 self.assertEqual(champs[field]["depends_on"], "eval:!doc.profil_paiement")
                 self.assertEqual(champs[field]["read_only_depends_on"], "eval:!!doc.profil_paiement")
-            self.assertIn("Conditions de paiement", champs["profil_paiement_notice"]["options"])
+            self.assertIn("Plafond de dette et accord de paiement", champs["profil_paiement_notice"]["options"])
             self.assertLessEqual(sum(f.get("columns", 0) for f in champs.values()
                                      if f.get("in_list_view") and not f.get("hidden")), 10)
 
-    def test_six_profils_et_copies_independantes(self):
+    def test_profils_et_copies_independantes(self):
         rows = p.catalogue()
-        self.assertEqual([r["id"] for r in rows], ["30_100", "15_100", "15_45", "15_60", "tiers_livraison", "tiers_fin_mois"])
+        self.assertCountEqual([r["id"] for r in rows], ["comptant", "15_30", "15_60", "15_90",
+            "tiers_livraison", "tiers_fin_mois", "facture_30", "facture_60", "livraison_7", "livraison_15",
+            "livraison_30", "facture_15_30", "facture_15_60", "facture_15_90"])
         rows[0]["jours_remise"] = 999
         rows[-1]["delais"].append(999)
-        self.assertEqual(p.catalogue()[0]["jours_remise"], 30)
-        self.assertEqual(p.catalogue()[-1]["delais"], [30, 60, 90])
+        self.assertEqual(p.catalogue()[0]["jours_remise"], 0)
+        self.assertEqual(p.catalogue()[-1]["delais"], [])
 
     def test_simple_normalise_15_60_sans_muter_source(self):
         source = {"profil_paiement": "15_60", "jours_dette": 30, "jours_echeance": 100, "remarque": "accord"}
@@ -99,6 +101,9 @@ class TestAffectationsProfils(TestCase):
         self._patch("frappe.db.exists", side_effect=self._exists)
         self._patch("frappe.db.get_value", side_effect=self._value)
         self._patch("frappe.get_all", side_effect=self._all)
+        self.lecture_modeles = self._patch("frappe.has_permission", return_value=True)
+        self.modeles = self._patch("frappe.get_list", return_value=[
+            frappe._dict(name="Livraison Aramex", custom_contre_remboursement_aramex=1)])
         self._patch("frappe.clear_document_cache")
         self._patch("frappe.utils.get_fullname", return_value="Direction")
         self._patch("customization_app.profils_paiement.nowdate", return_value="2026-12-08")
@@ -114,7 +119,7 @@ class TestAffectationsProfils(TestCase):
         return self.cfg
 
     def _exists(self, doctype, name):
-        return name in (["Compte Pro", "Technicien", "Autres"] if doctype == "Customer Group" else [c.name for c in self.customers])
+        return name in (["Compte Pro", "Technicien", "Autres", "Quincaillerie"] if doctype == "Customer Group" else [c.name for c in self.customers])
 
     def _value(self, doctype, name, field):
         self.assertEqual((doctype, field), ("Customer", "customer_group"))
@@ -122,18 +127,24 @@ class TestAffectationsProfils(TestCase):
 
     def _all(self, doctype, **kwargs):
         self.assertEqual(kwargs["limit_page_length"], 0)
-        return self.customers if doctype == "Customer" else ["Compte Pro", "Technicien", "Autres"]
+        return self.customers if doctype == "Customer" else ["Compte Pro", "Technicien", "Autres", "Quincaillerie"]
 
     def test_tableau_lecture_seule_et_base_actuelle(self):
         result = p.tableau()
         self.assertEqual(result["modified"], self.before.modified)
         self.assertEqual(result["clients"], self.customers)
+        self.assertEqual(result["modeles_commande"], self.modeles.return_value)
         compte = next(g for g in result["groupes"] if g["customer_group"] == "Compte Pro")
         autre = next(g for g in result["groupes"] if g["customer_group"] == "Autres")
         self.assertEqual(compte["jours_base_plafond"], 30)
-        self.assertIsNone(autre["jours_base_plafond"])
+        self.assertEqual(autre["regle"]["profil_paiement"], "comptant")
         self.assertEqual(self.cfg, self.before)
         self.sql.assert_not_called()
+
+    def test_modele_sans_permission_de_lecture(self):
+        self.lecture_modeles.return_value = False
+        self.assertEqual(p.tableau()["modeles_commande"], [])
+        self.modeles.assert_not_called()
 
     def test_responsable_b2b_lecture_seule_et_vendeur_refuse(self):
         self.permission.return_value = False
@@ -156,7 +167,7 @@ class TestAffectationsProfils(TestCase):
     def test_affectation_simple_groupe_et_sauvegarde_normale(self):
         result = p.affecter_groupe("Compte Pro", "15_60", self.cfg.modified)
         row = self.cfg.politique_paiement[0]
-        self.assertEqual((row.profil_paiement, row.jours_dette, row.jours_echeance), ("15_60", 15, 60))
+        self.assertEqual((row.profil_paiement, row.jours_dette, row.jours_echeance), ("15_60", 30, 60))
         self.assertEqual(self.cfg.saves, 1)
         self.assertNotEqual(result["modified"], self.before.modified)
         self.assertIn("FOR UPDATE", self.sql.call_args.args[0])
@@ -168,6 +179,29 @@ class TestAffectationsProfils(TestCase):
         self.assertEqual(self.cfg.saves, 0)
         self.assertEqual(self.cfg.politique_paiement, self.before.politique_paiement)
 
+    def test_remise_sur_facture_mensuelle_par_client_uniquement(self):
+        with self.assertRaises(frappe.ValidationError):
+            p.affecter_groupe("Compte Pro", "facture_15_60", self.cfg.modified)
+        with patch.object(frappe, "get_cached_value", return_value="Non"), self.assertRaises(frappe.ValidationError):
+            p.affecter_client("CLIENT-A", "facture_15_60", self.cfg.modified, remarque="Facture mensuelle")
+        with patch.object(frappe, "get_cached_value", return_value="Oui"):
+            p.affecter_client("CLIENT-A", "facture_15_60", self.cfg.modified, remarque="Facture mensuelle")
+        regle = p._regle(self.cfg.accords_paiement[0])
+        self.assertEqual((regle["depart_delai"], regle["jours_dette"], regle["jours_echeance"],
+                          p.base_plafond(regle)), ("facture", 15, 60, 30))
+
+    def test_selection_mensuelle_atomique_et_sans_doublons(self):
+        noms = ["CLIENT-A", "CLIENT-B", "CLIENT-A"]
+        with patch.object(frappe, "get_cached_value", side_effect=["Oui", "Non"]), self.assertRaises(frappe.ValidationError):
+            p.affecter_clients(noms, "facture_15_60", self.cfg.modified, remarque="Facturation mensuelle")
+        self.assertEqual(self.cfg.accords_paiement, [])
+        self.assertEqual(self.cfg.saves, 0)
+        with patch.object(frappe, "get_cached_value", return_value="Oui"):
+            p.affecter_clients(json.dumps(noms), "facture_15_60", self.cfg.modified, remarque="Même accord mensuel")
+        self.assertEqual([r.customer for r in self.cfg.accords_paiement], ["CLIENT-A", "CLIENT-B"])
+        self.assertTrue(all(r.profil_paiement == "facture_15_60" for r in self.cfg.accords_paiement))
+        self.assertEqual(self.cfg.saves, 1)
+
     def test_tiers_conserve_base_existante_et_refuse_changement_cache(self):
         p.affecter_groupe("Compte Pro", "tiers_fin_mois", self.cfg.modified)
         row = self.cfg.politique_paiement[0]
@@ -178,9 +212,9 @@ class TestAffectationsProfils(TestCase):
 
     def test_tiers_sans_regle_exige_base_explicite_zero_possible(self):
         with self.assertRaises(frappe.ValidationError):
-            p.affecter_groupe("Autres", "tiers_livraison", self.cfg.modified)
+            p.affecter_groupe("Quincaillerie", "tiers_livraison", self.cfg.modified)
         self.assertEqual(self.cfg.saves, 0)
-        p.affecter_groupe("Autres", "tiers_livraison", self.cfg.modified, jours_base_plafond=0)
+        p.affecter_groupe("Quincaillerie", "tiers_livraison", self.cfg.modified, jours_base_plafond=0)
         row = self.cfg.politique_paiement[-1]
         self.assertEqual((row.jours_dette, row.jours_echeance), (0, 0))
 
@@ -189,7 +223,7 @@ class TestAffectationsProfils(TestCase):
         rule = p._regle_actuelle(self.cfg, "CLIENT-A", "Compte Pro", "2026-12-08")
         self.assertEqual(rule["jours_dette"], 15)
         p.affecter_client("CLIENT-A", "tiers_livraison", self.cfg.modified, remarque="Trois tiers")
-        self.assertEqual(p._regle_actuelle(self.cfg, "CLIENT-A", "Compte Pro", "2026-12-08")["jours_dette"], 15)
+        self.assertEqual(p._regle_actuelle(self.cfg, "CLIENT-A", "Compte Pro", "2026-12-08")["jours_dette"], 30)
         p.retirer_client("CLIENT-A", self.cfg.modified)
         self.assertEqual(p._regle_actuelle(self.cfg, "CLIENT-A", "Compte Pro", "2026-12-08")["jours_dette"], 30)
         self.assertEqual(self.cfg.accords_paiement, [])
@@ -203,10 +237,11 @@ class TestAffectationsProfils(TestCase):
         self.assertEqual(self.cfg.accords_paiement[0].jours_dette, 30)
 
     def test_nouvelle_regle_herite_defaut_et_nouveau_client_base_explicite(self):
-        p.affecter_groupe("", "15_45", self.cfg.modified)
-        p.affecter_groupe("Autres", "tiers_livraison", self.cfg.modified)
+        p.affecter_groupe("", "15_30", self.cfg.modified)
+        p.affecter_groupe("Quincaillerie", "tiers_livraison", self.cfg.modified)
         self.assertEqual(self.cfg.politique_paiement[-1].jours_dette, 15)
         self.cfg.politique_paiement = self.cfg.politique_paiement[:2]
+        self.customers[2].customer_group = "Quincaillerie"
         with self.assertRaises(frappe.ValidationError):
             p.affecter_client("CLIENT-C", "tiers_livraison", self.cfg.modified, remarque="Sans règle")
         p.affecter_client("CLIENT-C", "tiers_livraison", self.cfg.modified, remarque="Base explicite", jours_base_plafond=20)

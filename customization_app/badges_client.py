@@ -3,16 +3,9 @@ comportement, et connaître les mauvais payeurs ».
 
 DEUX badges, parce que payer et venir à l'entretien sont deux choses : un client peut venir sans relance et payer tard.
 
-**Badge Paiement** (rien = il paie bien) — même lecture que les bons de réduction (fiabilite_paiement) :
-- « Chèque impayé » : un chèque ou une traite sans provision n'est toujours pas régularisé après plus de 60 jours —
-  classe à part (décision du 05/12/2026 : ce n'est plus un retard, c'est un impayé à récupérer). Le délai est le même
-  pour tous : les 90 jours des pros sont un délai de paiement accordé, pas un délai pour un chèque revenu ;
-- « Mauvais payeur » : il doit de l'argent depuis plus de 60 jours (90 pour une société, qui paie sur facture, et
-  pour un client pro), ou il a un chèque / une traite sans provision non réglé depuis 60 jours au plus ;
-- « Dette en cours » : il doit de l'argent depuis moins longtemps ;
-- « À surveiller » : il ne doit plus rien, mais un incident dans l'année (règlement trop long, trois relances, commande
-  livrée puis entièrement retournée) ou un chèque sans provision régularisé (un an ; deux ans s'il a mis plus de 60
-  jours à le régler ou s'il a recommencé).
+**Badge Paiement** : un titre rejeté avec un solde à régulariser donne « Attention impayé ».
+Un rejet régularisé relève de « À surveiller ». Les délais de paiement restent évalués selon le groupe.
+Le badge « À surveiller · Retour Aramex » indique séparément un retour physique constaté au magasin.
 
 **Badge Entretien** (clients particuliers suivis par un échéancier), sur 24 mois :
 - « Suivi par le partenaire » : client géré par le partenaire (partenaire_clients) — c'est lui qui le relance, notre
@@ -50,14 +43,15 @@ from frappe.utils import add_days, add_months, cint, date_diff, flt, formatdate,
 from customization_app import fiabilite_paiement as FP
 from customization_app.utils.run_safely import run_safely
 
-IMPAYE, MAUVAIS, DOIT, SURVEILLER = "Chèque impayé", "Mauvais payeur", "Dette en cours", "À surveiller"
+IMPAYE, MAUVAIS, DOIT, SURVEILLER = "Attention impayé", "Mauvais payeur", "Dette en cours", "À surveiller"
+RETOUR_ARAMEX = "À surveiller · Retour Aramex"
 FIABLE, RELANCER, COUTEUX, NOUVEAU, HORS = "Fiable", "À relancer", "Coûteux", "Nouveau", "Hors service"
 PARTENAIRE = "Suivi par le partenaire"   # pas un jugement : une mention (grise) sur les clients gérés par le partenaire
 # 06/12/2026 : il achète ses cartouches et les change lui-même. Mesuré : 561 particuliers en 12 mois, que les autres
 # règles rangeaient à tort en « Nouveau » (311) ou « À relancer » (124) — on leur proposait un technicien.
 FAIT_SEUL = "Fait lui-même"
 MAIN_OEUVRE = ("M-E-", "M-I-", "M-R-")      # entretien, installation, réparation — « M-75 » est une membrane, pas un service
-PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER)
+PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER, "En retard", "À rapprocher")
 ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, FAIT_SEUL, HORS, PARTENAIRE)
 
 JOURNAL = "Badge Client Journal"
@@ -79,32 +73,40 @@ def _s(n: int) -> str:
 
 def badge_paiement(etat: dict | None, faits: dict | None, jours_toleres: int = FP.JOURS_RETARD,
                    jours_cheque: int = FP.JOURS_RETARD) -> dict:
-    """{badge, detail, dette} à partir du verdict de fiabilite_paiement. PURE. Badge vide = il paie bien.
-
-    `jours_toleres` : délai de paiement toléré pour CE client (60, ou 90 pour un pro) ; `jours_cheque` : au-delà, un
-    chèque ou une traite sans provision non régularisé fait passer le client en « Chèque impayé » (même délai pour
-    tous)."""
+    """Badge du client selon ses titres rejetés, sa dette et ses antécédents de règlement."""
     etat, faits = etat or {}, faits or {}
+    dette = flt(faits.get("dette", etat.get("dette")), 3)
+    restant = flt(faits.get("sans_provision"), 3)
+    perte = flt(faits.get("perte_titres"), 3)
+    if restant > 0 or perte > 0:
+        return badge_impaye(restant, dette, perte)
     niveau = etat.get("niveau")
+    age = faits.get("depuis_jours")
+    incidents = faits.get("incidents") or []
+    retenus = FP.incidents_retenus(incidents, jours_cheque)
+    # Une vieille pièce payée maintenant entre immédiatement dans le suivi.
+    retenus.extend(i for i in incidents if i not in retenus and i.get("age_reglement", FP.PERIODE_JOURS + 1) <= FP.PERIODE_JOURS)
+    if retenus:
+        detail = "Régularisé · " + FP._phrase_incidents(retenus)
+        if niveau == FP.DETTE and etat.get("raison"):
+            detail += ". " + etat["raison"]
+        return {"badge": SURVEILLER, "detail": detail, "dette": dette}
+    if niveau == FP.DETTE and age is not None and int(age) > int(jours_toleres):
+        return {"badge": MAUVAIS, "detail": etat.get("raison") or "", "dette": dette}
     if niveau == FP.DETTE:
-        age = faits.get("depuis_jours")
-        detail = etat.get("raison") or ""
-        if flt(faits.get("sans_provision")) > SEUIL:
-            vieux = faits.get("sans_provision_jours")
-            if vieux is not None and int(vieux) > int(jours_cheque):
-                # la phrase de la dette donne déjà l'âge quand le chèque est la plus vieille dette : ne pas le répéter
-                meme_age = faits.get("depuis_jours") is not None and int(faits["depuis_jours"]) == int(vieux)
-                suite = (" C’est un chèque ou une traite sans provision, toujours pas régularisé." if meme_age
-                         else " Chèque ou traite sans provision impayé depuis %d jours." % int(vieux))
-                return {"badge": IMPAYE, "dette": flt(etat.get("dette"), 3), "detail": (detail + suite).strip()}
-            return {"badge": MAUVAIS, "detail": (detail + " Chèque ou traite sans provision.").strip(),
-                    "dette": flt(etat.get("dette"), 3)}
-        if age is not None and int(age) > int(jours_toleres):
-            return {"badge": MAUVAIS, "detail": detail, "dette": flt(etat.get("dette"), 3)}
-        return {"badge": DOIT, "detail": detail, "dette": flt(etat.get("dette"), 3)}
+        return {"badge": DOIT, "detail": etat.get("raison") or "", "dette": dette}
     if niveau == FP.SURVEILLER:
         return {"badge": SURVEILLER, "detail": etat.get("raison") or "", "dette": 0.0}
     return {"badge": "", "detail": "", "dette": 0.0}
+
+
+def badge_impaye(restant, dette, perte=0):
+    motifs = []
+    if restant:
+        motifs.append(f"{restant:.3f} DT restant à régulariser")
+    if perte:
+        motifs.append(f"{perte:.3f} DT · passé en perte")
+    return {"badge": IMPAYE, "detail": "Chèque ou traite sans provision · " + " / ".join(motifs), "dette": dette}
 
 
 def badge_entretien(m: dict | None, annulations_max: int = 2, relances_par_entretien: float = 3.0,
@@ -302,6 +304,7 @@ def _candidats_paiement(deja: set | None = None) -> set:
 
     depuis = add_days(nowdate(), -FP.PERIODE_JOURS)
     out = set(deja or ())
+    out.update(frappe.get_all("Customer", filters={"customer_group": "Compte Pro"}, pluck="name"))
     out |= {c["customer"] for c in (api.get_relance_clients() or {}).get("clients", [])}
     out |= {r[0] for r in frappe.db.sql(
         """SELECT DISTINCT d.emmeteur FROM `tabListe Dettes` d
@@ -328,6 +331,9 @@ def _candidats_paiement(deja: set | None = None) -> set:
 
 def paiement_en_direct(client: str, cfg: dict | None = None) -> dict:
     """Le badge de paiement relu à l'instant (fiche client, commande)."""
+    if frappe.get_cached_value("Customer", client, "customer_group") == "Compte Pro":
+        from customization_app.badge_compte_pro import paiement
+        return paiement(client)
     cfg = cfg or reglages()
     etat, faits, jours = FP.etat_detaille(client, cfg)
     return badge_paiement(etat, faits, jours, int(flt(cfg.get("jours_retard")) or FP.JOURS_RETARD))
@@ -448,16 +454,30 @@ def paiement_des_clients(clients: list) -> dict:
         return {}
 
 
+def retours_aramex_des_clients(clients):
+    """Un retour par commande validée dont le retour physique a été constaté au magasin."""
+    if not clients:
+        return {}
+    rows = frappe.get_all("Sales Order",
+                          filters={"customer": ["in", list(clients)], "docstatus": 1, "custom_retour_colis": 1},
+                          fields=["customer", "count(name) as nombre"], group_by="customer", order_by="",
+                          limit_page_length=0)
+    return {r.customer: {"badge": RETOUR_ARAMEX, "nombre": r.nombre,
+                         "detail": f"{r.nombre} commande{_s(r.nombre)} avec retour de colis constaté au magasin."}
+            for r in rows}
+
+
 @frappe.whitelist()
 def pour_fiche(client):
-    """Les deux badges d'un client, le paiement relu en direct (fiche client, commande)."""
+    """Badges de paiement, d’entretien et historique des retours de colis."""
     if not client or not frappe.db.exists("Customer", client):
         return {}
     frappe.has_permission("Customer", "read", client, throw=True)
     cfg = reglages()
     p = paiement_en_direct(client, cfg)
     e = badge_entretien(mesures_entretien([client], cfg).get(client), *_seuils_entretien(cfg))
-    return {"client": client, "paiement": p, "entretien": e}
+    return {"client": client, "paiement": p, "entretien": e,
+            "retour_aramex": retours_aramex_des_clients([client]).get(client)}
 
 
 @frappe.whitelist()
@@ -469,10 +489,13 @@ def pour_clients(clients):
     if not clients or not _champs_presents() or not frappe.has_permission("Customer", "read"):
         return {}
     out = {}
-    for r in frappe.get_all("Customer", filters={"name": ["in", clients]}, fields=["name", *CHAMPS], limit_page_length=0):
-        if r.custom_badge_paiement or r.custom_badge_entretien:
+    fiches = frappe.get_list("Customer", filters={"name": ["in", clients]}, fields=["name", *CHAMPS], limit_page_length=0)
+    retours = retours_aramex_des_clients([r.name for r in fiches])
+    for r in fiches:
+        if r.custom_badge_paiement or r.custom_badge_entretien or r.name in retours:
             out[r.name] = {"paiement": {"badge": r.custom_badge_paiement or "", "detail": r.custom_badge_paiement_detail or ""},
-                           "entretien": {"badge": r.custom_badge_entretien or "", "detail": r.custom_badge_entretien_detail or ""}}
+                           "entretien": {"badge": r.custom_badge_entretien or "", "detail": r.custom_badge_entretien_detail or ""},
+                           "retour_aramex": retours.get(r.name)}
     return out
 
 
@@ -484,18 +507,18 @@ def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_
     de fiabilite_paiement.juger) : si un réglage change, l'explication affichée change avec lui. PURE."""
     par = ("%g" % flt(relances_par_entretien)).replace(".", ",")
     return [
-        {"famille": "Paiement", "sous_titre": "Comment il paie. Sans badge : il paie bien.", "badges": [
-            {"badge": IMPAYE, "phrase": "Un chèque ou une traite sans provision n’est toujours pas réglé après plus de %d "
-                                        "jours : c’est un impayé à récupérer." % jours},
-            {"badge": MAUVAIS, "phrase": "Il doit de l’argent depuis plus de %d jours (%d pour une société ou un client pro), "
-                                         "ou il a un chèque ou une traite sans provision depuis moins de %d jours."
-                                         % (jours, jours_pros, jours)},
+        {"famille": "Paiement", "sous_titre": "Sans badge, aucun signalement de paiement enregistré. Un titre encore impayé a priorité sur un ancien rejet réglé.", "badges": [
+            {"badge": IMPAYE, "phrase": "Un chèque ou une traite rejeté reste à régulariser, même partiellement. Un titre passé en perte conserve le badge avec la mention « passé en perte »."},
+            {"badge": RETOUR_ARAMEX, "phrase": "Un retour de colis Aramex a été constaté au magasin. Ce badge peut accompagner le badge de paiement."},
+            {"badge": "En retard", "phrase": "Compte Pro avec un solde en retard sur une échéance convenue."},
+            {"badge": "À rapprocher", "phrase": "Compte Pro dont les pièces ne permettent pas de vérifier toutes les échéances."},
+            {"badge": MAUVAIS, "phrase": "Compte Pro : deux échéances distinctes en retard sur 12 mois. Autres clients : dette depuis plus de %d jours (%d pour une société ou un client pro)." % (jours, jours_pros)},
             {"badge": DOIT, "phrase": "Il doit de l’argent, mais il est encore dans les délais."},
-            {"badge": SURVEILLER, "phrase": "Il ne doit plus rien, mais depuis un an : un règlement de plus de %d jours, %d "
-                                            "relances de paiement ou plus, une commande livrée puis entièrement retournée, "
+            {"badge": SURVEILLER, "phrase": "Chèque ou traite rejeté puis réglé. Compte Pro : également une échéance régularisée en retard sur 12 mois. Autres clients : dette sous le seuil et, depuis un an, un règlement de plus de %d jours (%d si délai long), %d "
+                                            "relances de paiement ou plus, une commande livrée puis entièrement retournée (hors retour de colis Aramex constaté), "
                                             "ou un chèque sans provision qu’il a réglé (gardé deux ans s’il a mis plus de "
                                             "%d jours ou s’il a recommencé) — préférer espèces, carte ou virement."
-                                            % (jours, relances_paiement, jours)},
+                                            % (jours, jours_pros, relances_paiement, jours)},
         ]},
         {"famille": "Entretien", "sous_titre": "Ce qu’il nous coûte en relances, sur 2 ans (SMS et appels).", "badges": [
             {"badge": FIABLE, "phrase": "Il fait ses entretiens sans qu’on insiste : une relance au plus par entretien payé, "
@@ -526,8 +549,7 @@ def legende():
 
 @frappe.whitelist()
 def a_surveiller():
-    """Page « Relance paiements » : les clients signalés qui ne doivent plus rien (« À surveiller ») — ceux qui doivent
-    de l'argent sont déjà dans le tableau de la page."""
+    """Clients classés « À surveiller », y compris après la régularisation d’un titre."""
     if not _champs_presents() or not frappe.has_permission("Customer", "read"):
         return []
     return frappe.get_all("Customer", filters={"custom_badge_paiement": SURVEILLER},

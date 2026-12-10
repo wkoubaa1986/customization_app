@@ -12,27 +12,27 @@ QUINCAILLERIE = {"jours_dette": 15, "jours_echeance": 90}
 
 
 class TestReglesPures(unittest.TestCase):
-    def test_defauts_compte_pro_30_jours_banque_et_autres_groupes_preserves(self):
+    def test_defauts_remise_15_jours_banque_60_ou_90(self):
         defauts = {groupe: {"jours_dette": dette, "jours_echeance": banque}
                    for groupe, dette, banque in PP.REGLES_DEFAUT}
         self.assertEqual(defauts, {
-            "Compte Pro": {"jours_dette": 30, "jours_echeance": 100},
-            "Quincaillerie": {"jours_dette": 15, "jours_echeance": 100},
-            "Technicien": {"jours_dette": 15, "jours_echeance": 45},
-            "Pro Grand Rayon": {"jours_dette": 15, "jours_echeance": 45},
+            "Compte Pro": {"jours_dette": 15, "jours_echeance": 90},
+            "Quincaillerie": {"jours_dette": 15, "jours_echeance": 90},
+            "Technicien": {"jours_dette": 15, "jours_echeance": 60},
+            "Pro Grand Rayon": {"jours_dette": 15, "jours_echeance": 60},
         })
         dette = {"montant": 500, "natures": ["Dettes"]}
         pro = defauts["Compte Pro"]
-        self.assertEqual(PP.juger(pro, "2026-09-11", dette=dette, aujourdhui="2026-10-11")["etat"], PP.DELAI)
-        lendemain = PP.juger(pro, "2026-09-11", dette=dette, aujourdhui="2026-10-12")
+        self.assertEqual(PP.juger(pro, "2026-09-11", dette=dette, aujourdhui="2026-09-26")["etat"], PP.DELAI)
+        lendemain = PP.juger(pro, "2026-09-11", dette=dette, aujourdhui="2026-09-27")
         self.assertEqual((lendemain["etat"], lendemain["limite"], lendemain["retard"]),
-                         (PP.HORS, "2026-10-11", 1))
-        banque = PP.juger(pro, "2026-09-11", entrees_banque=[("2026-12-20", 500)], aujourdhui="2027-01-01")
-        self.assertEqual((banque["etat"], banque["limite_banque"]), (PP.OK, "2026-12-20"))
+                         (PP.HORS, "2026-09-26", 1))
+        banque = PP.juger(pro, "2026-09-11", entrees_banque=[("2026-12-10", 500)], aujourdhui="2027-01-01")
+        self.assertEqual((banque["etat"], banque["limite_banque"]), (PP.OK, "2026-12-10"))
 
-    def test_le_nouveau_delai_recalcule_le_plafond_sans_modifier_un_plafond_manuel(self):
+    def test_base_du_plafond_compte_pro_reste_a_30_jours(self):
         from customization_app import plafonds_b2b
-        jours = next(j for groupe, j, banque in PP.REGLES_DEFAUT if groupe == "Compte Pro")
+        jours = PP.BASE_PLAFOND_COMPTE_PRO
         client = {"name": "A", "customer_group": "Compte Pro"}
         situation = plafonds_b2b.calculer_ligne(client, 1800, 3600, jours, {"livree": 1100})
         self.assertEqual((situation["plafond_brut"], situation["plafond_calcule"]), (600, 1000))
@@ -45,9 +45,9 @@ class TestReglesPures(unittest.TestCase):
     def test_regle_du_groupe(self):
         regles = {"groupes": {"Compte Pro": PRO}, "defaut": None}
         self.assertEqual(PP.regle_du_groupe(regles, "Compte Pro"), PRO)
-        self.assertIsNone(PP.regle_du_groupe(regles, "Individuel"))                 # groupe absent : pas de règle
+        self.assertEqual(PP.regle_du_groupe(regles, "Individuel")["profil"], "comptant")
         self.assertIsNone(PP.regle_du_groupe(regles, None))
-        self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Individuel"), QUINCAILLERIE)   # ligne « tous les autres »
+        self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Groupe sans règle"), QUINCAILLERIE)   # ligne « tous les autres »
         self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Compte Pro"), PRO)
         self.assertIsNone(PP.regle_du_groupe(None, "Compte Pro"))
 
@@ -120,7 +120,7 @@ class TestReglesPures(unittest.TestCase):
         self.assertEqual(PP.regle_du_client(regles, "SOMECO", "Quincaillerie", "2026-09-30"), QUINCAILLERIE)       # pas d'accord
         # Un client d'un groupe sans règle est jugé sur son accord ; sans date de fin, l'accord vaut toujours.
         self.assertTrue(PP.regle_du_client(regles, "Yuri", "Individuel", "2030-01-01")["accord"])
-        self.assertIsNone(PP.regle_du_client(regles, "Autre", "Individuel", "2026-09-30"))
+        self.assertEqual(PP.regle_du_client(regles, "Autre", "Individuel", "2026-09-30")["profil"], "comptant")
         # Livrée le 11/09, en dette le 15/10 : hors règle à 15 jours, dans le délai avec l'accord à 45.
         dette = {"montant": 88.0, "natures": ["Dettes"]}
         self.assertEqual(PP.juger(QUINCAILLERIE, "2026-09-11", dette=dette, aujourdhui="2026-10-15")["etat"], PP.HORS)
@@ -297,7 +297,12 @@ class TestSurLeSite(unittest.TestCase):
         ventes = [v for v in PP.ventes_en_dette() if (v["situation"] or {}).get("etat") == PP.HORS and not v["situation"]["accord"]]
         if not ventes:
             self.skipTest("aucune vente hors règle sur ce site")
-        v = max(ventes, key=lambda x: x["situation"]["retard"])
+        impayes = {v["client"] for v in ventes if v["situation"].get("motif") == "impaye"}
+        negociables = [v for v in ventes if v["client"] not in impayes
+                       and not v["ventilation"]["a_rapprocher"] and v["situation"].get("motif") == "dette"]
+        if not negociables:
+            self.skipTest("aucune dette sans incident bancaire pour tester un délai négociable")
+        v = max(negociables, key=lambda x: x["situation"]["retard"])
         frappe.db.savepoint("essai_accord")
         try:
             a = PP.accorder(v["client"], 9999, 0, None, "essai du test")

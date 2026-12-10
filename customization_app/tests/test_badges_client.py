@@ -3,6 +3,9 @@
 Tests purs : `python -m unittest customization_app.tests.test_badges_client` dans le contexte du site.
 """
 import unittest
+from unittest.mock import patch
+
+import frappe
 
 from customization_app import badges_client as BC
 from customization_app import fiabilite_paiement as FP
@@ -32,23 +35,44 @@ class TestBadgePaiement(unittest.TestCase):
         self.assertEqual(BC.badge_paiement(*dette(jours=78), 90)["badge"], BC.DOIT)
         self.assertEqual(BC.badge_paiement(*dette(jours=91), 90)["badge"], BC.MAUVAIS)
 
-    def test_cheque_sans_provision_mauvais_payeur_meme_recent(self):
-        b = BC.badge_paiement(*dette(jours=3, sans_provision=145), 60)
-        self.assertEqual(b["badge"], BC.MAUVAIS)
-        self.assertIn("sans provision", b["detail"])
+    def test_titre_rejete_encore_ouvert_prioritaire_des_le_premier_jour(self):
+        for age in (0, 60, 61, None):
+            etat, faits = dette(jours=200, sans_provision=10.125)
+            faits.update(sans_provision_jours=age, incidents=[{"le": "2026-03-10", "age": 20, "jours": 10}])
+            badge = BC.badge_paiement(etat, faits)
+            self.assertEqual(badge["badge"], "Attention impayé")
+            self.assertIn("10.125 DT", badge["detail"])
+        self.assertEqual(BC.badge_paiement({"niveau": FP.OK}, {"sans_provision": .001})["badge"], BC.IMPAYE)
 
-    def test_cheque_sans_provision_de_plus_de_60_jours_classe_a_part(self):
-        etat, faits = dette(jours=200, sans_provision=3781)
-        faits["sans_provision_jours"] = 61
-        b = BC.badge_paiement(etat, faits, 90, 60)                       # un pro : 60 jours quand même pour un chèque
-        self.assertEqual(b["badge"], BC.IMPAYE)
-        self.assertIn("impayé depuis 61 jours", b["detail"])
-        faits["sans_provision_jours"] = 200                              # le chèque EST la plus vieille dette : âge dit une fois
-        self.assertTrue(BC.badge_paiement(etat, faits, 90, 60)["detail"].endswith("toujours pas régularisé."))
-        faits["sans_provision_jours"] = 60
-        self.assertEqual(BC.badge_paiement(etat, faits, 90, 60)["badge"], BC.MAUVAIS)
-        faits["sans_provision_jours"] = None                             # âge du chèque inconnu : comme avant
-        self.assertEqual(BC.badge_paiement(etat, faits, 90, 60)["badge"], BC.MAUVAIS)
+    def test_rejet_integralement_paye_meme_avec_une_autre_dette(self):
+        etat, faits = dette(jours=200)
+        faits["incidents"] = [{"le": "2026-03-10", "age": 20, "jours": 10}]
+        badge = BC.badge_paiement(etat, faits)
+        self.assertEqual(badge["badge"], "À surveiller")
+        self.assertIn("145 DT", badge["detail"])
+
+    def test_perte_cloturee_ne_constitue_pas_un_paiement_ni_un_solde_a_reclamer(self):
+        etat = {"niveau": FP.OK, "dette": 0}
+        badge = BC.badge_paiement(etat, {"perte_titres": 618})
+        self.assertEqual((badge["badge"], badge["dette"]), ("Attention impayé", 0))
+        self.assertIn("618.000 DT · passé en perte", badge["detail"])
+        self.assertNotIn("à régulariser", badge["detail"])
+        mixte = BC.badge_paiement(etat, {"sans_provision": 25, "perte_titres": 618})
+        self.assertIn("25.000 DT restant à régulariser", mixte["detail"])
+        self.assertIn("618.000 DT · passé en perte", mixte["detail"])
+
+    def test_reglements_partiels_et_perte_par_titre(self):
+        cheque, traite = FP.CHEQUES
+        origines = [frappe._dict(name=n, account=c, le="2026-03-10", montant=100) for n, c in
+                    [("CH1", cheque), ("TR1", traite), ("CH2", cheque)]]
+        mouvements = [frappe._dict(origine=n, account=c, transfere=t, encaisse=e, le="2026-03-20")
+                      for n, c, t, e in [("CH1", cheque, 40, 40), ("TR1", traite, 100, 100),
+                                         ("CH2", cheque, 30, 10)]]
+        with patch.object(frappe.db, "sql", side_effect=[origines, mouvements]), \
+                patch("customization_app.caisse_impayes.pieces_soldees_par_journal", return_value={"CH2": "JE"}):
+            ouvert, perte, regles = FP.titres_rejetes("Client", "2026-03-24")
+        # CH1 doit 60 ; CH2 a 20 en portefeuille et 70 en perte ; seule TR1 est payée.
+        self.assertEqual((ouvert, perte, len(regles), regles[0]["jours"]), (80, 70, 1, 10))
 
     def test_vieille_dette_sans_cheque_reste_mauvais_payeur(self):
         etat, faits = dette(jours=400)
@@ -163,7 +187,7 @@ class TestLegende(unittest.TestCase):
 
     def test_tous_les_badges_sont_expliques(self):
         vus = [b["badge"] for f in BC.legende_des_badges() for b in f["badges"]]
-        self.assertEqual(vus, [BC.IMPAYE, BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
+        self.assertEqual(vus, [BC.IMPAYE, BC.RETOUR_ARAMEX, "En retard", "À rapprocher", BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
                                BC.FAIT_SEUL, BC.HORS, BC.PARTENAIRE])
         self.assertTrue(all(b["phrase"] for f in BC.legende_des_badges() for b in f["badges"]))
 
@@ -171,8 +195,8 @@ class TestLegende(unittest.TestCase):
         paiement, entretien = BC.legende_des_badges(45, 120, 4, 3, 2.5, 8)
         phrases = {b["badge"]: b["phrase"] for b in paiement["badges"] + entretien["badges"]}
         self.assertIn("plus de 45 jours (120 pour une société ou un client pro)", phrases[BC.MAUVAIS])
-        self.assertIn("après plus de 45 jours", phrases[BC.IMPAYE])
-        self.assertIn("sans provision depuis moins de 45 jours", phrases[BC.MAUVAIS])
+        self.assertIn("même partiellement", phrases[BC.IMPAYE])
+        self.assertIn("deux échéances distinctes en retard sur 12 mois", phrases[BC.MAUVAIS])
         self.assertIn("plus de 45 jours", phrases[BC.SURVEILLER])
         self.assertIn("4 relances de paiement", phrases[BC.SURVEILLER])
         self.assertIn("plus de 2,5 relances par entretien payé", phrases[BC.COUTEUX])

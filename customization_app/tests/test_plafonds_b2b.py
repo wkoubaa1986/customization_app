@@ -13,9 +13,13 @@ class TestCalculPlafonds(unittest.TestCase):
             self.assertEqual(P.arrondir_plafond(p,p),p)
             self.assertEqual(P.arrondir_plafond(Decimal(str(p)) + Decimal('.001'),p),2*p)
         self.assertEqual(P.arrondir_plafond(1200,500),1500)
-    def test_moyenne_la_plus_basse(self):
-        l=self.ligne(a=6000,b=3600)
-        self.assertEqual((l['base_mensuelle'],l['plafond_brut'],l['plafond_calcule']),(600,1200,1500))
+    def test_moyenne_la_plus_elevee(self):
+        for enc90, enc180 in ((5700, 9000), (4500, 11400)):
+            with self.subTest(enc90=enc90, enc180=enc180):
+                ligne = self.ligne(a=enc90, b=enc180)
+                self.assertEqual(ligne['base_mensuelle'], 1900)
+                self.assertEqual(ligne['plafond_brut'], 3800)
+                self.assertEqual(ligne['plafond_calcule'], 4000)
     def test_groupes(self):
         self.assertEqual(self.ligne('Quincaillerie')['plafond_calcule'],300)
         self.assertEqual(self.ligne('Technicien')['plafond_calcule'],400)
@@ -33,7 +37,7 @@ class TestCalculPlafonds(unittest.TestCase):
         self.assertEqual(self.ligne(a=0,b=0)['plafond_calcule'],0)
         self.assertFalse(self.ligne(a=0,b=0)['ristourne_suspendue'])
         self.assertTrue(self.ligne(a=0,b=0,dette=.001)['ristourne_suspendue'])
-        self.assertEqual(self.ligne(a=-50,b=6000)['plafond_calcule'],0)
+        self.assertEqual(self.ligne(a=-50,b=6000)['plafond_calcule'],2000)
     def test_inconnu_visible_pas_faux_blocage(self):
         l=self.ligne(inconnu=20,dette=300)
         self.assertEqual(l['etat'],'a_rapprocher');self.assertFalse(l['ristourne_suspendue'])

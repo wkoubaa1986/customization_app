@@ -1,0 +1,40 @@
+.so-choix-actif > :is(select, .select-icon, .placeholder) { display:none !important; }
+.frappe-control:has(.so-choix-actif) .help-box { display:none; }
+.so-choix-condition { width:100%; min-width:0; font-size:var(--text-sm, 13px); }
+.so-choix-condition summary, .so-choix-options button {
+	width:100%; padding:5px 10px; text-align:start; line-height:1.25;
+	color:var(--text-color); border:0; overflow-wrap:anywhere; cursor:pointer;
+}
+.so-choix-condition summary {
+	position:relative; padding-right:26px; border-radius:var(--border-radius);
+	list-style:none; background:var(--control-bg);
+}
+.so-choix-condition summary::-webkit-details-marker { display:none; }
+.so-choix-condition summary::after { content:"▾"; position:absolute; right:10px; top:7px; }
+.so-choix-condition[open] summary::after { content:"▴"; }
+.so-choix-condition small { display:block; font-size:11px; font-style:italic; color:var(--text-muted); }
+.so-choix-options {
+	max-height: min(45vh, 360px); overflow:auto; margin:3px 0;
+	border:1px solid var(--border-color); border-radius:var(--border-radius);
+}
+.so-choix-options button { display:block; background:var(--card-bg); }
+.so-choix-options button:is(:hover, :focus-visible, [aria-pressed="true"]) { background:var(--control-bg); }
+@media (min-width: 768px) {
+	.form-column > form:has(> [data-fieldname="custom_condition_paiement_commande"]) {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: var(--margin-xl, 24px);
+	}
+
+	.form-column > form:has(> [data-fieldname="custom_condition_paiement_commande"]) > * {
+		grid-column: 1 / -1;
+		min-width: 0;
+	}
+
+	.layout-main .form-column > form:has(> [data-fieldname="custom_condition_paiement_commande"])
+		> :is([data-fieldname="payment_terms_template"], [data-fieldname="custom_condition_paiement_commande"]) {
+		grid-column: auto;
+		max-width: none;
+		padding-right: 0;
+	}
+}

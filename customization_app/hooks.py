@@ -435,6 +435,7 @@ doc_events = {
                      "customization_app.echeancier.exiger_mode_de_paiement",
                      # Une ligne « Avoir client » ne dépasse jamais l'avoir utilisable du client (17/11/2026).
                      "customization_app.avoir_client.verifier_avoir_echeancier",
+                     "customization_app.accord_commande.figer",
                      "customization_app.plafond_commandes.avertir_commande"],
         # Même contrôle quand l'échéancier d'une commande DÉJÀ validée est modifié (validate n'y passe pas).
         "before_update_after_submit": ["customization_app.avoir_client.verifier_avoir_echeancier",
@@ -495,6 +496,7 @@ doc_events = {
             # Facture d'une commande déjà encaissée : l'échéancier recopié (relevé des paiements de la
             # caisse) est ramené au reste à payer avant le contrôle d'ERPNext (echeancier_facture).
             "customization_app.echeancier_facture.aligner_echeancier_avances",
+            "customization_app.credit_facture.appliquer_echeance",
         ],
         "validate": [
             "customization_app.ristourne_facture.apply_order_discounts",
@@ -788,6 +790,7 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("clients_b2b_onglet.js")]  # l'onglet « Clients B2B » ouvre le tableau de bord
 # Hide filter message shown in the awesomplete dropdown
 app_include_css = ["/assets/customization_app/css/hide_filter_message.css",
+                   "/assets/customization_app/css/sales_order_payment_terms.css",
                    "/assets/customization_app/css/stock_achats_assistant.css?v=8"]
 # doctype_calendar_js = {
 #     "Tache de travail": "/assets/customization_app/js/custom_calendar.js"
@@ -1071,7 +1074,7 @@ scheduler_events = {
 # il faut donc le reposer à chaque migration. La fonction est idempotente.
 after_migrate = [
     "customization_app.patches.ensure_plafonds_b2b.execute",
-    "customization_app.patches.ensure_profils_paiement.execute",
+    "customization_app.patches.accords_paiement_commande.execute",
     # Fiches de paie : rôle, champs, composants et structures CDI / CIVP / Gérant, droits, format d'impression.
     "customization_app.paie.installer",
     "customization_app.patches.ensure_geocodage_qualite.execute",
@@ -1200,6 +1203,7 @@ doctype_js = {
 
 # Item (vue liste) : bouton "Vérification base article"
 doctype_list_js = {
+    "Customer": "public/js/customer_list_retour_aramex.js",
     "Item": "public/js/item_list.js",
     # Liste des employés : « Nouveau technicien » — utilisateur, rôles, fiche, stock, réglages en un geste.
     "Employee": "public/js/employee_list_arrivee.js",

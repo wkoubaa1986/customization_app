@@ -118,8 +118,7 @@
 
   <nav class="b2b-onglets" role="tablist" aria-label="Clients B2B">
     <button class="b2b-onglet actif" id="b2b-tab-activite" data-onglet="activite" role="tab" aria-selected="true" aria-controls="b2b-panel-activite">Activité clients</button>
-    <button class="b2b-onglet" id="b2b-tab-plafonds" data-onglet="plafonds" role="tab" aria-selected="false" aria-controls="b2b-panel-plafonds" tabindex="-1">Plafonds de dette</button>
-    <button class="b2b-onglet" id="b2b-tab-conditions" data-onglet="conditions" role="tab" aria-selected="false" aria-controls="b2b-panel-conditions" tabindex="-1">Conditions de paiement</button>
+    <button class="b2b-onglet" id="b2b-tab-plafonds" data-onglet="plafonds" role="tab" aria-selected="false" aria-controls="b2b-panel-plafonds" tabindex="-1">Plafond de dette &amp; accord de paiement</button>
   </nav>
   <section class="b2b-activite-panel" id="b2b-panel-activite" role="tabpanel" aria-labelledby="b2b-tab-activite">
   <div class="b2b-card">
@@ -189,47 +188,77 @@
   </section>
   <section class="b2b-plafonds-panel" id="b2b-panel-plafonds" role="tabpanel" aria-labelledby="b2b-tab-plafonds" hidden>
     <div class="b2b-card">
+      <div class="b2b-conditions-entete">
+        <h4 style="margin:0;font-size:16px;">Modèles de paiement des commandes</h4>
+        <a class="btn btn-default btn-sm" href="/app/payment-terms-template">Gérer les modèles</a>
+      </div>
+      <p class="b2b-intro">Dans la commande, choisir la livraison Aramex applique son modèle de paiement. Le client règle à réception du colis. Le délai de reversement est suivi chez Aramex.</p>
+      <div id="b2b-modeles-commandes" class="b2b-barre" aria-live="polite"></div>
+    </div>
+    <details class="b2b-card" open><summary style="font-weight:600;cursor:pointer;">Profils de crédit des clients</summary><div id="b2b-conditions-catalogue" class="b2b-profils-catalogue"></div></details>
+    <div class="b2b-card">
       <h4 style="margin:0 0 6px;font-size:16px;">Plafonds de dette livrée</h4>
       <p class="b2b-intro">Le plafond porte sur le reste dû des marchandises livrées. Les montants non livrés et ceux à rapprocher sont affichés séparément. La ristourne est suspendue dès que la dette livrée atteint le plafond ; elle redevient applicable lorsque cette dette repasse sous le plafond.</p>
       <div class="b2b-barre">
         <select class="form-control" id="b2b-plafonds-groupe" aria-label="Groupe de clients" style="width:auto;"><option value="">Tous les groupes</option></select>
+        <button type="button" class="btn btn-default btn-xs" id="b2b-defaut-groupe" hidden>Régler le profil du groupe</button>
+        <select class="form-control" id="b2b-filtre-mensuel" aria-label="Facturation" style="width:auto;">
+          <option value="">Toutes les facturations</option><option value="oui">Facturation mensuelle</option><option value="non">Sans facturation mensuelle</option>
+        </select>
+        <select class="form-control" id="b2b-filtre-badge" aria-label="Badge de paiement" style="width:auto;"><option value="">Tous les badges de paiement</option></select>
         <select class="form-control" id="b2b-plafonds-etat" aria-label="État du plafond" style="width:auto;">
           <option value="">Tous les états</option><option value="depasse">Plafond dépassé</option><option value="atteint">Plafond atteint ou dépassé</option>
           <option value="a_rapprocher">À rapprocher</option><option value="comptant">Plafond à zéro</option><option value="manuel">Plafond manuel</option>
         </select>
         <input class="form-control" id="b2b-plafonds-recherche" placeholder="Nom ou code client…" aria-label="Rechercher un client">
         <button class="btn btn-default btn-xs" id="b2b-plafonds-rafraichir">Rafraîchir les plafonds</button>
+        <button type="button" id="b2b-conditions-ajouter" class="btn btn-primary btn-sm" hidden>Choisir un profil pour un client</button>
         <span class="b2b-muted" id="b2b-plafonds-date"></span>
       </div>
       <div class="b2b-plafonds-stats" id="b2b-plafonds-stats"></div>
+      <div id="b2b-actions-selection" class="b2b-barre" hidden>
+        <label><input type="checkbox" id="b2b-cocher-tous"> Sélectionner les clients affichés</label>
+        <button type="button" class="btn btn-primary btn-xs" id="b2b-affecter-selection" disabled>Affecter un profil</button>
+        <span class="b2b-muted" id="b2b-total-selection" role="status"></span>
+      </div>
     </div>
     <details class="b2b-card b2b-aide">
-      <summary>Comment le plafond est calculé</summary>
+      <summary>Comment lire le plafond et le badge de paiement</summary>
       <div class="b2b-aide-corps">
         <div>
-          <p>La base mensuelle <b>M</b> est la plus petite des deux moyennes : <b>encaissements sur 90 jours ÷ 3</b> et <b>encaissements sur 180 jours ÷ 6</b>. Les espèces comptent dès leur réception ; un chèque ou une traite en portefeuille ne compte pas comme un encaissement.</p>
-          <p>Plafond brut = <b>M × délai de remise du chèque ou de la traite ÷ 30</b>. La ligne du client montre le délai retenu et le détail du calcul.</p>
+          <p>La base mensuelle <b>M</b> est la plus élevée des deux moyennes entre les <b>encaissements sur 90 jours ÷ 3</b> et les <b>encaissements sur 180 jours ÷ 6</b>. Les espèces comptent dès leur réception. Les chèques et les traites en portefeuille sont exclus.</p>
+          <p>Pour un Compte Pro, le badge compare les paiements aux échéances convenues sur la commande, la livraison ou la facture. Un montant en retard compte à partir de 5 DT. Sur une livraison Aramex contre remboursement, le délai de reversement du transporteur est suivi à part.</p>
+          <p>Plafond brut = <b>M × jours de référence du plafond ÷ 30</b>. Pour un profil sur facture, le plafond garde sa base précédente. La ligne du client montre les chiffres retenus.</p>
         </div>
         <div>
           <p>Le résultat est arrondi au palier supérieur : <b>500 DT pour Compte Pro</b>, <b>300 DT pour Quincaillerie</b> et <b>200 DT pour Technicien et Pro Grand Rayon</b>. Un résultat de zéro reste à zéro ; un multiple exact reste identique.</p>
-          <p>Cochez <b>Montant manuel</b> pour fixer un autre plafond, y compris zéro, puis enregistrez. <b>Revenir au calcul</b> rétablit le plafond automatique. Les délais bancaires de 100 / 45 jours restent distincts du délai de remise du chèque ou de la traite. Un plafond nul avec aucune dette livrée ne suspend pas la ristourne.</p>
+          <p>Cochez <b>Montant manuel</b> pour fixer un autre plafond, y compris zéro, puis enregistrez. <b>Revenir au calcul</b> rétablit le plafond automatique. Pour un Compte Pro au profil de groupe, le plafond utilise 30 jours de référence. Le chèque ou la traite est à remettre sous 15 jours. Un plafond nul avec aucune dette livrée ne suspend pas la ristourne.</p>
         </div>
       </div>
     </details>
+    <details class="b2b-card"><summary>Comment est calculé le badge de paiement du client ?</summary><div id="b2b-legende-paiement"></div></details>
     <div class="b2b-card"><div class="b2b-scroll" id="b2b-plafonds-liste"><div class="b2b-vide">Ouvrez cet onglet pour calculer les plafonds.</div></div></div>
-  </section>
-  <section class="b2b-conditions-panel" id="b2b-panel-conditions" role="tabpanel" aria-labelledby="b2b-tab-conditions" hidden>
+  <div class="b2b-conditions-panel" id="b2b-panel-conditions">
     <div class="b2b-card">
       <div class="b2b-conditions-entete"><h4 style="margin:0;font-size:16px;">Conditions de paiement</h4><button type="button" class="btn btn-default btn-sm" id="b2b-conditions-actualiser">Actualiser</button></div>
       <p class="b2b-intro" style="margin-top:10px;">Choisissez un profil pour un groupe ou un accord particulier pour un client. Un accord client actif passe avant le profil du groupe ; son retrait rétablit la règle du groupe.</p>
       <div id="b2b-conditions-message" role="status" aria-live="polite" class="b2b-intro">Ouvrez cet onglet pour consulter les profils et les affectations.</div>
     </div>
-    <details class="b2b-card" open><summary style="font-weight:600;cursor:pointer;">Profils disponibles</summary><div id="b2b-conditions-catalogue" class="b2b-profils-catalogue"></div></details>
+    <details class="b2b-card" id="b2b-suivi-factures"><summary>Suivi des échéances sur facture</summary>
+      <p class="b2b-intro">Le délai commence à la date de chaque facture validée. Les avances imputées et les paiements reçus en caisse ou en banque couvrent le montant facturé. Un chèque en portefeuille reste à encaisser.</p>
+      <details><summary>Comment lire la dette accordée&nbsp;?</summary>
+        <p>Pour une facture de 1&nbsp;000 DT avec un acompte de 200 DT, le client dispose du délai convenu pour payer 800 DT. S’il verse encore 500 DT avant l’échéance, 300 DT restent à encaisser. Dès le lendemain de l’échéance, ces 300 DT sont en retard.</p>
+        <p>Le délai sur facture est accessible aux particuliers. Le plafond en dinars des quatre groupes professionnels se consulte dans le tableau des plafonds ci-dessus.</p>
+      </details>
+      <div class="b2b-client-factures"></div>
+      <div id="b2b-factures-credit" class="b2b-scroll" aria-live="polite"></div>
+    </details>
     <div class="b2b-card"><h4 style="font-size:15px;">Profils par groupe</h4><div id="b2b-conditions-groupes"></div></div>
     <div class="b2b-card">
-      <div class="b2b-conditions-entete"><h4 style="font-size:15px;">Accords particuliers des clients</h4><button type="button" id="b2b-conditions-ajouter" class="btn btn-primary btn-sm" hidden>Choisir un profil pour un client</button></div>
+      <div class="b2b-conditions-entete"><h4 style="font-size:15px;">Accords particuliers des clients</h4></div>
       <input id="b2b-conditions-recherche" class="form-control" placeholder="Rechercher un client ou un groupe…" aria-label="Rechercher dans les accords clients" style="margin:10px 0;">
       <div id="b2b-conditions-clients"></div>
     </div>
+  </div>
   </section>
 </div>

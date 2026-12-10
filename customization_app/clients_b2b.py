@@ -393,6 +393,8 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
         if not noms:
             return {"lignes": [], "kpis": {}, "rythmes_groupe": {}}
 
+    from customization_app.badges_client import retours_aramex_des_clients
+    retours_aramex = retours_aramex_des_clients(noms)
     bls = frappe.db.sql(
         """select customer, posting_date, base_net_total, grand_total, is_return from `tabDelivery Note`
            where docstatus = 1 and customer in %(c)s and posting_date >= %(d)s""",
@@ -500,8 +502,9 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
             "client": n, "nom": c.customer_name, "groupe": c.customer_group,
             "telephone": c.mobile_no or c.custom_telephone or "", "territoire": c.territory,
             "commercial": commerciaux.get(n), "partenaire": bool(c.partenaire),
-            # Badge Paiement (badges_client, sa demande du 05/12/2026) : « Chèque impayé », « Mauvais payeur »…
+            # Badge Paiement (badges_client, sa demande du 05/12/2026) : « Attention impayé », « Mauvais payeur »…
             "badge_paiement": {"badge": c.get("custom_badge_paiement") or "", "detail": c.get("custom_badge_paiement_detail") or ""},
+            "retour_aramex": retours_aramex.get(n),
             "relance_auto": relances.get(n),            # la dernière relance automatique (relances_pro)
             "acces_fiche": bool(c.acces_fiche),
             "ca_ht": round(ca_periode.get(n, 0.0), 3),

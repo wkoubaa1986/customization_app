@@ -151,7 +151,7 @@ def pieces_depuis_texte(texte):
     return [t for t in re.split(r"[\s,;]+", (texte or "").strip()) if t]
 
 
-def pieces_soldees_par_journal():
+def pieces_soldees_par_journal(au=None):
     """{pièce impayée -> écriture de journal validée qui la solde intégralement} : les pertes de
     non paiement (mode « Perte de non paiement », ou une écriture ancienne taguée à la main dans
     « Impayés soldés »). Une pièce listée est considérée SOLDÉE, quel que soit le partage du
@@ -159,7 +159,10 @@ def pieces_soldees_par_journal():
     if not frappe.db.has_column("Journal Entry", "custom_impayes_soldes"):
         return {}
     out = {}
-    for je in frappe.get_all("Journal Entry", filters={"docstatus": 1, "custom_impayes_soldes": ["!=", ""]},
+    filtres = {"docstatus": 1, "custom_impayes_soldes": ["!=", ""]}
+    if au:
+        filtres["posting_date"] = ["<=", au]
+    for je in frappe.get_all("Journal Entry", filters=filtres,
                              fields=["name", "custom_impayes_soldes"]):
         for piece in pieces_depuis_texte(je.custom_impayes_soldes):
             out.setdefault(piece, je.name)

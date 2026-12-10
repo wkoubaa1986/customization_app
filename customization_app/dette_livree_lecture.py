@@ -115,7 +115,7 @@ def _valoriser(header, items, taxes):
     return rounded, flt(commercial, 3), flt(fees, 3), errors
 
 
-def lire_commandes(commandes=None, aujourdhui=None):
+def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
     """Entrées du moteur pur, une par commande en dette, sans sauvegarde ni rapprochement ERP."""
     from customization_app.rapport_prime import _dettes_ouvertes, _pieces_dettes_ouvertes
 
@@ -123,7 +123,7 @@ def lire_commandes(commandes=None, aujourdhui=None):
     components = _pieces_dettes_ouvertes()
     if isinstance(commandes, str):
         commandes = [commandes]
-    wanted = tuple(dict.fromkeys(c for c in (commandes if commandes is not None else debts) if c in debts))
+    wanted = tuple(dict.fromkeys(c for c in (commandes if commandes is not None else debts) if inclure_soldees or c in debts))
     if not wanted:
         return {}
     today = getdate(aujourdhui or nowdate())
@@ -137,7 +137,7 @@ def lire_commandes(commandes=None, aujourdhui=None):
             # Une commande annulée/supprimée ne doit jamais faire disparaître son solde GL.
             missing[c] = {"commande": c, "client": clients_absents.get(c), "total": 0.0,
                           "montant_non_livre": 0.0, "livraisons": [], "couvertures": [],
-                          "dettes": [{"piece": "solde:" + c, "montant": flt(debts[c]["montant"], 3),
+                          "dettes": [{"piece": "solde:" + c, "montant": flt((debts.get(c) or {}).get("montant"), 3),
                                       "cibles": [], "nature": "Dette à rapprocher", "preuve": ""}],
                           "anomalies": ["Commande absente ou non validée : solde conservé à rapprocher"],
                           "complet": False, "fifo_fiable": False}
@@ -368,10 +368,10 @@ def lire_commandes(commandes=None, aujourdhui=None):
                                                "jour": str(d.get("jour") or (p.posting_date if p else ""))})
             entry["montant"] = flt(entry["montant"] + amount, 3)
         result["dettes"] = list(combined.values())
-        if abs(sum(x["montant"] for x in result["dettes"]) - _n(debts[c]["montant"])) > EPS:
+        if abs(sum(x["montant"] for x in result["dettes"]) - _n((debts.get(c) or {}).get("montant"))) > EPS:
             flag([c], "Somme des pièces différente de la dette métier : solde conservé à rapprocher")
             result["complet"] = False
-            result["dettes"] = [{"piece": "solde:" + c, "montant": flt(debts[c]["montant"], 3),
+            result["dettes"] = [{"piece": "solde:" + c, "montant": flt((debts.get(c) or {}).get("montant"), 3),
                                  "cibles": [], "nature": "Dette à rapprocher", "preuve": ""}]
 
     coverage = defaultdict(dict)

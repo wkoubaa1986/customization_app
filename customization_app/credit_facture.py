@@ -1,0 +1,207 @@
+"""Crédit rattaché à une facture de vente, y compris les prestations sans commande ou BL."""
+from collections import defaultdict
+
+import frappe
+from frappe.utils import add_days, date_diff, flt, getdate, nowdate
+
+from customization_app.profils_paiement import MODELES_FACTURE, PROFILS, _regle_actuelle, verifier_client_mensuel
+from customization_app.politique_paiement import PORTEFEUILLES, est_papier
+from customization_app.plafonds_b2b import EXCLUS
+
+PAR_NOM = {nom: cle for cle, nom in MODELES_FACTURE.items()}
+
+
+def appliquer_echeance(doc, method=None):
+    if doc.is_return or doc.is_pos or doc.is_opening == "Yes" or not doc.customer or not doc.posting_date:
+        return
+    from customization_app.accord_commande import accords_pour_facture
+    cfg = frappe.get_cached_doc("Config Prime")
+    groupe = frappe.get_cached_value("Customer", doc.customer, "customer_group")
+    heritee = _regle_actuelle(cfg, doc.customer, groupe, doc.posting_date) or {}
+    accords = accords_pour_facture(doc)
+    profils = {(r if r is not None else heritee).get("profil_paiement") for r in accords}
+    if len(profils) > 1 and any(p in MODELES_FACTURE for p in profils):
+        frappe.throw("Ces commandes ont des échéances différentes. Facturez chaque accord séparément.")
+    explicite = PAR_NOM.get(doc.payment_terms_template)
+    profil = next(iter(profils)) if len(profils) == 1 else heritee.get("profil_paiement")
+    if explicite and PROFILS[explicite].get("mensuel") and explicite != profil and accords:
+        frappe.throw("Le profil sur facture mensuelle doit correspondre à l’accord des commandes facturées.")
+    if profil == "comptant":
+        if explicite or doc.payment_terms_template in ("Dette sur 3 fois", "3 fois par chèques"):
+            frappe.throw("Le client est au comptant. Un paiement différé nécessite un accord sur la commande ou sur le client.")
+        doc.due_date = doc.posting_date
+        for terme in doc.get("payment_schedule") or []:
+            if terme.mode_of_payment == "Dette non payée":
+                terme.due_date = doc.posting_date
+        return
+    if not accords and explicite:
+        profil = explicite
+    if profil not in MODELES_FACTURE:
+        return
+    if not accords or not all(accords):
+        verifier_client_mensuel(PROFILS[profil], doc.customer)
+    # Une seule échéance sur le solde. ERPNext déduit lui-même les avances imputées
+    # et les écritures restent sur leurs pièces d'origine.
+    doc.payment_terms_template = MODELES_FACTURE[profil]
+    doc.due_date = add_days(doc.posting_date, PROFILS[profil]["jours_banque"])
+    doc.set("payment_schedule", [])
+    doc.append("payment_schedule", dict(due_date=doc.due_date, invoice_portion=100, mode_of_payment="Dette non payée"))
+
+
+def _date_encaissement(m, compte, banques):
+    depot = getdate(m.posting_date)
+    if compte in banques:
+        if m.clearance_date:
+            return getdate(m.clearance_date)
+        if est_papier(m.mode_of_payment):
+            return max(depot, getdate(m.reference_date or depot))
+    return depot
+
+
+def bilan(facture, mouvements, banques, caisses, jour):
+    """Le grand livre d'imputation est en devise du compte client (avances réconciliées incluses)."""
+    limite = getdate(facture.due_date)
+    jour = getdate(jour)
+    profil = PROFILS.get(PAR_NOM.get(facture.payment_terms_template), {})
+    remise = add_days(getdate(facture.posting_date), profil["jours_remise"]) if profil.get("mensuel") else None
+    remis_en_attente = retard_remise_seule = montant_rejete = 0.0
+    premier_retard = None
+    courant = ponctuel = tardif = attente = ajustements = avances = 0.0
+    dernier_retard = 0
+    doute = False
+    impaye = False
+    origine = False
+    for m in mouvements:
+        montant = -flt(m.amount_in_account_currency)
+        if m.voucher_type == "Sales Invoice" and m.voucher_no == facture.name:
+            origine = True
+            courant -= montant
+            continue
+        if (m.voucher_type == "Sales Invoice" and m.avoir) or m.voucher_type == "Journal Entry":
+            ajustements += montant
+            continue
+        if m.voucher_type != "Payment Entry" or m.payment_type not in ("Receive", "Pay"):
+            doute = True
+            continue
+        compte = m.paid_to if m.payment_type == "Receive" else m.paid_from
+        ajustement = m.mode_of_payment in ("Perte de paiement", "Avoir client", "Retenue a la source vente")
+        if ajustement:
+            ajustements += montant
+        elif compte in banques or (compte in caisses and m.mode_of_payment == "Espèces"):
+            recu = _date_encaissement(m, compte, banques)
+            if recu > getdate(jour):
+                attente += montant
+            elif recu <= limite:
+                ponctuel += montant
+                if recu < getdate(facture.posting_date):
+                    avances += montant
+            else:
+                tardif += montant
+                dernier_retard = max(dernier_retard, date_diff(recu, limite))
+                premier_retard = min(premier_retard or limite, limite)
+        elif compte in EXCLUS or m.mode_of_payment == "Espèces":
+            # Titres encore en portefeuille, dettes caisse ou fonds à verser.
+            attente += montant
+            if "sans provision" in (compte or "").lower():
+                impaye = True
+                montant_rejete += montant
+        else:
+            doute = True
+        if remise and not ajustement:
+            portefeuille = compte in PORTEFEUILLES and est_papier(m.mode_of_payment)
+            encaisse = compte in banques or (compte in caisses and m.mode_of_payment == "Espèces")
+            if portefeuille or encaisse:
+                date_banque = _date_encaissement(m, compte, banques) if encaisse else None
+                reception = m.get("custom_reception_reglement_le") if est_papier(m.mode_of_payment) else date_banque
+                if portefeuille:
+                    reception = reception or m.posting_date
+                if not reception and date_banque and date_banque <= remise:
+                    reception = date_banque
+                en_attente = not date_banque or date_banque > jour
+                if reception and getdate(reception) <= jour:
+                    if en_attente:
+                        remis_en_attente += montant
+                    if getdate(reception) > remise:
+                        premier_retard = min(premier_retard or remise, remise)
+                        dernier_retard = max(dernier_retard, date_diff(reception, remise))
+                        if (en_attente and jour <= limite) or (not en_attente and date_banque <= limite):
+                            retard_remise_seule += montant
+                elif not reception and jour > remise and (not date_banque or date_banque <= limite or jour <= limite):
+                    doute = True
+        if m.regularisation:
+            # L'imputation d'un recouvrement au client ne prouve pas sa part par facture.
+            doute = True
+    reste = flt(max(0, courant - ajustements - ponctuel - tardif), 3)
+    age = date_diff(jour, limite)
+    a_remettre = flt(max(0, reste - remis_en_attente), 3) if remise else 0
+    hors = reste if age > 0 or (impaye and not remise) else min(reste, montant_rejete)
+    if remise and jour > remise:
+        hors = max(hors, a_remettre)
+    retard_ouvert = max(0, age) if hors else 0
+    if hors:
+        premiere = limite
+        if remise and a_remettre and jour > remise:
+            premiere = remise
+            retard_ouvert = max(retard_ouvert, date_diff(jour, remise))
+        premier_retard = min(premier_retard or premiere, premiere)
+    if doute or not origine or min(ponctuel, tardif, attente, ajustements) < -.001:
+        etat = "a_rapprocher"
+    elif reste > 0:
+        etat = "hors" if hors else "retard" if retard_remise_seule > 0 else "delai"
+    elif tardif > 0 or retard_remise_seule > 0:
+        etat = "retard"
+    elif ponctuel > 0 and not ajustements:
+        etat = "ok"
+    else:
+        etat = "soldee_avec_ajustement"
+    return dict(type_profil="facture", depart_delai="facture", facture=facture.name,
+                libelle_profil=facture.payment_terms_template, depart=str(facture.posting_date),
+                limite=str(limite), limite_banque=str(limite), etat=etat, motif="impaye" if impaye else etat,
+                limite_remise=str(remise) if remise else None, reste_a_remettre=a_remettre if remise else None,
+                montant_hors=hors, montant_retard_total=flt(hors + tardif + retard_remise_seule, 3),
+                premier_retard=str(premier_retard) if premier_retard else None,
+                retard=retard_ouvert if etat == "hors" else dernier_retard if etat == "retard" else 0,
+                a_couvrir=flt(courant, 3) if origine else None, avances=flt(avances, 3),
+                a_temps=flt(ponctuel, 3), tardif=flt(tardif, 3), ajustements=flt(ajustements, 3),
+                solde=None if etat == "a_rapprocher" else reste)
+
+
+def lire(factures, jour):
+    if not factures:
+        return {}
+    groupes = defaultdict(list)
+    for m in frappe.db.sql("""
+        select p.against_voucher_no, p.voucher_type, p.voucher_no, p.amount_in_account_currency,
+               coalesce(pe.posting_date,p.posting_date) posting_date, pe.payment_type, pe.mode_of_payment,
+               pe.paid_to, pe.paid_from, pe.clearance_date, pe.reference_date, pe.custom_reception_reglement_le, av.is_return avoir,
+               exists(select 1 from `tabPayment Entry` rec where rec.custom_impaye_origine=pe.name
+                      and rec.docstatus=1 and rec.posting_date<=%(jour)s) regularisation
+        from `tabPayment Ledger Entry` p
+        join `tabSales Invoice` f on f.name=p.against_voucher_no and f.company=p.company
+            and f.customer=p.party and f.debit_to=p.account
+        left join `tabPayment Entry` pe on p.voucher_type='Payment Entry' and pe.name=p.voucher_no and pe.docstatus=1
+        left join `tabSales Invoice` av on p.voucher_type='Sales Invoice' and av.name=p.voucher_no and av.docstatus=1
+        where p.against_voucher_type='Sales Invoice' and p.against_voucher_no in %(noms)s
+          and p.delinked=0 and p.party_type='Customer' and p.posting_date<=%(jour)s
+        """, {"noms": tuple(f.name for f in factures), "jour": jour}, as_dict=True):
+        groupes[m.against_voucher_no].append(m)
+    banques = set(frappe.get_all("Bank Account", filters={"is_company_account": 1}, pluck="account")) - EXCLUS
+    caisses = set(frappe.get_all("Account", filters={"is_group": 0, "account_type": "Cash"}, pluck="name")) - EXCLUS
+    return {f.name: bilan(f, groupes[f.name], banques, caisses, jour) for f in factures}
+
+
+@frappe.whitelist()
+def suivi(client: str = ""):
+    from customization_app.profils_paiement import _lecture
+    _lecture()
+    jour = nowdate()
+    filtres = {"docstatus": 1, "is_return": 0, "payment_terms_template": ["in", list(PAR_NOM)],
+               "posting_date": ["<=", jour]}
+    if client:
+        filtres["customer"] = client
+    factures = frappe.get_list("Sales Invoice", filters=filtres,
+                               fields=["name", "customer_name", "posting_date", "due_date", "payment_terms_template",
+                                       "currency", "debit_to"], order_by="posting_date desc, name desc", limit_page_length=0)
+    bilans = lire(factures, jour)
+    return [dict(bilans[f.name], client=f.customer_name, devise=frappe.get_cached_value("Account", f.debit_to, "account_currency"))
+            for f in factures]

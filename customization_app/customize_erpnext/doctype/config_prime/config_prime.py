@@ -155,6 +155,8 @@ class ConfigPrime(Document):
             vus.add(l.sales_person)
         if cint(self.get("jours_relance")) < 0:
             frappe.throw(_("Suivi des paiements : le rythme des relances ne peut pas être négatif."))
+        from customization_app.profils_paiement import PROFILS, verifier_client_mensuel
+
         # Politique de paiement : une seule ligne par groupe de clients, une seule ligne « tous les autres ».
         groupes = set()
         for l in self.get("politique_paiement") or []:
@@ -164,7 +166,9 @@ class ConfigPrime(Document):
             groupes.add(cle)
             if cint(l.jours_dette) < 0 or cint(l.jours_echeance) < 0:
                 frappe.throw(_("Politique de paiement : un délai ne peut pas être négatif."))
-            if cint(l.jours_echeance) and cint(l.jours_echeance) < cint(l.jours_dette):
+            if PROFILS.get(l.get("profil_paiement"), {}).get("mensuel"):
+                frappe.throw(_("Le profil sur facture mensuelle doit être affecté à un client."))
+            if not l.get("profil_paiement") and cint(l.jours_echeance) and cint(l.jours_echeance) < cint(l.jours_dette):
                 frappe.throw(_("Politique de paiement ({0}) : le délai d'entrée en banque du chèque / de la traite ne peut pas être plus court que la dette acceptée.").format(l.customer_group or _("tous les autres")))
         # Accords de paiement : un seul par client.
         clients = set()
@@ -174,7 +178,8 @@ class ConfigPrime(Document):
             clients.add(l.customer)
             if cint(l.jours_dette) < 0 or cint(l.jours_echeance) < 0:
                 frappe.throw(_("Accords de paiement : un délai ne peut pas être négatif."))
-            if cint(l.jours_echeance) and cint(l.jours_echeance) < cint(l.jours_dette):
+            verifier_client_mensuel(PROFILS.get(l.get("profil_paiement"), {}), l.customer)
+            if not l.get("profil_paiement") and cint(l.jours_echeance) and cint(l.jours_echeance) < cint(l.jours_dette):
                 frappe.throw(_("Accord de paiement ({0}) : le délai d'entrée en banque du chèque / de la traite ne peut pas être plus court que la dette acceptée.").format(l.customer))
             if not l.accorde_par:
                 l.accorde_par = frappe.utils.get_fullname(frappe.session.user)

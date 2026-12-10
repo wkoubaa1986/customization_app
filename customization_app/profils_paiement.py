@@ -14,20 +14,92 @@ from frappe.utils import cint, getdate, nowdate
 
 from customization_app import clients_b2b, relance_responsable
 
-PROFILS = {
-    "30_100": {"nom": "Remise à 30 jours · banque à 100 jours", "type": "simple", "depart": "livraison", "jours_remise": 30, "jours_banque": 100, "delais": []},
-    "15_100": {"nom": "Remise à 15 jours · banque à 100 jours", "type": "simple", "depart": "livraison", "jours_remise": 15, "jours_banque": 100, "delais": []},
-    "15_45": {"nom": "Remise à 15 jours · banque à 45 jours", "type": "simple", "depart": "livraison", "jours_remise": 15, "jours_banque": 45, "delais": []},
-    "15_60": {"nom": "Remise à 15 jours · banque à 60 jours", "type": "simple", "depart": "livraison", "jours_remise": 15, "jours_banque": 60, "delais": []},
-    "tiers_livraison": {"nom": "Trois tiers à 30/60/90 jours après livraison", "type": "tiers", "depart": "livraison", "jours_remise": None, "jours_banque": None, "delais": [30, 60, 90]},
-    "tiers_fin_mois": {"nom": "Trois tiers à 30/60/90 jours après fin du mois de livraison", "type": "tiers", "depart": "fin_mois", "jours_remise": None, "jours_banque": None, "delais": [30, 60, 90]},
-}
 CHILDREN = ("Config Prime Politique Paiement", "Config Prime Accord Paiement")
+
+
+def profil_remise(remise, banque, mensuel=False):
+    nom = f"Remise à {remise} jours · banque à {banque} jours"
+    return dict(nom=nom + (" après facture mensuelle" if mensuel else ""),
+                type="facture" if mensuel else "simple", depart="facture" if mensuel else "livraison",
+                jours_remise=remise, jours_banque=banque, mensuel=mensuel, delais=[])
+
+
+PROFILS = {
+    "comptant": dict(nom="Comptant à la livraison", type="simple", depart="livraison",
+                     jours_remise=0, jours_banque=0, delais=[]),
+}
+for jours in (7, 15, 30):
+    PROFILS[f"livraison_{jours}"] = dict(nom=f"Paiement à {jours} jours après livraison", type="simple",
+        depart="livraison", jours_remise=jours, jours_banque=jours, paiement_unique=True, delais=[])
+for jours in (30, 60, 90):
+    PROFILS[f"15_{jours}"] = profil_remise(15, jours)
+for identifiant, depart, libelle in (("tiers_livraison", "livraison", "livraison"),
+                                     ("tiers_fin_mois", "fin_mois", "fin du mois de livraison")):
+    PROFILS[identifiant] = dict(nom=f"Trois tiers à 30/60/90 jours après {libelle}", type="tiers", depart=depart,
+                                jours_remise=None, jours_banque=None, delais=[30, 60, 90])
+for jours in (30, 60):
+    PROFILS[f"facture_{jours}"] = dict(nom=f"En compte à {jours} jours après facture", type="facture",
+                                       depart="facture", jours_remise=None, jours_banque=jours, delais=[])
+for jours in (30, 60, 90):
+    PROFILS[f"facture_15_{jours}"] = profil_remise(15, jours, mensuel=True)
+
+MODELES_FACTURE = {cle: p["nom"] for cle, p in PROFILS.items() if p["type"] == "facture"}
+
+
+# Les commandes déjà validées continuent à lire leur accord historique.
+ANCIENS_PROFILS = {f"{r}_{b}": profil_remise(r, b) for r, b in ((30, 100), (15, 100), (15, 45))}
+
+
+def base_plafond(regle):
+    regle = regle or {}
+    return cint(regle.get("jours_base_plafond", regle.get("jours_dette")))
+
+
+def verifier_client_mensuel(profil, client):
+    if profil.get("mensuel") and (not client or frappe.get_cached_value(
+            "Customer", client, "custom_generation_facture_mensuelle") != "Oui"):
+        frappe.throw("Ce profil nécessite un client avec facturation mensuelle activée.")
+
+
+def description_courte(profil):
+    banque = profil["jours_banque"]
+    if banque == 0:
+        return "Le client règle la totalité à la livraison."
+    if profil["type"] == "tiers":
+        depart = "la fin du mois de livraison" if profil["depart"] == "fin_mois" else "chaque livraison"
+        return f"Un tiers à 30 jours, un tiers à 60, le solde à 90 depuis {depart}."
+    depart = "la facture" if profil["depart"] == "facture" else "la livraison"
+    if profil["jours_remise"] is None or profil.get("paiement_unique"):
+        return f"Solde à encaisser en une fois, sous {banque} jours après {depart}."
+    return f"Depuis {depart} · chèque ou traite sous {profil['jours_remise']} j · en banque sous {banque} j."
 
 
 def catalogue():
     """PURE : une copie, afin qu'un appelant ne modifie pas le catalogue partagé."""
-    return [dict(deepcopy(profil), id=identifiant) for identifiant, profil in PROFILS.items()]
+    return [dict(deepcopy(profil), id=identifiant, description=description_courte(profil)) for identifiant, profil in PROFILS.items()]
+
+
+def groupe_comptant(groupe):
+    return groupe in ("Individuel", "Autres")
+
+
+def regle_comptant():
+    return appliquer_profil({"profil_paiement": "comptant", "jours_dette": 0, "jours_echeance": 0})
+
+
+def presentation_condition(regle):
+    if not regle:
+        return {"condition_paiement": "Aucun accord de crédit", "source_condition": "Sans accord"}
+    nom = regle.get("libelle_profil")
+    if not nom:
+        remise, banque = regle["jours_dette"], regle["jours_echeance"]
+        nom = next((p["nom"] for p in (*PROFILS.values(), *ANCIENS_PROFILS.values()) if p["type"] == "simple"
+                    and (p["jours_remise"], p["jours_banque"]) == (remise, banque)), None)
+        if not nom:
+            nom = f"Règlement à {remise} jours"
+            if banque:
+                nom += f" · banque à {banque} jours"
+    return {"condition_paiement": nom, "source_condition": "Accord individuel" if regle.get("accord") else "Règle de groupe"}
 
 
 def appliquer_profil(regle):
@@ -38,13 +110,18 @@ def appliquer_profil(regle):
     identifiant = copie.get("profil_paiement")
     if not identifiant:
         return copie
-    if not isinstance(identifiant, str) or identifiant not in PROFILS:
+    profil = (PROFILS.get(identifiant) or ANCIENS_PROFILS.get(identifiant)) if isinstance(identifiant, str) else None
+    if not profil:
         raise ValueError("Profil de paiement inconnu.")
-    profil = PROFILS[identifiant]
+    copie["jours_base_plafond"] = base_plafond(copie)
     copie.update(profil=identifiant, type_profil=profil["type"], depart_delai=profil["depart"],
                  delais_tranches=list(profil["delais"]), libelle_profil=profil["nom"])
     if profil["type"] == "simple":
         copie.update(jours_dette=profil["jours_remise"], jours_echeance=profil["jours_banque"])
+    elif profil["type"] == "facture":
+        copie["jours_echeance"] = profil["jours_banque"]
+        if profil.get("mensuel"):
+            copie["jours_dette"] = profil["jours_remise"]
     return copie
 
 
@@ -75,6 +152,8 @@ def _regle(ligne):
 
 
 def _regle_groupe(cfg, groupe):
+    if groupe_comptant(groupe):
+        return regle_comptant()
     defaut = None
     for ligne in cfg.get("politique_paiement") or []:
         if ligne.customer_group == groupe:
@@ -106,11 +185,13 @@ def _verrouiller(expected_modified):
 
 
 def _jours_base(regle, profil, valeur=None):
+    if profil["type"] == "facture":
+        return base_plafond(regle)
     if profil["type"] == "simple":
-        return profil["jours_remise"]
+        return (base_plafond(regle) or profil["jours_remise"]) if profil["jours_banque"] else 0
     if regle is not None:
         # Un changement de profil en tiers ne recalcule pas l'horizon du plafond.
-        actuel = cint(regle["jours_dette"])
+        actuel = base_plafond(regle)
         if valeur not in (None, "") and _entier(valeur) != actuel:
             frappe.throw("Le profil en tiers conserve la base actuelle du plafond. Ne modifiez pas ce délai ici.")
         return actuel
@@ -156,7 +237,7 @@ def tableau():
     _lecture()
     cfg = frappe.get_doc("Config Prime")
     jour = nowdate()
-    clients = frappe.get_all("Customer", fields=["name", "customer_name", "customer_group"],
+    clients = frappe.get_all("Customer", fields=["name", "customer_name", "customer_group", "custom_generation_facture_mensuelle"],
                              order_by="customer_name,name", limit_page_length=0)
     fiches = {c.name: c for c in clients}
     regles = {l.customer_group or "": l for l in cfg.get("politique_paiement") or []}
@@ -165,9 +246,9 @@ def tableau():
     groupes = []
     for nom in sorted(noms) + [""]:
         ligne = regles.get(nom)
-        regle = _regle(ligne) or _regle_groupe(cfg, nom)
-        groupes.append({"customer_group": nom, "profil_paiement": (ligne.get("profil_paiement") or None) if ligne else None,
-                        "regle": regle, "jours_base_plafond": regle["jours_dette"] if regle else None})
+        regle = _regle_groupe(cfg, nom)
+        groupes.append({"customer_group": nom, "comptant_par_defaut": groupe_comptant(nom), "profil_paiement": regle.get("profil_paiement") if regle else None,
+                        "regle": regle, "jours_base_plafond": base_plafond(regle) if regle else None})
     accords = []
     for ligne in cfg.get("accords_paiement") or []:
         fiche = fiches.get(ligne.customer) or {}
@@ -175,10 +256,15 @@ def tableau():
         accords.append({"customer": ligne.customer, "customer_name": fiche.get("customer_name") or ligne.customer,
                         "customer_group": fiche.get("customer_group"),
                         "profil_paiement": ligne.get("profil_paiement") or None, "regle": regle,
-                        "jours_base_plafond": regle["jours_dette"],
+                        "jours_base_plafond": base_plafond(regle),
                         "valable_jusqu_au": str(ligne.valable_jusqu_au) if ligne.valable_jusqu_au else None,
                         "remarque": ligne.remarque or "", "actif": _actif(ligne, jour)})
-    return {"modified": str(cfg.modified), "peut_modifier": relance_responsable.peut_affecter(),
+    modeles = []
+    if frappe.has_permission("Payment Terms Template", "read"):
+        from customization_app.accord_commande import CHAMP_MODELE_ARAMEX
+        modeles = frappe.get_list("Payment Terms Template", fields=["name", CHAMP_MODELE_ARAMEX],
+                                  order_by="name", limit_page_length=0)
+    return {"modeles_commande": modeles, "modified": str(cfg.modified), "peut_modifier": relance_responsable.peut_affecter(),
             "profils": catalogue(), "groupes": groupes, "clients": clients, "accords": accords}
 
 
@@ -187,6 +273,10 @@ def affecter_groupe(customer_group, profil_paiement, expected_modified, jours_ba
     _ecriture()
     profil = _profil(profil_paiement)
     groupe = customer_group or ""
+    if profil.get("mensuel"):
+        frappe.throw("Affectez ce profil individuellement aux clients facturés au mois.")
+    if groupe_comptant(groupe) and profil_paiement != "comptant":
+        frappe.throw("Ce groupe paie au comptant. Accordez le délai au client concerné.")
     if not isinstance(groupe, str) or (groupe and not frappe.db.exists("Customer Group", groupe)):
         frappe.throw("Groupe de clients introuvable.")
     cfg = _verrouiller(expected_modified)
@@ -198,31 +288,48 @@ def affecter_groupe(customer_group, profil_paiement, expected_modified, jours_ba
     ligne.jours_dette = base
     # Pour les tiers, zéro signale l'absence de délai bancaire unique si aucune
     # règle ne préexistait. Le moteur lit delais_tranches, jamais ce zéro comme J0.
-    ligne.jours_echeance = profil["jours_banque"] if profil["type"] == "simple" else cint((actuelle or {}).get("jours_echeance"))
+    ligne.jours_echeance = profil["jours_banque"] if profil["jours_banque"] is not None else cint((actuelle or {}).get("jours_echeance"))
     return _sauver(cfg)
 
 
 @frappe.whitelist(methods=["POST"])
 def affecter_client(customer, profil_paiement, expected_modified, valable_jusqu_au=None, remarque=None, jours_base_plafond=None):
+    return affecter_clients([customer], profil_paiement, expected_modified, valable_jusqu_au, remarque, jours_base_plafond)
+
+
+@frappe.whitelist(methods=["POST"])
+def affecter_clients(customers, profil_paiement, expected_modified, valable_jusqu_au=None, remarque=None, jours_base_plafond=None):
     _ecriture()
     profil = _profil(profil_paiement)
-    if not isinstance(customer, str) or not frappe.db.exists("Customer", customer):
-        frappe.throw("Client introuvable.")
+    if isinstance(customers, str):
+        customers = frappe.parse_json(customers)
+    if not isinstance(customers, list) or not customers or any(not isinstance(c, str) or not c.strip() for c in customers):
+        frappe.throw("Sélectionnez au moins un client.")
+    customers = list(dict.fromkeys(customers))
     if not isinstance(remarque, str) or not remarque.strip() or len(remarque.strip()) > 1000:
         frappe.throw("Décrivez l'accord client en 1 à 1 000 caractères.")
     fin = _fin(valable_jusqu_au)
     cfg = _verrouiller(expected_modified)
+    for customer in customers:
+        if not frappe.db.exists("Customer", customer):
+            frappe.throw("Client introuvable.")
+        verifier_client_mensuel(profil, customer)
+    for customer in customers:
+        _poser_accord(cfg, customer, profil_paiement, profil, jours_base_plafond, fin, remarque.strip(), len(customers) > 1)
+    return _sauver(cfg)
+
+
+def _poser_accord(cfg, customer, profil_paiement, profil, jours_base_plafond, fin, remarque, lot):
     groupe = frappe.db.get_value("Customer", customer, "customer_group")
     actuelle = _regle_actuelle(cfg, customer, groupe, nowdate())
-    base = _jours_base(actuelle, profil, jours_base_plafond)
+    base = _jours_base(actuelle, profil, None if lot and actuelle is not None else jours_base_plafond)
     ligne = next((l for l in cfg.get("accords_paiement") or [] if l.customer == customer), None)
     ligne = ligne or cfg.append("accords_paiement", {"customer": customer})
     ligne.profil_paiement = profil_paiement
     ligne.jours_dette = base
-    ligne.jours_echeance = profil["jours_banque"] if profil["type"] == "simple" else cint((actuelle or {}).get("jours_echeance"))
-    ligne.valable_jusqu_au, ligne.remarque = fin, remarque.strip()
+    ligne.jours_echeance = profil["jours_banque"] if profil["jours_banque"] is not None else cint((actuelle or {}).get("jours_echeance"))
+    ligne.valable_jusqu_au, ligne.remarque = fin, remarque
     ligne.accorde_par, ligne.accorde_le = frappe.utils.get_fullname(frappe.session.user), nowdate()
-    return _sauver(cfg)
 
 
 @frappe.whitelist(methods=["POST"])

@@ -1090,13 +1090,15 @@ def poser_defauts():
         cfg.save()
     if meta.has_field("defauts_politique_poses") and not cint(frappe.db.get_single_value("Config Prime", "defauts_politique_poses")):
         # Politique de paiement : ses deux règles du 07/12/2026 ; les autres groupes, c'est lui qui les saisit.
-        from customization_app.politique_paiement import REGLES_DEFAUT
+        from customization_app.politique_paiement import REGLES_DEFAUT, BASE_PLAFOND_COMPTE_PRO
 
         cfg = frappe.get_doc("Config Prime")
         if not cfg.get("politique_paiement"):
             for groupe, jours_dette, jours_echeance in REGLES_DEFAUT:
                 if frappe.db.exists("Customer Group", groupe):
-                    cfg.append("politique_paiement", {"customer_group": groupe, "jours_dette": jours_dette,
+                    cfg.append("politique_paiement", {"customer_group": groupe,
+                                                      "profil_paiement": f"{jours_dette}_{jours_echeance}",
+                                                      "jours_dette": BASE_PLAFOND_COMPTE_PRO if groupe == "Compte Pro" else jours_dette,
                                                       "jours_echeance": jours_echeance})
         cfg.defauts_politique_poses = 1
         cfg.flags.ignore_permissions = True

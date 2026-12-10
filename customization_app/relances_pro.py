@@ -17,7 +17,7 @@ commande saisie ici, JAMAIS sur l'installation).
 
 GARDE-FOUS : jamais deux messages au même client en moins de N jours (30) ; « En retard » une fois par silence (le
 suivant attend une nouvelle livraison) ; « Palier » une fois par palier et par année ; « Jamais acheté » / « Perdu » pas
-deux fois en moins de 6 mois ; rien pour un client au badge « Chèque impayé » ou « Mauvais payeur », ni pour qui refuse
+deux fois en moins de 6 mois ; rien pour un client au badge « Attention impayé » ou « Mauvais payeur », ni pour qui refuse
 les SMS ; N messages par jour au plus, les plus gros clients d'abord ; un passage s'arrête après 3 échecs de suite.
 Rien ne part avant « Les envois commencent le » (02/01/2027 par défaut, comme les autres envois automatiques).
 BARÈME PROPRE (07/12/2026, sa question « palier presque atteint, ça s'envoie aussi avec seuil ? ») : un client qui a un
@@ -49,7 +49,7 @@ ACTIFS = {PALIER: "palier_actif", BIENVENUE: "bienvenue_actif", PERDU: "perdu_ac
 POURCENTS = {BIENVENUE: "bienvenue_pourcent", PERDU: "perdu_pourcent"}
 ORIGINE = "Relance pro automatique"                    # champ « Liste d'appel » du bon de réduction
 MOTIF_BON = "Campagne"
-BADGES_SANS_RELANCE = ("Chèque impayé", "Mauvais payeur")   # = badges_client.IMPAYE, MAUVAIS
+BADGES_SANS_RELANCE = ("Attention impayé", "Mauvais payeur")   # = badges_client.IMPAYE, MAUVAIS
 MOTIFS = ("recent", "deja_dit", "paiement", "refus_sms", "sans_mobile", "bon_en_cours", "eteint")
 ECHECS_DE_SUITE = 3
 JOURS_SUIVI = 90                                       # une relance « compte » si le client est livré dans les 90 jours

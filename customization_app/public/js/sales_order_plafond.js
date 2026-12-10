@@ -5,11 +5,59 @@
   const esc = (x) => frappe.utils.escape_html(x == null ? "" : String(x));
   const montant = (x) => format_currency(Number(x) || 0, "TND", 3);
 
+  function choixCondition(frm, disponibles, heritee) {
+    const nom = "custom_condition_paiement_commande";
+    const field = frm.fields_dict[nom], $input = field?.$input;
+    if (!$input?.length) return;
+    const $zone = $input.parent();
+    const ancien = $zone.children(".so-choix-condition");
+    if (!disponibles || frm.doc.docstatus !== 0 || $input.prop("disabled") || field.get_status() !== "Write") {
+      ancien.remove();
+      $zone.removeClass("so-choix-actif");
+      return;
+    }
+    const choix = [{nom:"", description:heritee || "Appliquer l’accord du client."}, ...disponibles];
+    const valeur = frm.doc[nom] || "";
+    const cle = JSON.stringify([frm.doc.customer, valeur, choix]);
+    if (ancien.data("cle") === cle) return;
+    ancien.remove();
+    const courant = choix.find(p => p.nom === valeur);
+    const menu = $('<details class="so-choix-condition"></details>').data("cle", cle).appendTo($zone);
+    const titre = $('<summary></summary>').attr("aria-label", "Condition particulière à cette commande").appendTo(menu);
+    $("<span>").text(valeur || "Utiliser l’accord du client").appendTo(titre);
+    $("<small>").text(courant?.description || "").appendTo(titre);
+    const liste = $('<div class="so-choix-options" role="group" aria-label="Conditions disponibles"></div>').appendTo(menu);
+    choix.forEach(p => {
+      const bouton = $('<button type="button"></button>').attr("aria-pressed", p.nom === valeur ? "true" : "false").appendTo(liste);
+      $("<span>").text(p.nom || "Utiliser l’accord du client").appendTo(bouton);
+      $("<small>").text(p.description).appendTo(bouton);
+      bouton.on("click", () => {
+        menu.prop("open", false);
+        titre.trigger("focus");
+        frm.set_value(nom, p.nom);
+        titre.children("span").text(p.nom || "Utiliser l’accord du client");
+        titre.children("small").text(p.description);
+      });
+    });
+    menu.on("focusout", e => {
+      if (!menu[0].contains(e.relatedTarget)) menu.prop("open", false);
+    }).on("keydown", e => {
+      if (e.key === "Escape") { menu.prop("open", false); titre.trigger("focus"); e.preventDefault(); }
+      if (!["ArrowDown", "ArrowUp"].includes(e.key)) return;
+      e.preventDefault();
+      menu.prop("open", true);
+      const boutons = liste.children("button");
+      const i = boutons.index(e.target);
+      boutons.eq(i < 0 ? (e.key === "ArrowDown" ? 0 : -1) : (i + (e.key === "ArrowDown" ? 1 : -1) + boutons.length) % boutons.length).trigger("focus");
+    });
+    $zone.addClass("so-choix-actif");
+  }
+
   function panneau(frm) {
     let $p = frm.layout.wrapper.find("." + CLASS);
     if ($p.length) return $p;
     $p = $(`<div class="${CLASS} frappe-control" aria-live="polite" style="display:none;margin:12px 0;padding:12px;border:1px solid var(--border-color);border-radius:8px"></div>`);
-    const field = frm.fields_dict.customer;
+    const field = frm.fields_dict.custom_condition_paiement_commande || frm.fields_dict.payment_terms_template;
     if (field && field.wrapper) $p.insertAfter(field.wrapper);
     else frm.layout.wrapper.prepend($p);
     return $p;
@@ -20,18 +68,37 @@
     const seq = (frm.__plafond_seq || 0) + 1;
     frm.__plafond_seq = seq;
     const client = frm.doc.customer;
-    if (!client || Number(frm.doc.docstatus || 0) !== 0) { $p.hide().empty(); return; }
+    if (frm.fields_dict.custom_condition_paiement_commande) {
+      frm.toggle_display("custom_condition_paiement_commande", frm.doc.payment_terms_template !== "Livraison Aramex");
+    }
+    if (frm.__conditions_client !== client || frm.doc.docstatus !== 0) choixCondition(frm, null);
+    frm.__conditions_client = client;
+    if (!client || Number(frm.doc.docstatus || 0) === 2) { $p.hide().empty(); return; }
     $p.show().html('<span class="text-muted">Vérification du plafond de dette livrée…</span>');
     try {
-      const args = { customer: client, montant_commande: Math.max(0, Number(frm.doc.base_grand_total) || 0) };
+      const args = { customer: client, montant_commande: frm.doc.docstatus === 1 ? 0 : Math.max(0, Number(frm.doc.base_grand_total) || 0) };
+      args.condition = frm.doc.custom_condition_paiement_commande || "";
+      args.modele = frm.doc.payment_terms_template || "";
       if (!frm.is_new()) args.commande = frm.doc.name;
       const response = await frappe.call({ method: API, args, freeze: false });
       if (seq !== frm.__plafond_seq || client !== frm.doc.customer) return;
       const r = response.message || {};
-      if (!r.concerne) { $p.hide().empty(); return; }
+      const aramex = r.aramex || frm.doc.payment_terms_template === "Livraison Aramex";
+      choixCondition(frm, aramex ? null : r.conditions_disponibles, r.condition_paiement);
+      if (frm.fields_dict.custom_condition_paiement_commande) frm.toggle_display("custom_condition_paiement_commande", !aramex);
+      const conditionCommande = aramex ? "Contre-remboursement Aramex à la livraison" : (r.condition_appliquee || r.condition_paiement);
+      const accord = `<div class="so-badge-paiement">Badge de paiement · <span></span></div><div>${esc(r.source_condition)} · <b>${esc(r.condition_paiement)}</b></div>
+        ${conditionCommande ? `<div>Condition de cette commande · <b>${esc(conditionCommande)}</b></div>` : ""}
+        ${aramex ? "<div>Le client règle à réception du colis. Le reversement est suivi dans Livraisons Aramex.</div>" : ""}`;
+      if (!r.concerne) {
+        $p.html(`${accord}<div>Dette comptable actuelle · <b>${esc(montant(r.dette_comptable))}</b></div>
+          <div>${r.comptant ? "Dette autorisée pour cette commande · <b>0 DT</b>" : "Délai accordé pour cette vente · aucun plafond B2B en dinars pour ce groupe."}</div>`);
+        afficherBadge(frm);
+        return;
+      }
       const couleur = r.niveau === "red" ? "var(--red-600,#c53030)" : r.niveau === "orange" ? "var(--orange-600,#ad5d00)" : "var(--text-color)";
-      $p.html(`<div style="font-weight:600">Plafond de dette livrée</div>
-        <div>Plafond : <b>${esc(montant(r.plafond_effectif))}</b> · Dette livrée : <b>${esc(montant(r.dette_livree))}</b> · Disponible : <b>${esc(montant(r.marge))}</b></div>
+      $p.html(`<div style="font-weight:600">Dette et accord de paiement</div>
+        ${accord}${r.comptant ? "<div>Dette autorisée pour cette commande · <b>0 DT</b></div>" : ""}<div>Plafond de dette du client : <b>${esc(montant(r.plafond_effectif))}</b> · Dette livrée : <b>${esc(montant(r.dette_livree))}</b> · Disponible : <b>${esc(montant(r.marge))}</b></div>
         ${r.instruction ? `<div style="margin-top:7px;color:${couleur}">${esc(r.instruction)}</div>` : ""}
         ${Number(r.montant_commande) > 0 ? `<div class="text-muted" style="font-size:12px;margin-top:5px">Si cette commande est entièrement livrée à crédit : ${esc(montant(r.encours_si_livree_a_credit))} d’encours. Le montant de cette commande n’est pas encore ajouté à la dette livrée.</div>` : ""}
         <button type="button" class="btn btn-xs btn-default so-plafond-revoir" style="margin-top:6px">Actualiser après un règlement</button>`);
@@ -39,10 +106,20 @@
         // Le script de ristourne relit aussi sa disponibilité et sa suspension.
         frm.trigger("refresh");
       });
+      afficherBadge(frm);
     } catch (e) {
       if (seq !== frm.__plafond_seq || client !== frm.doc.customer) return;
       $p.show().html('<span class="text-warning">Le plafond n’a pas pu être vérifié. Réessayer avant une nouvelle livraison à crédit.</span>');
     }
+  }
+
+  function afficherBadge(frm) {
+    const b = frm.__badge_client_commande;
+    const $valeur = frm.layout.wrapper.find(".so-badge-paiement > span");
+    if (!b || b.client !== frm.doc.customer) { $valeur.text("Lecture…"); return; }
+    if (!b.paiement) { $valeur.text("Indisponible"); return; }
+    const badges = [b.paiement, b.retour_aramex].filter(x => x?.badge);
+    $valeur.html(badges.map(x => window.aw_badges?.pastille(x.badge, x.detail) || esc(x.badge)).join(" ") || "Sans badge");
   }
 
   function planifier(frm) {
@@ -50,8 +127,19 @@
     frm.__plafond_timer = setTimeout(() => actualiser(frm), 300);
   }
   frappe.ui.form.on("Sales Order", {
-    refresh: actualiser,
-    customer: planifier,
+    refresh(frm) {
+      frm.layout.wrapper.off("badge-paiement-lu.plafond").on("badge-paiement-lu.plafond", () => afficherBadge(frm));
+      return actualiser(frm);
+    },
+    customer(frm) {
+      choixCondition(frm, null);
+      if (frm.doc.docstatus === 0 && frm.doc.custom_condition_paiement_commande) {
+        frm.set_value("custom_condition_paiement_commande", "");
+      }
+      planifier(frm);
+    },
+    payment_terms_template: planifier,
+    custom_condition_paiement_commande: planifier,
     base_grand_total: planifier,
     grand_total: planifier,
     after_save: actualiser,
