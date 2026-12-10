@@ -267,13 +267,30 @@ def _fin(value):
     return str(jour)
 
 
-def _sauver(cfg):
+def _sauver(cfg, retour_fiche=False):
     cfg.save()  # Permissions et validations habituelles, sans ignore_permissions.
     frappe.clear_document_cache("Config Prime", "Config Prime")
     for key in list(frappe.flags):
         if key.startswith("_plafonds_b2b_") or key in ("_prime_dettes", "_prime_dettes_pieces"):
             frappe.flags.pop(key, None)
-    return tableau()
+    return {"modified": str(cfg.modified)} if retour_fiche else tableau()
+
+
+@frappe.whitelist()
+def accord_sur_fiche(customer):
+    _ecriture()
+    client = frappe.get_doc("Customer", customer)
+    client.check_permission("read")
+    cfg = frappe.get_doc("Config Prime")
+    groupe = _regle_groupe(cfg, client.customer_group)
+    accord = next((r for r in cfg.get("accords_paiement") or [] if r.customer == customer), None)
+    profils = [p for p in catalogue() if not p.get("mensuel") or client.custom_generation_facture_mensuelle == "Oui"]
+    actuelle = _regle_actuelle(cfg, customer, client.customer_group, nowdate())
+    return dict(modified=str(cfg.modified), profils=profils, avec_accord=bool(accord),
+                profil=accord.profil_paiement if accord else None, actif=bool(accord and _actif(accord, nowdate())),
+                remarque=accord.remarque if accord else "", fin=accord.valable_jusqu_au if accord else None,
+                groupe=presentation_condition(groupe)["condition_paiement"], base_manquante=actuelle is None,
+                actuel=presentation_condition(actuelle)["condition_paiement"])
 
 
 @frappe.whitelist(methods=["POST"])
@@ -340,12 +357,12 @@ def affecter_groupe(customer_group, profil_paiement, expected_modified, jours_ba
 
 
 @frappe.whitelist(methods=["POST"])
-def affecter_client(customer, profil_paiement, expected_modified, valable_jusqu_au=None, remarque=None, jours_base_plafond=None):
-    return affecter_clients([customer], profil_paiement, expected_modified, valable_jusqu_au, remarque, jours_base_plafond)
+def affecter_client(customer, profil_paiement, expected_modified, valable_jusqu_au=None, remarque=None, jours_base_plafond=None, retour_fiche=False):
+    return affecter_clients([customer], profil_paiement, expected_modified, valable_jusqu_au, remarque, jours_base_plafond, retour_fiche)
 
 
 @frappe.whitelist(methods=["POST"])
-def affecter_clients(customers, profil_paiement, expected_modified, valable_jusqu_au=None, remarque=None, jours_base_plafond=None):
+def affecter_clients(customers, profil_paiement, expected_modified, valable_jusqu_au=None, remarque=None, jours_base_plafond=None, retour_fiche=False):
     _ecriture()
     profil = _profil(profil_paiement)
     if isinstance(customers, str):
@@ -363,7 +380,7 @@ def affecter_clients(customers, profil_paiement, expected_modified, valable_jusq
         verifier_client_mensuel(profil, customer)
     for customer in customers:
         _poser_accord(cfg, customer, profil_paiement, profil, jours_base_plafond, fin, remarque.strip(), len(customers) > 1)
-    return _sauver(cfg)
+    return _sauver(cfg, cint(retour_fiche))
 
 
 def _poser_accord(cfg, customer, profil_paiement, profil, jours_base_plafond, fin, remarque, lot):
@@ -380,7 +397,7 @@ def _poser_accord(cfg, customer, profil_paiement, profil, jours_base_plafond, fi
 
 
 @frappe.whitelist(methods=["POST"])
-def retirer_client(customer, expected_modified):
+def retirer_client(customer, expected_modified, retour_fiche=False):
     _ecriture()
     if not isinstance(customer, str) or not frappe.db.exists("Customer", customer):
         frappe.throw("Client introuvable.")
@@ -388,6 +405,6 @@ def retirer_client(customer, expected_modified):
     accords = list(cfg.get("accords_paiement") or [])
     restants = [l for l in accords if l.customer != customer]
     if len(restants) == len(accords):
-        return tableau()
+        return {"modified": str(cfg.modified)} if cint(retour_fiche) else tableau()
     cfg.set("accords_paiement", restants)
-    return _sauver(cfg)
+    return _sauver(cfg, cint(retour_fiche))

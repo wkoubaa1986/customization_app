@@ -57,12 +57,46 @@ class TestAffectation(TestCase):
         self.docs["A"].update_child_table.assert_called_once()
         self.db.rollback.assert_called_once_with(save_point=self.db.savepoint.call_args.args[0])
 
-    def test_commercial_desactive_et_client_hors_perimetre(self):
+    def test_commercial_desactive_et_client_inactif(self):
         self.db.get_value.return_value.enabled = 0
         with self.assertRaises(frappe.ValidationError):
             self.appliquer()
         self.db.get_value.return_value.enabled = 1
-        self.docs["B"].customer_group = "Particulier"
+        self.docs["B"].disabled = 1
         with self.assertRaises(frappe.ValidationError):
             self.appliquer()
         self.docs["A"].update_child_table.assert_not_called()
+
+    def test_groupe_individuel_et_fiche_sans_groupe(self):
+        self.docs["A"].customer_group = "Individuel"
+        self.docs["B"].customer_group = None
+        self.assertEqual(self.appliquer()["modifies"], 2)
+
+    def test_unites_de_capacite(self):
+        for groupe, code, nom, attendu in [
+                ("Adoucisseurs Commerciaux", "AD-43", "Débit Max 4 T/Heure -43 L Résine", (43,"L de résine")),
+                ("Adoucisseurs Industriels", "AD-100L-R", "FRP 1465", (100,"L de résine")),
+                ("Bi-osmose", "OS-300GPD", "", (300,"GPD")),
+                ("Osmoseurs Industriels", "OS-X", "Modèle industriel", (None,"GPD"))]:
+            self.assertEqual(R._capacite(frappe._dict(name=code, item_name=nom, item_group=groupe)), attendu)
+
+
+class TestAchatsMachines(TestCase):
+    def test_commande_livree_facturee_et_retour_complet(self):
+        article = frappe._dict(name="OS-800GPD", item_name="Osmoseur", item_group="Bi-osmose")
+        def ligne(piece, client, quantite, **champs):
+            return frappe._dict(piece=piece, ligne=piece+"-1", item_code=article.name, customer=client,
+                                stock_qty=quantite, **champs)
+        commandes = [ligne("C1","Gardé",1,commande="C1"), ligne("C2","Rendu",1,commande="C2")]
+        livraisons = [ligne("BL1","Gardé",1,commande="C1"), ligne("BL2","Rendu",1,commande="C2"),
+                      ligne("RETOUR","Rendu",-1,retour="BL2",ligne_origine="BL2-1")]
+        factures = [ligne("F1","Gardé",1,bl="BL1"), ligne("F2","Rendu",1,bl="BL2"),
+                    ligne("F3","Facture seule",1), ligne("F4","Hors sélection",1)]
+        def visibles(dt, **kwargs):
+            self.assertIn([dt,"docstatus","=",1], kwargs["filters"])
+            return [dt]
+        with patch.object(frappe, "get_all", return_value=[article]), patch.object(frappe, "has_permission", side_effect=lambda dt,_: dt!="POS Invoice"), \
+                patch.object(frappe, "get_list", side_effect=visibles), patch.object(frappe.db, "sql", side_effect=[commandes,livraisons,factures]):
+            achats = R._achats_machines({"Gardé","Rendu","Facture seule"})
+        self.assertEqual(set(achats), {"Gardé","Facture seule"})
+        self.assertEqual(achats["Gardé"], [dict(article=article.name,famille="Bi-osmose",capacite=800,unite="GPD")])

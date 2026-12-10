@@ -698,7 +698,7 @@ def planifier_visites(clients, tournee=None, commercial=None, date_tournee=None,
         nom_commercial = frappe.db.get_value("Employee", commercial, "employee_name") or commercial
         tache = frappe.get_doc({
             "doctype": "Tache de travail",
-            "subject": _("Tournée commerciale — {0} client(s) B2B").format(len(clients)),
+            "subject": _("Tournée commerciale — {0} client(s)").format(len(clients)),
             "custom_type_dintervention": T.INTERVENTION_TOURNEE,
             "custom_choix_du_staff": commercial,
             "custom_employé": nom_commercial,
@@ -734,7 +734,7 @@ def planifier_visites(clients, tournee=None, commercial=None, date_tournee=None,
         tache = frappe.get_doc("Tache de travail", doc.tache_de_travail)
         prefixe = _("Tournée commerciale —")
         if (tache.subject or "").startswith(prefixe):
-            tache.subject = _("Tournée commerciale — {0} client(s) B2B").format(doc.nb_visites_prevues)
+            tache.subject = _("Tournée commerciale — {0} client(s)").format(doc.nb_visites_prevues)
             tache.titre = ""
             tache.flags.ignore_permissions = True
             tache.save(ignore_permissions=True)

@@ -173,6 +173,7 @@
     .rep-liste input { flex:none; }
     .rep-actions { display:flex; gap:8px 14px; align-items:center; flex-wrap:wrap; margin-top:12px; }
     .rep-actions label { margin:0; }
+    .rep-pagination[hidden] { display:none; }
     .rep-liste .rep-mobile { display:none; }
     @media(max-width:640px) {
       .rep-liste .rep-zone, .rep-liste .rep-groupe { display:none; }
@@ -195,15 +196,21 @@
         <label>Groupe<select class="form-control rep-filtre" data-cle="groupe"><option value="">Tous les groupes</option></select></label>
         <label>Secteur<select class="form-control rep-filtre" data-cle="secteur"><option value="">Tous les secteurs</option></select></label>
         <label>Commercial actuel<select class="form-control rep-filtre" data-cle="commercial"><option value="">Tous les portefeuilles</option></select></label>
+        <label>Machine achetée<select class="form-control rep-filtre" data-cle="famille"><option value="">Tous les clients</option></select></label>
+        <label>Capacité<select class="form-control rep-filtre" data-cle="capacite"><option value="">Toutes les capacités</option></select></label>
       </div>
       <div class="rep-actions">
-        <label><input type="checkbox" class="rep-tous" disabled> Cocher les résultats</label>
+        <label><input type="checkbox" class="rep-tous" disabled> <span class="rep-tous-libelle">Cocher les résultats</span></label>
         <span class="rep-compte" role="status"></span>
         <button type="button" class="btn btn-primary btn-sm rep-affecter" disabled>Affecter à un commercial</button>
         <button type="button" class="btn btn-default btn-sm rep-tournee" disabled>Mettre en tournée</button>
       </div>
       <p class="rep-message" role="status"></p>
       <div class="rep-liste"></div>
+      <nav class="rep-actions rep-pagination" aria-label="Pages des clients" hidden>
+        <button type="button" class="btn btn-default btn-xs rep-precedent">Précédent</button><span class="rep-page"></span>
+        <button type="button" class="btn btn-default btn-xs rep-suivant">Suivant</button>
+      </nav>
     </div>
   </section>
   <section id="b2b-panel-ristournes" role="tabpanel" aria-labelledby="b2b-tab-ristournes" hidden>

@@ -142,6 +142,14 @@ class TestConditionsVente(TestCase):
 
 
 class TestAffectationsProfils(TestCase):
+    def test_enregistrement_et_retrait_depuis_la_fiche(self):
+        affecte = p.affecter_client("CLIENT-A", "15_60", self.cfg.modified, remarque="Accord individuel", retour_fiche=1)
+        self.assertEqual(affecte, {"modified": str(self.cfg.modified)})
+        self.assertEqual(self.cfg.accords_paiement[-1].profil_paiement, "15_60")
+        retire = p.retirer_client("CLIENT-A", self.cfg.modified, retour_fiche=1)
+        self.assertEqual(retire, {"modified": str(self.cfg.modified)})
+        self.assertFalse(any(l.customer == "CLIENT-A" for l in self.cfg.accords_paiement))
+
     def setUp(self):
         self.cfg = ConfigMemoire()
         self.customers = [frappe._dict(name="CLIENT-A", customer_name="Client A", customer_group="Compte Pro"),

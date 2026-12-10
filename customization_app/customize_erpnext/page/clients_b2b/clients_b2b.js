@@ -97,6 +97,8 @@ const B2B_ACTIONS = {
 
 const REPARTITION_API = "customization_app.repartition_commerciale";
 const rep_equipe = ligne => ligne.equipe.map(e => `${e.nom} (${e.part} %)`).join(", ") || "Sans commercial";
+const rep_capacite = m => m.capacite == null ? "Non renseignée" : Number(m.capacite).toLocaleString("fr-FR") + " " + m.unite;
+const REP_PAR_PAGE = 100;
 
 class RepartitionCommerciale {
   constructor($panel, page) {
@@ -104,17 +106,26 @@ class RepartitionCommerciale {
     this.page = page;
     this.selection = new Set();
     this.visibles = [];
+    this.numero = 0;
+    this.tranche = [];
     this.donnees = null;
     $panel.on("click", ".rep-actualiser", () => this.charger());
     $panel.on("input", ".rep-recherche", () => this.changer_filtre());
     $panel.on("change", ".rep-filtre", () => this.changer_filtre());
+    $panel.on("click", ".rep-precedent, .rep-suivant", e => {
+      this.numero += e.currentTarget.classList.contains("rep-suivant") ? 1 : -1;
+      this.rendre();
+      $panel.find(".rep-liste").scrollTop(0);
+    });
     $panel.on("change", ".rep-client", e => {
       const nom = e.target.value;
       if (e.target.checked) this.selection.add(nom); else this.selection.delete(nom);
       this.actions();
     });
     $panel.on("change", ".rep-tous", e => {
-      this.selection = new Set(e.target.checked ? this.visibles.map(l => l.client) : []);
+      for (const l of this.lignes_a_cocher()) {
+        if (e.target.checked) this.selection.add(l.client); else this.selection.delete(l.client);
+      }
       $panel.find(".rep-client").prop("checked", e.target.checked);
       this.actions();
     });
@@ -131,6 +142,7 @@ class RepartitionCommerciale {
     this.charge = true;
     this.selection.clear();
     this.visibles = [];
+    this.tranche = []; this.numero = 0;
     this.donnees = null;
     this.actions();
     this.$panel.find(".rep-liste").empty();
@@ -154,23 +166,38 @@ class RepartitionCommerciale {
     for (const l of lignes) {
       for (const nom of new Set(l.equipe.map(e => e.nom))) compteurs.set(nom, (compteurs.get(nom) || 0) + 1);
     }
-    const remplir = (cle, options) => {
-      const $select = this.$panel.find(`.rep-filtre[data-cle="${cle}"]`), avant = $select.val();
-      $select.find("option:not(:first)").remove();
-      for (const [valeur, texte] of options) $select.append(new Option(texte, valeur));
-      $select.val(options.some(([v]) => v === avant) ? avant : "");
-    };
+    const remplir = (cle, options) => this.remplir(cle, options);
     const distincts = cle => [...new Set(lignes.map(l => l[cle]).filter(Boolean))].sort((a,b) => a.localeCompare(b, "fr")).map(v => [v,v]);
-    remplir("groupe", distincts("groupe"));
+    remplir("groupe", [...distincts("groupe"), ...(lignes.some(l => !l.groupe) ? [["__sans_groupe","Sans groupe"]] : [])]);
+    const familles = [...new Set(lignes.flatMap(l => (l.machines || []).map(m => m.famille)))].sort();
+    remplir("famille", [["avec","Avec une machine"],["sans","Aucune machine détectée"], ...familles.map(f => [f,f])]);
+    this.capacites();
     remplir("secteur", distincts("secteur"));
     remplir("commercial", [
       ["sans", `Sans commercial (${lignes.filter(l => !l.equipe.length).length})`],
       ...[...compteurs].sort(([a],[b]) => a.localeCompare(b, "fr")).map(([n,k]) => ["v:"+n, `${n} (${k})`]),
     ]);
   }
+  remplir(cle, options) {
+    const select = this.$panel.find(`.rep-filtre[data-cle="${cle}"]`), avant = select.val();
+    select.find("option:not(:first)").remove();
+    for (const [valeur, texte] of options) select.append(new Option(texte, valeur));
+    select.val(options.some(([v]) => v === avant) ? avant : "");
+  }
+  capacites() {
+    const famille = this.$panel.find('[data-cle="famille"]').val();
+    const options = new Set();
+    for (const l of this.donnees.lignes) for (const m of l.machines || []) {
+      if (!famille || famille === "avec" || famille === m.famille) options.add(rep_capacite(m));
+    }
+    this.remplir("capacite", [...options].sort((a,b) => a.localeCompare(b,"fr",{numeric:true})).map(v => [v,v]));
+    this.$panel.find('[data-cle="capacite"]').prop("disabled", !options.size);
+  }
   changer_filtre() {
     this.$panel.find(".rep-message").text(this.selection.size ? "Sélection effacée après le changement de filtre." : "");
     this.selection.clear();
+    this.numero = 0;
+    if (this.donnees) this.capacites();
     this.rendre();
   }
   rendre() {
@@ -178,27 +205,41 @@ class RepartitionCommerciale {
     const filtre = cle => this.$panel.find(`.rep-filtre[data-cle="${cle}"]`).val();
     const groupe = filtre("groupe"), secteur = filtre("secteur"), commercial = filtre("commercial");
     const recherche = this.$panel.find(".rep-recherche").val().trim().toLocaleLowerCase();
-    this.visibles = this.donnees.lignes.filter(l => (!groupe || groupe === l.groupe) && (!secteur || secteur === l.secteur)
+    const famille = filtre("famille"), capacite = filtre("capacite");
+    const correspond = m => (!famille || famille === "avec" || famille === m.famille) && (!capacite || capacite === rep_capacite(m));
+    this.visibles = this.donnees.lignes.filter(l => (!groupe || groupe === (l.groupe || "__sans_groupe")) && (!secteur || secteur === l.secteur)
+      && (famille === "sans" ? !l.machines?.length : (!famille && !capacite) || (l.machines || []).some(correspond))
       && (!commercial || (commercial === "sans" ? !l.equipe.length : l.equipe.some(e => "v:"+e.nom === commercial)))
       && (!recherche || [l.nom, l.client, l.ville].some(v => v.toLocaleLowerCase().includes(recherche))));
     const esc = b2b_esc;
-    const rows = this.visibles.map(l => {
+    const pages = Math.ceil(this.visibles.length/REP_PAR_PAGE);
+    this.numero = Math.max(0, Math.min(this.numero, pages-1));
+    this.tranche = this.visibles.slice(this.numero*REP_PAR_PAGE, (this.numero+1)*REP_PAR_PAGE);
+    this.$panel.find(".rep-pagination").prop("hidden", pages < 2);
+    this.$panel.find(".rep-page").text(`Page ${this.numero+1} sur ${pages}`);
+    this.$panel.find(".rep-precedent").prop("disabled", this.numero === 0);
+    this.$panel.find(".rep-suivant").prop("disabled", this.numero+1 >= pages);
+    const rows = this.tranche.map(l => {
       const zone = [l.secteur, l.ville].filter(Boolean).join(" · ");
+      const machines = [...new Set((l.machines || []).filter(correspond).map(m => m.famille + " · " + rep_capacite(m)))];
       return `<tr><td><label><input type="checkbox" class="rep-client" value="${esc(l.client)}"${this.selection.has(l.client) ? " checked" : ""}>${esc(l.nom)}</label>
         <small class="rep-mobile">${esc([l.groupe,zone].filter(Boolean).join(" · "))}</small></td>
-        <td class="rep-groupe">${esc(l.groupe)}</td><td class="rep-zone">${esc(zone || "—")}</td><td>${esc(rep_equipe(l))}</td></tr>`;
+        <td class="rep-groupe">${esc(l.groupe || "Sans groupe")}</td><td class="rep-zone">${esc(zone || "—")}</td><td>${esc(rep_equipe(l))}</td><td>${machines.map(esc).join("<br>") || "—"}</td></tr>`;
     });
-    this.$panel.find(".rep-liste").html(rows.length ? `<table class="b2b-table"><thead><tr><th>Client</th><th class="rep-groupe">Groupe</th><th class="rep-zone">Zone</th><th>Commercial actuel</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : "Aucun client pour ces filtres.");
+    this.$panel.find(".rep-liste").html(rows.length ? `<table class="b2b-table"><thead><tr><th>Client</th><th class="rep-groupe">Groupe</th><th class="rep-zone">Zone</th><th>Commercial actuel</th><th>Machines achetées</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : "Aucun client pour ces filtres.");
     this.actions();
   }
+  lignes_a_cocher() { return this.visibles.length > 500 ? this.tranche : this.visibles; }
   actions() {
     const nombre = this.selection.size, total = this.visibles.length;
     this.$panel.find(".rep-compte").text(`${total} résultat(s) · ${nombre} sélectionné(s)`);
-    this.$panel.find(".rep-tous").prop("disabled", !total).prop("checked", nombre > 0 && nombre === total).prop("indeterminate", nombre > 0 && nombre < total);
+    const cibles = this.lignes_a_cocher(), coches = cibles.filter(l => this.selection.has(l.client)).length;
+    this.$panel.find(".rep-tous-libelle").text(total > 500 ? "Cocher cette page" : "Cocher les résultats");
+    this.$panel.find(".rep-tous").prop("disabled", !total).prop("checked", coches > 0 && coches === cibles.length).prop("indeterminate", coches > 0 && coches < cibles.length);
     this.$panel.find(".rep-tournee").prop("disabled", !nombre || this.enregistrement === true);
     const interdit = this.visibles.some(l => this.selection.has(l.client) && !l.modifiable);
-    this.$panel.find(".rep-affecter").prop("disabled", !nombre || interdit || !this.donnees?.commerciaux.length || this.enregistrement === true)
-      .attr("title", interdit ? "Vous ne pouvez pas modifier toutes les fiches sélectionnées." : "");
+    this.$panel.find(".rep-affecter").prop("disabled", !nombre || nombre > 500 || interdit || !this.donnees?.commerciaux.length || this.enregistrement === true)
+      .attr("title", nombre > 500 ? "Sélectionnez au plus 500 clients par affectation." : interdit ? "Vous ne pouvez pas modifier toutes les fiches sélectionnées." : "");
   }
   dialogue() {
     const lot = this.visibles.filter(l => this.selection.has(l.client));
