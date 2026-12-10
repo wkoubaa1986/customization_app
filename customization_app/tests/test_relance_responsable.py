@@ -112,6 +112,16 @@ class TestGrossesCommandes(unittest.TestCase):
         self.assertEqual([(p["employee"], p["montant"], p["raison"]) for p in RR.repartir(900.0, commandes, affecte, 1000, {})],
                          [("E-HEDI", 900.0, "client")])
 
+    def test_clients_b2b_gardent_la_regle_du_client(self):
+        # Sa précision du 10/12/2026 : la règle ne vaut que hors B2B.
+        for groupe in ("Technicien", "Quincaillerie", "Compte Pro", "Pro Grand Rayon"):
+            self.assertFalse(RR.regle_commande_applicable(groupe), groupe)
+        for groupe in ("Individuel", "Autres", "", None):
+            self.assertTrue(RR.regle_commande_applicable(groupe), groupe)
+        commandes = [{"commande": "SO-1", "livree": 800.0, "valeur_livree": 3000.0, "createur": "E-JAMEL"}]
+        self.assertEqual([(p["employee"], p["montant"], p["commandes"]) for p in RR.repartir(900.0, commandes, self.SALMA_CLIENT, 1000, {}, b2b=True)],
+                         [("E-SALMA", 900.0, [])])
+
     def test_rien_a_relancer_et_plafond(self):
         commandes = [{"commande": "SO-1", "livree": 800.0, "valeur_livree": 3000.0, "createur": "E-JAMEL"}]
         # Tout « pas livré » : aucune part.
@@ -237,6 +247,7 @@ if __name__ == "__main__":
         if not gros:
             self.skipTest("aucune grosse commande en dette sur ce site")
         for c, p in gros:
+            self.assertTrue(RR.regle_commande_applicable(c["customer_group"]), (c["customer"], c["customer_group"]))
             for commande in p["commandes"]:
                 createur = frappe.db.get_value("Employee", {"user_id": frappe.db.get_value("Sales Order", commande, "owner"),
                                                             "status": "Active"}, "name")

@@ -939,7 +939,7 @@
   {
    "fieldname": "note_paiements",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Qui relance les dettes des clients. Règle de base : la dette d’un client est relancée par <b>son vendeur</b> (l’équipe de vente de la fiche client). Le tableau ci-dessous confie les clients d’un vendeur à quelqu’un d’autre ; un client sans vendeur va à la personne indiquée. Une <b>commande de plus de 1 000 DT livrés</b> (seuil réglable plus bas) est relancée par <b>celui qui l’a créée</b> ; une dette sur des produits <b>pas encore livrés</b> ne se relance pas (la page la montre « Pas livré »). Un client précis peut aussi être <b>affecté à quelqu’un</b> (crayon ✎ à côté de son responsable, sur les pages « Relance paiements » et « Retenue à la source ») : cette affectation passe avant tout le reste. Les deux pages se filtrent par personne (« Relancé par »).</p>"
+   "options": "<p class=\"text-muted\">Qui relance les dettes des clients. Règle de base : la dette d’un client est relancée par <b>son vendeur</b> (l’équipe de vente de la fiche client). Le tableau ci-dessous confie les clients d’un vendeur à quelqu’un d’autre ; un client sans vendeur va à la personne indiquée. Une <b>commande de plus de 1 000 DT livrés</b> d’un client <b>hors B2B</b> (seuil réglable plus bas) est relancée par <b>celui qui l’a créée</b> ; une dette sur des produits <b>pas encore livrés</b> ne se relance pas (la page la montre « Pas livré »). Un client précis peut aussi être <b>affecté à quelqu’un</b> (crayon ✎ à côté de son responsable, sur les pages « Relance paiements » et « Retenue à la source ») : cette affectation passe avant tout le reste. Les deux pages se filtrent par personne (« Relancé par »).</p>"
   },
   {
    "fieldname": "paiements_defaut",
@@ -987,14 +987,14 @@
   {
    "fieldname": "section_commandes_createur",
    "fieldtype": "Section Break",
-   "label": "Grosses commandes : relancées par celui qui les a créées"
+   "label": "Grosses commandes des clients hors B2B : relancées par celui qui les a créées"
   },
   {
    "default": "1000",
    "fieldname": "seuil_commande_createur",
    "fieldtype": "Float",
    "label": "Commandes de plus de (DT TTC livrés)",
-   "description": "La dette d’une commande dont la valeur livrée dépasse ce montant est relancée par la personne qui a créé la commande. Valeur livrée = ses bons de livraison validés, TTC, retours déduits. 0 = règle arrêtée. Un client affecté à la main (📌) reste à sa personne. Une commande créée par un compte qui n’est pas un employé actif (le site…) suit la règle du client."
+   "description": "La dette d’une commande dont la valeur livrée dépasse ce montant est relancée par la personne qui a créé la commande — clients hors B2B seulement : Technicien, Quincaillerie, Compte Pro et Pro Grand Rayon gardent la règle du client. Valeur livrée = ses bons de livraison validés, TTC, retours déduits. 0 = règle arrêtée. Un client affecté à la main (📌) reste à sa personne. Une commande créée par un compte qui n’est pas un employé actif (le site…) suit la règle du client."
   },
   {
    "fieldname": "paiements_renvois_createurs",
@@ -1060,7 +1060,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-10 20:05:00.000000",
+ "modified": "2026-12-10 20:45:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",

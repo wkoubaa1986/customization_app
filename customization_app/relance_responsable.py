@@ -13,7 +13,8 @@ Pour la retenue, un client non affecté va à la personne réglée pour les rete
 règle de la dette. Les deux pages se filtrent par personne.
 
 Depuis le 10/12/2026 (sa demande) : une COMMANDE dont la valeur livrée dépasse le seuil réglé (1 000 DT TTC) est
-relancée par la personne qui l'a créée ; les commandes de certains créateurs sont confiées à quelqu'un d'autre (celles
+relancée par la personne qui l'a créée — pour les clients HORS B2B seulement (les groupes Technicien, Quincaillerie,
+Compte Pro, Pro Grand Rayon de `clients_b2b.GROUPES_B2B` gardent la règle du client) ; les commandes de certains créateurs sont confiées à quelqu'un d'autre (celles
 de Néjib → Salma). La règle se juge commande par commande : un client peut avoir plusieurs responsables, chacun pour
 sa part (`repartir`). Un client affecté à la main garde sa personne pour tout. Et on ne relance que ce qui est LIVRÉ :
 la dette sur des produits pas encore livrés reste visible (« Pas livré ») mais ne compte ni dans la part à relancer
@@ -70,13 +71,22 @@ def responsable_commande(createur: str | None, valeur_livree, seuil, renvois_cre
     return {"employee": createur, "raison": RAISON_CREATEUR, "createur": createur}
 
 
-def repartir(relancable, commandes, qui_client: dict, seuil, renvois_createurs: dict) -> list[dict]:
+def regle_commande_applicable(groupe: str | None) -> bool:
+    """PURE. La règle « grosse commande → celui qui l'a créée » vaut pour les clients HORS B2B (sa précision du
+    10/12/2026 : pas pour Pro Grand Rayon, Compte Pro, Quincaillerie, Technicien) ; un client sans groupe en relève."""
+    from customization_app.clients_b2b import GROUPES_B2B
+
+    return (groupe or "") not in GROUPES_B2B
+
+
+def repartir(relancable, commandes, qui_client: dict, seuil, renvois_createurs: dict, b2b: bool = False) -> list[dict]:
     """PURE. Les parts de la dette À RELANCER d'un client, la plus grosse d'abord :
     [{"employee", "montant", "raison", "commandes", "createurs", "regle_client"}].
     `relancable` : sa dette livrée + à rapprocher (le non livré ne se relance pas) ; `commandes` : ses commandes en
     dette [{"commande", "livree", "valeur_livree", "createur"}] ; `qui_client` : son responsable (`responsable_de`).
     Une grosse commande va à son créateur (ou à qui ses commandes sont confiées), pour sa part LIVRÉE ; le reste
-    (petites commandes, part à rapprocher) suit la règle du client. Un client affecté à la main garde tout.
+    (petites commandes, part à rapprocher) suit la règle du client. Un client affecté à la main garde tout, et un
+    client B2B (`b2b`) aussi suit la règle du client pour tout.
     `raison` d'une part : celle de sa plus grosse portion ; `regle_client` : la raison de la règle du client si la part
     en contient (sinon None)."""
     reste = max(flt(relancable, 3), 0.0)
@@ -95,7 +105,7 @@ def repartir(relancable, commandes, qui_client: dict, seuil, renvois_createurs: 
         if not commande:
             p["regle_client"] = raison
 
-    if (qui_client or {}).get("raison") != "client":
+    if (qui_client or {}).get("raison") != "client" and not b2b:
         for c in sorted(commandes or [], key=lambda c: str(c.get("commande") or "")):
             qui = responsable_commande(c.get("createur"), c.get("valeur_livree"), seuil, renvois_createurs)
             montant = min(flt(c.get("livree"), 3), reste)
@@ -247,12 +257,16 @@ def valeurs_livrees(commandes) -> dict[str, float]:
 
 def responsables_commandes(commandes, valeurs: dict | None = None) -> dict[str, dict]:
     """{commande: {"employee", "raison", "createur"}} pour les seules commandes au-dessus du seuil réglé, créées par
-    un employé actif ; les autres suivent la règle du client. `valeurs` : valeurs livrées déjà connues (sinon lues).
-    Ne tient pas compte d'un client affecté à la main : à l'appelant de le faire passer avant."""
+    un employé actif, d'un client HORS B2B ; les autres suivent la règle du client. `valeurs` : valeurs livrées déjà
+    connues (sinon lues). Ne tient pas compte d'un client affecté à la main : à l'appelant de le faire passer avant."""
     r = reglage()
     if flt(r["seuil_createur"]) <= 0:
         return {}
-    createurs = _createurs(commandes)
+    commandes = tuple({c for c in commandes or [] if c})
+    groupes = dict(frappe.db.sql("""SELECT so.name, cu.customer_group FROM `tabSales Order` so
+                                    LEFT JOIN `tabCustomer` cu ON cu.name = so.customer
+                                    WHERE so.name IN %s""", (commandes,))) if commandes else {}
+    createurs = _createurs([c for c in commandes if regle_commande_applicable(groupes.get(c))])
     if not createurs:
         return {}
     valeurs = valeurs if valeurs is not None else valeurs_livrees(list(createurs))
@@ -377,8 +391,9 @@ def completer(clients: list[dict], jour=None) -> dict:
             commandes = [dict(x, createur=createurs.get(x.get("commande"))) for x in v.get("commandes") or []]
         else:
             relancable, pas_livre, commandes = flt(c.get("total"), 3), 0.0, []
+        b2b = not regle_commande_applicable(c.get("customer_group"))
         parts_par_client[c["customer"]] = (relancable, pas_livre,
-                                           repartir(relancable, commandes, trouves[c["customer"]], seuil, r["renvois_createurs"]))
+                                           repartir(relancable, commandes, trouves[c["customer"]], seuil, r["renvois_createurs"], b2b))
     ids = {p["employee"] for _r, _n, parts in parts_par_client.values() for p in parts if p["employee"]}
     ids |= {e for _r, _n, parts in parts_par_client.values() for p in parts for e in p["createurs"]}
     if r["ras"]:

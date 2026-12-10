@@ -358,8 +358,9 @@ class RelancePaiements {
 				<li><b>Solde comptable</b> : tout ce que le client doit. <b>Seul le livré se relance</b> : une dette sur des produits
 					pas encore livrés est marquée <b>📦 Pas livré</b>, n'est pas cochée et ne part pas dans les SMS / e-mails
 					(on peut la cocher à la main). Le tableau est trié sur ce qui se relance.</li>
-				<li><b>Qui relance</b> : une commande de plus de 1 000 DT livrés (seuil réglable dans Config Prime) est relancée
-					par celui qui l'a créée (celles de Néjib et de Wassim par Salma) ; le reste du client suit la règle d'avant
+				<li><b>Qui relance</b> : pour un client hors B2B (pas Technicien, Quincaillerie, Compte Pro ni Pro Grand Rayon), une
+					commande de plus de 1 000 DT livrés (seuil réglable dans Config Prime) est relancée par celui qui l'a créée
+					(celles de Néjib et de Wassim par Salma) ; le reste, et tout client B2B, suit la règle d'avant
 					(client affecté à la main, sinon son vendeur, sinon la personne réglée). Un client peut donc avoir deux
 					personnes, chacune pour sa part.</li>
 				<li>Les indicateurs en haut résument le total global et le nombre de clients.</li>
@@ -643,7 +644,7 @@ class RelancePaiements {
 				<div class="sous"><a href="/app/retenue-source-vente">${__('Voir les certificats manquants')}</a></div></div>`
 			: '';
 		const seuil = Number(this.suivi.seuil_createur) || 0;
-		const regle = (seuil ? `${__('une commande de plus de')} ${this.seuil_txt()} ${__('livrés : celui qui l’a créée ;')} ` : '')
+		const regle = (seuil ? `${__('client hors B2B, commande de plus de')} ${this.seuil_txt()} ${__('livrés : celui qui l’a créée ;')} ` : '')
 			+ __('sinon le client affecté à quelqu’un, sinon son vendeur, sinon la personne réglée — seul le livré se relance, tous les');
 		this.$resp.html(`<div class="rp-resp-titre">👤 ${__('Qui relance')}
 				<span>${regle} ${jours} ${__('jours')}</span></div>
