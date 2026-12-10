@@ -4,6 +4,7 @@ from collections import defaultdict
 import frappe
 from frappe.utils import add_days, date_diff, flt, getdate, nowdate
 
+from customization_app import historique_reglements_prime
 from customization_app.profils_paiement import MODELES_FACTURE, PROFILS, _regle_actuelle, verifier_client_mensuel
 from customization_app.politique_paiement import PORTEFEUILLES, est_papier
 from customization_app.plafonds_b2b import EXCLUS
@@ -89,6 +90,7 @@ def bilan(facture, mouvements, banques, caisses, jour):
     courant = ponctuel = tardif = attente = ajustements = avances = 0.0
     dernier_retard = 0
     doute = False
+    reception_manquante = None
     impaye = False
     origine = False
     for m in mouvements:
@@ -148,6 +150,9 @@ def bilan(facture, mouvements, banques, caisses, jour):
                             retard_remise_seule += montant
                 elif not reception and jour > remise and (not date_banque or date_banque <= limite or jour <= limite):
                     doute = True
+                    if montant > 0 and m.payment_type == "Receive" and date_banque and est_papier(m.mode_of_payment):
+                        exemple = (date_banque, m.voucher_no)
+                        reception_manquante = max(reception_manquante or exemple, exemple)
         if m.regularisation:
             # L'imputation d'un recouvrement au client ne prouve pas sa part par facture.
             doute = True
@@ -177,6 +182,8 @@ def bilan(facture, mouvements, banques, caisses, jour):
     return dict(type_profil="facture", depart_delai="facture", facture=facture.name,
                 libelle_profil=facture.payment_terms_template, depart=str(facture.posting_date),
                 limite=str(limite), limite_banque=str(limite), etat=etat, motif="impaye" if impaye else etat,
+                reception_manquante=(dict(piece=reception_manquante[1], date_banque=str(reception_manquante[0]))
+                                     if reception_manquante else None),
                 limite_remise=str(remise) if remise else None, reste_a_remettre=a_remettre if remise else None,
                 montant_hors=hors, montant_retard_total=flt(hors + tardif + retard_remise_seule, 3),
                 premier_retard=str(premier_retard) if premier_retard else None,
@@ -184,6 +191,39 @@ def bilan(facture, mouvements, banques, caisses, jour):
                 a_couvrir=flt(courant, 3) if origine else None, avances=flt(avances, 3),
                 a_temps=flt(ponctuel, 3), tardif=flt(tardif, 3), ajustements=flt(ajustements, 3),
                 solde=None if etat == "a_rapprocher" else reste)
+
+
+def _receptions_archivees(factures, groupes, banques, jour):
+    """Retrouver la remise en portefeuille avant la copie bancaire d'un titre mensuel."""
+    candidats = defaultdict(list)
+    for f in factures:
+        profil = PROFILS.get(PAR_NOM.get(f.payment_terms_template), {})
+        if not profil.get("mensuel"):
+            continue
+        remise = add_days(getdate(f.posting_date), profil["jours_remise"])
+        if jour <= remise:
+            continue
+        for m in groupes[f.name]:
+            if (m.payment_type == "Receive" and m.paid_to in banques and est_papier(m.mode_of_payment)
+                    and not m.custom_reception_reglement_le and _date_encaissement(m, m.paid_to, banques) > remise):
+                candidats[m.voucher_no].append(m)
+    if not candidats:
+        return
+    champs = ["name as piece", "company", "party as client", "mode_of_payment as mode", "reference_no",
+              "reference_date as date_piece", "posting_date as date_comptable", "creation",
+              "paid_amount as montant_piece", "paid_from_account_currency as devise", "paid_to as compte",
+              "amended_from", "payment_type"]
+    for champ, alias in (("custom_source_sales_order", "source_sales_order"), ("custom_source_row_uid", "source_uid"),
+                         ("custom_impaye_origine", "impaye_origine")):
+        if frappe.db.has_column("Payment Entry", champ):
+            champs.append(f"{champ} as {alias}")
+    pieces = frappe.get_all("Payment Entry", filters={"name": ["in", list(candidats)], "docstatus": 1}, fields=champs)
+    for piece, cycle in historique_reglements_prime.lire(pieces).items():
+        if cycle.get("source_date_reception") == "historique":
+            reception = getdate(cycle["date_reception"])
+            for m in candidats[piece]:
+                if reception <= min(jour, _date_encaissement(m, m.paid_to, banques)):
+                    m.custom_reception_reglement_le = reception
 
 
 def lire(factures, jour):
@@ -206,6 +246,7 @@ def lire(factures, jour):
         """, {"noms": tuple(f.name for f in factures), "jour": jour}, as_dict=True):
         groupes[m.against_voucher_no].append(m)
     banques = comptes_bancaires_reglement()
+    _receptions_archivees(factures, groupes, banques, getdate(jour))
     caisses = set(frappe.get_all("Account", filters={"is_group": 0, "account_type": "Cash"}, pluck="name")) - EXCLUS
     return {f.name: bilan(f, groupes[f.name], banques, caisses, jour) for f in factures}
 

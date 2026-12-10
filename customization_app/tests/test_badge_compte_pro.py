@@ -87,6 +87,18 @@ class TestDetteReconnueSansDate(TestCase):
     def test_meme_un_petit_reliquat_non_date_demande_verification(self):
         self.assertEqual(B.classer([], 0, False, 1, JOUR, non_datee=1)["badge"], B.RAPPROCHER)
 
+    def test_derniere_facture_avec_date_de_remise_a_verifier(self):
+        dernier = dict(facture="F2", depart="2026-09-30", limite_remise="2026-10-15",
+                       reception_manquante=dict(piece="PE2", date_banque="2026-11-02"))
+        ancien = dict(dernier, depart="2026-06-30", facture="F1")
+        for rejet, attendu in [(False, B.RAPPROCHER), (True, "À surveiller")]:
+            badge = B.classer([], 0, True, 0, JOUR, rejet_regle=rejet, remises_a_verifier=[dernier, ancien])
+            self.assertEqual(badge["badge"], attendu)
+            for texte in ("2 factures", "F2", "PE2", "15/10/2026", "02/11/2026"):
+                self.assertIn(texte, badge["detail"])
+            self.assertNotIn("F1", badge["detail"])
+            self.assertEqual(badge["infobulle"]["remise_a_verifier"]["piece"], "PE2")
+
     def test_facture_mensuelle_echue_garde_son_retard_independant(self):
         facture = frappe._dict(name="INV", posting_date="2026-10-01", due_date="2026-11-01",
                                payment_terms_template=profils.MODELES_FACTURE["facture_30"])

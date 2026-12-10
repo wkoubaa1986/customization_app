@@ -230,7 +230,8 @@ def _fusionner_echeances(termes):
     return list(fusion.values())
 
 
-def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte=0, non_datee=0):
+def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte=0, non_datee=0,
+            remises_a_verifier=()):
     from customization_app.badges_client import badge_impaye
     if restant_impaye > 0 or perte > 0:
         return badge_impaye(restant_impaye, dette, perte)
@@ -240,6 +241,10 @@ def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte
     recents = [t for t in tard if t["premier_retard"] and debut < t["premier_retard"] <= jour]
     ouvert = flt(sum(t["ouvert"] for t in tard), 3)
     jours = max((t.get("retard_ouvert", t["retard"]) for t in tard if t["ouvert"] > 0), default=0)
+    motif_remise = ""
+    if remises_a_verifier:
+        nombre = len(remises_a_verifier)
+        motif_remise = f"Date de réception du chèque ou de la traite à vérifier sur {nombre} facture{'s' if nombre > 1 else ''}."
     if len(recents) >= 2:
         badge, texte = "Mauvais payeur", f"{len(recents)} échéances distinctes en retard sur les 12 derniers mois."
     elif ouvert >= PP.SEUIL:
@@ -247,7 +252,7 @@ def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte
     elif recents:
         badge, texte = "À surveiller", "Une échéance réglée en retard sur les 12 derniers mois."
     elif doute:
-        badge, texte = RAPPROCHER, "Les pièces disponibles ne permettent pas d’attribuer tous les paiements aux échéances."
+        badge, texte = RAPPROCHER, motif_remise or "Les pièces disponibles ne permettent pas d’attribuer tous les paiements aux échéances."
     elif dette >= PP.SEUIL or sum(t["reste"] + t.get("a_encaisser", 0) for t in termes) >= PP.SEUIL:
         badge, texte = "Dette en cours", "Dette suivie dans le délai convenu."
     else:
@@ -259,7 +264,8 @@ def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte
         texte = " ".join(motifs)
     infobulle = {"motifs": motifs}
     if doute and badge and badge != RAPPROCHER:
-        texte += " Certaines pièces restent à rapprocher."
+        if not motif_remise:
+            texte += " Certaines pièces restent à rapprocher."
         infobulle["a_rapprocher"] = True
     if ouvert >= PP.SEUIL:
         texte += f" Solde en retard de {ouvert:.3f} DT, jusqu’à {jours} jour{'s' if jours > 1 else ''}."
@@ -283,6 +289,16 @@ def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte
     if flt(non_datee, 3) > 0:
         texte += f" {non_datee:.3f} DT affectés à des commandes livrées ; échéances à vérifier sans BL daté attribué."
         infobulle["montant_sans_bl_date"] = flt(non_datee, 3)
+    if remises_a_verifier:
+        f = max(remises_a_verifier, key=lambda ligne: (ligne["depart"], ligne["facture"]))
+        exemple = f["reception_manquante"]
+        limite = getdate(f["limite_remise"]).strftime("%d/%m/%Y")
+        banque = getdate(exemple["date_banque"]).strftime("%d/%m/%Y")
+        if motif_remise not in motifs:
+            texte += " " + motif_remise
+        texte += f" Facture {f['facture']}, règlement {exemple['piece']}. Remise attendue le {limite}. Date bancaire retenue le {banque}."
+        infobulle["remise_a_verifier"] = dict(motif=motif_remise, facture=f["facture"], piece=exemple["piece"],
+                                              limite=limite, banque=banque)
     resultat = {"badge": badge, "detail": texte, "dette": dette}
     if badge:
         resultat["infobulle"] = infobulle
@@ -411,9 +427,12 @@ def paiement(client, jour=None, *, config=None, groupe=None):
             if v.get("motif_facture_groupee"):
                 dernier_bl = max((getdate(l["jour"]) for l in v["livraisons"]), default=debut)
                 exemples_non_repartis.append((dernier_bl, c, v["motif_facture_groupee"]))
+    remises_a_verifier = []
     for f in lire_factures(factures_client, jour).values():
         if f["etat"] == "a_rapprocher":
             doute = True
+            if f.get("reception_manquante"):
+                remises_a_verifier.append(f)
             continue
         ouvert = f["montant_hors"]
         source = "Profil sur facture" if f.get("libelle_profil") in PAR_NOM else "Échéance de la facture"
@@ -424,7 +443,7 @@ def paiement(client, jour=None, *, config=None, groupe=None):
     if flt(dette - en_attente_facture, 3) >= PP.SEUIL and not any(t["reste"] > 0 or t.get("a_encaisser", 0) > 0 for t in termes):
         doute = True
     resultat = classer(termes, 0, doute, dette, jour, rejet_regle=any(i["regle_le"] > debut for i in regles),
-                       non_datee=non_datee)
+                       non_datee=non_datee, remises_a_verifier=remises_a_verifier)
     if en_attente_facture and resultat["badge"]:
         attente = f"{en_attente_facture:.3f} DT livrés en attente de facturation. Le délai de paiement commence à la date de facture."
         resultat["detail"] += " " + attente

@@ -95,11 +95,32 @@
     .aw-info-contenu, .aw-info-repli[open] { display:grid; gap:9px; }
     .aw-info-repli summary { cursor:pointer; }
     .aw-info-etat { text-align:end; }
+    .aw-fiche-verification { display:block; margin-top:4px; color:var(--text-muted,#475569); }
   `;
   document.head.append(style);
 
+  function lien_piece(type, nom) {
+    return `<a href="/app/${type}/${encodeURIComponent(nom)}"><bdi>${esc(nom)}</bdi></a>`;
+  }
+
+  function texte_fiche(badge) {
+    const info = badge.infobulle || {}, remise = info.remise_a_verifier;
+    const types = new Map([[info.echeance?.facture, "sales-invoice"], [remise?.facture, "sales-invoice"],
+      [remise?.piece, "payment-entry"]].filter(([nom]) => nom));
+    if (!types.size) return esc(badge.detail);
+    const noms = [...types.keys()].sort((a, b) => b.length - a.length)
+      .map(nom => nom.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+    const references = new RegExp("(" + noms.join("|") + ")", "g");
+    const avec_liens = phrase => phrase.split(references)
+      .map((texte, i) => i % 2 ? lien_piece(types.get(texte), texte) : esc(texte)).join("");
+    const texte = badge.detail || "", debut = remise?.motif ? texte.indexOf(remise.motif) : -1;
+    if (debut <= 0) return avec_liens(texte);
+    return avec_liens(texte.slice(0, debut)) +
+      `<span class="aw-fiche-verification">${avec_liens(texte.slice(debut))}</span>`;
+  }
+
   function detail_paiement(paiement) {
-    const info = paiement.infobulle || {}, echeance = info.echeance;
+    const info = paiement.infobulle || {}, echeance = info.echeance, remise = info.remise_a_verifier;
     const motifs = info.motifs?.length ? info.motifs : [paiement.detail].filter(Boolean);
     const dt = montant => Number(montant).toFixed(3) + " DT";
     const pieces = echeance ? [["Commande", echeance.commande], ["Bon de livraison", echeance.bl],
@@ -111,7 +132,11 @@
       ${echeance ? `<span class="aw-info-section"><strong class="aw-info-date">${esc(echeance.libelle)} ${esc(echeance.date)}</strong>
         ${echeance.profil || echeance.source ? `<span>${[echeance.source, echeance.profil].filter(Boolean).map(esc).join(" · ")}</span>` : ""}
         ${pieces.map(([type, ref]) => `<span class="aw-info-piece"><span>${type}</span><bdi>${esc(ref)}</bdi></span>`).join("")}</span>` : ""}
-      ${info.montant_sans_bl_date || info.a_rapprocher ? `<span class="aw-info-section"><strong>À rapprocher</strong>
+      ${remise ? `<span class="aw-info-section">${motifs.includes(remise.motif) ? "" : `<strong>${esc(remise.motif)}</strong>`}
+        <span class="aw-info-piece"><span>Facture</span>${lien_piece("sales-invoice", remise.facture)}</span>
+        <span class="aw-info-piece"><span>Règlement</span>${lien_piece("payment-entry", remise.piece)}</span>
+        <span>Remise attendue le ${esc(remise.limite)}.</span><span>Date bancaire retenue le ${esc(remise.banque)}.</span></span>` : ""}
+      ${info.montant_sans_bl_date || (info.a_rapprocher && !remise) ? `<span class="aw-info-section"><strong>À rapprocher</strong>
         <span>${info.montant_sans_bl_date ? `<b>${dt(info.montant_sans_bl_date)}</b> affectés à des commandes livrées. Le bon de livraison daté reste à identifier.`
           : "Certaines pièces restent à rapprocher."}</span></span>` : ""}`;
   }
@@ -196,7 +221,7 @@
       const pas = afficher(info, {famille, client: b.client ? null : client, nom: nom || client,
         prefixe: famille === "entretien" ? __("Entretien") : famille === "paiement" ? prefixePaiement : ""});
       return avec_detail ? `<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${pas}
-        <span>${esc(info.detail)}</span></div>` : pas;
+        <span>${texte_fiche(info)}</span></div>` : pas;
     }).filter(Boolean).join(" ");
   }
   const pastilles = (b, entretien, client, nom, prefixePaiement) => badges_client(b, entretien, client, nom, false, prefixePaiement);

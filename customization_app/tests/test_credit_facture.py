@@ -86,7 +86,30 @@ class TestCreditFacture(TestCase):
         s = bilan()
         self.assertEqual((s["etat"], s["retard"], s["montant_retard_total"], s["solde"]), ("retard", 2, 1000, 0))
         cheque.custom_reception_reglement_le = None
-        self.assertEqual(bilan()["etat"], "a_rapprocher")
+        incertain = bilan()
+        self.assertEqual(incertain["etat"], "a_rapprocher")
+        self.assertEqual(incertain["reception_manquante"], {"piece": "PE", "date_banque": "2027-01-20"})
+
+    def test_remise_archivee_avant_copie_bancaire(self):
+        doc = facture(payment_terms_template=C.MODELES_FACTURE["facture_15_60"], due_date="2027-01-29")
+        base = mouvement("Sales Invoice", "FAC", 1000)
+        jour = getdate("2027-01-25")
+        for cycle, etat in [
+                (dict(source_date_reception="historique", date_reception="2026-12-15"), "ok"),
+                (dict(source_date_reception="historique", date_reception="2026-12-16"), "retard"),
+                (dict(source_date_reception="creation_initiale", date_reception="2026-12-15"), "a_rapprocher"),
+                (dict(source_date_reception="historique", date_reception="2027-01-22"), "a_rapprocher"),
+                (dict(erreur_cycle="instrument_duplique"), "a_rapprocher")]:
+            with self.subTest(cycle=cycle):
+                cheque = mouvement(montant=-1000, mode_of_payment="Chèque", clearance_date="2027-01-20")
+                rows = [base, cheque]
+                with patch.object(frappe.db, "has_column", return_value=True), patch.object(frappe, "get_all"), \
+                        patch.object(C.historique_reglements_prime, "lire", return_value={"PE": cycle}):
+                    C._receptions_archivees([doc], {"FAC": rows}, {"Banque"}, jour)
+                resultat = C.bilan(doc, rows, {"Banque"}, set(), jour)
+                self.assertEqual(resultat["etat"], etat)
+                self.assertEqual(resultat["a_temps"], 1000)
+                self.assertEqual(bool(resultat["reception_manquante"]), etat == "a_rapprocher")
 
     def test_echeance_unique_par_livraison(self):
         for jours in (7, 15, 30):
