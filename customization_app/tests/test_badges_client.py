@@ -93,6 +93,16 @@ def m(**k):
 
 
 class TestBadgeEntretien(unittest.TestCase):
+    def test_infobulle_entretien_explique_le_seuil_applique_et_les_mesures(self):
+        mesures = m(entretiens=2, relances=1, annulations=3, refus=True, dernier_jours=5, dernier_le="30/11/2026")
+        info = BC.badge_entretien(mesures, annulations_max=3)["infobulle"]
+        self.assertEqual((info["entretiens"], info["relances"], info["annulations"]), (2, 1, 3))
+        self.assertEqual(info["dernier_le"], "30/11/2026")
+        self.assertIn("seuil de 3", info["motifs"][0])
+        self.assertIn("repris ses entretiens", info["motifs"][1])
+        self.assertNotIn("infobulle", BC.badge_entretien({"partenaire": True}))
+        self.assertNotIn("infobulle", BC.badge_entretien(None))
+
     def test_client_non_suivi_pas_de_badge(self):
         self.assertEqual(BC.badge_entretien(None)["badge"], "")
         self.assertEqual(BC.badge_entretien({"suivi": False})["badge"], "")

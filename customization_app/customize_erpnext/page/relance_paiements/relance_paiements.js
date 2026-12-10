@@ -499,10 +499,10 @@ class RelancePaiements {
 		const clients = this.clients.map((c) => c.customer);
 		const M = 'customization_app.badges_client.';
 		Promise.all([
-			clients.length ? frappe.call({ method: M + 'pour_clients', args: { clients } }) : Promise.resolve({ message: {} }),
+			window.aw_badges.lire_liste(clients),
 			frappe.call({ method: M + 'a_surveiller' }),
 		]).then(([b, s]) => {
-			this.badges = b.message || {};
+			this.badges = b;
 			this.surveiller = s.message || [];
 			this.render_kpis();
 			this.apply_filters();
@@ -799,7 +799,7 @@ class RelancePaiements {
 					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}">
 						<td><input type="checkbox" class="rp-row-check" ${checked}></td>
 						<td><b>${this.esc(c.customer_name)}</b> ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.hors_regle_html(c)}
-							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false) : ''}${this.resume_client(c)}</td>
+							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false, c.customer, c.customer_name) : ''}${this.resume_client(c)}</td>
 						<td>${c.customer_group ? `<span class="rp-grp">${this.esc(c.customer_group)}</span>` : ''}</td>
 						<td>${this.responsable_html(c)}</td>
 						<td>${phone}</td>

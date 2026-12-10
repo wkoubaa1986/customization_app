@@ -117,12 +117,7 @@ frappe.provide("frappe.views");
         .mj-badge.mj-bon { background:#dcfce7; color:#14532d; border:1px solid #86efac; font-weight:700; }
         .mj-badge.mj-bon.mj-bon-attente { background:#ffedd5; color:#7c2d12; border-color:#fdba74; }
         /* 🏷 badge Paiement du client (badges_client) : une ligne en tête de carte, lisible sur téléphone */
-        .mj-paie { margin:0 0 6px; padding:5px 9px; border-radius:8px; font-size:12.5px; font-weight:600; line-height:1.35; }
-        .mj-paie.rouge { background:#fee2e2; border:1px solid #fca5a5; color:#7f1d1d; }
-        .mj-paie.orange { background:#ffedd5; border:1px solid #fdba74; color:#7c2d12; }
-        .mj-paie.jaune { background:#fef9c3; border:1px solid #fde047; color:#713f12; }
-        .mj-paie.vert { background:#dcfce7; border:1px solid #86efac; color:#14532d; }
-        .mj-paie.gris { background:#f1f5f9; border:1px solid #cbd5e1; color:#334155; }
+        .mj-paie { margin:0 0 6px; font-size:12.5px; line-height:1.35; }
         .mj-badge.gris { background:#eef2f7; color:#64748b; }
         .mj-tel { display:inline-block; margin:0 8px 4px 0; font-size:14px;
                   font-weight:600; }
@@ -422,10 +417,7 @@ frappe.provide("frappe.views");
             return `<div class="mj-carte ${reprise ? "reprise" : faite ? "faite" : ""} ${al ? "mj-" + (al.genre === "nouvelle" ? "nouvelle" : "modifiee") : ""} ${
                 this.cible && this.cible === l.tache ? "mj-cible" : ""}" data-carte="${esc(l.tache)}">
               ${bandeau}
-              ${l.paiement && l.paiement.badge ? `<div class="mj-paie ${{ "Attention impayé": "rouge", "Mauvais payeur": "rouge", "Dette en cours": "orange", "En règle": "vert", "Aucun achat": "gris" }[l.paiement.badge] || "jaune"}">
-                ${{ "Attention impayé": "⛔", "Mauvais payeur": "🔴", "Dette en cours": "🟠", "En règle": "✓", "Aucun achat": "○" }[l.paiement.badge] || "🟡"} ${window.aw_badges && window.aw_badges.arabe(l.paiement.badge)
-                  ? `<b dir="rtl" lang="ar" style="font-size:15px">${esc(window.aw_badges.arabe(l.paiement.badge))}</b><br><span style="font-size:11.5px">${esc(__(l.paiement.badge))}${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}</span>`
-                  : `<b>${esc(__(l.paiement.badge))}</b>${l.paiement.detail ? " — " + esc(l.paiement.detail) : ""}`}</div>` : ""}
+              ${l.paiement?.badge ? `<div class="mj-paie">${window.aw_badges.lignes({paiement: l.paiement}, false, l.client_id, l.client)}</div>` : ""}
               <div class="mj-tete">
                 ${l.heure_fixe
                     ? `<span class="mj-heure mj-fixe" data-fixe="${l.debut_min}" data-ouverte="${l.statut === "Open" ? 1 : 0}"

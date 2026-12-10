@@ -125,13 +125,21 @@ def badge_entretien(m: dict | None, annulations_max: int = 2, relances_par_entre
         return {"badge": PARTENAIRE, "detail": "Client du partenaire : c’est lui qui le relance, pas nous."}
     if not m.get("suivi"):
         return {"badge": "", "detail": ""}
+
+    def resultat(badge, detail, motif):
+        info = {cle: m[cle] for cle in ("entretiens", "relances", "annulations", "dernier_le", "cartouches_le") if cle in m}
+        info["motifs"] = [motif]
+        return {"badge": badge, "detail": detail, "infobulle": info}
+
     if m.get("fait_seul"):                           # avant « Hors service » : son « non » veut souvent dire « je le fais »
-        return {"badge": FAIT_SEUL, "detail": "Il achète ses cartouches et les change lui-même%s. Lui proposer ses "
-                                              "filtres, pas un rendez-vous." % (
-                                                  " (dernier achat le %s)" % m["cartouches_le"] if m.get("cartouches_le") else "")}
+        date_achat = " (dernier achat le %s)" % m["cartouches_le"] if m.get("cartouches_le") else ""
+        detail = f"Il achète ses cartouches et les change lui-même{date_achat}. Lui proposer ses filtres, pas un rendez-vous."
+        return resultat(FAIT_SEUL, detail,
+                        "Le client change lui-même ses cartouches. Lui proposer des filtres.")
     revenu = bool(m.get("refus")) and m.get("dernier_jours") is not None and 0 <= cint(m["dernier_jours"]) <= RETOUR_JOURS
     if m.get("refus") and not revenu:
-        return {"badge": HORS, "detail": "A dit non au service d’entretien, ou client perdu."}
+        motif = "A dit non au service d’entretien, ou client perdu."
+        return resultat(HORS, motif, motif)
     rel, ent, an = cint(m.get("relances")), cint(m.get("entretiens")), cint(m.get("annulations"))
     bilan = "%d entretien%s payé%s, %d relance%s" % (ent, _s(ent), _s(ent), rel, _s(rel))
     if an:
@@ -141,16 +149,20 @@ def badge_entretien(m: dict | None, annulations_max: int = 2, relances_par_entre
         bilan += " Dernier entretien payé%s : sa fiche le dit pourtant non intéressé ou perdu." % (
             " le %s" % m["dernier_le"] if m.get("dernier_le") else " depuis moins d’un an")
     if an >= cint(annulations_max) > 0:
-        return {"badge": COUTEUX, "detail": bilan}
-    if ent and rel / ent > flt(relances_par_entretien):
-        return {"badge": COUTEUX, "detail": bilan}
-    if not ent and rel >= cint(relances_sans_entretien):
-        return {"badge": COUTEUX, "detail": "%d relances en 2 ans, aucun entretien payé." % rel}
-    if not ent and rel < CYCLE and not an:
-        return {"badge": NOUVEAU, "detail": "Pas encore d’historique d’entretien."}   # jamais « revenu » : ent = 0
-    if ent and rel <= ent and not an:
-        return {"badge": FIABLE, "detail": bilan}
-    return {"badge": RELANCER, "detail": bilan}
+        b = resultat(COUTEUX, bilan, "Le nombre de rendez-vous annulés par le client a atteint le seuil de %d." % cint(annulations_max))
+    elif ent and rel / ent > flt(relances_par_entretien):
+        b = resultat(COUTEUX, bilan, "La moyenne dépasse %g relances par entretien payé." % flt(relances_par_entretien))
+    elif not ent and rel >= cint(relances_sans_entretien):
+        b = resultat(COUTEUX, "%d relances en 2 ans, aucun entretien payé." % rel, "Les relances n’ont encore abouti à aucun entretien payé.")
+    elif not ent and rel < CYCLE and not an:
+        b = resultat(NOUVEAU, "Pas encore d’historique d’entretien.", "Aucun entretien payé sur la période suivie.")
+    elif ent and rel <= ent and not an:
+        b = resultat(FIABLE, bilan, "Au plus une relance par entretien payé, sans rendez-vous annulé par le client.")
+    else:
+        b = resultat(RELANCER, bilan, "Le suivi nécessite des relances." if not an else "Le suivi comprend des rendez-vous annulés par le client.")
+    if revenu:
+        b["infobulle"]["motifs"].append("Le client a repris ses entretiens. Sa fiche le signale encore comme non intéressé ou perdu.")
+    return b
 
 
 def changements(avant: dict, apres: dict) -> list[dict]:
@@ -447,11 +459,12 @@ def retours_aramex_des_clients(clients):
 
 
 @frappe.whitelist()
-def pour_fiche(client):
+def pour_fiche(client, facultatif=0):
     """Badges de paiement, d’entretien et historique des retours de colis."""
     if not client or not frappe.db.exists("Customer", client):
         return {}
-    frappe.has_permission("Customer", "read", client, throw=True)
+    if not frappe.has_permission("Customer", "read", client, throw=not cint(facultatif)):
+        return {}
     cfg = reglages()
     p = paiement_en_direct(client, cfg)
     e = badge_entretien(mesures_entretien([client], cfg).get(client), *_seuils_entretien(cfg))
