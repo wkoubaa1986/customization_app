@@ -48,6 +48,29 @@
       max-width:100%; padding:2px 5px; border-radius:5px; vertical-align:middle; font-size:10px; line-height:1.2; font-weight:600; }
     .aw-badge-compact > * { white-space:nowrap; }
     .aw-badge-compact bdi { font-size:11px; }
+    .b2b-info-ancre { display:inline-flex; vertical-align:middle; }
+    .b2b-info-bouton { display:inline-flex; border:0; background:transparent; color:inherit; padding:0;
+      border-radius:5px; font:inherit; cursor:help; }
+    .b2b-info-bouton:focus-visible { outline:2px solid var(--primary,#2563eb); outline-offset:2px; }
+    .b2b-info-paiement { position:fixed; inset:auto; margin:0; width:min(340px,calc(100vw - 16px));
+      max-height:calc(100dvh - 16px); overflow:auto; overscroll-behavior:contain; box-sizing:border-box;
+      border:1px solid var(--border-color,#d1d5db); border-radius:10px; padding:14px 16px;
+      background:var(--card-bg,#fff); color:var(--text-color,#1f2937); box-shadow:0 6px 24px rgba(0,0,0,.16);
+      font-family:inherit; font-size:13px; font-weight:400; line-height:1.45;
+      text-align:start; text-transform:none; white-space:normal; overflow-wrap:anywhere; cursor:default; }
+    .b2b-info-paiement:popover-open { display:grid; gap:9px; }
+    .b2b-info-titre { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+    .b2b-info-titre > strong { font-size:15px; }
+    .b2b-info-etat { color:var(--text-muted,#475569); font-size:12px; font-weight:600; }
+    .b2b-info-motif { display:block; }
+    .b2b-info-chiffres { display:grid; grid-template-columns:1fr 1fr; gap:8px; padding:8px 10px;
+      background:var(--subtle-fg,#f3f4f6); border-radius:6px; color:var(--text-muted,#475569); font-size:12px; }
+    .b2b-info-chiffres strong { display:block; color:var(--text-color,#1f2937); font-size:15px; font-variant-numeric:tabular-nums; }
+    .b2b-info-section { display:grid; gap:4px; padding-top:8px; border-top:1px solid var(--border-color,#d1d5db); }
+    .b2b-info-date::first-letter { text-transform:uppercase; }
+    .b2b-info-piece { display:flex; flex-wrap:wrap; justify-content:space-between; gap:0 8px; font-size:12px; }
+    .b2b-info-piece > span { color:var(--text-muted,#475569); }
+    .b2b-info-piece bdi { font-variant-numeric:tabular-nums; }
     .b2b-badge { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 10.5px; font-weight: 600; white-space: nowrap; }
     .b2b-badge.groupe { background: #e2e8f0; color: #334155; }
     .b2b-badge.a3 { background: #fee2e2; color: #991b1b; }

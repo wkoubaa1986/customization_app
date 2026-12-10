@@ -371,6 +371,8 @@ def badges_paiement(clients: list[str], actualiser: bool = False) -> dict:
                 politique = regles()
             calcul = paiement_en_direct(nom, politique=politique)
             badge = {"badge": calcul["badge"], "detail": calcul["detail"]}
+            if calcul.get("infobulle"):
+                badge["infobulle"] = calcul["infobulle"]
             frappe.cache.set_value(cle, badge, expires_in_sec=300)
         resultat[nom] = badge
     return resultat

@@ -48,11 +48,11 @@
   };
   const arabe = (badge) => ARABE[badge] || "";
 
-  function pastille_compacte(badge, detail) {
+  function pastille_compacte(badge) {
     const style = STYLES[badge];
     if (!style) return "";
     const ar = arabe(badge);
-    return `<span class="aw-badge-compact" title="${esc(detail || "")}" style="background:${style[1]};color:${style[3]}">
+    return `<span class="aw-badge-compact" style="background:${style[1]};color:${style[3]}">
       ${ar ? `<bdi lang="ar" dir="rtl">${esc(ar)}</bdi>` : ""}<span>${esc(__(badge))}</span></span>`;
   }
 

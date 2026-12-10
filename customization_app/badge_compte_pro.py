@@ -239,13 +239,18 @@ def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte
         badge, texte = "Dette en cours", "Dette suivie dans le délai convenu."
     else:
         badge, texte = "", ""
+    motifs = [texte] if texte else []
     if rejet_regle:
         badge = "À surveiller"
-        texte = ("Un chèque ou une traite rejeté a été intégralement régularisé dans les 12 derniers mois. " + texte).strip()
+        motifs.insert(0, "Un chèque ou une traite rejeté a été intégralement régularisé dans les 12 derniers mois.")
+        texte = " ".join(motifs)
+    infobulle = {"motifs": motifs}
     if doute and badge and badge != RAPPROCHER:
         texte += " Certaines pièces restent à rapprocher."
+        infobulle["a_rapprocher"] = True
     if ouvert >= PP.SEUIL:
         texte += f" Solde en retard de {ouvert:.3f} DT, jusqu’à {jours} jour{'s' if jours > 1 else ''}."
+        infobulle.update(solde_en_retard=ouvert, retard_max_jours=jours)
     exemples = [t for t in (tard if ouvert >= PP.SEUIL else recents) if t.get("premier_retard")]
     if exemples:
         t = max(exemples, key=lambda e: (bool(e["ouvert"]), e.get("retard_ouvert", e["retard"])))
@@ -257,9 +262,18 @@ def classer(termes, restant_impaye, doute, dette, jour, rejet_regle=False, perte
             if t.get("limite") and t.get("banque") and t["limite"] != t["banque"]:
                 libelle = "règlement ou remise du titre attendu le" if date == t["limite"] else "encaissement attendu le"
             texte += f" {contexte} · {libelle} {date:%d/%m/%Y}."
+            infobulle["echeance"] = {
+                "date": date.strftime("%d/%m/%Y"), "libelle": libelle,
+                "commande": t.get("commande"), "bl": t.get("bl"), "facture": t.get("facture"),
+                "source": t.get("source"), "profil": t.get("profil"),
+            }
     if flt(non_datee, 3) > 0:
         texte += f" {non_datee:.3f} DT affectés à des commandes livrées ; échéances à vérifier sans BL daté attribué."
-    return {"badge": badge, "detail": texte, "dette": dette}
+        infobulle["montant_sans_bl_date"] = flt(non_datee, 3)
+    resultat = {"badge": badge, "detail": texte, "dette": dette}
+    if badge:
+        resultat["infobulle"] = infobulle
+    return resultat
 
 
 def _liens_factures(factures):

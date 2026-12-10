@@ -252,8 +252,14 @@ class TestBadgeSelonProfil(TestCase):
     def test_rejet_regularise_prioritaire_sur_deux_retards_et_detail_conserve(self):
         termes = [dict(bl=bl, reste=50, ouvert=50, tardif=50, retard=9, premier_retard=date(2026,12,1))
                   for bl in ("BL1","BL2")]
-        badge = B.classer(termes, 0, False, 100, JOUR, rejet_regle=True)
+        badge = B.classer(termes, 0, True, 100, JOUR, rejet_regle=True, non_datee=34.720)
         self.assertEqual(badge["badge"], "À surveiller")
         for texte in ("intégralement régularisé", "2 échéances distinctes", "100.000 DT"):
             self.assertIn(texte, badge["detail"])
+        aide = badge["infobulle"]
+        self.assertIn("intégralement régularisé", aide["motifs"][0])
+        self.assertIn("2 échéances", aide["motifs"][1])
+        self.assertEqual((aide["solde_en_retard"], aide["retard_max_jours"], aide["montant_sans_bl_date"]),
+                         (100, 9, 34.720))
+        self.assertEqual((aide["echeance"]["bl"], aide["echeance"]["date"]), ("BL1", "01/12/2026"))
         self.assertEqual(B.classer(termes, .001, False, 100, JOUR, rejet_regle=True)["badge"], "Attention impayé")

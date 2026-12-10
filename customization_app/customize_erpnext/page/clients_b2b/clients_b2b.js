@@ -31,10 +31,85 @@ const b2b_m = (v) => (v == null ? "—" : format_currency(v, "TND", 0));
 const b2b_j = (n) => (n == null ? "—" : n === 0 ? "aujourd’hui" : n === 1 ? "hier" : `il y a ${n} j`);
 const b2b_date = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "—");
 
-function b2b_paiement_compact(paiement) {
+let b2b_id_infobulle = 0;
+
+function b2b_detail_paiement(paiement) {
+  const info = paiement.infobulle || {}, echeance = info.echeance;
+  const motifs = info.motifs?.length ? info.motifs : [paiement.detail];
+  const dt = montant => Number(montant).toFixed(3) + " DT";
+  const pieces = echeance ? [["Commande", echeance.commande], ["Bon de livraison", echeance.bl],
+    ["Facture", echeance.facture]].filter(([, reference]) => reference) : [];
+  return `${motifs.map(m => `<span class="b2b-info-motif">${b2b_esc(m)}</span>`).join("")}
+    ${info.solde_en_retard != null ? `<span class="b2b-info-chiffres">
+      <span>Solde en retard<strong>${dt(info.solde_en_retard)}</strong></span>
+      <span>Retard maximal<strong>${Number(info.retard_max_jours)} jour${info.retard_max_jours > 1 ? "s" : ""}</strong></span></span>` : ""}
+    ${echeance ? `<span class="b2b-info-section"><strong class="b2b-info-date">${b2b_esc(echeance.libelle)} ${b2b_esc(echeance.date)}</strong>
+      ${echeance.profil || echeance.source ? `<span>${[echeance.source, echeance.profil].filter(Boolean).map(b2b_esc).join(" · ")}</span>` : ""}
+      ${pieces.map(([type, ref]) => `<span class="b2b-info-piece"><span>${type}</span><bdi>${b2b_esc(ref)}</bdi></span>`).join("")}</span>` : ""}
+    ${info.montant_sans_bl_date || info.a_rapprocher ? `<span class="b2b-info-section"><strong>À rapprocher</strong>
+      <span>${info.montant_sans_bl_date ? `<b>${dt(info.montant_sans_bl_date)}</b> affectés à des commandes livrées. Le bon de livraison daté reste à identifier.`
+        : "Certaines pièces restent à rapprocher."}</span></span>` : ""}`;
+}
+
+function b2b_paiement_compact(paiement, nom) {
   if (!paiement?.badge) return `<small class="b2b-muted">${paiement === null ? "Badge indisponible" : "Calcul du badge…"}</small>`;
-  return window.aw_badges?.pastille_compacte?.(paiement.badge, paiement.detail)
-    || `<span class="b2b-badge a1" title="${b2b_esc(paiement.detail)}">${b2b_esc(paiement.badge)}</span>`;
+  const pastille = window.aw_badges?.pastille_compacte?.(paiement.badge)
+    || `<span class="b2b-badge a1">${b2b_esc(paiement.badge)}</span>`;
+  if (!paiement.detail) return pastille;
+  const contenu = b2b_detail_paiement(paiement);
+  if (!HTMLElement.prototype.showPopover) return `<details><summary>${pastille}</summary>${contenu}</details>`;
+  const id = "b2b-info-paiement-" + ++b2b_id_infobulle;
+  return `<span class="b2b-info-ancre"><button type="button" class="b2b-info-bouton"
+    popovertarget="${id}" popovertargetaction="show" aria-describedby="${id}">${pastille}</button>
+    <span id="${id}" class="b2b-info-paiement" popover="auto" role="tooltip">
+      <span class="b2b-info-titre"><strong>${b2b_esc(nom)}</strong><span class="b2b-info-etat">${b2b_esc(paiement.badge)}</span></span>${contenu}
+    </span></span>`;
+}
+
+function b2b_activer_infobulles($root) {
+  if (!HTMLElement.prototype.showPopover) return;
+  let visible, minuterie;
+  function placer() {
+    if (!visible?.matches(":popover-open")) return;
+    const bouton = visible.previousElementSibling.getBoundingClientRect();
+    const largeur = document.documentElement.clientWidth, hauteur = window.innerHeight;
+    if (!bouton.width || bouton.right <= 0 || bouton.left >= largeur || bouton.bottom <= 0 || bouton.top >= hauteur) {
+      visible.hidePopover();
+      return;
+    }
+    const {width, height} = visible.getBoundingClientRect(), marge = 8;
+    const aDroite = bouton.right + width + 2 * marge <= largeur;
+    const aGauche = bouton.left >= width + 2 * marge;
+    const x = aDroite ? bouton.right + marge : aGauche ? bouton.left - width - marge : bouton.left;
+    const y = aDroite || aGauche ? bouton.top : bouton.bottom + height + 2 * marge <= hauteur
+      ? bouton.bottom + marge : bouton.top - height - marge;
+    visible.style.left = Math.max(marge, Math.min(x, largeur - width - marge)) + "px";
+    visible.style.top = Math.max(marge, Math.min(y, hauteur - height - marge)) + "px";
+  }
+  $root[0].addEventListener("toggle", e => {
+    if (!e.target.classList.contains("b2b-info-paiement")) return;
+    if (e.newState === "open") {
+      visible = e.target;
+      placer();
+    } else if (visible === e.target) visible = null;
+  }, true);
+  $root.on("pointerenter focusin", ".b2b-info-ancre", function(e) {
+    clearTimeout(minuterie);
+    if (e.pointerType === "touch") return;
+    const aide = this.querySelector("[popover]");
+    aide.showPopover();
+    visible = aide;
+    placer();
+  }).on("pointerleave focusout", ".b2b-info-ancre", function(e) {
+    if (e.pointerType === "touch" || this.contains(e.relatedTarget)) return;
+    const aide = this.querySelector("[popover]");
+    clearTimeout(minuterie);
+    minuterie = setTimeout(() => {
+      if (!this.matches(":hover") && !this.querySelector(":focus-visible")) aide.hidePopover();
+    }, 180);
+  });
+  document.addEventListener("scroll", placer, true);
+  window.addEventListener("resize", placer);
 }
 
 async function b2b_charger_badges(lignes, actualiser, encore_actif, afficher) {
@@ -247,6 +322,7 @@ class RepartitionCommerciale {
 class ClientsB2B {
   constructor(wrapper) {
     this.$root = $(wrapper).find(".b2b-page");
+    b2b_activer_infobulles(this.$root);
     this.groupes = [];          // groupes cochés ([] = tous)
     this.alerte = null;         // filtre sur une alerte
     this.tri = { cle: "score", asc: false };
@@ -300,7 +376,7 @@ class ClientsB2B {
       this.rendre_liste();
     });
     this.$root.on("click", "tr.b2b-ligne", (e) => {
-      if ($(e.target).closest("button, a").length) return;
+      if ($(e.target).closest("button, a, .b2b-info-ancre, details").length) return;
       this.ouvrir_fiche($(e.currentTarget).data("client"));
     });
     this.$root.on("click", ".b2b-visite", (e) => { e.stopPropagation(); this.visite($(e.currentTarget).data("client")); });
@@ -429,7 +505,7 @@ class ClientsB2B {
       const lus = new Map(lot.map(l => [l.client, l]));
       this.$root.find("#b2b-liste tr.b2b-ligne").each((_, tr) => {
         const l = lus.get(tr.dataset.client);
-        if (l) $(tr).find(".b2b-paiement").html(b2b_paiement_compact(l.paiement_calcule));
+        if (l) $(tr).find(".b2b-paiement").html(b2b_paiement_compact(l.paiement_calcule, l.nom));
       });
     });
   }
@@ -575,8 +651,8 @@ class ClientsB2B {
         <td class="coche"><input type="checkbox" class="b2b-coche" data-client="${b2b_esc(l.client)}" ${this.selection.has(l.client) ? "checked" : ""}></td>
         <td><div class="b2b-nom">${b2b_esc(l.nom)}</div>
             <div class="b2b-statuts-client">${b2b_anciennete(l.anciennete)}
-              <span class="b2b-paiement">${b2b_paiement_compact(l.paiement_calcule)}</span>
-              ${l.retour_aramex ? b2b_paiement_compact(l.retour_aramex) : ""}</div>
+              <span class="b2b-paiement">${b2b_paiement_compact(l.paiement_calcule, l.nom)}</span>
+              ${l.retour_aramex ? b2b_paiement_compact(l.retour_aramex, l.nom) : ""}</div>
             <span class="b2b-badge groupe">${b2b_esc(l.groupe)}</span>
             <span class="b2b-muted">${b2b_esc(l.commercial || "sans commercial")}${l.telephone ? " · " + b2b_esc(l.telephone) : ""}</span></td>
         <td>${zone}${!grouper ? `<br><span class="b2b-muted">${b2b_esc(b2b_secteur(l))}</span>` : ""}${g.lien ? ` <a href="${b2b_esc(g.lien)}" target="_blank" title="Google Maps">🗺</a>` : ""}${km}</td>
@@ -944,12 +1020,6 @@ function plafond_erreur(error) {
   return "Enregistrement non confirmé. Actualisez le tableau avant de réessayer si les réglages ont changé.";
 }
 
-function plafond_badge_html(l) {
-  const badge = b2b_paiement_compact(l.paiement_calcule);
-  return l.paiement_calcule?.detail
-    ? `<details><summary>${badge}</summary><div>${b2b_esc(l.paiement_calcule.detail)}</div></details>` : badge;
-}
-
 function plafond_ligne_html(l, selectionne = false) {
   const e = b2b_esc, nom = l.nom || l.client;
   const etat = plafond_situation(l);
@@ -959,8 +1029,8 @@ function plafond_ligne_html(l, selectionne = false) {
       <div class="bp-client-titre"><input type="checkbox" class="bp-selection" aria-label="Sélectionner ${e(nom)}" ${selectionne ? "checked" : ""} ${plafond_selectionnable(l) ? "" : 'disabled title="Consultation uniquement"'}>
         <a href="/app/customer/${encodeURIComponent(l.client)}"><b>${e(nom)}</b></a></div>
       <div class="b2b-muted">${e(l.groupe)}</div>
-      <div class="bp-badge">${plafond_badge_html(l)}</div>
-      ${l.retour_aramex ? b2b_paiement_compact(l.retour_aramex) : ""}
+      <div class="bp-badge">${b2b_paiement_compact(l.paiement_calcule, nom)}</div>
+      ${l.retour_aramex ? b2b_paiement_compact(l.retour_aramex, nom) : ""}
     </td>
     <td class="bp-accord" data-label="Accord de paiement"><div>${e(l.condition_paiement || "À vérifier")}</div><div class="b2b-muted">${e(l.source_condition)}</div>
       ${plafond_peut(l, "peut_modifier_accord") ? `<button type="button" class="btn btn-xs btn-default b2b-profil-client" data-client="${e(l.client)}">Modifier l’accord</button>` : ""}</td>
@@ -1061,7 +1131,7 @@ class PlafondsB2B {
         const lus = new Map(lot.map(l => [l.client, l]));
         this.$root.find("tr.b2b-plafond-ligne").each((_, tr) => {
           const l = lus.get(tr.dataset.client);
-          if (l) $(tr).find(".bp-badge").html(plafond_badge_html(l));
+          if (l) $(tr).find(".bp-badge").html(b2b_paiement_compact(l.paiement_calcule, l.nom || l.client));
         });
       });
     } catch {
