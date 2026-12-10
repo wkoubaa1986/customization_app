@@ -5,7 +5,12 @@ frappe.pages['relance-paiements'].on_page_load = function (wrapper) {
 		single_column: true,
 	});
 
-	new RelancePaiements(page);
+	wrapper.relance_paiements = new RelancePaiements(page);
+};
+frappe.pages['relance-paiements'].on_page_show = function (wrapper) {
+	const vue = wrapper.relance_paiements;
+	if (vue?.deja_affichee) vue.load(true);
+	if (vue) vue.deja_affichee = true;
 };
 
 class RelancePaiements {
@@ -38,6 +43,10 @@ class RelancePaiements {
 		this.render_layout();
 		this.setup_filters();
 		this.bind_actions();
+		this.lecture = 0;
+		$(document).on('profils-paiement-actualises', () => {
+			if (this.$body.is(':visible')) this.load(true);
+		});
 		this.load();
 	}
 
@@ -468,7 +477,8 @@ class RelancePaiements {
 	// ---------------------------------------------------------------
 	//  Chargement des données
 	// ---------------------------------------------------------------
-	load() {
+	load(conserver_selection = false) {
+		const lecture = ++this.lecture;
 		const args = {
 			search: this.search_field.get_value() || null,
 			customer_group: this.group_field.get_value() || null,
@@ -479,29 +489,32 @@ class RelancePaiements {
 			method: 'customization_app.api.get_relance_clients',
 			args,
 			callback: (r) => {
+				if (lecture !== this.lecture) return;
 				const data = r.message || { clients: [], kpi: {} };
 				this.clients = data.clients || [];
 				this.kpi = data.kpi || {};
 				this.suivi = data.suivi || { responsables: [], jours: null, ras: null };
-				this.selected.clear();
+				if (!conserver_selection) this.selected.clear();
+				else this.selected = new Set(this.clients.filter(c => this.selected.has(c.customer)).map(c => c.customer));
 				this.update_selbar();
 				this.render_kpis();
 				this.render_responsables();
 				this.apply_filters();
-				this.load_badges();
+				this.load_badges(lecture);
 			},
 		});
 	}
 
 	// 🏷 Les badges de paiement des clients du tableau, et les clients « à surveiller ». Un badge ne doit jamais
 	// empêcher de relancer : en cas de panne, la page reste telle qu'avant.
-	load_badges() {
+	load_badges(lecture) {
 		const clients = this.clients.map((c) => c.customer);
 		const M = 'customization_app.badges_client.';
 		Promise.all([
 			window.aw_badges.lire_liste(clients),
 			frappe.call({ method: M + 'a_surveiller' }),
 		]).then(([b, s]) => {
+			if (lecture !== this.lecture) return;
 			this.badges = b;
 			this.surveiller = s.message || [];
 			this.render_kpis();

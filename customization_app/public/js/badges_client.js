@@ -335,6 +335,7 @@
 
   // ── Cartes (listes d'appel, rattrapage) : une place par client, remplie en un seul appel ──
   const connus = Object.create(null);                 // client → badges (mémoire de la page)
+  let version_profils = 0;
   let minuterie = null;
   async function lire_liste(clients) {
     const badges = Object.create(null);
@@ -347,12 +348,14 @@
   }
 
   async function remplir() {
+    const version = version_profils;
     minuterie = null;
     const places = Array.from(document.querySelectorAll(".aw-badge-place:not([data-fait])"));
     if (!places.length) return;
     const a_lire = [...new Set(places.map(p => p.dataset.badgeClient).filter(c => c && !Object.hasOwn(connus, c)))];
     try {
       const r = await lire_liste(a_lire);
+      if (version !== version_profils) return;
       a_lire.forEach(c => { connus[c] = r[c] || null; });
     } catch (e) {
       return;
@@ -406,7 +409,17 @@
   }
 
   window.aw_badges = { afficher, pastille, pastille_compacte, pastilles, lignes, legende, arabe, lire, lire_liste, oublier() {
+    version_profils++;
     details_clients.clear();
     Object.keys(connus).forEach(c => delete connus[c]);
   } };
+  function profils_actualises() {
+    window.aw_badges.oublier();
+    document.querySelectorAll(".aw-badge-place[data-fait]").forEach(p => delete p.dataset.fait);
+    demander();
+    $(document).trigger("profils-paiement-actualises");
+  }
+  const ecouter_profils = () => frappe.realtime?.on("profils_paiement_actualises", profils_actualises);
+  if (frappe.realtime?.socket) ecouter_profils();
+  else $(document).one("app_ready", ecouter_profils);
 })();

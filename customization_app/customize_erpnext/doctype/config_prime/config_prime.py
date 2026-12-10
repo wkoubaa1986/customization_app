@@ -13,6 +13,11 @@ from frappe.utils import cint, flt
 
 
 class ConfigPrime(Document):
+    def on_update(self):
+        from customization_app.badges_client import apres_changement_profils
+
+        apres_changement_profils(self)
+
     def validate(self):
         for champ in ("taux_vente", "taux_main_oeuvre", "taux_nouveau_client", "part_traite", "part_affecte"):
             if flt(self.get(champ)) < 0 or flt(self.get(champ)) > 100:

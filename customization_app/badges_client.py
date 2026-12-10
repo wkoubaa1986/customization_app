@@ -27,7 +27,7 @@ pour « Client non joignable », « Client a oublié son rendez vous » ou « L'
 « Autre » ou sans raison ne comptent contre personne).
 
 Les badges sont ÉCRITS sur la fiche client (champs custom_badge_…, pour les listes et les filtres) : le paiement chaque
-heure de la journée, l'entretien chaque nuit. À l'ouverture d'une fiche ou d'une commande, le paiement est RELU en
+heure de la journée et au changement de profil, l'entretien chaque nuit. À l'ouverture d'une fiche ou d'une commande, le paiement est RELU en
 direct (une dette peut naître ou se régler dans l'heure). Chaque changement de badge laisse une ligne dans « Badge
 Client Journal » : on y voit si un client « Coûteux » devient « À relancer » après un bon.
 
@@ -57,6 +57,7 @@ PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER, "En retard", "À rapprocher", EN
 ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, FAIT_SEUL, HORS, PARTENAIRE)
 
 JOURNAL = "Badge Client Journal"
+TAILLE_LOT_PAIEMENT = 24
 CHAMPS = ("custom_badge_paiement", "custom_badge_paiement_detail", "custom_badge_entretien",
           "custom_badge_entretien_detail")
 PERIODE_JOURS = 730                 # « sur 24 mois »
@@ -331,14 +332,15 @@ def _champs_presents() -> bool:
     return bool(frappe.get_meta("Customer").has_field(CHAMPS[0]))
 
 
-def _ecrits(clients: list | None = None) -> dict:
+def _ecrits(clients: list | None = None, verrouiller=False) -> dict:
     cond = "WHERE name IN %s" if clients else ""
+    verrou = " ORDER BY name FOR UPDATE" if verrouiller else ""
     return {r.name: r for r in frappe.db.sql(
-        "SELECT name, %s FROM `tabCustomer` %s" % (", ".join(CHAMPS), cond), (tuple(clients),) if clients else (),
+        "SELECT name, %s FROM `tabCustomer` %s%s" % (", ".join(CHAMPS), cond, verrou), (tuple(clients),) if clients else (),
         as_dict=True)}
 
 
-def _appliquer(calcules: dict, ecrits: dict, journal: bool) -> dict:
+def _appliquer(calcules: dict, ecrits: dict, journal: bool, dater=False) -> dict:
     """Écrit sur les fiches ce qui a changé (sans toucher à leur date de modification) et note les changements de
     BADGE au journal. `calcules` : {client: {champ: valeur}} (champs absents = inchangés). → {ecrits, journal}"""
     n = j = 0
@@ -349,6 +351,8 @@ def _appliquer(calcules: dict, ecrits: dict, journal: bool) -> dict:
             continue
         ch = changements({c: avant.get(c) for c in valeurs}, valeurs)
         if not ch:
+            if dater:
+                frappe.db.set_value("Customer", client, "custom_badges_le", maintenant, update_modified=False)
             continue
         frappe.db.set_value("Customer", client, dict({c["champ"]: c["apres"] for c in ch}, custom_badges_le=maintenant),
                             update_modified=False)
@@ -371,23 +375,77 @@ def _premier_passage() -> bool:
     return not frappe.db.sql("SELECT 1 FROM `tabCustomer` WHERE custom_badges_le IS NOT NULL LIMIT 1")
 
 
-def recalculer_paiement(journal: bool | None = None) -> dict:
-    """Le badge Paiement de tous les clients concernés (chaque heure de la journée)."""
+def _profils_modifies(avant, apres, table, cle):
+    def conditions(doc):
+        return {(r.get(cle) or ""): (r.get("profil_paiement") or "", cint(r.jours_dette), cint(r.jours_echeance),
+                                      str(r.get("valable_jusqu_au") or ""))
+                for r in doc.get(table) or []}
+
+    anciens, nouveaux = conditions(avant), conditions(apres)
+    return {k for k in anciens.keys() | nouveaux.keys() if anciens.get(k) != nouveaux.get(k)}
+
+
+def apres_changement_profils(cfg):
+    """Point commun aux écrans B2B, Relance et Config Prime, après écriture des lignes de l’accord."""
+    from customization_app import politique_paiement as pp
+    from customization_app.profils_paiement import groupe_comptant
+
+    avant = cfg.get_doc_before_save() or {}
+    clients = _profils_modifies(avant, cfg, "accords_paiement", "customer")
+    groupes = _profils_modifies(avant, cfg, "politique_paiement", "customer_group")
+    if not (groupes or clients) or not _champs_presents():
+        return
+    if "" in groupes:
+        # La ligne sans groupe couvre les groupes sans règle propre.
+        explicites = {r.customer_group for r in cfg.get("politique_paiement") or []}
+        groupes.update(set(frappe.get_all("Customer Group", pluck="name")) - explicites)
+    groupes = sorted(g for g in groupes if g and not groupe_comptant(g))
+    if groupes:
+        clients.update(frappe.get_all("Customer", filters={"customer_group": ["in", groupes]}, pluck="name"))
+    clients = sorted(clients)
+    if not clients:
+        return
+    if len(clients) > TAILLE_LOT_PAIEMENT:
+        frappe.enqueue("customization_app.badges_client.recalculer_paiement", clients=clients,
+                       queue="long", timeout=3600, enqueue_after_commit=True)
+    else:
+        _recalculer_lot(clients, pp.regles(cfg), journal=True, dater=True)
+        frappe.publish_realtime("profils_paiement_actualises", after_commit=True)
+
+
+def _recalculer_lot(clients, politique, journal, dater=False, acheteurs=None):
+    ecrits = _ecrits(clients, verrouiller=True)
+    calcules = {}
+    for client in ecrits:
+        b = paiement_en_direct(client, politique=politique, acheteurs=acheteurs)
+        calcules[client] = {"custom_badge_paiement": b["badge"], "custom_badge_paiement_detail": b["detail"]}
+    return _appliquer(calcules, ecrits, journal, dater=dater)
+
+
+def recalculer_paiement(journal: bool | None = None, clients=None) -> dict:
+    """Traitement horaire ou recalcul ciblé après validation d’un changement de profil."""
     if not _champs_presents():
         return {"ecrits": 0, "journal": 0}
     from customization_app import badge_compte_pro, politique_paiement
 
     journal = (not _premier_passage()) if journal is None else journal
-    politique = politique_paiement.regles()
-    acheteurs = badge_compte_pro.clients_avec_achat()
-    ecrits = _ecrits()
-    calcules = {}
-    for client in ecrits:
-        b = paiement_en_direct(client, politique=politique, acheteurs=acheteurs)
-        calcules[client] = {"custom_badge_paiement": b["badge"], "custom_badge_paiement_detail": b["detail"]}
-    r = _appliquer(calcules, ecrits, journal)
+    cible = clients is not None
+    noms = sorted(set(clients)) if cible else frappe.get_all("Customer", pluck="name", order_by="name")
+    acheteurs = None if cible else badge_compte_pro.clients_avec_achat()
+    resultat = {"ecrits": 0, "journal": 0, "candidats": len(noms)}
     frappe.db.commit()
-    return dict(r, candidats=len(ecrits))
+    for i in range(0, len(noms), TAILLE_LOT_PAIEMENT):
+        # Même ordre de verrouillage que la sauvegarde : configuration puis clients.
+        # Un cron ou un ancien lot en attente relit ainsi le profil qui vient d’être validé.
+        cfg = frappe.get_doc("Config Prime", "Config Prime", for_update=True)
+        r = _recalculer_lot(noms[i:i + TAILLE_LOT_PAIEMENT], politique_paiement.regles(cfg),
+                            journal=journal, dater=cible, acheteurs=acheteurs)
+        resultat["ecrits"] += r["ecrits"]
+        resultat["journal"] += r["journal"]
+        if cible and i + TAILLE_LOT_PAIEMENT >= len(noms):
+            frappe.publish_realtime("profils_paiement_actualises", after_commit=True)
+        frappe.db.commit()
+    return resultat
 
 
 def recalculer_entretien(journal: bool | None = None) -> dict:

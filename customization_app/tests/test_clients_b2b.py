@@ -28,6 +28,7 @@ class TestBadgesTableau(unittest.TestCase):
         actuel = {"badge": "À surveiller", "detail": "Rejet régularisé."}
         with patch.object(B, "_guard") as guard, patch.object(B, "nowdate", return_value="2026-12-10"), \
                 patch.object(B.frappe, "get_list", return_value=["A", "B"]) as liste, \
+                patch.object(B.frappe, "get_cached_doc", return_value=B.frappe._dict(modified="v1")) as config, \
                 patch.object(B.frappe, "cache") as cache, \
                 patch("customization_app.politique_paiement.regles", return_value={}) as regles, \
                 patch("customization_app.badges_client.paiement_en_direct", return_value=actuel) as direct:
@@ -42,6 +43,12 @@ class TestBadgesTableau(unittest.TestCase):
             direct.assert_called_once_with("B", politique={})
             self.assertEqual(B.badges_paiement(["A", "B"], "1"), {"A": actuel, "B": actuel})
             self.assertEqual(cache.get_value.call_count, 2)
+            ancienne_cle = cache.get_value.call_args.args[0]
+            config.return_value.modified = "v2"
+            cache.get_value.side_effect = [None]
+            liste.return_value = ["B"]
+            B.badges_paiement(["B"], "0")
+            self.assertNotEqual(cache.get_value.call_args.args[0], ancienne_cle)
 
 
 class TestAncienneteClient(unittest.TestCase):

@@ -16,6 +16,64 @@ def dette(montant=145, jours=20, sans_provision=0, raison="Ce client doit 145 DT
             {"dette": montant, "depuis_jours": jours, "sans_provision": sans_provision})
 
 
+class TestRecalculSurProfil(unittest.TestCase):
+    def setUp(self):
+        self.avant = frappe._dict(accords_paiement=[], politique_paiement=[])
+        self.cfg = frappe._dict(self.avant.copy(), get_doc_before_save=lambda: self.avant)
+        self.enterContext(patch.object(BC, "_champs_presents", return_value=True))
+        self.lot = self.enterContext(patch.object(BC, "_recalculer_lot"))
+        self.job = self.enterContext(patch.object(frappe, "enqueue"))
+        self.signal = self.enterContext(patch.object(frappe, "publish_realtime"))
+
+    def test_accord_ajoute_retire_ou_prolonge(self):
+        ligne = frappe._dict(customer="A", profil_paiement="livraison_30", jours_dette=30, jours_echeance=0)
+        for avant, apres in (([], [ligne]), ([ligne], []),
+                             ([ligne], [frappe._dict(ligne, valable_jusqu_au="2027-01-15")])):
+            self.avant.accords_paiement, self.cfg.accords_paiement = avant, apres
+            BC.apres_changement_profils(self.cfg)
+            self.assertEqual(self.lot.call_args.args[0], ["A"])
+            self.assertEqual("A" in self.lot.call_args.args[1]["accords"], bool(apres))
+        self.assertEqual(self.lot.call_count, 3)
+        self.signal.assert_called_with("profils_paiement_actualises", after_commit=True)
+        self.job.assert_not_called()
+
+    def test_remarque_seule_ne_declenche_rien(self):
+        ligne = frappe._dict(customer="A", jours_dette=10, jours_echeance=30)
+        self.avant.accords_paiement = [ligne]
+        self.cfg.accords_paiement = [frappe._dict(ligne, remarque="Note corrigée")]
+        BC.apres_changement_profils(self.cfg)
+        self.lot.assert_not_called()
+        self.job.assert_not_called()
+        self.signal.assert_not_called()
+
+    def test_changement_du_defaut_cible_les_groupes_qui_en_heritent(self):
+        regle = frappe._dict(customer_group="Compte Pro", jours_dette=15, jours_echeance=30)
+        self.avant.politique_paiement = [regle]
+        self.cfg.politique_paiement = [regle, frappe._dict(customer_group=None, jours_dette=7, jours_echeance=0)]
+        noms = [f"CLIENT-{i:03d}" for i in range(BC.TAILLE_LOT_PAIEMENT + 1)]
+        with patch.object(frappe, "get_all", side_effect=[["Compte Pro", "Quincaillerie", "Autres", "Individuel"], noms]) as liste:
+            BC.apres_changement_profils(self.cfg)
+        self.assertEqual(liste.call_args.kwargs["filters"], {"customer_group": ["in", ["Quincaillerie"]]})
+        self.job.assert_called_once_with("customization_app.badges_client.recalculer_paiement", clients=noms,
+                                         queue="long", timeout=3600, enqueue_after_commit=True)
+        self.lot.assert_not_called()
+
+    def test_le_worker_relit_les_conditions_entre_deux_lots(self):
+        configs = [frappe._dict(accords_paiement=[frappe._dict(customer="A", jours_dette=j, jours_echeance=0)])
+                   for j in (15, 30)]
+        self.lot.return_value = {"ecrits": 1, "journal": 0}
+        with patch.object(BC, "TAILLE_LOT_PAIEMENT", 1), patch.object(frappe.db, "commit"), \
+                patch.object(frappe, "get_doc", side_effect=configs) as lire:
+            resultat = BC.recalculer_paiement(journal=True, clients=["B", "A", "A"])
+        self.assertEqual(resultat, {"ecrits": 2, "candidats": 2, "journal": 0})
+        self.assertEqual([lot.args[0] for lot in self.lot.call_args_list], [["A"], ["B"]])
+        self.assertEqual([lot.args[1]["accords"]["A"]["jours_dette"] for lot in self.lot.call_args_list], [15, 30])
+        for lecture in lire.call_args_list:
+            self.assertEqual(lecture.args, ("Config Prime", "Config Prime"))
+            self.assertTrue(lecture.kwargs["for_update"])
+        self.signal.assert_called_once_with("profils_paiement_actualises", after_commit=True)
+
+
 class TestBadgePaiement(unittest.TestCase):
     def test_il_paie_bien_pas_de_badge(self):
         self.assertEqual(BC.badge_paiement({"niveau": FP.OK, "raison": "", "dette": 0}, {})["badge"], "")

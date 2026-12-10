@@ -212,14 +212,15 @@ def clients_hors_regle(ventes) -> dict[str, dict]:
 # ------------------------------------------------------------------ lecture
 
 
-def regles() -> dict:
+def regles(cfg=None) -> dict:
     """{"groupes": {groupe: règle}, "defaut": règle ou None, "accords": {client: accord}} lu dans « Config Prime »."""
     from customization_app.profils_paiement import appliquer_profil
 
     out = {"groupes": {}, "defaut": None, "accords": {}}
-    if not frappe.db.exists("DocType", "Config Prime") or not frappe.get_meta("Config Prime").has_field("politique_paiement"):
-        return out
-    cfg = frappe.get_cached_doc("Config Prime")
+    if cfg is None:
+        if not frappe.db.exists("DocType", "Config Prime") or not frappe.get_meta("Config Prime").has_field("politique_paiement"):
+            return out
+        cfg = frappe.get_cached_doc("Config Prime")
     for l in cfg.get("politique_paiement") or []:
         regle = {"groupe": l.customer_group or None, "jours_dette": cint(l.jours_dette), "jours_echeance": cint(l.jours_echeance)}
         if l.get("profil_paiement"):

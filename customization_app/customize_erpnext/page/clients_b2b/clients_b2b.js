@@ -263,7 +263,19 @@ class ClientsB2B {
     this.plafonds = new PlafondsB2B(this.$root);
     this.conditions = new ConditionsPaiementB2B(this.$root);
     this.$root.on("reglages-clients-modifies", () => this.conditions.charger());
-    this.$root.on("accord-modifie", () => { this.plafonds.selection.clear(); this.plafonds.charger(); });
+    const profils_modifies = () => {
+      this.activite_a_relire = true;
+      this.plafonds_a_relire = true;
+      this.conditions_a_relire = true;
+      clearTimeout(this.delai_profils);
+      this.delai_profils = setTimeout(() => {
+        if (!this.$root.is(":visible")) return;
+        if (this.onglet === "activite") this.charger();
+        if (this.onglet === "plafonds") this.ouvrir_onglet("plafonds");
+      }, 100);
+    };
+    $(document).on("profils-paiement-actualises", profils_modifies);
+    this.$root.on("accord-modifie", () => { this.plafonds.selection.clear(); profils_modifies(); });
     this.$root.on("click", ".b2b-onglet", (e) => this.ouvrir_onglet(e.currentTarget.dataset.onglet));
     this.$root.on("keydown", ".b2b-onglet", (e) => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
@@ -357,13 +369,20 @@ class ClientsB2B {
       $(el).toggleClass("actif", actif).attr("aria-selected", String(actif)).attr("tabindex", actif ? "0" : "-1");
     });
     this.$root.find("#b2b-panel-activite").prop("hidden", nom !== "activite");
+    if (nom === "activite" && this.activite_a_relire) this.charger();
     this.$root.find("#b2b-panel-plafonds").prop("hidden", nom !== "plafonds");
     this.$root.find("#b2b-panel-repartition").prop("hidden", nom !== "repartition");
     if (nom === "repartition" && !this.repartition.donnees) this.repartition.charger();
     const $ristournes = this.$root.find("#b2b-panel-ristournes").prop("hidden", nom !== "ristournes");
     if (nom === "ristournes" && !$ristournes.find(".rs-wrap").data("charge")) this.charger_ristournes();
-    if (nom === "plafonds" && !this.conditions.donnees) this.conditions.charger();
-    if (nom === "plafonds" && !this.plafonds.donnees) this.plafonds.charger();
+    if (nom === "plafonds" && (!this.conditions.donnees || this.conditions_a_relire)) {
+      this.conditions_a_relire = false;
+      this.conditions.charger();
+    }
+    if (nom === "plafonds" && (!this.plafonds.donnees || this.plafonds_a_relire)) {
+      this.plafonds_a_relire = false;
+      this.plafonds.charger(false, true);
+    }
   }
 
   actualiser() {
@@ -396,6 +415,7 @@ class ClientsB2B {
   }
 
   async charger(actualiser_badges = false) {
+    this.activite_a_relire = false;
     const lecture = ++this.lecture_activite;
     this.$root.find("#b2b-liste").html('<div class="b2b-vide">Chargement…</div>');
     try {
@@ -1032,16 +1052,18 @@ class PlafondsB2B {
     if (busy) this.$root.find("#b2b-page-precedente, #b2b-page-suivante").prop("disabled", true);
     this.etat_selection();
   }
-  async charger(actualiser_badges = false) {
+  async charger(actualiser_badges = false, conserver_selection = false) {
     if (this.ecriture) return;
     const seq = ++this.sequence; this.chargement = true;
-    this.vider_selection("Sélection effacée après actualisation du tableau."); this.verrouiller();
+    if (!conserver_selection) this.vider_selection("Sélection effacée après actualisation du tableau.");
+    this.verrouiller();
     this.$root.find("#b2b-plafonds-liste").html('<div class="b2b-vide" role="status">Lecture des plafonds et des réglages des clients…</div>');
     try {
       const {message} = await frappe.call({method: PLAFONDS_API + ".tableau"});
       if (seq !== this.sequence) return;
       if (!message || !Array.isArray(message.lignes) || !Array.isArray(message.groupes)) throw new Error("Tableau indisponible");
       this.donnees = message;
+      if (conserver_selection) this.selection = new Set(message.lignes.filter(l => this.selection.has(l.client) && plafond_selectionnable(l)).map(l => l.client));
       const $b = this.$root.find("#b2b-filtre-badge"), badge = $b.val();
       $b.html('<option value="">Tous les badges</option><option value="aucun">Badge à actualiser</option>' + (message.badges || []).map(x => `<option value="${b2b_esc(x)}">${b2b_esc(x)}</option>`).join("")).val(badge || "");
       if (message.guide_badges) this.$root.find("#b2b-legende-paiement").html(`<p>${b2b_esc(message.guide_badges.sous_titre)}</p>` + (message.guide_badges.badges || []).map(b => `<p><b>${b2b_esc(b.badge)}</b> · ${b2b_esc(b.phrase)}</p>`).join(""));

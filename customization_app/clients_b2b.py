@@ -361,14 +361,15 @@ def badges_paiement(clients: list[str], actualiser: bool = False) -> dict:
 
     noms = frappe.get_list("Customer", filters={"name": ["in", clients], "customer_group": ["in", GROUPES_B2B]},
                            pluck="name", limit_page_length=12)
+    config = frappe.get_cached_doc("Config Prime")
     resultat, politique = {}, None
     jour = nowdate()
     for nom in noms:
-        cle = f"b2b:badge-paiement:{jour}:{nom}"
+        cle = f"b2b:badge-paiement:{jour}:{config.modified}:{nom}"
         badge = None if cint(actualiser) else frappe.cache.get_value(cle, expires=True)
         if badge is None:
             if politique is None:
-                politique = regles()
+                politique = regles(config)
             calcul = paiement_en_direct(nom, politique=politique)
             badge = {"badge": calcul["badge"], "detail": calcul["detail"]}
             if calcul.get("infobulle"):
