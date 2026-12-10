@@ -36,7 +36,7 @@ from datetime import date, datetime, timedelta
 
 import frappe
 from frappe import _
-from frappe.utils import add_months, getdate, nowdate, strip_html
+from frappe.utils import add_months, cint, getdate, nowdate, strip_html
 
 GROUPES_B2B = ("Technicien", "Quincaillerie", "Compte Pro", "Pro Grand Rayon")
 #: Réservé au responsable B2B et à la direction (demande utilisateur 04/11/2026) — pas à tout vendeur :
@@ -344,6 +344,36 @@ def _champs_badge_paiement() -> list:
     """Les deux champs du badge Paiement sur la fiche client, s'ils existent (posés par badges_client)."""
     meta = frappe.get_meta("Customer")
     return [c for c in ("custom_badge_paiement", "custom_badge_paiement_detail") if meta.has_field(c)]
+
+
+@frappe.whitelist()
+def badges_paiement(clients: list[str], actualiser: bool = False) -> dict:
+    """Calcul de la fiche client en petits lots, pendant la consultation du tableau."""
+    _guard()
+    if isinstance(clients, str):
+        clients = frappe.parse_json(clients)
+    if not isinstance(clients, list) or len(clients) > 12 or not all(isinstance(n, str) for n in clients):
+        frappe.throw(_("Le calcul accepte au plus 12 clients par demande."))
+    if not clients:
+        return {}
+    from customization_app.badges_client import paiement_en_direct
+    from customization_app.politique_paiement import regles
+
+    noms = frappe.get_list("Customer", filters={"name": ["in", clients], "customer_group": ["in", GROUPES_B2B]},
+                           pluck="name", limit_page_length=12)
+    resultat, politique = {}, None
+    jour = nowdate()
+    for nom in noms:
+        cle = f"b2b:badge-paiement:{jour}:{nom}"
+        badge = None if cint(actualiser) else frappe.cache.get_value(cle, expires=True)
+        if badge is None:
+            if politique is None:
+                politique = regles()
+            calcul = paiement_en_direct(nom, politique=politique)
+            badge = {"badge": calcul["badge"], "detail": calcul["detail"]}
+            frappe.cache.set_value(cle, badge, expires_in_sec=300)
+        resultat[nom] = badge
+    return resultat
 
 
 def _dernieres_relances(noms: list) -> dict:
@@ -729,6 +759,8 @@ def fiche(client: str) -> dict:
     aujourd_hui = _d(nowdate())
     base = _charger([groupe], client=client, aujourd_hui=aujourd_hui)
     ligne = base["lignes"][0] if base["lignes"] else None
+    if ligne:
+        ligne["badge_paiement"] = badges_paiement([client], actualiser=True).get(client)
     debut_12m = _d(add_months(aujourd_hui, -12))
     mois = mois_glissants(aujourd_hui, 12)
 

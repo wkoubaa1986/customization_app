@@ -48,6 +48,14 @@
   };
   const arabe = (badge) => ARABE[badge] || "";
 
+  function pastille_compacte(badge, detail) {
+    const style = STYLES[badge];
+    if (!style) return "";
+    const ar = arabe(badge);
+    return `<span class="aw-badge-compact" title="${esc(detail || "")}" style="background:${style[1]};color:${style[3]}">
+      ${ar ? `<bdi lang="ar" dir="rtl">${esc(ar)}</bdi>` : ""}<span>${esc(__(badge))}</span></span>`;
+  }
+
   function pastille(badge, detail, prefixe) {
     const s = STYLES[badge];
     if (!s) return "";
@@ -196,5 +204,5 @@
     $place.find("details").on("toggle", function () { localStorage.setItem("aw_badges_legende", this.open ? "1" : "0"); });
   }
 
-  window.aw_badges = { pastille, pastilles, lignes, legende, arabe, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
+  window.aw_badges = { pastille, pastille_compacte, pastilles, lignes, legende, arabe, lire, oublier: () => Object.keys(connus).forEach((c) => delete connus[c]) };
 })();

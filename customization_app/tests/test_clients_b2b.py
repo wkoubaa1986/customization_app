@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import unittest
 from datetime import date, datetime, timedelta
+from unittest.mock import patch
 
 from customization_app import clients_b2b as B
 
@@ -19,6 +20,28 @@ def _ligne(**kw):
             "nb_bl_12m": 5, "impaye": 0.0, "commercial": "Jamel Aloui"}
     base.update(kw)
     return base
+
+
+class TestBadgesTableau(unittest.TestCase):
+    def test_badges_limites_aux_clients_visibles_et_calcul_commune_avec_la_fiche(self):
+        precedent = {"badge": "En règle", "detail": "Achat confirmé."}
+        actuel = {"badge": "À surveiller", "detail": "Rejet régularisé."}
+        with patch.object(B, "_guard") as guard, patch.object(B, "nowdate", return_value="2026-12-10"), \
+                patch.object(B.frappe, "get_list", return_value=["A", "B"]) as liste, \
+                patch.object(B.frappe, "cache") as cache, \
+                patch("customization_app.politique_paiement.regles", return_value={}) as regles, \
+                patch("customization_app.badges_client.paiement_en_direct", return_value=actuel) as direct:
+            cache.get_value.side_effect = [precedent, None]
+            obtenu = B.badges_paiement('["A","B","inaccessible"]', "0")
+            self.assertEqual(obtenu, {"A": precedent, "B": actuel})
+            guard.assert_called_once()
+            filtres = liste.call_args.kwargs["filters"]
+            self.assertEqual(filtres["customer_group"], ["in", B.GROUPES_B2B])
+            self.assertEqual(filtres["name"], ["in", ["A", "B", "inaccessible"]])
+            regles.assert_called_once()
+            direct.assert_called_once_with("B", politique={})
+            self.assertEqual(B.badges_paiement(["A", "B"], "1"), {"A": actuel, "B": actuel})
+            self.assertEqual(cache.get_value.call_count, 2)
 
 
 class TestAncienneteClient(unittest.TestCase):
