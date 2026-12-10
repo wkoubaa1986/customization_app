@@ -87,15 +87,17 @@ def libelle_court(profil):
 def description_courte(profil):
     banque = profil["jours_banque"]
     if banque == 0:
-        return "Le client règle la totalité du montant à la livraison."
+        return "Le client règle la totalité à la livraison : espèces reçues ou argent effectivement crédité en banque."
     if profil["type"] == "tiers":
         depart = "la fin du mois de livraison" if profil["depart"] == "fin_mois" else "chaque livraison"
-        return f"Le client règle un tiers à 30 jours, un tiers à 60 jours et le solde à 90 jours, à compter de {depart}."
+        return (f"Le client règle un tiers à 30 jours, un tiers à 60 jours et le solde à 90 jours, à compter de {depart}. "
+                "Chaque échéance correspond à des espèces reçues ou à de l’argent effectivement crédité en banque.")
     depart = _depart_libelle(profil)
     if profil["jours_remise"] is None or profil.get("paiement_unique"):
-        return f"Le client règle le solde en une fois sous {banque} jours, à compter de {depart}."
-    return (f"Le client remet le chèque ou la traite sous {profil['jours_remise']} jours et le montant est encaissé "
-            f"sous {banque} jours, à compter de {depart}.")
+        return (f"Le client règle le solde en une fois sous {banque} jours à compter de {depart} : "
+                "espèces reçues ou argent effectivement crédité en banque.")
+    return (f"Le client remet le chèque ou la traite sous {profil['jours_remise']} jours ; l’argent doit être effectivement "
+            f"crédité en banque sous {banque} jours. Les deux délais partent de {depart}.")
 
 
 def catalogue():
