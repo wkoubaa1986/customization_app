@@ -95,7 +95,7 @@ def analyser_client(customer, commande=None, facture=None):
         orders = [commande]
     elif facture:
         orders = liens["commandes"].get(facture, [])
-    sources = lire_commandes(commandes=orders, aujourdhui=jour)
+    sources = lire_commandes(commandes=orders, aujourdhui=jour, inclure_soldees=bool(commande or facture))
     documents = [{"doctype": "Sales Invoice", "name": n} for n in invoices]
     for source in sources.values():
         documents.extend(_documents_source(source))

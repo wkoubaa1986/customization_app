@@ -74,6 +74,57 @@ class TestValorisationLivraison(ReaderTestCase):
         self.assertEqual((values, total, errors), ({"A": -120}, -120, []))
 
 
+class TestReglementFactureGroupee(ReaderTestCase):
+    a, b, autre = ("SAL-ORD-2026-00001", "SAL-ORD-2026-00002", "SAL-ORD-2026-00003")
+
+    def setUp(self):
+        super().setUp()
+        self.p = row(payment_type="Receive", party="CLIENT", company="A&S", paid_from_account_currency="TND",
+                     remarks=f"Montant TND 12,300 pour Sales Order {self.a}\nAmount TND 8.200 allocated to Sales Order {self.b}")
+        self.f = {f: document(f, 80) for f in ("F", "AUTRE")}
+        self.orders = {"F": {self.a, self.b}, "AUTRE": {self.autre}}
+        self.refs = [row(reference_doctype="Sales Invoice", reference_name=f, allocated_amount=m)
+                     for f, m in (("F", 18.5), ("F", 2), ("AUTRE", 7))]
+        self.fiables = dict.fromkeys(self.f, True)
+
+    def parts(self):
+        return lecture._parts_explicites_factures(self.p, self.refs, self.f, self.orders, self.fiables)
+
+    def test_repere_les_parts_par_facture_meme_si_la_source_est_sur_une_autre_facture(self):
+        self.p.custom_source_sales_order = self.autre
+        parts = self.parts()
+        self.assertEqual(list(parts), ["F"])
+        self.assertEqual({c: float(m) for c, m in parts["F"].items()}, {self.a: 12.3, self.b: 8.2})
+        self.p.custom_source_sales_order = self.a
+        self.assertEqual(self.parts(), {})
+
+    def test_ambiguite_commandes_sur_deux_factures_ou_reference_directe(self):
+        self.orders["AUTRE"].add(self.b)
+        self.assertEqual(self.parts(), {})
+        self.orders["AUTRE"].remove(self.b)
+        self.refs.append(row(reference_doctype="Sales Order", reference_name=self.b, allocated_amount=3))
+        self.assertEqual(self.parts(), {})
+        self.refs[-1].allocated_amount = 0
+        self.assertEqual(float(self.parts()["F"][self.b]), 8.2)
+
+    def test_sous_total_explicite_autre_facture_preserve_les_parts_par_commande(self):
+        self.fiables["AUTRE"] = False
+        self.assertEqual(self.parts(), {})
+        self.p.remarks += "\nMontant TND 7 pour Sales Invoice AUTRE"
+        self.assertEqual(float(self.parts()["F"][self.a]), 12.3)
+        self.refs[-1].allocated_amount = 6.999
+        self.assertEqual(self.parts(), {})
+
+    def test_exige_montants_exacts_et_references_fiables(self):
+        for objet, champ, valeur in ((self.p, "custom_remarks", 1), (self.p, "payment_type", "Pay"),
+                                    (self.refs[0], "allocated_amount", 18.499), (self.refs[2], "allocated_amount", -7),
+                                    (self.f["F"], "currency", "EUR"), (self.f["F"], "is_return", 1),
+                                    (self.f["F"], "company", "AUTRE"), (self.f["F"], "customer", "AUTRE"),
+                                    (self.fiables, "F", False)):
+            with self.subTest(champ=champ), patch.dict(objet, {champ: valeur}):
+                self.assertEqual(self.parts(), {})
+
+
 class LectureFixture:
     """Documents fiscaux et requêtes de lecture contrôlés ; aucune méthode d'écriture."""
     def __init__(self):
@@ -98,13 +149,14 @@ class LectureFixture:
         self.returns = {}
         self.return_items = {}
         self.order_taxes = []
+        self.bl_taxes = defaultdict(list)
         self.journals = []
 
     def documents(self, kind, names):
         if kind == "Sales Order":
             return ({}, {}, {}) if self.missing else ({"SO": self.order}, {"SO": self.order_items}, {"SO": self.order_taxes})
         if kind == "Delivery Note":
-            return {"BL": self.bl, **self.returns}, {"BL": self.bl_items, **self.return_items}, defaultdict(list)
+            return {"BL": self.bl, **self.returns}, {"BL": self.bl_items, **self.return_items}, self.bl_taxes
         if kind == "Sales Invoice":
             return self.invoices
         raise AssertionError(kind)
@@ -140,6 +192,26 @@ class LectureFixture:
 
 
 class TestLectureDetteLivree(ReaderTestCase):
+    def test_timbre_sur_bl_integral_rattache_une_seule_fois_a_sa_date(self):
+        fixture = LectureFixture()
+        timbre = row(charge_type="Actual", base_tax_amount_after_discount_amount=1,
+                     account_head="Timbre", description="Timbre fiscal")
+        fixture.order_taxes = [timbre]
+        fixture.bl_taxes["BL"] = [timbre.copy()]
+        fixture.order.base_grand_total = fixture.bl.base_grand_total = 1001
+        fixture.bl_items[0].base_amount = fixture.bl_items[0].base_net_amount = 1000
+        fixture.bl_items[0].qty = fixture.bl_items[0].stock_qty = 10
+        fixture.payments = fixture.payments[:1]
+        fixture.debts["SO"]["montant"] = fixture.components["SO"][0]["montant"] = 1001
+        source = fixture.read()
+        v = ventiler_commande(source, "2026-12-10")
+        self.assertEqual((source["total"], source["livraisons"][0]["montant"], source["frais_fixes"]), (1001, 1001, []))
+        self.assertEqual((v["livree"], v["livree_non_datee"], v["a_rapprocher"]), (1001, 0, 0))
+        self.assertEqual(v["rapprochement"]["frais_identifies"], 1)
+        self.assertTrue(any("Timbre fiscal" in p["description"] for p in v["rapprochement"]["preuves"]))
+        fixture.bl_taxes["BL"][0]["account_head"] = "Autre frais"
+        self.assertEqual(fixture.read()["livraisons"][0]["montant"], 1000)
+
     def test_reliquat_refuse_si_societe_piece_dette_ou_couverture_incoherente(self):
         def scenario():
             fixture = LectureFixture()

@@ -12,7 +12,8 @@ import frappe
 
 UNITE = Decimal('.001')
 HORS_COMMANDE = '__hors_commande__'
-MENTION = re.compile(r'(?:Montant|Amount)\s+([A-Z]{3})\s+([\d.,]+)\s+(?:pour|allocated to)\s+Sales Order\s+(SAL-ORD-\d{4}-\d+)', re.I)
+MENTION = re.compile(r'(?:Montant|Amount)\s+([A-Z]{3})\s+([\d.,]+)\s+(?:pour|allocated to)\s+'
+                     r'(?:Sales Order\s+(SAL-ORD-\d{4}-\d+)|Sales Invoice\s+([^\s,;]+))', re.I)
 
 
 def d(v):
@@ -35,20 +36,26 @@ def repartir_montant(montant, poids):
     return parts
 
 
-def mentions(m, facture):
-    parts = defaultdict(Decimal)
-    for devise, montant, commande in MENTION.findall(m.get('remarque') or ''):
-        if devise.upper() != m.get('devise') or commande not in facture['poids']:
+def montants_mentionnes(remarque, devise_compte):
+    """Parts enregistrées par le générateur de remarques ERPNext, en devise du compte client."""
+    parts = {"Sales Order": defaultdict(Decimal), "Sales Invoice": defaultdict(Decimal)}
+    for devise, montant, commande, facture in MENTION.findall(remarque or ''):
+        if devise.upper() != devise_compte:
             continue
         if ',' in montant and '.' in montant:
             montant = montant.replace(',', '') if montant.rfind('.') > montant.rfind(',') else montant.replace('.', '').replace(',', '.')
         else:
             montant = montant.replace(',', '.')
         try:
-            parts[commande] += d(montant)
+            parts["Sales Order" if commande else "Sales Invoice"][commande or facture] += d(montant)
         except InvalidOperation:
             continue
     return parts
+
+
+def mentions(m, facture):
+    parts = montants_mentionnes(m.get('remarque'), m.get('devise'))["Sales Order"]
+    return {commande: part for commande, part in parts.items() if commande in facture['poids']}
 
 
 def ventiler(mouvements, factures):

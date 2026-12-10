@@ -78,7 +78,8 @@ def expliquer_rapprochement(donnees, ventilation):
     lots = donnees.get("livraisons") or []
     dettes = donnees.get("dettes") or []
     couvertures = donnees.get("couvertures") or []
-    frais = donnees.get("frais_fixes") or []
+    frais_sur_bl = lots[0].get("frais_fixes") if len(lots) == 1 else []
+    frais = frais_sur_bl or donnees.get("frais_fixes") or []
     identites_valides = bool(commande and client and commande == _nom(ventilation.get("commande"))
                             and client == _nom(ventilation.get("client")))
     noms_bl = [_nom(l.get("bl")) for l in lots]
@@ -86,7 +87,8 @@ def expliquer_rapprochement(donnees, ventilation):
     identites_valides = bool(identites_valides and noms_bl and all(noms_bl)
                             and len(noms_bl) == len(set(noms_bl))
                             and all(_date_valide(l.get("jour")) for l in lots)
-                            and pieces_dette and all(p and not p.startswith("solde:") for p in pieces_dette)
+                            and (pieces_dette or any(_nom(c.get("piece")) and c.get("montant") for c in couvertures))
+                            and all(p and not p.startswith("solde:") for p in pieces_dette)
                             and len(pieces_dette) == len(set(pieces_dette)))
     for ligne in (*dettes, *couvertures):
         cibles = ligne.get("cibles") or []
@@ -127,11 +129,17 @@ def expliquer_rapprochement(donnees, ventilation):
         if len(clefs) != len(set(clefs)):
             frais_documentes = False
             motifs.append("Des frais fixes identiques sont répétés : leur montant doit être vérifié.")
-    frais_prouves = bool(entierement_livree and donnees.get("fifo_fiable", True)
-                         and not couvertures and frais_documentes
-                         and total_dettes == commercial + total_frais
-                         and inconnu + affecte_commande >= total_frais)
-    if frais_prouves:
+    if entierement_livree and frais_documentes and frais_sur_bl:
+        lot = lots[0]
+        libelles = ", ".join(dict.fromkeys(_nom(f.get("description")) or f["compte"] for f in frais))
+        preuves.append({"description": f"{total_frais:.3f} DT de frais ({libelles}) figurent sur la commande "
+                        f"et sur le bon de livraison {lot['bl']} du {lot['jour']}. Ils sont inclus dans le TTC du bon.",
+                        "documents": _documents(donnees, ajouter_livraisons=True)})
+        if not couvertures and total_dettes == commercial:
+            resultat["frais_identifies"] = float(total_frais)
+    elif (entierement_livree and donnees.get("fifo_fiable", True) and not couvertures and frais_documentes
+            and not frais_sur_bl and total_dettes == commercial + total_frais
+            and inconnu + affecte_commande >= total_frais):
         resultat["frais_identifies"] = float(total_frais)
         resultat["frais_a_rapprocher"] = float(min(inconnu, total_frais))
         resultat["reste_a_expliquer"] = float(inconnu - min(inconnu, total_frais))
@@ -159,6 +167,16 @@ def expliquer_rapprochement(donnees, ventilation):
     for preuve in donnees.get("preuves_rapprochement") or []:
         facture = _nom(preuve.get("facture"))
         champ = preuve.get("champ")
+        if (preuve.get("regle") == "montant_explicite_reglement" and preuve.get("commande") == commande
+                and facture in (donnees.get("factures") or [])
+                and any(c.get("piece") == preuve["piece"] for c in couvertures)):
+            piece = preuve["piece"]
+            montant = _montant(preuve["montant"])
+            preuves.append({"description": f"Le règlement {piece} attribue {montant:.3f} {preuve['devise']} "
+                            f"à la commande {commande} sur la facture {facture}.",
+                            "documents": [{"doctype": "Payment Entry", "name": piece},
+                                          {"doctype": "Sales Invoice", "name": facture},
+                                          {"doctype": "Sales Order", "name": commande}]})
         if facture and champ in libelles_champs and preuve.get("apres") and preuve.get("chemin"):
             preuves.append({"description": f"Le lien de {libelles_champs[champ]} de la facture {facture} "
                             "est retrouvé par ses références natives.",

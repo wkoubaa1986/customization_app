@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from decimal import Decimal
 
 import frappe
 from frappe.utils import flt, getdate, nowdate
+from customization_app.affectations_factures_prime import montants_mentionnes
 from customization_app.rapprochement_liens import charger_liens_factures
 
 
@@ -123,6 +125,78 @@ def _valoriser(header, items, taxes):
     return rounded, flt(commercial, 3), flt(fees, 3), errors
 
 
+def _frais_sur_bl_unique(vente, bl, lignes, taxes, commandes_par_ligne):
+    """Un frais identique, porté par la commande et son unique BL intégral, a la date de ce BL."""
+    frais = vente["frais_fixes"]
+    if (not frais or not vente["complet"] or not vente["fifo_fiable"] or vente["montant_non_livre"]
+            or vente.get("bls_avec_retour") or len(vente["livraisons"]) != 1):
+        return
+    lot = vente["livraisons"][0]
+    if not lignes or not all(commandes_par_ligne.get(r.so_detail) == vente["commande"] for r in lignes):
+        return
+    attendus = {(f["compte"], f["montant"]) for f in frais}
+    constates = [(r.account_head, flt(r.base_tax_amount_after_discount_amount, 3)) for r in taxes
+                 if r.charge_type == "Actual" and r.base_tax_amount_after_discount_amount]
+    if (attendus != set(constates) or len(attendus) != len(frais) or len(attendus) != len(constates)
+            or any(not compte or montant <= 0 for compte, montant in attendus)):
+        return
+    ttc = flt(vente["total"] + sum(f["montant"] for f in frais), 3)
+    if lot["montant"] != vente["total"] or ttc != flt(bl.base_grand_total, 3):
+        return
+    lot.update(montant=ttc, frais_fixes=frais)
+    vente.update(total=ttc, frais_fixes=[])
+
+
+def _parts_explicites_factures(paiement, refs, factures, commandes, fiables):
+    """Lire les montants par commande conservés sur le règlement après facturation mensuelle."""
+    if (paiement.payment_type != "Receive" or paiement.custom_remarks
+            or not paiement.remarks or not paiement.paid_from_account_currency):
+        return {}
+    totaux, origines = defaultdict(Decimal), defaultdict(set)
+    for r in refs:
+        ref = r.reference_name
+        if not r.allocated_amount:
+            continue
+        if r.allocated_amount < 0:
+            return {}
+        if r.reference_doctype == "Sales Order":
+            origines[ref].add(("Sales Order", ref))
+            continue
+        facture = factures.get(ref)
+        if (r.reference_doctype != "Sales Invoice" or not facture or facture.is_return
+                or facture.customer != paiement.party or facture.company != paiement.company
+                or facture.currency != paiement.paid_from_account_currency):
+            return {}
+        totaux[ref] += Decimal(str(r.allocated_amount))
+    if not any(len(commandes[f]) > 1 for f in totaux):
+        return {}
+    mentions = montants_mentionnes(paiement.remarks, paiement.paid_from_account_currency)
+    a_repartir = {}
+    for ref, total in totaux.items():
+        sur_facture = mentions["Sales Invoice"].get(ref)
+        if sur_facture == total:
+            # Cette part est déjà justifiée sur sa facture. Elle ne consomme
+            # aucune des lignes de remarque qui nomment une commande.
+            continue
+        if sur_facture or not fiables.get(ref):
+            return {}
+        a_repartir[ref] = total
+        for c in commandes[ref]:
+            origines[c].add(("Sales Invoice", ref))
+    montants = mentions["Sales Order"]
+    result = {}
+    for f, total in a_repartir.items():
+        # La commande d’origine reste prioritaire sur sa propre facture. Elle
+        # ne décrit pas le reliquat de ce règlement affecté à une autre facture.
+        if len(commandes[f]) < 2 or paiement.custom_source_sales_order in commandes[f]:
+            continue
+        parts = {c: montants[c] for c in commandes[f] if c in montants}
+        if (parts and sum(parts.values()) == total and all(m > 0 for m in parts.values())
+                and all(len(origines[c]) == 1 for c in parts)):
+            result[f] = parts
+    return result
+
+
 def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
     """Entrées du moteur pur, une par commande en dette, sans sauvegarde ni rapprochement ERP."""
     from customization_app.rapport_prime import _dettes_ouvertes, _pieces_dettes_ouvertes
@@ -169,7 +243,6 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
         vals, total, fees, errors = _valoriser(h, order_items[c], order_taxes[c])
         out[c]["total"] = total
         if fees:
-            out[c]["anomalies"].append(f"Frais fixes de commande isolés : {fees:.3f} DT")
             out[c]["frais_fixes"] = [
                 {"doctype": "Sales Order", "name": c, "compte": t.get("account_head"),
                  "description": t.get("description") or t.get("account_head") or "Frais fixes",
@@ -294,17 +367,24 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
             if amount < -EPS:
                 flag([c], f"{name} : valeur livrée négative après retours");continue
             out[c]["livraisons"].append({"bl": name, "jour": str(dns[name].jour), "montant": flt(max(0, amount), 3)})
+        if out[c]["frais_fixes"]:
+            if len(out[c]["livraisons"]) == 1:
+                bl = out[c]["livraisons"][0]["bl"]
+                _frais_sur_bl_unique(out[c], dns[bl], dn_items[bl], dn_taxes[bl], line_order)
+            if out[c]["frais_fixes"]:
+                isoles = sum(f["montant"] for f in out[c]["frais_fixes"])
+                out[c]["anomalies"].append(f"Frais fixes de commande isolés : {isoles:.3f} DT")
 
     piece_names = {d["piece"] for c in out for d in components.get(c, []) if d.get("piece")}
     clients = tuple({v["client"] for v in out.values()})
     payments = {r.name: r for r in frappe.db.sql(
         "SELECT name, party, company, payment_type, posting_date, paid_to, paid_from, mode_of_payment, "
-        "source_exchange_rate, custom_source_sales_order, reference_no, remarks "
+        "source_exchange_rate, paid_from_account_currency, custom_source_sales_order, reference_no, remarks, custom_remarks "
         "FROM `tabPayment Entry` WHERE docstatus=1 AND party_type='Customer' AND party IN %s "
         "AND (posting_date<=%s OR name IN %s)", (clients, today, tuple(piece_names) or ("",)), as_dict=True)}
     payment_refs = defaultdict(list)
     if payments:
-        for r in frappe.db.sql("SELECT name,parent,reference_doctype,reference_name,allocated_amount FROM `tabPayment Entry Reference` WHERE parent IN %s AND reference_doctype IN ('Sales Order','Sales Invoice')", (tuple(payments),), as_dict=True):
+        for r in frappe.db.sql("SELECT name,parent,reference_doctype,reference_name,allocated_amount FROM `tabPayment Entry Reference` WHERE parent IN %s", (tuple(payments),), as_dict=True):
             payment_refs[r.parent].append(r)
     invoice_names = {r.reference_name for rr in payment_refs.values() for r in rr if r.reference_doctype == "Sales Invoice"}
     journals = frappe.db.sql(
@@ -365,16 +445,20 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
         # Le préfixe habituel garde aussi visible une référence vers un BL supprimé.
         return bool(reference and (reference in referenced_bls or reference.startswith("MAT-DN-")))
 
-    def destinations(kind, name, source=None, client=None):
+    def destinations(kind, name, source=None, client=None, piece=None, doctype="Payment Entry"):
         if kind == "Sales Order":
             return [name] if name in out and (not client or out[name]["client"] == client) else []
         choices = invoice_orders.get(name, set())
-        if source and source in choices and source in out:
+        if source and source in choices:
             chosen = [source]
         elif len(choices) == 1:
             chosen = list(choices)
         else:
-            flag(choices, f"{name} : règlement de facture multi-commandes sans affectation précise")
+            message = f"La pièce {piece} est affectée à la facture {name}. La part de chaque commande reste à identifier."
+            flag(choices, message)
+            for c in choices.intersection(out):
+                out[c].setdefault("motif_facture_groupee", message)
+                out[c].setdefault("documents_consultes", []).append({"doctype": doctype, "name": piece})
             return []
         return [c for c in chosen if c in out and (not client or out[c]["client"] == client)]
 
@@ -446,20 +530,39 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
             # Un chèque devenu impayé porte le même nom que la dette nette native.
             # Le papier initial ne peut aussi couvrir la commande une deuxième fois.
             continue
-        for r in payment_refs[name]:
-            cs = destinations(r.reference_doctype, r.reference_name, p.custom_source_sales_order, p.party)
-            if p.mode_of_payment == "Avoir client":
-                flag(cs, f"{name} : avoir utilisé à rapprocher des retours")
+        refs = payment_refs[name]
+        par_facture = ({} if explicit_bl(p.reference_no) else
+                       _parts_explicites_factures(p, refs, sis, invoice_orders, liens.get("factures_fiables", {})))
+        traites = set()
+        for r in refs:
+            if not r.allocated_amount or r.reference_doctype not in ("Sales Order", "Sales Invoice"):
                 continue
-            for c in cs:
+            ref = r.reference_name
+            explicites = r.reference_doctype == "Sales Invoice" and ref in par_facture
+            if explicites:
+                if ref in traites:
+                    continue
+                traites.add(ref)
+                parts = {c: float(m) for c, m in par_facture[ref].items() if c in out and out[c]["client"] == p.party}
+            else:
+                cs = destinations(r.reference_doctype, ref, p.custom_source_sales_order, p.party, name)
+                parts = {c: _n(r.allocated_amount) for c in cs}
+            if p.mode_of_payment == "Avoir client":
+                flag(parts, f"{name} : avoir utilisé à rapprocher des retours")
+                continue
+            for c, montant in parts.items():
                 targets = ([p.reference_no] if explicit_bl(p.reference_no)
                            else sorted(invoice_lots.get((r.reference_name, c), set()) & valid_lots[c]) if r.reference_doctype == "Sales Invoice" else [])
-                cover(c, name, _n(r.allocated_amount) * (_n(p.source_exchange_rate) or 1) * (1 if p.payment_type == "Receive" else -1), targets, p.posting_date, p.company, p.party)
+                base = montant * (_n(p.source_exchange_rate) or 1) * (1 if p.payment_type == "Receive" else -1)
+                cover(c, name, base, targets, p.posting_date, p.company, p.party)
+                if explicites:
+                    out[c]["preuves_rapprochement"].append({"piece": name, "facture": ref, "commande": c,
+                        "montant": montant, "devise": p.paid_from_account_currency, "regle": "montant_explicite_reglement"})
     for row in journals:
         if row.voucher_type == "Credit Note":
             # Le retour physique a déjà réduit la valeur livrée/commandée.
             continue
-        cs = destinations(row.dt, row.dn, client=row.party)
+        cs = destinations(row.dt, row.dn, client=row.party, piece=row.piece, doctype="Journal Entry")
         for c in cs:
             targets = sorted(invoice_lots.get((row.dn, c), set()) & valid_lots[c]) if row.dt == "Sales Invoice" else []
             cover(c, row.piece, _n(row.montant), targets, row.jour, row.company, row.party, "Journal Entry")

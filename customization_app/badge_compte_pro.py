@@ -374,6 +374,7 @@ def paiement(client, jour=None, *, config=None, groupe=None):
             pluck="name", limit_page_length=1):
         doute = True
     non_datee = 0.
+    exemples_non_repartis = []
     for c, v in ventes.items():
         ventilation = _ventilation_ouverte(v, jour) if any(flt(d.get("montant")) > 0 for d in v["dettes"]) else None
         part_non_datee = flt((ventilation or {}).get("livree_non_datee"), 3)
@@ -393,7 +394,11 @@ def paiement(client, jour=None, *, config=None, groupe=None):
         for ligne in lignes:
             ligne["commande"] = c
         termes.extend(lignes)
-        doute |= incertain and (bool(v["dettes"]) or any(getdate(l["jour"]) >= add_months(debut,-4) for l in v["livraisons"]))
+        if incertain and (bool(v["dettes"]) or any(getdate(l["jour"]) >= add_months(debut,-4) for l in v["livraisons"])):
+            doute = True
+            if v.get("motif_facture_groupee"):
+                dernier_bl = max((getdate(l["jour"]) for l in v["livraisons"]), default=debut)
+                exemples_non_repartis.append((dernier_bl, c, v["motif_facture_groupee"]))
     for f in lire_factures(factures_client, jour).values():
         if f["etat"] == "a_rapprocher":
             doute = True
@@ -406,5 +411,10 @@ def paiement(client, jour=None, *, config=None, groupe=None):
                            ouvert=flt(ouvert), reste=flt(f["solde"]), retard=f["retard"]))
     if dette >= PP.SEUIL and not any(t["reste"] > 0 or t.get("a_encaisser", 0) > 0 for t in termes):
         doute = True
-    return classer(termes, 0, doute, dette, jour, rejet_regle=any(i["regle_le"] > debut for i in regles),
-                   non_datee=non_datee)
+    resultat = classer(termes, 0, doute, dette, jour, rejet_regle=any(i["regle_le"] > debut for i in regles),
+                       non_datee=non_datee)
+    if resultat["badge"] == RAPPROCHER and exemples_non_repartis:
+        exemple = max(exemples_non_repartis)[2]
+        resultat["detail"] += " " + exemple
+        resultat["infobulle"]["motifs"].append(exemple)
+    return resultat
