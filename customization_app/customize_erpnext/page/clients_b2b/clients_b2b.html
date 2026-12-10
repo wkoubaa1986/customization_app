@@ -153,7 +153,12 @@
   <nav class="b2b-onglets" role="tablist" aria-label="Clients B2B">
     <button class="b2b-onglet actif" id="b2b-tab-activite" data-onglet="activite" role="tab" aria-selected="true" aria-controls="b2b-panel-activite">Activité clients</button>
     <button class="b2b-onglet" id="b2b-tab-plafonds" data-onglet="plafonds" role="tab" aria-selected="false" aria-controls="b2b-panel-plafonds" tabindex="-1">Plafond de dette &amp; accord de paiement</button>
+    <button class="b2b-onglet" id="b2b-tab-ristournes" data-onglet="ristournes" role="tab" aria-selected="false" aria-controls="b2b-panel-ristournes" tabindex="-1" hidden>Ristournes</button>
   </nav>
+  <section id="b2b-panel-ristournes" role="tabpanel" aria-labelledby="b2b-tab-ristournes" hidden>
+    <button type="button" class="btn btn-default btn-sm" id="b2b-recharger-ristournes">Recharger les ristournes</button>
+    <div class="rs-wrap"></div>
+  </section>
   <section class="b2b-activite-panel" id="b2b-panel-activite" role="tabpanel" aria-labelledby="b2b-tab-activite">
   <div class="b2b-card">
     <div class="b2b-intro" id="b2b-intro">Chargement…</div>

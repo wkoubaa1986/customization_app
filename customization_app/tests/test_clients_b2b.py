@@ -115,15 +115,15 @@ class TestPalier(unittest.TestCase):
         self.assertIn('"palier": palier(ca_ristourne, grille)', source)
 
     def test_la_page_mene_aux_ristournes(self):
-        # Sa demande du 06/12/2026 : le bouton de la page Ristournes sur Clients B2B (en tête, et dans la fiche d'un client).
+        # L’onglet et le raccourci de la fiche ouvrent la même vue dans Clients B2B.
         import os
         chemin = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "customize_erpnext", "page",
                               "clients_b2b", "clients_b2b.js")
         with open(chemin, encoding="utf-8") as f:
             page = f.read()
-        self.assertIn('add_inner_button("💰 Ristournes", () => frappe.set_route("ristournes"))', page)
-        self.assertIn('href="/app/ristournes"', page)
-        self.assertEqual(page.count("b2b_voit_ristournes()"), 2)                  # jamais montré à qui serait refusé
+        self.assertIn('if (b2b_voit_ristournes())', page)
+        self.assertIn('this.ouvrir_onglet("ristournes")', page)
+        self.assertIn("/assets/booking_ristourne/js/vue_ristournes.js", page)
 
     def test_dernier_palier(self):
         self.assertNotIn("prochain", B.palier(9000.0, self.PALIERS))

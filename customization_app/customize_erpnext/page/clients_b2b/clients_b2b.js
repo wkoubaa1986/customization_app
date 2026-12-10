@@ -6,8 +6,6 @@
 frappe.pages["clients-b2b"].on_page_load = function (wrapper) {
   frappe.ui.make_app_page({ parent: wrapper, title: "Clients B2B", single_column: true });
   $(wrapper).find(".layout-main-section").html(frappe.render_template("clients_b2b", {}));
-  // Vers la page Ristournes (barèmes, gains, cagnottes) — elle a déjà son bouton « Clients B2B » pour revenir.
-  if (b2b_voit_ristournes()) wrapper.page.add_inner_button("💰 Ristournes", () => frappe.set_route("ristournes"));
   wrapper.b2b = new ClientsB2B(wrapper);
 };
 frappe.pages["clients-b2b"].on_page_show = function (wrapper) {
@@ -26,7 +24,7 @@ frappe.pages["clients-b2b"].on_page_show = function (wrapper) {
 };
 
 const B2B_API = "customization_app.clients_b2b";
-/** Les rôles de la page Ristournes (booking_ristourne) : sans eux, pas de bouton qui mène à un refus. */
+/** Mêmes rôles de lecture que la page Ristournes (booking_ristourne). */
 const b2b_voit_ristournes = () => ["System Manager", "Sales Manager"].some((r) => frappe.user.has_role(r));
 const b2b_esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
 const b2b_m = (v) => (v == null ? "—" : format_currency(v, "TND", 0));
@@ -87,6 +85,12 @@ class ClientsB2B {
     this.donnees = null;
     this.pret = true;
     this.onglet = "activite";
+    this.onglets = ["activite", "plafonds"];
+    if (b2b_voit_ristournes()) {
+      this.onglets.push("ristournes");
+      this.$root.find("#b2b-tab-ristournes").prop("hidden", false);
+      this.$root.find("#b2b-recharger-ristournes").on("click", () => this.charger_ristournes());
+    }
     this.plafonds = new PlafondsB2B(this.$root);
     this.conditions = new ConditionsPaiementB2B(this.$root);
     this.$root.on("reglages-clients-modifies", () => this.conditions.charger());
@@ -95,7 +99,7 @@ class ClientsB2B {
     this.$root.on("keydown", ".b2b-onglet", (e) => {
       if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
       e.preventDefault();
-      const noms = ["activite", "plafonds"], index = noms.indexOf(this.onglet);
+      const noms = this.onglets, index = noms.indexOf(this.onglet);
       const nom = e.key === "Home" ? noms[0] : e.key === "End" ? noms[noms.length - 1] : noms[(index + (e.key === "ArrowRight" ? 1 : -1) + noms.length) % noms.length];
       this.ouvrir_onglet(nom);
       this.$root.find(`#b2b-tab-${nom}`).trigger("focus");
@@ -177,7 +181,7 @@ class ClientsB2B {
 
   ouvrir_onglet(nom) {
     if (nom === "conditions") nom = "plafonds";
-    if (!["activite", "plafonds"].includes(nom)) return;
+    if (!this.onglets.includes(nom)) return;
     this.onglet = nom;
     this.$root.find(".b2b-onglet").each((_i, el) => {
       const actif = el.dataset.onglet === nom;
@@ -185,13 +189,32 @@ class ClientsB2B {
     });
     this.$root.find("#b2b-panel-activite").prop("hidden", nom !== "activite");
     this.$root.find("#b2b-panel-plafonds").prop("hidden", nom !== "plafonds");
+    const $ristournes = this.$root.find("#b2b-panel-ristournes").prop("hidden", nom !== "ristournes");
+    if (nom === "ristournes" && !$ristournes.find(".rs-wrap").data("charge")) this.charger_ristournes();
     if (nom === "plafonds" && !this.conditions.donnees) this.conditions.charger();
     if (nom === "plafonds" && !this.plafonds.donnees) this.plafonds.charger();
   }
 
   actualiser() {
+    if (this.onglet === "ristournes") return this.charger_ristournes();
     if (this.onglet === "plafonds") return Promise.all([this.plafonds.charger(), this.conditions.charger()]);
     return this.charger();
+  }
+
+  async charger_ristournes() {
+    if (!this.onglets.includes("ristournes") || this.ristournes_en_cours) return;
+    this.ristournes_en_cours = true;
+    const $vue = this.$root.find("#b2b-panel-ristournes .rs-wrap");
+    const $recharger = this.$root.find("#b2b-recharger-ristournes").prop("disabled", true);
+    try {
+      const vue = await import(`/assets/booking_ristourne/js/vue_ristournes.js?v=${encodeURIComponent(window._version_number || "")}`);
+      await vue.rs_charger($vue);
+    } catch (erreur) {
+      $vue.text("Impossible d’ouvrir les ristournes. Cliquez sur Recharger les ristournes pour réessayer.");
+    } finally {
+      this.ristournes_en_cours = false;
+      $recharger.prop("disabled", false);
+    }
   }
 
   maj_selection() {
@@ -638,7 +661,7 @@ class ClientsB2B {
         <div class="case"><div class="t">Ristourne ${new Date().getFullYear()}</div><div class="v">${p ? p.taux + " %" : "—"}</div>
           <div class="b2b-muted">CA année ${b2b_m(l.ca_ht_annee)}${p && p.prochain ? ` · +${b2b_m(p.prochain.manque)} pour ${p.prochain.taux} %` : ""}${r.acquise != null ? ` · acquise ${b2b_m(r.acquise)}, utilisée ${b2b_m(r.utilisee)}` : ""}</div>
           ${(r.comptes_lies || []).length ? `<div class="b2b-muted">Compté avec ${b2b_esc(r.comptes_lies.join(", "))} : ${b2b_m(r.ca_commun)} d’achats à eux tous, une seule cagnotte.</div>` : ""}
-          ${b2b_voit_ristournes() ? '<div style="margin-top:4px;"><a class="btn btn-xs btn-default" href="/app/ristournes" target="_blank" title="Barèmes, gains et cagnottes">💰 Ristournes</a></div>' : ""}</div>
+          ${this.onglets.includes("ristournes") ? '<div style="margin-top:4px;"><button type="button" class="btn btn-xs btn-default b2b-voir-ristournes">Voir les ristournes</button></div>' : ""}</div>
         <div class="case"><div class="t">Commercial</div><div class="v" style="font-size:13px">${b2b_esc(l.commercial || "—")}</div><div class="b2b-muted">visite ${l.derniere_visite ? b2b_date(l.derniere_visite) : "jamais"}</div></div>
         <div class="case"><div class="t">Zone</div><div class="v" style="font-size:13px">${b2b_esc(b2b_secteur(l))}</div>
           <div class="b2b-muted">${b2b_esc((l.geo || {}).ville || "")}${(l.geo || {}).gouvernorat ? ` (${b2b_esc(l.geo.gouvernorat)})` : ""}${(l.geo || {}).ligne ? `<br>${b2b_esc(l.geo.ligne)}` : ""}${(l.geo || {}).lien ? ` <a href="${b2b_esc(l.geo.lien)}" target="_blank">🗺 carte</a>` : ""}</div>
@@ -660,6 +683,11 @@ class ClientsB2B {
         : '<div class="b2b-muted">Aucune visite dans une tournée commerciale. « 🧭 Mettre en tournée » pour en planifier une.</div>'}
       ${comm ? `<h5>Commentaires</h5><table><tbody>${comm}</tbody></table>` : ""}
     </div>`);
+    dlg.$body.on("click", ".b2b-voir-ristournes", () => {
+      dlg.hide();
+      this.ouvrir_onglet("ristournes");
+      this.$root.find("#b2b-tab-ristournes").trigger("focus");
+    });
     dlg.$body.on("click", ".b2b-autour-btn", (e) => {
       const g = l.geo || {};
       this.autour = { client, nom: l.nom || client, km: Number(e.currentTarget.dataset.km), lat: g.lat, lng: g.lng };
