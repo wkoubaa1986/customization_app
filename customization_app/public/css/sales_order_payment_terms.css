@@ -12,7 +12,10 @@
 .so-choix-condition summary::-webkit-details-marker { display:none; }
 .so-choix-condition summary::after { content:"▾"; position:absolute; right:10px; top:7px; }
 .so-choix-condition[open] summary::after { content:"▴"; }
-.so-choix-condition small { display:block; font-size:11px; font-style:italic; color:var(--text-muted); }
+.so-choix-condition small {
+	display:block; margin-top:4px; font-size:12px; line-height:1.4;
+	font-style:italic; color:var(--text-muted); white-space:normal;
+}
 .so-choix-options {
 	max-height: min(45vh, 360px); overflow:auto; margin:3px 0;
 	border:1px solid var(--border-color); border-radius:var(--border-radius);

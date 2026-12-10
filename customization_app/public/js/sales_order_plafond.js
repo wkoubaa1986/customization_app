@@ -4,6 +4,21 @@
   const CLASS = "so-plafond-livre";
   const esc = (x) => frappe.utils.escape_html(x == null ? "" : String(x));
   const montant = (x) => format_currency(Number(x) || 0, "TND", 3);
+  let styleConditions;
+
+  function chargerStyleConditions() {
+    if (!styleConditions) {
+      styleConditions = new Promise((resolve) => {
+        const lien = document.createElement("link");
+        lien.rel = "stylesheet";
+        lien.href = "/assets/customization_app/css/sales_order_payment_terms.css?v=profils-20261210";
+        lien.onload = () => resolve(true);
+        lien.onerror = () => { lien.remove(); styleConditions = null; resolve(false); };
+        document.head.appendChild(lien);
+      });
+    }
+    return styleConditions;
+  }
 
   function choixCondition(frm, disponibles, heritee) {
     const nom = "custom_condition_paiement_commande";
@@ -22,21 +37,21 @@
     if (ancien.data("cle") === cle) return;
     ancien.remove();
     const courant = choix.find(p => p.nom === valeur);
-    const menu = $('<details class="so-choix-condition"></details>').data("cle", cle).appendTo($zone);
+    const menu = $('<details class="so-choix-condition" hidden></details>').data("cle", cle).appendTo($zone);
     const titre = $('<summary></summary>').attr("aria-label", "Condition particulière à cette commande").appendTo(menu);
     $("<span>").text(valeur || "Utiliser l’accord du client").appendTo(titre);
-    $("<small>").text(courant?.description || "").appendTo(titre);
+    $("<small>").append($("<em>").text(courant?.description || "")).appendTo(titre);
     const liste = $('<div class="so-choix-options" role="group" aria-label="Conditions disponibles"></div>').appendTo(menu);
     choix.forEach(p => {
       const bouton = $('<button type="button"></button>').attr("aria-pressed", p.nom === valeur ? "true" : "false").appendTo(liste);
       $("<span>").text(p.nom || "Utiliser l’accord du client").appendTo(bouton);
-      $("<small>").text(p.description).appendTo(bouton);
+      $("<small>").append($("<em>").text(p.description)).appendTo(bouton);
       bouton.on("click", () => {
         menu.prop("open", false);
         titre.trigger("focus");
         frm.set_value(nom, p.nom);
         titre.children("span").text(p.nom || "Utiliser l’accord du client");
-        titre.children("small").text(p.description);
+        titre.find("small em").text(p.description);
       });
     });
     menu.on("focusout", e => {
@@ -50,7 +65,14 @@
       const i = boutons.index(e.target);
       boutons.eq(i < 0 ? (e.key === "ArrowDown" ? 0 : -1) : (i + (e.key === "ArrowDown" ? 1 : -1) + boutons.length) % boutons.length).trigger("focus");
     });
-    $zone.addClass("so-choix-actif");
+    // Le script peut être actualisé avant les styles d'un onglet déjà ouvert.
+    // Garder le sélecteur natif tant que la liste enrichie ne peut pas être mise en forme.
+    chargerStyleConditions().then(charge => {
+      if (!menu[0].isConnected) return;
+      if (!charge) { menu.remove(); $zone.removeClass("so-choix-actif"); return; }
+      menu.prop("hidden", false);
+      $zone.addClass("so-choix-actif");
+    });
   }
 
   function panneau(frm) {
