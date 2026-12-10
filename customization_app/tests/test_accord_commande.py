@@ -9,6 +9,26 @@ from customization_app.tests.test_credit_facture import facture
 
 
 class TestAccordsCommande(TestCase):
+    def test_cheque_livraison_reception_j2_et_banque_j7_depuis_le_meme_bl(self):
+        doc = frappe._dict({A.CHAMP: P.PROFILS["2_7"]["nom"]})
+        regle = A.regle_choisie(doc, P.regle_comptant())
+        self.assertEqual(P.presentation_condition(regle)["condition_paiement"], "Chèque ou traite à la livraison")
+        self.assertEqual((regle["jours_dette"], regle["jours_echeance"], regle["depart_delai"]), (2, 7, "livraison"))
+        echeance = B.echeances_bl({"bl": "BL", "jour": "2026-12-10", "montant": 100}, regle)[0]
+        self.assertEqual((str(echeance["limite"]), str(echeance["banque"])), ("2026-12-12", "2026-12-17"))
+        pp = B.PP
+        dans = pp.juger(regle, "2026-12-10", dette={"montant": 100}, aujourdhui="2026-12-12")
+        hors = pp.juger(regle, "2026-12-10", dette={"montant": 100}, aujourdhui="2026-12-13")
+        self.assertEqual((dans["etat"], hors["etat"], hors["retard"]), (pp.DELAI, pp.HORS, 1))
+        for remise, banque, etat, motif in (
+                ("2026-12-12", "2026-12-17", pp.OK, None),
+                ("2026-12-13", "2026-12-17", pp.RETARD, "remise_tardive"),
+                ("2026-12-12", "2026-12-18", pp.RETARD, "banque_tard")):
+            with self.subTest(remise=remise, banque=banque):
+                situation = pp.juger(regle, "2026-12-10", entrees_banque=[(banque, 100, remise)],
+                                      aujourdhui="2026-12-19")
+                self.assertEqual((situation["etat"], situation["motif"]), (etat, motif))
+
     def test_modele_transporteur_par_vente_et_dette_distincte(self):
         doc = frappe._dict(payment_terms_template="Modèle de livraison dédié")
         groupe = P.appliquer_profil({"profil_paiement": "30_100"})
@@ -64,6 +84,15 @@ class TestAccordsCommande(TestCase):
 
 
 class TestBadgeComptePro(TestCase):
+    def test_cheque_livraison_recu_j2_encore_en_portefeuille_a_j7(self):
+        paiement = dict(piece="CH", jour="2026-01-03", montant=3000, cibles=["BL1"])
+        cheque = frappe._dict(mode_of_payment="Chèque", en_banque=False,
+                              custom_reception_reglement_le="2026-01-03", reference_date="2026-01-08")
+        self.assertEqual(self.analyser(date(2026, 1, 8), [paiement], "2_7", cheque)["badge"], "")
+        statut = self.analyser(date(2026, 1, 9), [paiement], "2_7", cheque)
+        self.assertEqual(statut["badge"], "En retard")
+        self.assertIn("1 jours", statut["detail"])
+
     def analyser(self, jour, couvertures, regle="tiers_livraison", piece=None):
         verse = sum(c["montant"] for c in couvertures)
         vente = dict(total=3000, fifo_fiable=True, livraisons=[dict(bl="BL1", jour="2026-01-01", montant=3000)],

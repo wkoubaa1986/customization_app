@@ -27,6 +27,7 @@ def profil_remise(remise, banque, mensuel=False):
 PROFILS = {
     "comptant": dict(nom="Comptant à la livraison", type="simple", depart="livraison",
                      jours_remise=0, jours_banque=0, delais=[]),
+    "2_7": dict(profil_remise(2, 7), libelle="Chèque ou traite à la livraison"),
 }
 for jours in (7, 15, 30):
     PROFILS[f"livraison_{jours}"] = dict(nom=f"Paiement à {jours} jours après livraison", type="simple",
@@ -71,6 +72,8 @@ def _depart_libelle(profil):
 
 def libelle_court(profil):
     """Titre affiché ; ``nom`` reste la valeur des commandes et modèles existants."""
+    if profil.get("libelle"):
+        return profil["libelle"]
     banque, depart = profil["jours_banque"], _depart_libelle(profil)
     if banque == 0:
         return "Paiement comptant à la livraison"

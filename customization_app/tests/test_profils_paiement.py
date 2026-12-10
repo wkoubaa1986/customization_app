@@ -51,13 +51,24 @@ class TestCatalogueProfils(TestCase):
 
     def test_profils_et_copies_independantes(self):
         rows = p.catalogue()
-        self.assertCountEqual([r["id"] for r in rows], ["comptant", "15_30", "15_60", "15_90",
+        self.assertCountEqual([r["id"] for r in rows], ["comptant", "2_7", "15_30", "15_60", "15_90",
             "tiers_livraison", "tiers_fin_mois", "facture_30", "facture_60", "livraison_7", "livraison_15",
             "livraison_30", "facture_15_30", "facture_15_60", "facture_15_90"])
         rows[0]["jours_remise"] = 999
         rows[-1]["delais"].append(999)
         self.assertEqual(p.catalogue()[0]["jours_remise"], 0)
         self.assertEqual(p.catalogue()[-1]["delais"], [])
+
+    def test_cheque_livraison_disponible_dans_les_deux_types_accord(self):
+        root = Path(p.__file__).parent / "customize_erpnext" / "doctype"
+        for slug in ("config_prime_politique_paiement", "config_prime_accord_paiement"):
+            schema = json.loads((root / slug / (slug + ".json")).read_text())
+            field = next(f for f in schema["fields"] if f["fieldname"] == "profil_paiement")
+            self.assertIn("2_7", field["options"].split("\n"))
+        profil = next(r for r in p.catalogue() if r["id"] == "2_7")
+        self.assertEqual(profil["libelle"], "Chèque ou traite à la livraison")
+        self.assertEqual((profil["jours_remise"], profil["jours_banque"], profil["depart"]), (2, 7, "livraison"))
+        self.assertNotIn("2_7", p.MODELES_FACTURE)
 
     def test_simple_normalise_15_60_sans_muter_source(self):
         source = {"profil_paiement": "15_60", "jours_dette": 30, "jours_echeance": 100, "remarque": "accord"}
