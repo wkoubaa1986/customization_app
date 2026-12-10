@@ -359,6 +359,22 @@ def _dernieres_relances(noms: list) -> dict:
     return out
 
 
+def anciennete_client(livraisons, jour):
+    """Statut commercial au jour affiché, sur les mêmes livraisons que la prime."""
+    from customization_app.rapport_prime import JOURS_NOUVEAU, depart_premiere_annee
+
+    achats = [date_bl for date_bl in livraisons if date_bl <= jour]
+    if not achats:
+        return {"statut": "sans_livraison", "premier_achat": None}
+    premier = min(achats)
+    depart = depart_premiere_annee(achats, jour)
+    if depart is None:
+        return {"statut": "existant", "premier_achat": premier.isoformat()}
+    return {"statut": "nouveau", "premier_achat": premier.isoformat(),
+            "reprise": depart != premier, "depuis": depart.isoformat(),
+            "jusqu_au": (depart + timedelta(days=JOURS_NOUVEAU - 1)).isoformat()}
+
+
 def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: date | None = None) -> dict:
     aujourd_hui = aujourd_hui or _d(nowdate())
     debut = _debut_periode(periode, aujourd_hui)
@@ -399,10 +415,11 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
         """select customer, posting_date, base_net_total, grand_total, is_return from `tabDelivery Note`
            where docstatus = 1 and customer in %(c)s and posting_date >= %(d)s""",
         {"c": noms, "d": debut_hist}, as_dict=True)
-    premiers = {r.customer: r.premiere for r in frappe.db.sql(
-        """select customer, min(posting_date) premiere from `tabDelivery Note`
-           where docstatus = 1 and is_return = 0 and customer in %(c)s group by customer""",
-        {"c": noms}, as_dict=True)}
+    from customization_app.rapport_prime import _livraisons_des_pros
+    historique_prime = _livraisons_des_pros(noms, groupes)
+    cfg_prime = frappe.get_cached_doc("Config Prime") if frappe.db.exists("DocType", "Config Prime") else None
+    groupes_prime = {r.customer_group for r in (cfg_prime.get("groupes_nouveau_client") or [])} if cfg_prime else set()
+    date_prime = cfg_prime.get("date_nouvelles_regles") if cfg_prime else None
     impayes = {r.customer: float(r.m) for r in frappe.db.sql(
         """select customer, sum(outstanding_amount) m from `tabSales Invoice`
            where docstatus = 1 and outstanding_amount > 0 and customer in %(c)s group by customer""",
@@ -479,6 +496,9 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
     lignes = []
     for c in clients:
         n = c.name
+        anciennete = anciennete_client(historique_prime.get(n, []), aujourd_hui)
+        anciennete["groupe_prime"] = c.customer_group in groupes_prime
+        anciennete["regle_depuis"] = str(date_prime) if date_prime else None
         r = rythme(achats.get(n))
         dbl = derniere_bl.get(n)
         conn = connexions_ever.get(n)
@@ -513,8 +533,9 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
             "rythme": r,
             "derniere_bl": str(dbl) if dbl else None,
             "jours_depuis_bl": (aujourd_hui - dbl).days if dbl else None,
-            "a_deja_achete": n in premiers,
-            "premier_achat": str(premiers[n]) if n in premiers else None,
+            "anciennete": anciennete,
+            "a_deja_achete": anciennete["premier_achat"] is not None,
+            "premier_achat": anciennete["premier_achat"],
             "nb_bl_12m": nb_bl_12m,
             "tendance": t,
             "impaye": round(impayes.get(n, 0.0), 3),

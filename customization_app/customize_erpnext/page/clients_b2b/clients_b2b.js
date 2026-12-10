@@ -32,6 +32,37 @@ const b2b_esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
 const b2b_m = (v) => (v == null ? "—" : format_currency(v, "TND", 0));
 const b2b_j = (n) => (n == null ? "—" : n === 0 ? "aujourd’hui" : n === 1 ? "hier" : `il y a ${n} j`);
 const b2b_date = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "—");
+
+function b2b_anciennete(statut, detail = false) {
+  if (!statut) return "";
+  let libelle, explication;
+  switch (statut.statut) {
+    case "nouveau":
+      libelle = "Nouveau client";
+      explication = (statut.reprise ? "Reprise après plus de 365 jours sans livraison le " : "Première livraison le ")
+        + b2b_date(statut.depuis) + ". Statut valable jusqu’au " + b2b_date(statut.jusqu_au) + " inclus.";
+      break;
+    case "existant":
+      libelle = "Client existant";
+      explication = "Première livraison le " + b2b_date(statut.premier_achat) + ". La période de 365 jours est terminée.";
+      break;
+    case "sans_livraison":
+      libelle = "Aucune livraison";
+      explication = "Le premier bon de livraison validé hors retour ouvrira la période de 365 jours.";
+      break;
+    default:
+      return "";
+  }
+  const badge = `<span class="b2b-badge ${statut.statut === "nouveau" ? "ok" : "a1"}" title="${b2b_esc(explication)}">${libelle}</span>`;
+  if (!detail) return badge;
+  let regle = "Ce groupe de clients est hors du périmètre de la prime nouveau client.";
+  if (statut.groupe_prime) {
+    regle = statut.regle_depuis ? "Règle de prime applicable aux livraisons de ce groupe à partir du " + b2b_date(statut.regle_depuis) + "."
+      : "La date d’application de cette règle de prime reste à définir.";
+  }
+  return `<p>${badge} ${b2b_esc(explication)}<br><small>${b2b_esc(regle)}</small></p>`;
+}
+
 const B2B_SANS_SECTEUR = "Sans secteur";
 const b2b_secteur = (l) => ((l.geo || {}).secteur || B2B_SANS_SECTEUR);
 /** Distance à vol d'oiseau en km (haversine) — assez précise pour « autour de ce client ». */
@@ -332,6 +363,7 @@ class ClientsB2B {
       return `<tr class="b2b-ligne" data-client="${b2b_esc(l.client)}">
         <td class="coche"><input type="checkbox" class="b2b-coche" data-client="${b2b_esc(l.client)}" ${this.selection.has(l.client) ? "checked" : ""}></td>
         <td><div class="b2b-nom">${b2b_esc(l.nom)}</div>
+            <div>${b2b_anciennete(l.anciennete)}</div>
             ${bp.badge && window.aw_badges ? window.aw_badges.pastille(bp.badge, bp.detail) + "<br>" : ""}
             ${l.retour_aramex && window.aw_badges ? window.aw_badges.pastille(l.retour_aramex.badge, l.retour_aramex.detail) + "<br>" : ""}
             <span class="b2b-badge groupe">${b2b_esc(l.groupe)}</span>
@@ -595,6 +627,7 @@ class ClientsB2B {
     const alertes = (l.alertes || []).map((a) => `<div>• <b>${b2b_esc((f.alertes[a] || {}).libelle || a)}</b> — ${b2b_esc((f.alertes[a] || {}).explication || "")}</div>`).join("");
     const t = l.tendance || {};
     dlg.$body.html(`<div class="b2b-fiche">
+      ${b2b_anciennete(l.anciennete, true)}
       ${alertes ? `<div class="b2b-note">${alertes}</div>` : ""}
       <div class="grille">
         <div class="case"><div class="t">CA HT 12 mois</div><div class="v">${b2b_m(l.ca_ht)}</div><div class="b2b-muted">${l.nb_bl} BL · panier ${b2b_m(l.panier)}</div></div>

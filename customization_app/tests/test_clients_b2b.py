@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 
 from customization_app import clients_b2b as B
 
@@ -19,6 +19,22 @@ def _ligne(**kw):
             "nb_bl_12m": 5, "impaye": 0.0, "commercial": "Jamel Aloui"}
     base.update(kw)
     return base
+
+
+class TestAncienneteClient(unittest.TestCase):
+    def test_pas_de_badge_nouveau_avant_une_livraison_effective(self):
+        for livraisons in ([], [AUJ + timedelta(days=1)]):
+            self.assertEqual(B.anciennete_client(livraisons, AUJ), {"statut": "sans_livraison", "premier_achat": None})
+
+    def test_fin_inclusive_et_seuil_strict_de_reprise(self):
+        depart = AUJ - timedelta(days=364)
+        premiere = depart - timedelta(days=366)
+        badge = B.anciennete_client([depart, premiere, AUJ], AUJ)
+        self.assertEqual(badge, {"statut": "nouveau", "reprise": True, "depuis": depart.isoformat(),
+                                "premier_achat": premiere.isoformat(), "jusqu_au": AUJ.isoformat()})
+        self.assertEqual(B.anciennete_client([depart, AUJ], AUJ + timedelta(days=1))["statut"], "existant")
+        self.assertEqual(B.anciennete_client([AUJ - timedelta(days=365), AUJ], AUJ)["statut"], "existant")
+        self.assertFalse(B.anciennete_client([AUJ], AUJ)["reprise"])
 
 
 class TestRythme(unittest.TestCase):
