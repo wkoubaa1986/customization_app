@@ -123,6 +123,36 @@ class TestDetteReconnueSansDate(TestCase):
 
 
 class TestBadgeSelonProfil(TestCase):
+    def test_retenue_imputee_et_cheque_selon_son_encaissement(self):
+        vente = dict(source([
+            dict(piece="CHEQUE", montant=90, jour="2026-11-04", cibles=["BL"]),
+            dict(piece="RETENUE", montant=10, jour="2026-11-30", cibles=["BL"]),
+        ]), dettes=[])
+        cheque = frappe._dict(mode_of_payment="Chèque", en_banque=True, custom_reception_reglement_le="2026-11-04")
+        pieces = {"CHEQUE": cheque, "RETENUE": frappe._dict(mode_of_payment=B.RAS_MODE)}
+
+        def bilan(jour):
+            termes, doute = B.evaluer_vente(vente, lambda _: REGLE, pieces, jour)
+            self.assertFalse(doute)
+            return termes[0], B.classer(termes, 0, doute, 0, jour)["badge"]
+
+        terme, badge = bilan(JOUR)
+        self.assertEqual((terme["reste"], terme["tardif"], badge), (0, 0, ""))
+        cheque.update(en_banque=False, paid_to=B.PP.PORTEFEUILLES[0])
+        terme, badge = bilan(JOUR)
+        self.assertEqual((terme["a_encaisser"], badge), (90, "Dette en cours"))
+        cheque.update(en_banque=True, clearance_date="2027-01-31")
+        terme, badge = bilan(date(2027, 2, 1))
+        self.assertEqual((terme["tardif"], badge), (90, "À surveiller"))
+
+    def test_retenue_ne_solde_que_le_montant_impute(self):
+        vente = dict(source([dict(piece="RETENUE", montant=10, jour="2026-11-01", cibles=["BL"])]),
+                     dettes=[dict(montant=90)])
+        termes, doute = B.evaluer_vente(vente, lambda _: REGLE, {"RETENUE": frappe._dict(mode_of_payment=B.RAS_MODE)}, JOUR)
+        self.assertFalse(doute)
+        self.assertEqual((termes[0]["reste"], termes[0]["ouvert"]), (90, 90))
+        self.assertEqual(B.classer(termes, 0, doute, 90, JOUR)["badge"], "En retard")
+
     def test_tous_les_clients_suivent_les_echeances_meme_sans_accord_explicitement_saisi(self):
         attendu = {"badge": B.RETARD, "detail": "Échéance dépassée.", "dette": 50}
         with patch.object(B, "paiement", return_value=attendu), patch.object(B, "clients_avec_achat") as achats:

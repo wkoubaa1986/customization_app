@@ -12,6 +12,7 @@ from customization_app.echeances_paiement import projeter_tiers
 from customization_app.plafonds_b2b import EXCLUS
 from customization_app.profils_paiement import presentation_condition
 from customization_app.rapprochement_liens import CHAMPS_LIENS, charger_liens_factures
+from customization_app.retenue_source import RAS_MODE
 
 RETARD = "En retard"
 RAPPROCHER = "À rapprocher"
@@ -106,13 +107,14 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
         if non_datee and len(c["cibles"]) != 1:
             continue
         piece = pieces.get(c["piece"])
-        if piece is None or piece.mode_of_payment in PP.MODES_HORS:
+        retenue = piece is not None and piece.mode_of_payment == RAS_MODE
+        if not retenue and (piece is None or piece.mode_of_payment in PP.MODES_HORS):
             if non_datee:
                 continue
             return [], True
         papier = PP.est_papier(piece.mode_of_payment)
         especes = piece.mode_of_payment == "Espèces"
-        if not piece.en_banque and not especes and not (papier and piece.paid_to in PP.PORTEFEUILLES):
+        if not (retenue or piece.en_banque or especes or (papier and piece.paid_to in PP.PORTEFEUILLES)):
             return [], True
         recu = getdate(piece.custom_reception_reglement_le) if piece.custom_reception_reglement_le else None
         en_attente = papier and not piece.en_banque
@@ -132,6 +134,9 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
                 continue
             t["reste"] = flt(t["reste"] - part, 3)
             reste = flt(reste - part, 3)
+            if retenue:
+                # La part fiscale imputée réduit le net à encaisser pour cette échéance.
+                continue
             if papier:
                 # Remise tardive et entrée tardive du même papier ne forment qu’un incident.
                 regle_banque = en_attente or banque > jour
