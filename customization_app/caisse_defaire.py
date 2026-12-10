@@ -540,7 +540,7 @@ def refaire(journal_entry, type_depense, montant, mode, compte=None, description
             photo_facture_nom=None, photo_cheque=None, photo_cheque_nom=None, coins_facture=None, supplier=None,
             matricule=None, paiements=None, est_bl=0, numero_bl=None, retenue=None, code_sans_photo=None,
             montant_paye=None, timbre=0, sans_retenue_confirme=0, articles_stock=None, caisse_payeur=None,
-            bls_couverts=None, bls_cites=None, confirme_ecarts=0, lignes_lues=None):
+            bls_couverts=None, bls_cites=None, confirme_ecarts=0, lignes_lues=None, nouveau_fournisseur=0):
     """Défait la saisie de `journal_entry` et la refait avec les valeurs de la fenêtre — une seule transaction."""
     from customization_app import caisse_depenses as C
 
@@ -585,7 +585,7 @@ def refaire(journal_entry, type_depense, montant, mode, compte=None, description
             paiements=None, est_bl=est_bl, numero_bl=numero_bl, retenue=retenue, code_sans_photo=code_sans_photo,
             montant_paye=montant_paye, timbre=timbre, sans_retenue_confirme=sans_retenue_confirme, reprise=reprise,
             articles_stock=articles_stock, caisse_payeur=payeur, bls_couverts=bls_couverts, bls_cites=bls_cites,
-            confirme_ecarts=confirme_ecarts, lignes_lues=lignes_lues)
+            confirme_ecarts=confirme_ecarts, lignes_lues=lignes_lues, nouveau_fournisseur=nouveau_fournisseur)
     except Exception:
         frappe.set_user(refait_par)
         frappe.db.rollback()

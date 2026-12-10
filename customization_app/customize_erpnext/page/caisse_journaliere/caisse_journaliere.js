@@ -2518,6 +2518,7 @@ function rcj_zone_bls(d, etat, apres) {
           : `<span class="text-muted">${__("Fournisseur inconnu : aucun BL n'est encore saisi chez lui.")}</span>`}</div>`));
     $z.find(".rcj-bl-four").on("click", () => rcj_choisir_fournisseur(etat.fournisseur_candidats, (choix) => {
       etat.supplier = choix;
+      etat.nouveau_fournisseur = !choix;
       if (d.rcj_charger_bls) d.rcj_charger_bls();
     }));
     return;
@@ -2854,6 +2855,7 @@ function rcj_rendre_articles(d, etat, $z) {
       if (a.coche && !etat.supplier && etat.fournisseur_candidats) {
         rcj_choisir_fournisseur(etat.fournisseur_candidats, (choix) => {
           etat.supplier = choix;
+          etat.nouveau_fournisseur = !choix;
           if (d.rcj_charger_bls) d.rcj_charger_bls();   // le fournisseur connu, ses BL ouverts aussi
         });
       }
@@ -3039,6 +3041,18 @@ function rcj_depense(rapport, initial, refaire) {
           return;
         }
       }
+      // Dépense avec retenue (10/12/2026) : la fiche fournisseur se crée à l'enregistrement. Si des fiches
+      // PROCHES existent, l'employé tranche d'abord — jamais de doublon en silence — puis l'enregistrement repart.
+      if (v.type_depense === "Dépense avec facture" && flt(v.retenue) > 0 && !etat.supplier
+          && !etat.nouveau_fournisseur && (etat.retenue_candidats || []).length) {
+        rcj_choisir_fournisseur({ fournisseur: v.fournisseur, matricule: etat.matricule,
+                                  fournisseur_candidats: etat.retenue_candidats }, (choix) => {
+          etat.supplier = choix;
+          etat.nouveau_fournisseur = !choix;
+          d.get_primary_btn().trigger("click");
+        });
+        return;
+      }
       // Les reglements couvrent le TTC MOINS la retenue — c-est ce que le serveur validera.
       const a_regler = flt(v.montant) - flt(v.retenue || 0);
       let paiements = null;
@@ -3099,6 +3113,7 @@ function rcj_depense(rapport, initial, refaire) {
           photo_facture: etat.facture, photo_facture_nom: etat.facture_nom,
           coins_facture: etat.facture_coins ? JSON.stringify(etat.facture_coins) : null,
           supplier: etat.supplier || null, matricule: etat.matricule || null,
+          nouveau_fournisseur: etat.nouveau_fournisseur ? 1 : 0,
           photo_cheque: !paiements && v.mode === "Chèque" ? etat.cheque : null,
           photo_cheque_nom: etat.cheque_nom,
           paiements: paiements ? JSON.stringify(paiements) : null,
@@ -3147,6 +3162,10 @@ function rcj_depense(rapport, initial, refaire) {
         callback: (r) => {
           d.hide();
           rcj_afficher_avertissements(r.message);
+          if (r.message.fournisseur_cree) {
+            frappe.show_alert({ message: __("Fiche fournisseur créée : {0}. Le certificat de retenue est dans la file.",
+              [frappe.utils.escape_html(r.message.fournisseur_cree)]), indicator: "green" }, 10);
+          }
           if (initial) {
             frappe.show_alert({ message: __("Dépense corrigée : {0} remplace {1}.",
               [r.message.name || "—", r.message.ancienne || initial.name]), indicator: "green" }, 8);
@@ -3307,7 +3326,8 @@ function rcj_depense(rapport, initial, refaire) {
         args: { type_depense: type, montant, timbre: etat.timbre || 0,
                 paye: paye || null, retenue,
                 fournisseur: d.get_value("fournisseur") || "",
-                supplier: etat.supplier || null },
+                supplier: etat.supplier || null, matricule: etat.matricule || null,
+                nouveau_fournisseur: etat.nouveau_fournisseur ? 1 : 0 },
       })).message;
     } catch (e) {
       return;
@@ -3320,17 +3340,32 @@ function rcj_depense(rapport, initial, refaire) {
     if (!paye_touche) d.set_value("montant_paye", r.net || 0);
     // En paiement fractionné, le reste reporté sur les lignes suit la retenue posée.
     rendre_paiements.recalculer();
+    // Fiches proches du nom lu : l'employé choisira (ici, ou au moment d'enregistrer).
+    etat.retenue_candidats = r.supplier ? [] : (r.fournisseur_candidats || []);
     const avert = (r.avertissements || []).map(
       (a) => `<div class="rcj-warn-banner" style="margin-top:6px">⚠️ ${frappe.utils.escape_html(a)}</div>`
-    ).join("");
+    ).join("") + (r.infos || []).map(
+      (a) => `<div style="margin-top:6px;padding:6px 10px;border-radius:6px;background:#e6f4ea;color:#135200;font-size:12.5px">✅ ${
+        frappe.utils.escape_html(a)}</div>`
+    ).join("") + (etat.retenue_candidats.length && !etat.nouveau_fournisseur
+      ? `<button type="button" class="btn btn-xs btn-default rcj-ret-four" style="margin-top:6px">${__("Choisir le fournisseur")}</button>` : "");
+    const brancher_choix = () => $z.find(".rcj-ret-four").on("click", () => rcj_choisir_fournisseur(
+      { fournisseur: d.get_value("fournisseur") || "", matricule: etat.matricule,
+        fournisseur_candidats: etat.retenue_candidats }, (choix) => {
+        etat.supplier = choix;
+        etat.nouveau_fournisseur = !choix;
+        maj_retenue();
+      }));
     if (!r.retenue) {
       $z.html(avert);
+      brancher_choix();
       return;
     }
     const origine = r.origine === "paiement"
       ? __("retenue déduite du montant payé") : __("la retenue reste due au Trésor et fera l’objet d’un certificat");
     $z.html(`<div style="font-size:12.5px;color:var(--text-muted)">
         Net à régler : <b>${rcj_dt(r.net)}</b> — ${origine}.</div>${avert}`);
+    brancher_choix();
   }, 350);
 
   // ⚠️ ENREGISTRER VERROUILLÉ TANT QUE L'ANALYSE N'EST PAS FAITE pour les
@@ -3532,6 +3567,7 @@ function rcj_depense(rapport, initial, refaire) {
         // le seul type qui rattache ou crée une fiche fournisseur.
         etat.matricule = m.matricule || null;
         etat.supplier = m.fournisseur_certain || null;
+        etat.nouveau_fournisseur = false;
         etat.fournisseur_candidats = (m.fournisseur_candidats || []).length ? m : null;
         // BL déjà reçus que la facture couvre (25/11/2026) : le serveur a lu ceux qu'elle cite et, fournisseur
         // connu, les a rapprochés de ses BL ouverts. S'il reste un doute sur le fournisseur et que des BL sont
@@ -3546,7 +3582,7 @@ function rcj_depense(rapport, initial, refaire) {
             frappe.show_alert({ message: __("Fournisseur reconnu par le BL cité : {0}", [m.fournisseur_certain]),
                                 indicator: "green" });
           } else if (!m.fournisseur_certain && etat.bls_cites.length && (m.fournisseur_candidats || []).length) {
-            rcj_choisir_fournisseur(m, (choix) => { etat.supplier = choix; charger_bls(); });
+            rcj_choisir_fournisseur(m, (choix) => { etat.supplier = choix; etat.nouveau_fournisseur = !choix; charger_bls(); });
           }
         }
         // Dépense avec facture : l'employé choisit « Seulement dépense » ou « En partie achat » ;
@@ -3567,7 +3603,7 @@ function rcj_depense(rapport, initial, refaire) {
             });
           } else if ((m.fournisseur_candidats || []).length) {
             // Le fournisseur choisi dit aussi quels BL de la facture sont déjà reçus chez lui.
-            rcj_choisir_fournisseur(m, (choix) => { etat.supplier = choix; charger_bls(); });
+            rcj_choisir_fournisseur(m, (choix) => { etat.supplier = choix; etat.nouveau_fournisseur = !choix; charger_bls(); });
           }
         }
       },

@@ -657,14 +657,15 @@ def _poser_matricule(supplier, matricule):
                             update_modified=False)
 
 
-def _supplier(nom, matricule=None, supplier=None):
+def _supplier(nom, matricule=None, supplier=None, nouveau=False):
     """La fiche fournisseur de cette facture : celle choisie, celle rapprochée avec
     certitude, ou une NOUVELLE — jamais un doublon créé en silence.
 
     ⚠️ EN CAS DE DOUTE ON REFUSE, ON NE CRÉE PAS (décision utilisateur
     2026-08-20). Des fiches proches existent : c'est à l'utilisateur de dire si
     c'est l'une d'elles ou un fournisseur nouveau. L'écran le lui demande ; ce
-    garde-fou est là pour les appels qui ne passeraient pas par lui."""
+    garde-fou est là pour les appels qui ne passeraient pas par lui.
+    `nouveau` : l'utilisateur a répondu « ➕ Nouveau fournisseur » à cette question — on crée."""
     nom = (nom or "").strip()
     if supplier:
         if not frappe.db.exists("Supplier", supplier):
@@ -678,7 +679,7 @@ def _supplier(nom, matricule=None, supplier=None):
     if r["certain"]:
         _poser_matricule(r["certain"], matricule)
         return r["certain"]
-    if r["candidats"]:
+    if r["candidats"] and not nouveau:
         frappe.throw(_("Fournisseur à confirmer : « {0} » ressemble à {1}. "
                        "Choisissez la fiche existante ou confirmez la création "
                        "d'un nouveau fournisseur.")
@@ -689,6 +690,46 @@ def _supplier(nom, matricule=None, supplier=None):
         doc.tax_id = (matricule or "").strip()
     doc.insert(ignore_permissions=True)
     return doc.name
+
+
+def fournisseur_pour_retenue(fournisseur, matricule=None, supplier=None, nouveau=False):
+    """La fiche fournisseur d'une « Dépense avec facture » qui porte une retenue. -> (fiche ou None, créée?).
+
+    Sans fiche, le certificat de retenue ne peut pas partir (le portail TEJ exige le matricule
+    fiscal) : la fiche se crée donc à l'enregistrement, comme pour une facture d'achat (demande
+    utilisateur 10/12/2026), avec les MÊMES garde-fous :
+    - fiche choisie à l'écran, ou rapprochée avec certitude (matricule, nom identique) : c'est elle,
+      et le matricule lu complète une fiche qui n'en a pas ;
+    - AUCUN MATRICULE LU : pas de fiche — elle ne servirait pas au certificat ;
+    - des fiches PROCHES existent et l'employé n'a pas dit « Nouveau fournisseur » : pas de
+      création (jamais de doublon en silence, 20/08/2026) — et pas de refus non plus : la retenue
+      est posée, la caisse ne s'arrête pas pour une fiche (04/09/2026).
+    """
+    if supplier and frappe.db.exists("Supplier", supplier):
+        _poser_matricule(supplier, matricule)
+        return supplier, False
+    nom = (fournisseur or "").strip()
+    if not nom:
+        return None, False
+    r = _rapprocher_fournisseur(nom, matricule)
+    if r["certain"]:
+        _poser_matricule(r["certain"], matricule)
+        return r["certain"], False
+    if not cle_matricule(matricule) or (r["candidats"] and not nouveau):
+        return None, False
+    return _supplier(nom, matricule=matricule, nouveau=True), True
+
+
+def _preparer_certificat(journal_entry, supplier):
+    """La ligne du certificat de retenue de cette écriture, fournisseur rattaché : elle naît « À émettre »
+    au lieu d'attendre qu'on ouvre l'écriture. Jamais bloquant — la file sait se remplir seule."""
+    try:
+        from bank_retenue_sync.tej import emis_journal as E
+
+        E.preparer_ligne(journal_entry, supplier=supplier)
+    except Exception:
+        frappe.log_error(title="Caisse : ligne du certificat de retenue non préparée",
+                         message=frappe.get_traceback())
 
 
 def _paiements_normalises(montant, mode, n_cheque=None, banque=None,
@@ -938,7 +979,7 @@ def _mode_global(regs):
 
 @frappe.whitelist()
 def proposition_retenue(type_depense=None, montant=0, timbre=0, fournisseur=None,
-                        supplier=None, paye=None, retenue=None):
+                        supplier=None, paye=None, retenue=None, matricule=None, nouveau_fournisseur=0):
     """Ce que la fenêtre doit pré-remplir : la retenue, le net, et ce qui manque pour le
     certificat. N'écrit rien.
 
@@ -946,6 +987,9 @@ def proposition_retenue(type_depense=None, montant=0, timbre=0, fournisseur=None
     Bloquer la saisie sur une fiche fournisseur incomplète arrêterait la caisse pour une raison
     administrative ; taire le problème laisserait une retenue qu'on ne pourrait jamais déclarer.
     Le certificat part par la file, une fois la fiche complétée.
+
+    La fiche manquante se crée à l'enregistrement (facture d'achat ; dépense avec facture dont le
+    matricule est lu, 10/12/2026) : `infos` le dit, `avertissements` dit ce qui l'empêcherait.
     """
     frappe.only_for(ROLES)
     montant = flt(montant, 3)
@@ -957,28 +1001,55 @@ def proposition_retenue(type_depense=None, montant=0, timbre=0, fournisseur=None
     out = {"retenue": retenue, "net": ctrl["net"], "origine": ctrl["origine"],
            "assujettie": ctrl["assujettie"], "alerte_sans_retenue": ctrl["alerte_sans_retenue"],
            "compte": _compte_retenue(), "avertissements": list(ctrl["avertissements"]),
-           "supplier": supplier or None}
+           "infos": [], "supplier": supplier or None}
     if retenue <= 0:
         return out
 
-    if not out["supplier"] and (fournisseur or "").strip():
-        r = _rapprocher_fournisseur(fournisseur, None)
+    nom = (fournisseur or "").strip()
+    mf = (matricule or "").strip() if cle_matricule(matricule) else ""
+    if not out["supplier"] and nom:
+        r = _rapprocher_fournisseur(nom, mf or None)
         out["supplier"] = r.get("certain")
         out["fournisseur_candidats"] = r.get("candidats") or []
     if not out["supplier"]:
+        candidats = out.get("fournisseur_candidats") or []
+        if nom and candidats and not cint(nouveau_fournisseur):
+            out["avertissements"].append(
+                _("« {0} » ressemble à une fiche fournisseur existante ({1}) : choisissez-la, ou "
+                  "confirmez un nouveau fournisseur — sinon le certificat de retenue ne pourra pas partir.")
+                .format(nom, ", ".join(c["supplier_name"] for c in candidats[:3])))
+            return out
+        if nom and (mf or type_depense == "Facture d'achat"):
+            out["fiche_a_creer"] = True
+            out["infos"].append(
+                _("La fiche fournisseur « {0} » sera créée à l'enregistrement, avec le matricule {1}.")
+                .format(nom, mf) if mf else
+                _("La fiche fournisseur « {0} » sera créée à l'enregistrement.").format(nom))
+            if not mf:
+                out["avertissements"].append(
+                    _("Matricule fiscal non lu sur la facture : complétez-le sur la fiche « {0} », "
+                      "sinon le certificat de retenue ne pourra pas partir.").format(nom))
+            return out
         out["avertissements"].append(
             _("Aucune fiche fournisseur ne correspond à « {0} » : la retenue sera bien posée, "
               "mais le certificat ne pourra pas être émis tant que le fournisseur n'existe pas.")
-            .format((fournisseur or "").strip() or "?"))
+            .format(nom or "?")
+            + ((" " + _("Le matricule fiscal n'a pas été lu sur la facture : la fiche ne peut pas "
+                        "être créée sans lui.")) if nom else ""))
         return out
 
     mat = frappe.db.get_value("Supplier", out["supplier"], "tax_id")
     out["matricule"] = mat or ""
     if not (mat or "").strip():
-        out["avertissements"].append(
-            _("Le fournisseur {0} n'a pas de matricule fiscal : la retenue sera posée, mais le "
-              "certificat TEJ ne pourra pas être émis avant que sa fiche soit complétée.")
-            .format(out["supplier"]))
+        if mf:
+            out["matricule"] = mf
+            out["infos"].append(_("Le matricule {0} lu sur la facture sera ajouté à la fiche {1}.")
+                                .format(mf, out["supplier"]))
+        else:
+            out["avertissements"].append(
+                _("Le fournisseur {0} n'a pas de matricule fiscal : la retenue sera posée, mais le "
+                  "certificat TEJ ne pourra pas être émis avant que sa fiche soit complétée.")
+                .format(out["supplier"]))
     return out
 
 
@@ -990,9 +1061,14 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
           supplier=None, matricule=None, paiements=None, est_bl=0, numero_bl=None,
           retenue=None, code_sans_photo=None, montant_paye=None, timbre=0,
           sans_retenue_confirme=0, reprise=None, articles_stock=None, caisse_payeur=None,
-          bls_couverts=None, bls_cites=None, confirme_ecarts=0, lignes_lues=None):
+          bls_couverts=None, bls_cites=None, confirme_ecarts=0, lignes_lues=None,
+          nouveau_fournisseur=0):
     """Crée la dépense selon son type (voir l'en-tête du module). Retourne les noms
     des pièces créées (écriture et/ou fiche de la file des factures d'achat).
+
+    `nouveau_fournisseur` : à « Quel fournisseur ? », l'employé a répondu « ➕ Nouveau fournisseur » —
+    la fiche se crée malgré les fiches proches. Une « Dépense avec facture » qui porte une retenue
+    crée elle aussi sa fiche fournisseur (cf. `fournisseur_pour_retenue`, 10/12/2026).
 
     `bls_couverts` (« Dépense avec facture » seulement, 25/11/2026) : les fiches des BL DÉJÀ REÇUS que la facture
     couvre (cochées à l'écran). Aucun rachat : chaque réception est soldée contre le compte de charge, sa fiche passe
@@ -1087,6 +1163,13 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
                        "virement) ou confirmez que le fournisseur n'est pas assujetti.")
                      .format(montant))
     a_regler = flt(montant - retenue, 3)
+    # FICHE FOURNISSEUR D'UNE DÉPENSE AVEC RETENUE (demande utilisateur 10/12/2026) : sans elle, le
+    # certificat restait « Incomplet » jusqu'à ce que quelqu'un crée la fiche à la main.
+    fournisseur_cree = None
+    if type_depense == "Dépense avec facture" and retenue > 0:
+        supplier, cree = fournisseur_pour_retenue(fournisseur, matricule, supplier,
+                                                  nouveau=cint(nouveau_fournisseur))
+        fournisseur_cree = supplier if cree else None
     # Les règlements (mono-mode ou fractionnés). Une ligne « Pas payé » dans le
     # fractionné = paiement PARTIEL : la part payée sort de la caisse, le reste
     # part en dette (découvert pour une dépense, Créditeurs différés pour une
@@ -1187,7 +1270,8 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
 
     je = None
     if type_depense == "Facture d'achat":
-        supplier = _supplier(fournisseur, matricule=matricule, supplier=supplier)
+        supplier = _supplier(fournisseur, matricule=matricule, supplier=supplier,
+                             nouveau=cint(nouveau_fournisseur))
         paid_total = flt(sum(p["montant"] for p in paid), 3)
         if paid:
             # Le paiement va au FOURNISSEUR (Créditeurs) : la facture saisie plus
@@ -1392,6 +1476,10 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
         ordres_traites = _ordres_traites(regs, je, description, fournisseur)
         if ordres_traites:
             resultat["ordres_traites"] = ordres_traites
+        if type_depense == "Dépense avec facture" and retenue > 0 and supplier:
+            _preparer_certificat(je.name, supplier)
+    if fournisseur_cree:
+        resultat["fournisseur_cree"] = fournisseur_cree
     if accord:
         caisse_accord.utiliser(accord, resultat.get("name"))
     frappe.db.commit()
@@ -3231,7 +3319,8 @@ def corriger(journal_entry, type_depense, montant, mode, compte=None, descriptio
              n_cheque=None, banque=None, photo_facture=None, photo_facture_nom=None,
              photo_cheque=None, photo_cheque_nom=None, coins_facture=None, supplier=None,
              matricule=None, est_bl=0, numero_bl=None, retenue=None, code_sans_photo=None,
-             montant_paye=None, timbre=0, sans_retenue_confirme=0, caisse_payeur=None):
+             montant_paye=None, timbre=0, sans_retenue_confirme=0, caisse_payeur=None,
+             nouveau_fournisseur=0):
     """Remplace une écriture de caisse facturée par une écriture corrigée.
 
     Même chemin que `creer` (mêmes contrôles de retenue, même remarque, même convention
@@ -3286,6 +3375,7 @@ def corriger(journal_entry, type_depense, montant, mode, compte=None, descriptio
                      retenue=retenue, code_sans_photo=code_sans_photo,
                      montant_paye=montant_paye, timbre=timbre,
                      sans_retenue_confirme=sans_retenue_confirme, reprise=reprise,
+                     nouveau_fournisseur=nouveau_fournisseur,
                      # La correction garde la caisse payeuse d'origine, sauf choix explicite (24/11/2026).
                      caisse_payeur=(caisse_payeur if caisse_payeur is not None else
                                     payeur_de_remarque(frappe.db.get_value("Journal Entry", journal_entry, "user_remark"))))

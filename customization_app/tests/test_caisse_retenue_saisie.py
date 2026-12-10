@@ -24,7 +24,7 @@ DIALOGUE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__
 def _bloc_depense():
     with open(DIALOGUE, encoding="utf-8") as f:
         js = f.read()
-    a = js.index("function rcj_depense(rapport, initial) {")
+    a = js.index("function rcj_depense(rapport, initial, refaire) {")
     b = js.index("RapportCaisseJournaliere.prototype._render_depenses", a)
     return js[a:b]
 

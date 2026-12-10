@@ -152,8 +152,8 @@ class TestBranchement(unittest.TestCase):
     def test_le_dialogue_sait_corriger(self):
         with open(DIALOGUE, encoding="utf-8") as f:
             js = f.read()
-        self.assertIn("function rcj_depense(rapport, initial)", js)
-        self.assertIn('method: API + (initial ? ".corriger" : ".creer")', js)
+        self.assertIn("function rcj_depense(rapport, initial, refaire)", js)
+        self.assertIn('API + (initial ? ".corriger" : ".creer")', js)
         self.assertIn("function pre_remplir(i)", js)
         self.assertIn('class="btn btn-xs btn-default rcj-corriger"', js)
         self.assertIn('method: "customization_app.caisse_depenses.details_depense"', js)
