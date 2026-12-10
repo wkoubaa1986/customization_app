@@ -1323,7 +1323,7 @@ class ConditionsPaiementB2B {
     this.$root.find("#b2b-conditions-message").text(d.peut_modifier ? "Sélectionner un profil ne change aucune affectation avant enregistrement." : "Consultation des conditions. Leur modification est réservée aux personnes habilitées.");
     this.$root.find("#b2b-conditions-ajouter").prop("hidden", !d.peut_modifier).prop("disabled", !d.peut_modifier);
     this.$root.find("#b2b-conditions-catalogue").html(d.profils.map(p => `<article class="b2b-profil-card"><h5>${b2b_esc(profil_libelle(p))}</h5><small><i>${b2b_esc(profil_description(p))}</i></small></article>`).join(""));
-    this.$root.find("#b2b-conditions-groupes").html('<table class="b2b-table b2b-conditions-table"><thead><tr><th>Groupe</th><th>Profil applicable</th><th>Action</th></tr></thead><tbody>' + d.groupes.map(g => `<tr><td data-label="Groupe"><b>${b2b_esc(g.customer_group || "Tous les autres groupes")}</b></td><td data-label="Profil"><div>${this.regle_html(g)}</div></td><td data-label="Action"><div>${g.comptant_par_defaut ? "Accord par client uniquement" : d.peut_modifier ? `<button type="button" class="btn btn-default btn-xs b2b-profil-groupe" data-groupe="${b2b_esc(g.customer_group || "")}">Choisir le profil</button>` : "Consultation"}</div></td></tr>`).join("") + '</tbody></table>');
+    this.$root.find("#b2b-conditions-groupes").html('<table class="b2b-table b2b-conditions-table"><thead><tr><th>Groupe</th><th>Profil applicable</th><th>Action</th></tr></thead><tbody>' + d.groupes.map(g => `<tr><td data-label="Groupe"><b>${b2b_esc(g.customer_group || "Groupes B2B sans règle")}</b></td><td data-label="Profil"><div>${this.regle_html(g)}</div></td><td data-label="Action"><div>${g.comptant_par_defaut ? "Accord par client uniquement" : d.peut_modifier ? `<button type="button" class="btn btn-default btn-xs b2b-profil-groupe" data-groupe="${b2b_esc(g.customer_group || "")}">Choisir le profil</button>` : "Consultation"}</div></td></tr>`).join("") + '</tbody></table>');
     this.rendre_clients();
   }
   rendre_clients() {
@@ -1400,7 +1400,7 @@ class ConditionsPaiementB2B {
     if (type !== "groupe") fields.push({fieldname:"valable_jusqu_au",fieldtype:"Date",label:"Accord valable jusqu’au",default:initial.accord && initial.accord.valable_jusqu_au || "",description:"Facultatif. Les livraisons après cette date suivent à nouveau le profil du groupe."},
       {fieldname:"remarque",fieldtype:"Small Text",label:"Ce qui a été convenu",reqd:1,default:initial.accord && initial.accord.remarque || ""});
     fields.push({fieldname:"message",fieldtype:"HTML"});
-    const titre = lot ? "Affecter un profil aux clients sélectionnés" : type === "groupe" ? "Profil du groupe — " + (nom || "Tous les autres groupes") : "Profil de paiement du client";
+    const titre = lot ? "Affecter un profil aux clients sélectionnés" : type === "groupe" ? "Profil du groupe — " + (nom || "Groupes B2B sans règle") : "Profil de paiement du client";
     d = new frappe.ui.Dialog({title:titre,fields,primary_action_label:"Enregistrer le profil",primary_action:async values => {
       if (enregistrement) return;
       enregistrement = true; d.get_primary_btn().prop("disabled",true); d.fields_dict.message.$wrapper.empty();

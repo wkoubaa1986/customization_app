@@ -53,6 +53,28 @@ class TestAccordsCommande(TestCase):
         with patch.object(frappe, "get_cached_value", return_value=0):
             self.assertEqual(A.regle_choisie(doc, groupe), groupe)
 
+    def test_client_sans_groupe_accord_individuel_choix_commande_et_expiration(self):
+        config = {"accords": {"CLIENT": {"profil_paiement": "facture_30", "valable_jusqu_au": "2026-12-10"}},
+                  "defaut": {"profil_paiement": "15_60"}}
+        self.assertEqual(B.PP.regle_vente(config, "CLIENT", None, "2026-12-10", None)["profil"], "facture_30")
+        comptant = B.PP.regle_vente(config, "CLIENT", None, "2026-12-11", None)
+        self.assertEqual(comptant["profil"], "comptant")
+        commande = frappe._dict({A.CHAMP: P.PROFILS["livraison_7"]["nom"], "customer":"CLIENT"})
+        accord = A.regle_choisie(commande, comptant)
+        self.assertTrue(accord["accord_commande"])
+        self.assertEqual(B.PP.regle_vente(config, "CLIENT", None, "2026-12-11", accord)["profil"], "livraison_7")
+
+    def test_facture_retrouve_accord_par_ligne_de_commande_et_de_livraison(self):
+        from types import SimpleNamespace
+        doc = SimpleNamespace(customer="CLIENT", items=[{"so_detail":"S1"}, {"dn_detail":"D2"}])
+        lignes = [frappe._dict(so_detail="S2")]
+        accords = {"SO-1":{"profil_paiement":"facture_30"}, "SO-2":{"profil_paiement":"facture_30"}}
+        with patch.object(frappe, "get_all", side_effect=[lignes, ["SO-1", "SO-2"]]) as get, \
+                patch.object(A, "accords_valides", return_value=accords) as lire:
+            self.assertEqual(A.accords_pour_facture(doc), list(accords.values()))
+        self.assertEqual(set(get.call_args_list[1].kwargs["filters"]["name"][1]), {"S1","S2"})
+        lire.assert_called_once_with(set(accords), customer="CLIENT")
+
     def test_remise_du_transporteur_et_date_du_reliquat(self):
         aramex = A.condition_aramex()
         vente = dict(commande="SO", client="Client", livree=10, livraisons=[

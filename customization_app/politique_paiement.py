@@ -72,7 +72,7 @@ AVANCE_JOURS = 365                            # un acompte peut précéder la li
 
 
 def regle_du_groupe(regles: dict | None, groupe: str | None) -> dict | None:
-    """La règle d'un groupe de clients : sa ligne, sinon la ligne « tous les autres », sinon rien. PURE."""
+    """Comptant hors B2B. Pour un groupe B2B, sa règle ou le repli B2B configuré."""
     from customization_app.profils_paiement import groupe_comptant, regle_comptant
     if groupe_comptant(groupe):
         return regle_comptant()

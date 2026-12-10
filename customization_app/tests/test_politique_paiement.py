@@ -46,8 +46,9 @@ class TestReglesPures(unittest.TestCase):
         regles = {"groupes": {"Compte Pro": PRO}, "defaut": None}
         self.assertEqual(PP.regle_du_groupe(regles, "Compte Pro"), PRO)
         self.assertEqual(PP.regle_du_groupe(regles, "Individuel")["profil"], "comptant")
-        self.assertIsNone(PP.regle_du_groupe(regles, None))
-        self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Groupe sans règle"), QUINCAILLERIE)   # ligne « tous les autres »
+        for groupe in (None, "", "Autres", "Groupe sans règle"):
+            self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), groupe)["profil"], "comptant")
+        self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Technicien"), QUINCAILLERIE)
         self.assertEqual(PP.regle_du_groupe(dict(regles, defaut=QUINCAILLERIE), "Compte Pro"), PRO)
         self.assertIsNone(PP.regle_du_groupe(None, "Compte Pro"))
 

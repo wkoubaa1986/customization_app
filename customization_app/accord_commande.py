@@ -65,12 +65,15 @@ def figer(doc, method=None):
     doc.set(FIGE, json.dumps({k: regle[k] for k in champs if regle and k in regle}, ensure_ascii=False))
 
 
-def accords_valides(commandes):
+def accords_valides(commandes, customer=None):
     if not commandes or not frappe.get_meta("Sales Order").has_field(FIGE):
         return {}
-    rows = frappe.get_all("Sales Order", filters={"name": ["in", list(commandes)], "docstatus": 1},
+    filtres = {"name": ["in", list(commandes)], "docstatus": 1}
+    if customer:
+        filtres["customer"] = customer
+    rows = frappe.get_all("Sales Order", filters=filtres,
                           fields=["name", "payment_terms_template", "custom_retour_colis", CHAMP, FIGE])
-    accords = {r.name: json.loads(r[FIGE]) for r in rows if r.get(FIGE)}
+    accords = {r.name: regle for r in rows if r.get(FIGE) and (regle := json.loads(r[FIGE]))}
     noms = {p["nom"]: cle for cle, p in {**ANCIENS_PROFILS, **PROFILS}.items()}
     # Pour l'historique, seul le modèle natif a toujours eu cette signification.
     # Une affectation faite aujourd'hui sur un autre modèle vaut à la prochaine validation.
@@ -93,11 +96,17 @@ def accords_valides(commandes):
 
 def accords_pour_facture(doc):
     commandes = {i.get("sales_order") for i in doc.items if i.get("sales_order")}
+    lignes_commande = {i.get("so_detail") for i in doc.items if i.get("so_detail") and not i.get("sales_order")}
     lignes_bl = {i.get("dn_detail") for i in doc.items if i.get("dn_detail") and not i.get("sales_order")}
     if lignes_bl:
-        commandes.update(frappe.get_all("Delivery Note Item", filters={"name": ["in", list(lignes_bl)]},
-                                        pluck="against_sales_order"))
-    commandes.discard(None)
-    commandes.discard("")
-    accords = accords_valides(commandes)
+        for ligne in frappe.get_all("Delivery Note Item", filters={"name": ["in", list(lignes_bl)]},
+                                    fields=["against_sales_order", "so_detail"]):
+            if ligne.against_sales_order:
+                commandes.add(ligne.against_sales_order)
+            elif ligne.so_detail:
+                lignes_commande.add(ligne.so_detail)
+    if lignes_commande:
+        commandes.update(frappe.get_all("Sales Order Item", filters={"name": ["in", list(lignes_commande)],
+                                        "parenttype": "Sales Order"}, pluck="parent"))
+    accords = accords_valides(commandes, customer=doc.customer)
     return [accords.get(c) for c in commandes]

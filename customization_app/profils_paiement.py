@@ -123,7 +123,7 @@ def conditions_vente(customer=None):
 
 
 def groupe_comptant(groupe):
-    return groupe in ("Individuel", "Autres")
+    return groupe not in clients_b2b.GROUPES_B2B
 
 
 def regle_comptant():
@@ -291,8 +291,10 @@ def tableau():
     groupes = []
     for nom in sorted(noms) + [""]:
         ligne = regles.get(nom)
-        regle = _regle_groupe(cfg, nom)
-        groupes.append({"customer_group": nom, "comptant_par_defaut": groupe_comptant(nom), "profil_paiement": regle.get("profil_paiement") if regle else None,
+        # La ligne vide de configuration porte le repli B2B. Une fiche client
+        # sans groupe relève, elle, du comptant hors B2B.
+        regle = _regle_groupe(cfg, nom) if nom else _regle(ligne)
+        groupes.append({"customer_group": nom, "comptant_par_defaut": bool(nom and groupe_comptant(nom)), "profil_paiement": regle.get("profil_paiement") if regle else None,
                         "regle": regle, "jours_base_plafond": base_plafond(regle) if regle else None})
     accords = []
     for ligne in cfg.get("accords_paiement") or []:
@@ -320,13 +322,13 @@ def affecter_groupe(customer_group, profil_paiement, expected_modified, jours_ba
     groupe = customer_group or ""
     if profil.get("mensuel"):
         frappe.throw("Affectez ce profil individuellement aux clients facturés au mois.")
-    if groupe_comptant(groupe) and profil_paiement != "comptant":
+    if groupe and groupe_comptant(groupe) and profil_paiement != "comptant":
         frappe.throw("Ce groupe paie au comptant. Accordez le délai au client concerné.")
     if not isinstance(groupe, str) or (groupe and not frappe.db.exists("Customer Group", groupe)):
         frappe.throw("Groupe de clients introuvable.")
     cfg = _verrouiller(expected_modified)
     ligne = next((l for l in cfg.get("politique_paiement") or [] if (l.customer_group or "") == groupe), None)
-    actuelle = _regle(ligne) or _regle_groupe(cfg, groupe)
+    actuelle = _regle(ligne) or (_regle_groupe(cfg, groupe) if groupe else None)
     base = _jours_base(actuelle, profil, jours_base_plafond)
     ligne = ligne or cfg.append("politique_paiement", {"customer_group": groupe or None})
     ligne.profil_paiement = profil_paiement
