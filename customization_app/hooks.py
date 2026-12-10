@@ -689,6 +689,7 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   # La case « Appliquer Ristourne » doublée dans « Termes de paiement », liée à celle d'en haut.
                   _js("sales_order_ristourne_miroir.js"),
                   _js("sales_order_plafond.js"),
+                  _js("rapprochement_credit.js"),
                   # Livraison partielle : bandeau livré / réglé / dette réelle et bouton
                   # « Régulariser sur le livré » (livraison_partielle.py).
                   _js("sales_order_livraison_partielle.js"),

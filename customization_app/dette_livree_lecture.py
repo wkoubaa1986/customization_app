@@ -11,6 +11,7 @@ from collections import defaultdict
 
 import frappe
 from frappe.utils import flt, getdate, nowdate
+from customization_app.rapprochement_liens import charger_liens_factures
 
 
 DETTE_ACCOUNTS = {"Dettes - A&S", "Chèques sans provision - A&S", "Traite Bancaire sans provision - A&S", "Livraison Aramex - A&S"}
@@ -37,7 +38,7 @@ def _documents(doctype, names):
     dates = "transaction_date" if doctype == "Sales Order" else "posting_date"
     extra = ", per_delivered" if doctype == "Sales Order" else ", is_return, return_against"
     headers = {r.name: r for r in frappe.db.sql(
-        f"SELECT name, customer, {dates} AS jour, currency, conversion_rate, base_grand_total, "
+        f"SELECT name, customer, company, {dates} AS jour, currency, conversion_rate, base_grand_total, "
         f"base_net_total, base_total_taxes_and_charges{extra} FROM `tab{doctype}` "
         "WHERE docstatus = 1 AND name IN %s", (names,), as_dict=True)}
     links = {"Sales Order": "", "Delivery Note": ", against_sales_order, so_detail, against_sales_invoice, si_detail, dn_detail",
@@ -49,12 +50,19 @@ def _documents(doctype, names):
         if r.parent in headers:
             items[r.parent].append(r)
     for r in frappe.db.sql(
-        "SELECT parent, idx, charge_type, account_head, base_tax_amount_after_discount_amount, item_wise_tax_detail "
+        "SELECT parent, idx, charge_type, account_head, description, base_tax_amount_after_discount_amount, item_wise_tax_detail "
         "FROM `tabSales Taxes and Charges` WHERE parenttype=%s AND parent IN %s ORDER BY parent,idx",
         (doctype, names), as_dict=True):
         if r.parent in headers:
             taxes[r.parent].append(r)
     return headers, items, taxes
+
+
+def _meme_identite_commerciale(document, commande):
+    """Aucun lien certain sans client, société et devise identiques et renseignés."""
+    return all(document.get(champ) and commande.get(champ)
+               and document.get(champ) == commande.get(champ)
+               for champ in ("customer", "company", "currency"))
 
 
 def _valoriser(header, items, taxes):
@@ -145,7 +153,7 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
         return missing
     out = {c: {"commande": c, "client": h.customer, "total": 0.0, "montant_non_livre": 0.0,
                "livraisons": [], "dettes": [], "couvertures": [], "anomalies": [], "complet": False,
-               "fifo_fiable": True} for c, h in orders.items()}
+               "fifo_fiable": True, "frais_fixes": [], "preuves_rapprochement": [], "factures": []} for c, h in orders.items()}
 
     def flag(commandes_cibles, message):
         for c in set(commandes_cibles):
@@ -161,6 +169,11 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
         out[c]["total"] = total
         if fees:
             out[c]["anomalies"].append(f"Frais fixes de commande isolés : {fees:.3f} DT")
+            out[c]["frais_fixes"] = [
+                {"doctype": "Sales Order", "name": c, "compte": t.get("account_head"),
+                 "description": t.get("description") or t.get("account_head") or "Frais fixes",
+                 "montant": flt(t.base_tax_amount_after_discount_amount, 3)}
+                for t in order_taxes[c] if t.charge_type == "Actual" and _n(t.base_tax_amount_after_discount_amount)]
         for error in errors:
             flag([c], error)
             invalid_orders.add(c)
@@ -172,10 +185,20 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
                 flag([c], f"{c} : ligne de commande négative à rapprocher")
                 invalid_orders.add(c)
 
-    dn_names = set(frappe.db.sql_list("SELECT DISTINCT parent FROM `tabDelivery Note Item` WHERE against_sales_order IN %s", (wanted,)))
+    dn_names = set(frappe.db.sql_list(
+        "SELECT DISTINCT parent FROM `tabDelivery Note Item` WHERE against_sales_order IN %s OR so_detail IN %s",
+        (wanted, tuple(line_order) or ("",))))
     if dn_names:
         dn_names.update(frappe.db.sql_list("SELECT name FROM `tabDelivery Note` WHERE docstatus=1 AND is_return=1 AND return_against IN %s", (tuple(dn_names),)))
     dns, dn_items, dn_taxes = _documents("Delivery Note", dn_names)
+    # Les pièces rejetées restent citées dans les motifs : leurs droits de lecture
+    # doivent aussi être contrôlés avant l'affichage du rapport transversal.
+    lecteurs_bl = {name: {c for row in rows for c in (row.against_sales_order, line_order.get(row.so_detail)) if c in out}
+                   for name, rows in dn_items.items()}
+    for name, h in dns.items():
+        concerns = lecteurs_bl.get(name, set()) | lecteurs_bl.get(h.return_against, set())
+        for c in concerns:
+            out[c].setdefault("documents_consultes", []).append({"doctype": "Delivery Note", "name": name})
     lot_amounts, lot_lines, positive_qty = defaultdict(float), defaultdict(set), defaultdict(float)
     dn_orders, dn_line_order, dn_line_parent = defaultdict(set), {}, {}
     bad_lots = set()
@@ -190,10 +213,15 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
             if c not in out:
                 continue
             touched.add(c)
-            if h.customer != orders[c].customer or (row.so_detail and line_order.get(row.so_detail) != c):
-                flag([c], f"{name} : lien de client ou de ligne de commande incohérent")
+            if not _meme_identite_commerciale(h, orders[c]) or (row.so_detail and line_order.get(row.so_detail) != c):
+                flag([c], f"{name} : client, société, devise ou ligne de commande incohérent ou manquant")
                 bad_lots.add((c, name));continue
             dn_orders[name].add(c)
+            if not row.against_sales_order and row.so_detail and line_order.get(row.so_detail) == c:
+                out[c]["preuves_rapprochement"].append({
+                    "livraison": name, "ligne": row.name, "champ": "against_sales_order", "avant": "", "apres": c,
+                    "chemin": [f"Delivery Note Item:{row.name}.so_detail", f"Sales Order Item:{row.so_detail}.parent",
+                               f"Sales Order:{c}"], "regle": "reference_native_transitive"})
             dn_line_order[row.name] = c
             dn_line_parent[row.name] = name
             if not row.so_detail:
@@ -233,8 +261,8 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
                 flag([c], f"{name} : retour non rattachable à sa livraison d'origine")
                 if key in lot_amounts:bad_lots.add(key)
                 continue
-            if h.customer != orders[c].customer:
-                flag([c], f"{name} : client du retour différent de la commande");bad_lots.add(key);continue
+            if not _meme_identite_commerciale(h, orders[c]):
+                flag([c], f"{name} : client, société ou devise du retour incohérent ou manquant");bad_lots.add(key);continue
             out[c].setdefault("bls_avec_retour", []).append(h.return_against)
             lot_amounts[key] = flt(lot_amounts[key] - amount, 3)
             out[c]["total"] = flt(out[c]["total"] - amount, 3)
@@ -286,25 +314,45 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
         "AND a.reference_type IN ('Sales Order','Sales Invoice')", (today, clients), as_dict=True)
     invoice_names.update(r.dn for r in journals if r.dt == "Sales Invoice")
     sis, si_items, _si_taxes = _documents("Sales Invoice", invoice_names)
+    liens = charger_liens_factures(invoice_names)
     invoice_orders, invoice_lots = defaultdict(set), defaultdict(set)
     invoice_bad = set()
     for name, rows in si_items.items():
         for row in rows:
+            resolue = liens.get("lignes", {}).get(row.name)
+            if resolue and resolue["fiable"]:
+                # Compléter la lecture par les identifiants natifs retrouvés ;
+                # les documents comptables ne sont pas modifiés ici.
+                row = frappe._dict(dict(row))
+                for champ in ("sales_order", "so_detail", "delivery_note", "dn_detail"):
+                    if not row.get(champ) and resolue.get(champ):
+                        row[champ] = resolue[champ]
             c = row.sales_order or line_order.get(row.so_detail) or dn_line_order.get(row.dn_detail)
             if c:
                 invoice_orders[name].add(c)
             bl = row.delivery_note or dn_line_parent.get(row.dn_detail)
             if c in out:
+                if name not in out[c]["factures"]:
+                    out[c]["factures"].append(name)
+                if resolue:
+                    out[c]["preuves_rapprochement"].extend(resolue.get("preuves") or [])
                 inconsistent = ((row.so_detail and line_order.get(row.so_detail) not in (None, c))
                                 or (row.dn_detail and dn_line_order.get(row.dn_detail) not in (None, c))
                                 or (row.delivery_note and row.dn_detail and dn_line_parent.get(row.dn_detail) not in (None, row.delivery_note))
-                                or sis[name].customer != orders[c].customer)
+                                or sis[name].customer != orders[c].customer
+                                or (resolue is not None and not resolue["fiable"]))
                 if inconsistent:
                     flag([c], f"{name} : lien de facture incohérent avec le BL ou la commande")
                     invoice_bad.add((name, c))
                     continue
                 if bl and c in dn_orders.get(bl, ()):
                     invoice_lots[name, c].add(bl)
+        if liens.get("factures_fiables", {}).get(name) is False:
+            for c in invoice_orders[name]:
+                if c in out:
+                    flag([c], f"{name} : toutes les lignes de facture ne sont pas rattachées avec certitude")
+                    invoice_bad.add((name, c))
+            invoice_orders[name] = set()
     valid_lots = {c: {r["bl"] for r in v["livraisons"]} for c, v in out.items()}
     references = tuple({p.reference_no for p in payments.values() if p.reference_no})
     referenced_bls = set(dns)
@@ -376,13 +424,14 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
 
     coverage = defaultdict(dict)
 
-    def cover(c, piece, amount, targets, day):
+    def cover(c, piece, amount, targets, day, piece_type="Payment Entry"):
         if amount < -EPS:
             flag([c], f"{piece} : remboursement ou débit client à rapprocher")
             return
         if amount <= 0:
             return
-        entry = coverage[c].setdefault(piece, {"piece": piece, "montant": 0.0, "cibles": set(), "jour": str(day)})
+        entry = coverage[c].setdefault(piece, {"piece": piece, "piece_type": piece_type,
+                                              "montant": 0.0, "cibles": set(), "jour": str(day)})
         entry["montant"] += amount
         entry["cibles"].update(targets)
 
@@ -410,7 +459,7 @@ def lire_commandes(commandes=None, aujourdhui=None, inclure_soldees=False):
         cs = destinations(row.dt, row.dn, client=row.party)
         for c in cs:
             targets = sorted(invoice_lots.get((row.dn, c), set()) & valid_lots[c]) if row.dt == "Sales Invoice" else []
-            cover(c, row.piece, _n(row.montant), targets, row.jour)
+            cover(c, row.piece, _n(row.montant), targets, row.jour, "Journal Entry")
     for c, v in out.items():
         v["couvertures"] = [dict(x, montant=flt(x["montant"], 3), cibles=sorted(x["cibles"])) for x in coverage[c].values()]
         v["anomalies"] = list(dict.fromkeys(v["anomalies"]))

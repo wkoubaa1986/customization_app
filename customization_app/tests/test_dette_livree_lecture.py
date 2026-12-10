@@ -17,7 +17,7 @@ def row(**kw):
 
 
 def document(name, total, **kw):
-    return row(name=name, customer="CLIENT", jour="2026-11-01", base_grand_total=total,
+    return row(name=name, customer="CLIENT", company="A&S", currency="TND", jour="2026-11-01", base_grand_total=total,
                conversion_rate=1, **kw)
 
 
@@ -95,12 +95,14 @@ class LectureFixture:
         self.missing = False
         self.invoices = ({}, {}, {})
         self.known_bls = {"BL", "BL-EXTERNE"}
+        self.returns = {}
+        self.return_items = {}
 
     def documents(self, kind, names):
         if kind == "Sales Order":
             return ({}, {}, {}) if self.missing else ({"SO": self.order}, {"SO": self.order_items}, defaultdict(list))
         if kind == "Delivery Note":
-            return {"BL": self.bl}, {"BL": self.bl_items}, defaultdict(list)
+            return {"BL": self.bl, **self.returns}, {"BL": self.bl_items, **self.return_items}, defaultdict(list)
         if kind == "Sales Invoice":
             return self.invoices
         raise AssertionError(kind)
@@ -120,7 +122,7 @@ class LectureFixture:
         if "SELECT DISTINCT parent FROM `tabDelivery Note Item`" in query:
             return ["BL"]
         if "return_against IN" in query:
-            return []
+            return sorted(self.returns)
         if "SELECT name FROM `tabDelivery Note` WHERE name IN" in query:
             return sorted(self.known_bls & set(args[0]))
         raise AssertionError(query)
@@ -128,6 +130,7 @@ class LectureFixture:
     def read(self):
         with ExitStack() as stack:
             stack.enter_context(patch.object(lecture, "_documents", side_effect=self.documents))
+            stack.enter_context(patch.object(lecture, "charger_liens_factures", return_value=getattr(self, "liens", {})))
             stack.enter_context(patch.object(lecture.frappe, "db", SimpleNamespace(sql=self.sql, sql_list=self.sql_list), create=True))
             stack.enter_context(patch.object(rapport_prime, "_dettes_ouvertes", return_value=self.debts))
             stack.enter_context(patch.object(rapport_prime, "_pieces_dettes_ouvertes", return_value=self.components))
@@ -135,6 +138,96 @@ class LectureFixture:
 
 
 class TestLectureDetteLivree(ReaderTestCase):
+    def test_bl_rejete_conserve_pour_verification_des_droits(self):
+        fixture = LectureFixture()
+        fixture.bl.company = "AUTRE SOCIETE"
+        source = fixture.read()
+        self.assertEqual(source["livraisons"], [])
+        self.assertIn({"doctype": "Delivery Note", "name": "BL"}, source["documents_consultes"])
+
+    def test_bl_societe_devise_client_differents_ou_manquants_non_attribue(self):
+        for champ, autres in (("customer", ("AUTRE", "", None)),
+                              ("company", ("AUTRE", "", None)),
+                              ("currency", ("EUR", "", None))):
+            for valeur in autres:
+                for explicite in (False, True):
+                    with self.subTest(champ=champ, valeur=valeur, explicite=explicite):
+                        fixture = LectureFixture()
+                        fixture.bl[champ] = valeur
+                        if not explicite:
+                            fixture.bl_items[0].against_sales_order = None
+                        source = fixture.read()
+                        self.assertEqual(source["livraisons"], [])
+                        self.assertEqual(source["preuves_rapprochement"], [])
+                        self.assertFalse(source["fifo_fiable"])
+                        self.assertEqual(ventiler_commande(source, "2026-12-08")["a_rapprocher"], 700)
+
+    def test_identites_manquantes_des_deux_cotes_ne_prouvent_pas_un_lien(self):
+        for champ in ("customer", "company", "currency"):
+            with self.subTest(champ=champ):
+                fixture = LectureFixture()
+                fixture.bl[champ] = fixture.order[champ] = None
+                source = fixture.read()
+                self.assertEqual(source["livraisons"], [])
+                self.assertFalse(source["fifo_fiable"])
+
+    def test_retour_societe_devise_differentes_ou_manquantes_ne_diminue_pas_commande(self):
+        for champ, autres in (("customer", ("AUTRE", "", None)),
+                              ("company", ("AUTRE", "", None)),
+                              ("currency", ("EUR", "", None))):
+            for valeur in autres:
+                with self.subTest(champ=champ, valeur=valeur):
+                    fixture = LectureFixture()
+                    retour = document("RETOUR", -100, is_return=1, return_against="BL")
+                    retour[champ] = valeur
+                    fixture.returns = {"RETOUR": retour}
+                    fixture.return_items = {"RETOUR": [item("RETOUR-L", -100, qty=-1, stock_qty=-1,
+                        conversion_factor=1, against_sales_order="SO", so_detail="SO-L", dn_detail="BL-L")]}
+                    source = fixture.read()
+                    self.assertEqual(source["total"], 1000)
+                    self.assertEqual(source["livraisons"], [])
+                    self.assertFalse(source["fifo_fiable"])
+                    self.assertEqual(ventiler_commande(source, "2026-12-08")["a_rapprocher"], 700)
+
+    def test_retour_meme_client_societe_devise_conserve_valorisation_native(self):
+        fixture = LectureFixture()
+        fixture.returns = {"RETOUR": document("RETOUR", -100, is_return=1, return_against="BL")}
+        fixture.return_items = {"RETOUR": [item("RETOUR-L", -100, qty=-1, stock_qty=-1,
+            conversion_factor=1, against_sales_order="SO", so_detail="SO-L", dn_detail="BL-L")]}
+        source = fixture.read()
+        self.assertEqual(source["total"], 900)
+        self.assertEqual(source["livraisons"][0]["montant"], 300)
+        self.assertEqual(source["montant_non_livre"], 600)
+
+    def test_reference_native_retrouvee_utilisee_sans_modifier_facture(self):
+        fixture = LectureFixture()
+        ligne = item("SI-L", 400, delivery_note="BL")
+        fixture.invoices = ({"SI": document("SI", 400)}, {"SI": [ligne]}, {})
+        fixture.refs[0].reference_doctype = "Sales Invoice"
+        fixture.refs[0].reference_name = "SI"
+        preuve = {"facture": "SI", "ligne": "SI-L", "champ": "sales_order", "apres": "SO"}
+        fixture.liens = {"lignes": {"SI-L": {"fiable": True, "sales_order": "SO", "so_detail": "SO-L",
+                                                "delivery_note": "BL", "preuves": [preuve]}},
+                         "factures_fiables": {"SI": True}}
+        source = fixture.read()
+        self.assertEqual(source["dettes"][0]["cibles"], ["BL"])
+        self.assertEqual(source["preuves_rapprochement"], [preuve])
+        self.assertEqual(source["factures"], ["SI"])
+        self.assertIsNone(ligne.sales_order)
+        self.assertIsNone(ligne.so_detail)
+
+    def test_facture_partiellement_inconnue_ne_permet_pas_inference(self):
+        fixture = LectureFixture()
+        fixture.invoices = ({"SI": document("SI", 400)},
+                            {"SI": [item("SI-L", 400, sales_order="SO", delivery_note="BL")]}, {})
+        fixture.refs[0].reference_doctype = "Sales Invoice"
+        fixture.refs[0].reference_name = "SI"
+        fixture.liens = {"lignes": {"SI-L": {"fiable": True, "sales_order": "SO", "preuves": []}},
+                         "factures_fiables": {"SI": False}}
+        source = fixture.read()
+        self.assertEqual(source["dettes"][0]["cibles"], ["facture_incoherente:SI"])
+        self.assertEqual(ventiler_commande(source, "2026-12-08")["a_rapprocher"], 700)
+
     def test_acompte_deduit_une_fois_sur_quantites_reelles(self):
         data = LectureFixture().read()
         self.assertEqual(data["montant_non_livre"], 600)

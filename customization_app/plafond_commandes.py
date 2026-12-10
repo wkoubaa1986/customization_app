@@ -59,7 +59,9 @@ def instruction_commande(etat, montant_commande=0):
     if etat.get("ristourne_suspendue"):
         phrases.append("Ristourne suspendue tant que la dette livrée ne repasse pas sous le plafond. La cagnotte acquise est conservée.")
     if rapprochement:
-        phrases.append("Un solde de %.3f DT reste à rapprocher ; vérifier son attribution avant une nouvelle livraison à crédit." % flt(etat["a_rapprocher"]))
+        phrases.append("%.3f DT de dette enregistrée n’ont pas encore d’affectation fiable aux livraisons. "
+                       "Voir Consulter → Rapprochement des pièces pour vérifier le détail avant une nouvelle livraison à crédit."
+                       % flt(etat["a_rapprocher"]))
     out["instruction"] = " ".join(phrases)
     out["niveau"] = "red" if connu_depasse else "orange" if phrases else "green"
     return out

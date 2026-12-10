@@ -122,7 +122,8 @@ def ventiler_commande(donnees: dict, aujourdhui=None) -> dict:
         anomalies.add("Sources insuffisantes pour une répartition FIFO fiable")
 
     simple = bool(donnees.get("complet")) and len(livres) == 1 and not futurs and not date_inconnue and non_livre <= MILLIEME
-    aucune_livraison = not livres and not futurs and not date_inconnue and valeur_lots == 0 and rapprochement_valeur
+    aucune_livraison = (bool(donnees.get("fifo_fiable", True)) and not livres and not futurs
+                       and not date_inconnue and valeur_lots == 0 and rapprochement_valeur)
     affectations, a_rapprocher, en_attente = [], ZERO, []
 
     def affecter(dette, bl, montant, methode):
@@ -259,6 +260,9 @@ def ventiler_commande(donnees: dict, aujourdhui=None) -> dict:
     for ligne in sorted(affectations, key=lambda x: (ordre(x["bl"]), x["piece"], x["methode"])):
         if ligne["montant"] > 0 and types[ligne["bl"]] == "livre":
             lignes.append(dict(ligne, jour=str(ligne["jour"]), montant=float(ligne["montant"])))
-    return {"commande": donnees.get("commande"), "client": donnees.get("client"),
-            "total": float(somme_dettes), "livree": float(livree), "non_livree": float(non_livree),
-            "a_rapprocher": float(a_rapprocher), "livraisons": lignes, "anomalies": sorted(anomalies)}
+    resultat = {"commande": donnees.get("commande"), "client": donnees.get("client"),
+                "total": float(somme_dettes), "livree": float(livree), "non_livree": float(non_livree),
+                "a_rapprocher": float(a_rapprocher), "livraisons": lignes, "anomalies": sorted(anomalies)}
+    from customization_app.rapprochement_montants import expliquer_rapprochement
+    resultat["rapprochement"] = expliquer_rapprochement(donnees, resultat)
+    return resultat

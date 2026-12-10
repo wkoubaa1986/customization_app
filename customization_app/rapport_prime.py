@@ -1540,10 +1540,9 @@ def _dettes_ouvertes() -> dict[str, dict]:
     factures = tuple({r.dn for r in refs if r.dt == "Sales Invoice"})
     commandes_facture = defaultdict(list)
     if factures:
-        for f in frappe.db.sql("""
-            SELECT DISTINCT parent, sales_order FROM `tabSales Invoice Item`
-            WHERE parent IN %s AND IFNULL(sales_order, '') != ''""", (factures,), as_dict=True):
-            commandes_facture[f.parent].append(f.sales_order)
+        from customization_app.rapprochement_liens import charger_liens_factures
+        liens_factures = charger_liens_factures(factures)
+        commandes_facture.update(liens_factures["commandes"])
     pieces = {}
     for r in refs:
         commande = r.dn if r.dt == "Sales Order" else commande_d_une_dette(r.source, r.remarque, commandes_facture.get(r.dn))
