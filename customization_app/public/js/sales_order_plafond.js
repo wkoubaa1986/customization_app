@@ -85,17 +85,48 @@
     return $p;
   }
 
+  function estAramex(frm) {
+    return frm.doc.payment_terms_template === "Livraison Aramex" || frm.__conditions_aramex;
+  }
+
+  async function chargerConditions(frm, seq) {
+    if (frm.doc.docstatus !== 0 || estAramex(frm)) { choixCondition(frm, null); return; }
+    const client = frm.doc.customer || "";
+    let catalogue = frm.__catalogue_conditions;
+    if (!catalogue || catalogue.client !== client) {
+      catalogue = {client, promesse: frappe.call({
+        method: "customization_app.profils_paiement.conditions_vente", args: {customer: client}, freeze: false,
+      }).then(r => {
+        if (!Array.isArray(r.message)) throw new Error("Profils indisponibles");
+        return r.message;
+      })};
+      frm.__catalogue_conditions = catalogue;
+    }
+    try {
+      const profils = await catalogue.promesse;
+      if (seq !== frm.__plafond_seq || client !== (frm.doc.customer || "")) return;
+      choixCondition(frm, estAramex(frm) ? null : profils, frm.__condition_heritee);
+    } catch {
+      if (frm.__catalogue_conditions === catalogue) delete frm.__catalogue_conditions;
+      // Le champ natif reste disponible si la lecture du catalogue échoue.
+    }
+  }
+
   async function actualiser(frm) {
     const $p = panneau(frm);
     const seq = (frm.__plafond_seq || 0) + 1;
     frm.__plafond_seq = seq;
     const client = frm.doc.customer;
+    if (frm.__conditions_client !== client) frm.__condition_heritee = "";
+    if (frm.__conditions_modele !== frm.doc.payment_terms_template) frm.__conditions_aramex = false;
+    frm.__conditions_modele = frm.doc.payment_terms_template;
     if (frm.fields_dict.custom_condition_paiement_commande) {
-      frm.toggle_display("custom_condition_paiement_commande", frm.doc.payment_terms_template !== "Livraison Aramex");
+      frm.toggle_display("custom_condition_paiement_commande", !estAramex(frm));
     }
     if (frm.__conditions_client !== client || frm.doc.docstatus !== 0) choixCondition(frm, null);
     frm.__conditions_client = client;
-    if (!client || Number(frm.doc.docstatus || 0) === 2) { $p.hide().empty(); return; }
+    const conditionsChargees = chargerConditions(frm, seq);
+    if (!client || Number(frm.doc.docstatus || 0) === 2) { $p.hide().empty(); return conditionsChargees; }
     $p.show().html('<span class="text-muted">Vérification du plafond de dette livrée…</span>');
     try {
       const args = { customer: client, montant_commande: frm.doc.docstatus === 1 ? 0 : Math.max(0, Number(frm.doc.base_grand_total) || 0) };
@@ -106,7 +137,11 @@
       if (seq !== frm.__plafond_seq || client !== frm.doc.customer) return;
       const r = response.message || {};
       const aramex = r.aramex || frm.doc.payment_terms_template === "Livraison Aramex";
-      choixCondition(frm, aramex ? null : r.conditions_disponibles, r.condition_paiement);
+      frm.__conditions_aramex = aramex;
+      frm.__condition_heritee = r.condition_paiement;
+      if (aramex || Array.isArray(r.conditions_disponibles)) {
+        choixCondition(frm, aramex ? null : r.conditions_disponibles, r.condition_paiement);
+      } else chargerConditions(frm, seq);
       if (frm.fields_dict.custom_condition_paiement_commande) frm.toggle_display("custom_condition_paiement_commande", !aramex);
       const conditionCommande = aramex ? "Contre-remboursement Aramex à la livraison" : (r.condition_appliquee || r.condition_paiement);
       const accord = `<div class="so-badge-paiement">Badge de paiement · <span></span></div><div>${esc(r.source_condition)} · <b>${esc(r.condition_paiement)}</b></div>

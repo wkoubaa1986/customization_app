@@ -79,6 +79,22 @@ def catalogue():
     return [dict(deepcopy(profil), id=identifiant, description=description_courte(profil)) for identifiant, profil in PROFILS.items()]
 
 
+@frappe.whitelist()
+def conditions_vente(customer=None):
+    """Descriptions disponibles dès une commande neuve, sans calculer sa dette."""
+    if frappe.session.user == "Guest" or not (
+            frappe.has_permission("Sales Order", ptype="create")
+            or frappe.has_permission("Sales Order", ptype="read")):
+        frappe.throw("Accès aux commandes requis.", frappe.PermissionError)
+    mensuel = None
+    if customer:
+        client = frappe.get_doc("Customer", customer)
+        client.check_permission("read")
+        mensuel = client.get("custom_generation_facture_mensuelle") == "Oui"
+    return [{"nom": p["nom"], "description": p["description"]} for p in catalogue()
+            if mensuel is not False or not p.get("mensuel")]
+
+
 def groupe_comptant(groupe):
     return groupe in ("Individuel", "Autres")
 

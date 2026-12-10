@@ -87,6 +87,49 @@ class TestCatalogueProfils(TestCase):
             p.appliquer_profil({"profil_paiement": "inconnu"})
 
 
+class TestConditionsVente(TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(in_test=False), create=True))
+        self.enterContext(patch.object(frappe, "session", frappe._dict(user="vendeur@example.test")))
+        self.permission = self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+        self.client = MagicMock()
+        self.client.get.return_value = "Non"
+        self.get_doc = self.enterContext(patch.object(frappe, "get_doc", return_value=self.client))
+        self.enterContext(patch.object(frappe, "throw", side_effect=frappe.PermissionError))
+
+    def test_commande_neuve_sans_client_decrit_tous_les_profils(self):
+        choix = p.conditions_vente()
+        self.assertEqual(len(choix), len(p.PROFILS))
+        self.assertTrue(all(c["nom"] and c["description"] for c in choix))
+        self.get_doc.assert_not_called()
+
+    def test_client_non_mensuel_ne_propose_pas_les_profils_mensuels(self):
+        choix = p.conditions_vente("CLIENT")
+        self.get_doc.assert_called_once_with("Customer", "CLIENT")
+        self.client.check_permission.assert_called_once_with("read")
+        self.assertFalse(any("facture mensuelle" in c["nom"] for c in choix))
+        self.assertTrue(any("après facture" in c["nom"] for c in choix))
+
+    def test_client_mensuel_propose_aussi_les_profils_mensuels(self):
+        self.client.get.return_value = "Oui"
+        self.assertEqual(len(p.conditions_vente("CLIENT")), len(p.PROFILS))
+
+    def test_acces_commandes_et_client_requis(self):
+        self.permission.return_value = False
+        with self.assertRaises(frappe.PermissionError):
+            p.conditions_vente()
+        self.permission.return_value = True
+        self.client.check_permission.side_effect = frappe.PermissionError
+        with self.assertRaises(frappe.PermissionError):
+            p.conditions_vente("CLIENT")
+
+    def test_guest_refuse_meme_sans_client(self):
+        frappe.session.user = "Guest"
+        with self.assertRaises(frappe.PermissionError):
+            p.conditions_vente()
+        self.get_doc.assert_not_called()
+
+
 class TestAffectationsProfils(TestCase):
     def setUp(self):
         self.cfg = ConfigMemoire()
