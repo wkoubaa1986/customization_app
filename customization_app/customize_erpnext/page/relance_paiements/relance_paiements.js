@@ -133,6 +133,8 @@ class RelancePaiements {
 		a.rp-fiche { color:inherit; } a.rp-fiche:hover b { text-decoration:underline; color:#1d4ed8; }
 		.rp-amt-relancer { font-size:11px; font-weight:600; color:#334155; white-space:nowrap; }
 		.rp-resp.pas-livre { background:#f8fafc; border-style:dashed; }
+		.rp-resp.perte { background:#faf5ff; border-style:dashed; }
+		.rp-perte { display:inline-block; margin-top:3px; font-size:10.5px; font-weight:700; padding:1px 8px; border-radius:8px; background:#ede9fe; color:#5b21b6; white-space:nowrap; }
 		.rp-surveiller { background:#fff; border:1px solid #fde047; border-radius:10px; margin-bottom:18px; overflow:auto; }
 		.rp-surveiller .titre { padding:10px 12px; font-weight:700; background:#fefce8; border-bottom:1px solid #fde047; }
 		.rp-surveiller .titre span { font-weight:400; color:#64748b; font-size:12px; }
@@ -364,6 +366,9 @@ class RelancePaiements {
 					(celles de Néjib et de Wassim par Salma) ; le reste, et tout client B2B, suit la règle d'avant
 					(client affecté à la main, sinon son vendeur, sinon la personne réglée). Un client peut donc avoir deux
 					personnes, chacune pour sa part.</li>
+				<li><b>💸 Passé en perte</b> : un chèque ou une traite impayé passé en perte (écriture « Perte de non paiement ») n'est
+					plus dû en comptabilité. Ces clients sont cachés ; la carte « Passé en perte » (ou « Relancé par ») les montre,
+					sans les compter dans les totaux. On peut noter un appel 📞 ; pas de SMS / e-mail, il n'y a plus de montant dû.</li>
 				<li>Les indicateurs en haut résument le total global et le nombre de clients.</li>
 				<li><b>⛔ Attention impayé</b> · Un chèque ou une traite rejeté présente encore un solde, même après un règlement partiel. Une perte clôturée affiche « passé en perte » sur la fiche.</li>
                 <li><b>🟡 À surveiller</b> · Un titre rejeté a été intégralement régularisé ou un autre incident de paiement est suivi.</li>
@@ -497,6 +502,8 @@ class RelancePaiements {
 			search: this.search_field.get_value() || null,
 			customer_group: this.group_field.get_value() || null,
 			debt_type: this.type_field.get_value() || null,
+			// 💸 Les clients dont un impayé est passé en perte viennent aussi ; cachés tant qu'on ne demande pas à les voir.
+			avec_pertes: 1,
 		};
 		this.$tbody.html(`<tr><td colspan="10" class="rp-empty">${__('Chargement…')}</td></tr>`);
 		frappe.call({
@@ -565,6 +572,7 @@ class RelancePaiements {
 		this.filtered = this.clients.filter((c) => {
 			if (grp && c.customer_group !== grp) return false;
 			if (this.filtre_resp !== null && !this.est_a(c, this.filtre_resp)) return false;
+			if (this.perte_seule(c) && this.filtre_resp !== '__perte__') return false;
 			if (paie && this.badge_paiement(c.customer) !== paie) return false;
 			if (type === 'dettes' && c.dettes <= 0.009) return false;
 			if (type === 'cheques' && c.cheques <= 0.009) return false;
@@ -588,6 +596,7 @@ class RelancePaiements {
 	 *  du client) ; « __pas_livre__ » : il a une dette sur des produits pas encore livrés. */
 	est_a(c, qui) {
 		if (qui === '__pas_livre__') return (c.pas_livre || 0) > 0.009;
+		if (qui === '__perte__') return !!c.perte;
 		const parts = c.parts || [{ employee: c.responsable }];
 		return parts.some((p) => String(p.employee || '') === qui);
 	}
@@ -617,11 +626,12 @@ class RelancePaiements {
 			const voulu = this.filtre_resp === null ? '' : this.filtre_resp === '' ? '__personne__' : this.filtre_resp;
 			this.resp_field.df.options = [{ value: '', label: __('Tout le monde') }].concat(liste.map((r) => (
 				{ value: r.employee || '__personne__', label: `${r.employee_name} (${r.clients})` })).concat(
-				this.pas_livre_resume().clients ? [{ value: '__pas_livre__', label: `📦 ${__('Pas livré')} (${this.pas_livre_resume().clients})` }] : []));
+				this.pas_livre_resume().clients ? [{ value: '__pas_livre__', label: `📦 ${__('Pas livré')} (${this.pas_livre_resume().clients})` }] : [],
+				this.pertes_resume().clients ? [{ value: '__perte__', label: `💸 ${__('Passé en perte')} (${this.pertes_resume().clients})` }] : []));
 			this.resp_field.refresh();
 			if ((this.resp_field.get_value() || '') !== voulu) this.resp_field.$input.val(voulu);
 		}
-		if (!liste.length) { this.$resp.empty(); return; }
+		if (!liste.length && !this.pertes_resume().clients) { this.$resp.empty(); return; }
 		const jours = this.suivi.jours || 15;
 		const cartes = liste.map((r) => {
 			const actif = this.filtre_resp === String(r.employee || '') ? ' actif' : '';
@@ -639,6 +649,12 @@ class RelancePaiements {
 				<div class="nom">📦 ${__('Pas livré')}</div><div class="val">${this.tnd(pl.montant)}</div>
 				<div class="sous">${pl.clients} client${pl.clients > 1 ? 's' : ''} · ${__('dette sur des produits pas encore livrés : ne se relance pas')}</div></div>`
 			: '';
+		const pe = this.pertes_resume();
+		const pertes = pe.clients
+			? `<div class="rp-resp perte${this.filtre_resp === '__perte__' ? ' actif' : ''}" data-resp="__perte__" title="${__('Cliquer pour les montrer')}">
+				<div class="nom">💸 ${__('Passé en perte')}</div><div class="val">${this.tnd(pe.montant)}</div>
+				<div class="sous">${pe.clients} client${pe.clients > 1 ? 's' : ''} · ${this.filtre_resp === '__perte__' ? __('cliquer pour les cacher') : __('cachés de la liste : cliquer pour les montrer')}</div></div>`
+			: '';
 		const ras = this.suivi.ras
 			? `<div class="rp-resp ras"><div class="nom">🧾 ${__('Retenues à la source')}</div>
 				<div class="sous">${__('Certificats réclamés par')} <b>${this.esc(this.suivi.ras.employee_name)}</b></div>
@@ -649,7 +665,26 @@ class RelancePaiements {
 			+ __('sinon le client affecté à quelqu’un, sinon son vendeur, sinon la personne réglée — seul le livré se relance, tous les');
 		this.$resp.html(`<div class="rp-resp-titre">👤 ${__('Qui relance')}
 				<span>${regle} ${jours} ${__('jours')}</span></div>
-			<div class="rp-resps">${cartes}${pas_livre}${ras}</div>`);
+			<div class="rp-resps">${cartes}${pas_livre}${pertes}${ras}</div>`);
+	}
+
+	/** 💸 Client montré pour sa seule perte (rien d'autre dû) : caché tant qu'on ne demande pas à voir les pertes. */
+	perte_seule(c) {
+		return !!c.perte && (c.total || 0) <= 0.009;
+	}
+
+	/** 💸 Les impayés passés en perte : {clients, montant}. */
+	pertes_resume() {
+		const l = (this.clients || []).filter((c) => c.perte);
+		return { clients: l.length, montant: l.reduce((t, c) => t + (c.perte.montant || 0), 0) };
+	}
+
+	/** Pastille « Passé en perte » : le montant effacé, les chèques / traites et l'écriture de perte au survol. */
+	perte_html(c) {
+		const p = c.perte;
+		if (!p) return '';
+		const detail = (p.pieces || []).map((x) => `${x.piece}${x.reference_no ? ' (' + x.reference_no + ')' : ''} du ${x.date} : ${this.fmt(x.montant)} — ${x.je}`).join(' ; ');
+		return `<div><span class="rp-perte" title="${this.esc(__('Impayé passé en perte, plus dû en comptabilité') + ' : ' + detail)}">💸 ${__('Passé en perte')} ${this.fmt(p.montant)}</span></div>`;
 	}
 
 	/** 📦 Les clients qui ont une dette sur des produits pas encore livrés : {clients, montant}. */
@@ -713,7 +748,7 @@ class RelancePaiements {
 
 	// Politique de paiement (Config Prime) : ce client a une vente qui a dépassé le délai de son groupe.
 	hors_regle_html(c) {
-		return this.hors_regle_seul_html(c) + this.accord_html(c) + this.dette_livree_resume_html(c);
+		return this.hors_regle_seul_html(c) + this.accord_html(c) + (this.perte_seule(c) ? '' : this.dette_livree_resume_html(c));
 	}
 
 	// Le solde comptable reste la base des relances ; seuls les montants rattachés à un BL ont un âge de livraison.
@@ -848,7 +883,7 @@ class RelancePaiements {
 
 	// Le compteur reprend le badge de paiement enregistré sur la fiche.
 	kpi_badges_html() {
-		const mauvais = this.clients.filter((c) => this.badge_paiement(c.customer) === 'Mauvais payeur');
+		const mauvais = this.clients.filter((c) => !this.perte_seule(c) && this.badge_paiement(c.customer) === 'Mauvais payeur');
 		const somme = mauvais.reduce((t, c) => t + (c.total || 0), 0);
 		const filtre = this.paie_field && this.paie_field.get_value() === 'Mauvais payeur';
 		return `
@@ -892,7 +927,7 @@ class RelancePaiements {
 						: `<span class="rp-no-phone">— manquant —</span>`;
 					const ouvert = this.expanded.has(c.customer);
 					return `
-					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}${this.rien_a_relancer(c) ? ' rp-row-pas-livre' : ''}">
+					<tr data-cust="${this.esc(c.customer)}" class="${ouvert ? 'rp-open' : ''}${this.rien_a_relancer(c) || this.perte_seule(c) ? ' rp-row-pas-livre' : ''}">
 						<td><input type="checkbox" class="rp-row-check" ${checked}></td>
 						<td>${this.lien_client(c.customer, c.customer_name)} ${window.historique_bouton_html ? window.historique_bouton_html(c.customer) : ''}${this.hors_regle_html(c)}
 							${window.aw_badges ? window.aw_badges.pastilles(this.badges[c.customer], false, c.customer, c.customer_name,
@@ -903,10 +938,10 @@ class RelancePaiements {
 						<td class="num rp-amt-dettes">${c.dettes > 0.009 ? this.fmt(c.dettes) : '—'}</td>
 						<td class="num rp-amt-cheques">${c.cheques > 0.009 ? this.fmt(c.cheques) : '—'}</td>
 						<td class="num rp-amt-traites">${c.traites > 0.009 ? this.fmt(c.traites) : '—'}</td>
-						<td class="num rp-amt-total">${this.fmt(c.total)}${this.relancer_html(c)}</td>
+						<td class="num rp-amt-total">${this.fmt(c.total)}${this.relancer_html(c)}${this.perte_html(c)}</td>
 						<td>
 							<button class="rp-btn-mini rp-detail">${ouvert ? '▾' : '▸'} Détails</button>
-							<button class="rp-btn-mini rp-relance-one">📣 Relancer</button>
+							${this.perte_seule(c) ? '' : '<button class="rp-btn-mini rp-relance-one">📣 Relancer</button>'}
 							<button class="rp-btn-mini rp-relance-tel">📞 Tél.</button>
 						</td>
 					</tr>

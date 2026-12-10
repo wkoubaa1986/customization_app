@@ -284,3 +284,30 @@ if __name__ == "__main__":
         self.assertEqual(api.preparer_messages_relance([c["customer"]]), [])
         choisi = api.preparer_messages_relance([c["customer"]], {c["customer"]: [dettes[0]["voucher_no"]]})
         self.assertEqual(len(choisi), 1)
+
+    def test_les_pertes_se_montrent_a_la_demande(self):
+        # Sa demande du 10/12/2026 : pouvoir montrer les clients dont un impayé est passé en perte.
+        import frappe
+        from customization_app import api
+        frappe.set_user("Administrator")
+        sans = api.get_relance_clients()
+        avec = api.get_relance_clients(avec_pertes=1)
+        pertes = [c for c in avec["clients"] if c.get("perte")]
+        if not pertes:
+            self.skipTest("aucun impayé passé en perte sur ce site")
+        noms_sans = {c["customer"] for c in sans["clients"]}
+        self.assertFalse(any(c.get("perte") for c in sans["clients"]))       # sans le drapeau : rien ne change
+        for c in pertes:
+            self.assertGreater(c["perte"]["montant"], 0)
+            self.assertTrue(all(x["je"] and x["piece"] for x in c["perte"]["pieces"]))
+            if c["total"] <= 0.009:
+                self.assertNotIn(c["customer"], noms_sans)                  # perte seule : cachée d'habitude
+                self.assertFalse(c["a_relancer"])
+                self.assertEqual(c["parts"], [])
+        # Les totaux ne bougent pas : une perte ne se relance pas.
+        for k in ("nb_clients", "total_a_relancer", "total_relancable"):
+            self.assertAlmostEqual(avec["kpi"][k], sans["kpi"][k], places=2, msg=k)
+        self.assertEqual(avec["kpi"]["nb_pertes"], len(pertes))
+        self.assertAlmostEqual(avec["kpi"]["total_pertes"], sum(c["perte"]["montant"] for c in pertes), places=2)
+        self.assertEqual(sum(r["clients"] for r in avec["suivi"]["responsables"]),
+                         sum(r["clients"] for r in sans["suivi"]["responsables"]))

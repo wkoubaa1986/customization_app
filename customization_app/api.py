@@ -2878,8 +2878,12 @@ def _completer_coordonnees(clients):
 
 
 @frappe.whitelist()
-def get_relance_clients(search=None, customer_group=None, debt_type=None):
+def get_relance_clients(search=None, customer_group=None, debt_type=None, avec_pertes=0):
     """
+    `avec_pertes` (sa demande du 10/12/2026) : garder aussi les clients dont un impayé est PASSÉ EN PERTE (écriture
+    « Perte de non paiement ») : clé `perte` {montant, pieces}, même quand leur solde est nul. Ils ne comptent dans aucun
+    total ; la page les cache tant qu'on ne demande pas à les voir. Sans ce drapeau (les autres appelants) : rien ne change.
+
     Agrège, par client, les montants en attente sur les 3 comptes ciblés,
     en se basant UNIQUEMENT sur les écritures de paiement (Payment Entry).
 
@@ -2945,9 +2949,11 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
     # Les pièces passées en PERTE DE NON PAIEMENT par une écriture de journal (mode « Perte de non
     # paiement », ou écriture ancienne taguée dans « Impayés soldés » : ACC-JV-2026-00200 soldait
     # 3 781 + 618 de 2024 et Relance les réclamait encore) ne sont plus dues.
+    pertes = {}
     for p in _pertes_de_non_paiement():
         if p.customer in clients:
             clients[p.customer]["cheques"] -= p.restant
+            pertes.setdefault(p.customer, []).append(p)
 
     # ⚠️ AVANT LE FILTRE, PAS APRÈS. La recherche texte compare aussi le TÉLÉPHONE : complété
     # ensuite, un client trouvé par un numéro venu de son contact resterait introuvable.
@@ -2960,13 +2966,17 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
         c["dettes"] = round(c["dettes"], 3)
         c["cheques"] = round(c["cheques"], 3)
         c["traites"] = round(c["traites"], 3)
-        if c["total"] <= 0.009:
+        # 💸 Ses impayés passés en perte : montrés à part, si la page le demande.
+        perte = _perte_du_client(pertes.get(c["customer"])) if frappe.utils.cint(avec_pertes) else None
+        if perte:
+            c["perte"] = perte
+        if c["total"] <= 0.009 and not perte:
             continue  # rien à relancer
 
         # Filtre type de dette
         if debt_type == "dettes" and c["dettes"] <= 0.009:
             continue
-        if debt_type == "cheques" and c["cheques"] <= 0.009:
+        if debt_type == "cheques" and c["cheques"] <= 0.009 and not perte:
             continue
         if debt_type == "traites" and c["traites"] <= 0.009:
             continue
@@ -3018,7 +3028,8 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
 
     kpi = {
         "total_a_relancer": round(sum(c["total"] for c in result), 3),
-        "nb_clients": len(result),
+        # Un client montré pour sa seule perte n'est pas « concerné » par la relance.
+        "nb_clients": sum(1 for c in result if c["total"] > 0.009),
         "total_dettes": round(sum(c["dettes"] for c in result), 3),
         "total_cheques": round(sum(c["cheques"] for c in result), 3),
         "total_traites": round(sum(c["traites"] for c in result), 3),
@@ -3028,6 +3039,8 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None):
         # Ce qui se relance : la dette livrée + à rapprocher (sa demande du 10/12/2026 : pas le non livré).
         "total_relancable": round(sum(c.get("relancable", c["total"]) for c in result), 3),
         "nb_pas_livre": sum(1 for c in result if (c.get("pas_livre") or 0) > 0.009),
+        "total_pertes": round(sum((c.get("perte") or {}).get("montant", 0) for c in result), 3),
+        "nb_pertes": sum(1 for c in result if c.get("perte")),
     }
 
     return {"clients": result, "kpi": kpi, "suivi": suivi}
@@ -3220,6 +3233,16 @@ def get_relance_detail(customer):
         frappe.log_error(frappe.get_traceback(), "Relance paiements : dettes pas livrées")
 
     return detail
+
+
+def _perte_du_client(lignes):
+    """{montant, pieces: [{piece, montant, date, reference_no, je}]} — les impayés d'un client passés en perte."""
+    if not lignes:
+        return None
+    pieces = [{"piece": p.name, "montant": round(float(p.restant or 0), 3), "date": str(p.get("posting_date") or ""),
+               "reference_no": p.get("reference_no") or "", "je": p.je} for p in lignes]
+    montant = round(sum(x["montant"] for x in pieces), 3)
+    return {"montant": montant, "pieces": pieces} if montant > 0.009 else None
 
 
 def _pertes_de_non_paiement(customer=None, vouchers=None):
