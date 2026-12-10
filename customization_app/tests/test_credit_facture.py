@@ -36,6 +36,24 @@ def mouvement(dt="Payment Entry", nom="PE", montant=-100, **champs):
 
 
 class TestCreditFacture(TestCase):
+    def test_tawfir_sans_fiche_bancaire_est_encaisse(self):
+        tawfir = "Compte TAWFIR - Banque Zitouna - A&S"
+
+        def lire(doctype, filters, pluck):
+            if doctype == "Bank Account":
+                self.assertEqual((filters, pluck), ({"is_company_account": 1}, "account"))
+                return ["BIAT - A&S", "Chèques - A&S", None]
+            self.assertEqual((doctype, pluck), ("Account", "name"))
+            self.assertEqual(filters, {"name": tawfir, "account_type": "Bank", "is_group": 0})
+            return [tawfir]
+
+        with patch.object(frappe, "get_all", side_effect=lire):
+            banques = C.comptes_bancaires_reglement()
+        self.assertEqual(banques, {"BIAT - A&S", tawfir})
+        mouvements = [mouvement("Sales Invoice", "FAC", 1000), mouvement(montant=-1000, paid_to=tawfir)]
+        bilan = C.bilan(facture(), mouvements, banques, set(), "2026-12-30")
+        self.assertEqual((bilan["a_temps"], bilan["solde"]), (1000, 0))
+
     def test_remise_et_banque_depuis_la_meme_facture_mensuelle(self):
         for jours, echeance in [(30, "2026-12-30"), (60, "2027-01-29"), (90, "2027-02-28")]:
             profil = f"facture_15_{jours}"

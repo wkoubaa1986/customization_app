@@ -6,10 +6,9 @@ from frappe.utils import add_months, flt, getdate, nowdate
 
 from customization_app import politique_paiement as PP
 from customization_app.accord_commande import accords_valides
-from customization_app.credit_facture import PAR_NOM, lire as lire_factures
+from customization_app.credit_facture import PAR_NOM, comptes_bancaires_reglement, lire as lire_factures
 from customization_app.dette_livree_lecture import lire_commandes
 from customization_app.echeances_paiement import projeter_tiers
-from customization_app.plafonds_b2b import EXCLUS
 from customization_app.profils_paiement import presentation_condition
 from customization_app.rapprochement_liens import CHAMPS_LIENS, charger_liens_factures
 from customization_app.retenue_source import RAS_MODE
@@ -364,7 +363,7 @@ def paiement(client, jour=None, *, config=None, groupe=None):
     noms = {c["piece"] for v in ventes.values() for c in v["couvertures"]}
     pieces = {p.name:p for p in frappe.get_all("Payment Entry", filters={"name":["in",list(noms)]},
               fields=["name","mode_of_payment","paid_to","reference_date","clearance_date","custom_reception_reglement_le"])} if noms else {}
-    banques = set(frappe.get_all("Bank Account", filters={"is_company_account":1}, pluck="account")) - EXCLUS if pieces else set()
+    banques = comptes_bancaires_reglement() if pieces else set()
     for piece in pieces.values():
         piece.en_banque = piece.paid_to in banques
     termes, doute = [], facture_mixte or any(flt(pct) < 99.999 for pct in sur_facture.values())

@@ -11,6 +11,16 @@ from customization_app.plafonds_b2b import EXCLUS
 PAR_NOM = {nom: cle for cle, nom in MODELES_FACTURE.items()}
 
 
+def comptes_bancaires_reglement():
+    """Comptes bancaires de la société utilisés pour dater les encaissements."""
+    banques = set(frappe.get_all("Bank Account", filters={"is_company_account": 1}, pluck="account"))
+    # Tawfir reçoit des dépôts directs, mais son compte comptable n'a pas de fiche Bank Account.
+    # D'autres comptes de type Bank servent à suivre des créances ou des titres en portefeuille.
+    tawfir = {"name": "Compte TAWFIR - Banque Zitouna - A&S", "account_type": "Bank", "is_group": 0}
+    banques.update(frappe.get_all("Account", filters=tawfir, pluck="name"))
+    return banques.difference(EXCLUS, {None, ""})
+
+
 def appliquer_echeance(doc, method=None):
     if doc.is_return or doc.is_pos or doc.is_opening == "Yes" or not doc.customer or not doc.posting_date:
         return
@@ -185,7 +195,7 @@ def lire(factures, jour):
           and p.delinked=0 and p.party_type='Customer' and p.posting_date<=%(jour)s
         """, {"noms": tuple(f.name for f in factures), "jour": jour}, as_dict=True):
         groupes[m.against_voucher_no].append(m)
-    banques = set(frappe.get_all("Bank Account", filters={"is_company_account": 1}, pluck="account")) - EXCLUS
+    banques = comptes_bancaires_reglement()
     caisses = set(frappe.get_all("Account", filters={"is_group": 0, "account_type": "Cash"}, pluck="name")) - EXCLUS
     return {f.name: bilan(f, groupes[f.name], banques, caisses, jour) for f in factures}
 
