@@ -29,6 +29,8 @@ function tache_exigences_completes(ex) {
     if (ex.commande_brouillon || ex.commande_annulee) return false;
     if (((ex.commande_infos || {}).bls || []).some((b) => b.brouillon)) return false;
     if (ex.rapport_requis && !ex.rapport) return false;
+    // Construction : la transformation (composants → machine) est le stock, pas une preuve — aucun code ne la remplace.
+    if (ex.transformation && !ex.transformation.ok) return false;
     if (ex.dispense) return true;
     if (ex.gmap_requis && !ex.gmap) return false;
     return ex.photos.avant >= ex.minima.avant && ex.photos.apres >= ex.minima.apres;
@@ -232,6 +234,11 @@ function tache_dialogue_cloture(frm, exigences) {
                     [bls_brouillon.map((b) => b.bl).join(", ")]));
                 return;
             }
+            if (ex.transformation && !ex.transformation.ok) {
+                frappe.msgprint(__("La transformation de la machine est obligatoire ({0}) : {1} la fait avec le bouton « 🔄 Faire la transformation ». Le code superviseur ne la remplace pas.",
+                    [ex.transformation.message || __("à faire"), ex.transformation.qui || __("le magasinier")]));
+                return;
+            }
             const complet = tache_exigences_completes({
                 ...ex,
                 commande: ex.commande || v.commande,
@@ -349,7 +356,28 @@ function tache_dialogue_cloture(frm, exigences) {
             ${__("Photos avant : {0} / {1} — après : {2} / {3}", [
                 ex.photos.avant, ex.minima.avant, ex.photos.apres, ex.minima.apres,
             ])}${ex.dispense ? " · 🔓 " + __("dispense active") : ""}</div>`;
-        d.fields_dict.zone.$wrapper.html(lignes + ligne_gmap + ligne_commande + etat);
+        // Construction : la transformation faite par celui en renfort (Hedi), avec le bouton qui ouvre la page pré-remplie.
+        const tr = ex.transformation;
+        const ligne_transformation = tr
+            ? `<div style="display:flex;align-items:center;gap:8px;padding:6px 0;
+                    border-bottom:1px solid var(--border-color,#eee)">
+                <span style="font-size:16px">${tr.ok ? "✅" : "🔄"}</span>
+                <span style="flex:1">${__("Transformation")}${tr.qui ? ` (${esc(tr.qui)})` : ""} :
+                    ${tr.nom ? `<b>${esc(tr.nom)}</b>` : ""}
+                    ${tr.ok ? `<span style="color:#16a34a">${tr.par ? __("faite par {0}", [esc(tr.par)]) : __("faite")}</span>`
+                            : `<span style="color:#b45309;font-weight:600">${esc(tr.message || __("à faire"))}</span>`}
+                    ${tr.attendues ? `<div style="font-size:11px;color:var(--text-muted)">${esc(tr.attendues).replace(/\n/g, " · ")}</div>` : ""}</span>
+                ${tr.ok ? "" : `<button class="btn btn-xs btn-primary" data-transformation="1"
+                    >${__("🔄 Faire la transformation")}</button>`}
+            </div>`
+            : "";
+        d.fields_dict.zone.$wrapper.html(lignes + ligne_gmap + ligne_commande + ligne_transformation + etat);
+
+        d.fields_dict.zone.$wrapper.find("[data-transformation]").on("click", function () {
+            d.hide();
+            frappe.route_options = { tache: frm.docname };
+            frappe.set_route("transformation-articles");
+        });
 
         d.fields_dict.zone.$wrapper.find("[data-ouvrir-commande]").on("click", function () {
             frappe

@@ -40,6 +40,9 @@
   "temps",
   "afficher_commande",
   "commande_client",
+  "machines_a_construire",
+  "transformation",
+  "construction_finie_le",
   "raison_annulation",
   "rapport_visite",
   "custom_reservation_app",
@@ -70,7 +73,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Type d'Intervention",
-   "options": "Entretien\nInstallation\nRéparation\nLivraison\nVisite\nAutre\nTournée commerciale\nCongé\nJour de récupération",
+   "options": "Entretien\nInstallation\nRéparation\nLivraison\nConstruction\nVisite\nAutre\nTournée commerciale\nCongé\nJour de récupération",
    "reqd": 1
   },
   {
@@ -281,6 +284,33 @@
    "options": "Sales Order"
   },
   {
+   "depends_on": "eval:doc.custom_type_dintervention==\"Construction\"",
+   "description": "Ce que la transformation doit produire (posé à la création depuis la commande).",
+   "fieldname": "machines_a_construire",
+   "fieldtype": "Small Text",
+   "label": "Machines à construire",
+   "read_only": 1
+  },
+  {
+   "depends_on": "eval:doc.custom_type_dintervention==\"Construction\"",
+   "description": "Le reconditionnement (composants → machine), fait depuis le dialogue de clôture.",
+   "fieldname": "transformation",
+   "fieldtype": "Link",
+   "label": "Transformation (reconditionnement)",
+   "options": "Stock Entry",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "depends_on": "eval:doc.custom_type_dintervention==\"Construction\"",
+   "description": "Posée à la clôture : le délai de la prime de construction court de la commande jusqu'ici.",
+   "fieldname": "construction_finie_le",
+   "fieldtype": "Datetime",
+   "label": "Construction finie le",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
    "depends_on": "eval:(doc.status == \"Cancelled\" & (doc.custom_type_dintervention ==\"Entretien\" | doc.custom_type_dintervention ==\"Réparation\" |  doc.custom_type_dintervention == \"Installation\" |  doc.custom_type_dintervention == \"Visite\"))",
    "fieldname": "raison_annulation",
    "fieldtype": "Select",
@@ -405,7 +435,7 @@
    "link_fieldname": "tache_de_travail"
   }
  ],
- "modified": "2026-12-08 15:00:00.000000",
+ "modified": "2026-12-10 12:00:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Tache de travail",

@@ -15,6 +15,8 @@ Exigences par type (décision utilisateur du 27/08/2026) :
   - Livraison    : produits envoyés + bordereau Aramex (n° de suivi) COLLÉ SUR les produits si
                    Aramex, toujours, étiquette API ou pas (décision 04/10/2026 : la photo prouve
                    que le bon colis part avec le bon numéro) ; produits livrés sinon
+  Construction   : 3 photos de la machine finie (après) ET la transformation (reconditionnement) qui la
+                   produit — celle-ci n'est pas une preuve : aucun code ne la remplace (construction_machine.py)
   Visite, Autre et Tournée commerciale ne sont pas concernés (la tournée a déjà
   sa propre clôture verrouillée dans tournee.py).
 
@@ -123,6 +125,9 @@ def exigence_du_doc(doc):
     type_i = doc.get("custom_type_dintervention")
     if type_i == "Livraison":
         return _exigence_livraison(doc)
+    if type_i == "Construction":
+        from customization_app.construction_machine import EXIGENCE_PHOTOS
+        return EXIGENCE_PHOTOS
     return EXIGENCES.get(type_i)
 
 
@@ -259,6 +264,12 @@ def verifier_photos_cloture(doc, method=None):
                   "de clôturer (bouton « Ouvrir pour valider » du dialogue).")
                 .format(", ".join(bls_brouillon)),
                 title=_("BL non validé"))
+
+    # Construction d'une machine : la transformation (composants → machine) est le stock lui-même, pas une preuve —
+    # exigée AVANT la dispense et hors du réglage « actif », comme l'état de la commande.
+    if doc.get("custom_type_dintervention") == "Construction":
+        from customization_app.construction_machine import verifier_cloture
+        verifier_cloture(doc)
 
     if cint(doc.get("dispense_photos")):
         return
@@ -419,7 +430,14 @@ def exigences(tache):
                    "apres": (exigence or {}).get("apres", 0)},
         "photos": {"avant": _nb_photos(doc.get("liste_photos_avant")),
                    "apres": _nb_photos(doc.get("liste_photos_apres"))},
+        # Construction : la transformation à faire (Hedi), son état — None pour les autres types.
+        "transformation": _etat_transformation(doc) if type_i == "Construction" else None,
     }
+
+
+def _etat_transformation(doc):
+    from customization_app.construction_machine import etat_transformation
+    return etat_transformation(doc)
 
 
 @frappe.whitelist()

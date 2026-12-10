@@ -1612,9 +1612,15 @@ class RapportPrime {
           + (m.retiree ? ` <span class="rp-badge" style="background:#e5e7eb;color:#374151" title="Retirée par ${esc(m.retiree.par || "")} le ${frappe.datetime.str_to_user(m.retiree.le)}">Retirée · ${esc(m.retiree.remarque || "")}</span>` : "");
         const pct = Math.round(flt(m.part_delai) * 100);
         const couleur = pct >= 100 ? "#1e7e34" : pct > 0 ? "#b45309" : "#b02a37";
+        // D'où vient le délai (10/12/2026) : la clôture de la tâche « Construction », une machine construite d'avance, ou la livraison.
+        const mesure = m.mesure_delai === "tache"
+          ? ` <span class="rp-muted" title="De la commande à la fin de la construction : ${esc(m.tache_construction || "")} close le ${frappe.datetime.str_to_user(m.fin_construction)}">🔧</span>`
+          : m.mesure_delai === "stock"
+            ? ` <span class="rp-badge" title="Construite d’avance pour le stock (${esc(m.tache_construction || "")}, finie le ${frappe.datetime.str_to_user(m.fin_construction)}) : prête à la commande">prête en stock</span>`
+            : m.jours === null || m.jours === undefined ? "" : ' <span class="rp-muted" title="Pas de tâche « Construction » close : délai compté jusqu’à la livraison">jusqu’à la livraison</span>';
         const delai = m.jours === null || m.jours === undefined ? '<span class="rp-muted">sans commande</span>'
           : m.sans_degression ? `${m.jours} j <span class="rp-muted" title="La baisse selon le délai ne compte qu’à partir des livraisons du ${frappe.datetime.str_to_user((det.construction || d.construction || {}).degression_depuis)}">→ 100 % (délai non appliqué)</span>`
-          : `${m.jours} j <b style="color:${couleur}">→ ${pct} %</b>`;
+          : `${m.jours} j <b style="color:${couleur}">→ ${pct} %</b>${mesure}`;
         const bouton = !direction ? "" : m.retiree
           ? `<td><button type="button" class="btn btn-xs btn-default rp-machine-remettre" data-bl="${esc(m.bl)}" data-item="${esc(m.item_code)}" title="Elle compte de nouveau dans la prime">↺ Remettre</button></td>`
           : `<td><button type="button" class="btn btn-xs btn-default rp-machine-retirer" data-bl="${esc(m.bl)}" data-item="${esc(m.item_code)}" title="Ne pas compter cette machine dans la prime de construction">✕ Retirer</button></td>`;
@@ -1633,7 +1639,7 @@ class RapportPrime {
   }
 
   // Une petite courbe en escalier par famille de machines (mêmes échelles pour les comparer) : la part de la prime
-  // selon le nombre de jours entre la commande et la livraison. Les familles aux mêmes délais partagent une courbe.
+  // selon le nombre de jours entre la commande et la fin de la construction (à défaut la livraison). Les familles aux mêmes délais partagent une courbe.
   _courbes_delais(familles, degression_depuis) {
     const esc = frappe.utils.escape_html;
     const groupes = [];
@@ -1653,10 +1659,10 @@ class RapportPrime {
     this._courbes = { x_max, W, H, ml, mr, mt, mb, groupes: groupes.map((g) => g.delais), part_au };
     const aujourdhui = frappe.datetime.get_today();
     const titre = !degression_depuis
-      ? "<b>Délais de la prime de construction</b> : part de la prime selon le nombre de jours entre la commande et la livraison."
+      ? "<b>Délais de la prime de construction</b> : part de la prime selon le nombre de jours entre la commande et la fin de la construction (à défaut la livraison)."
       : degression_depuis > aujourdhui
-        ? `<b>Délais appliqués à partir du ${frappe.datetime.str_to_user(degression_depuis)}</b> : part de la prime selon le nombre de jours entre la commande et la livraison. Livraisons d’avant : prime entière, quel que soit le délai.`
-        : `<b>Délais appliqués depuis le ${frappe.datetime.str_to_user(degression_depuis)}</b> : part de la prime selon le nombre de jours entre la commande et la livraison.`;
+        ? `<b>Délais appliqués à partir du ${frappe.datetime.str_to_user(degression_depuis)}</b> : part de la prime selon le nombre de jours entre la commande et la fin de la construction (à défaut la livraison). Livraisons d’avant : prime entière, quel que soit le délai.`
+        : `<b>Délais appliqués depuis le ${frappe.datetime.str_to_user(degression_depuis)}</b> : part de la prime selon le nombre de jours entre la commande et la fin de la construction (à défaut la livraison).`;
     const svg = (g, i) => {
       const p = paliers(g.delais);
       let d = `M${X(0)},${Y(p.length ? p[0][1] : 100)}`;

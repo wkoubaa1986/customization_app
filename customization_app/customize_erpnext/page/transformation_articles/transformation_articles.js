@@ -1,7 +1,16 @@
 frappe.pages["transformation-articles"].on_page_load = function (wrapper) {
   frappe.ui.make_app_page({ parent: wrapper, title: "Transformation d’articles", single_column: true });
   $(wrapper).find(".layout-main-section").html(frappe.render_template("transformation_articles", {}));
-  new TransformationArticles(wrapper);
+  wrapper.ta = new TransformationArticles(wrapper);
+};
+
+// Ouverte depuis une tâche « Construction » (bouton « 🔄 Faire la transformation » du dialogue de clôture) :
+// `?tache=Tache-…` ou frappe.route_options. Lu à CHAQUE affichage — la page reste chargée d'une visite à l'autre.
+frappe.pages["transformation-articles"].on_page_show = function (wrapper) {
+  const opts = frappe.route_options || {};
+  const tache = opts.tache || (frappe.utils.get_query_params() || {}).tache;
+  frappe.route_options = null;
+  if (tache && wrapper.ta) wrapper.ta.ouvrir_tache(tache);
 };
 
 // Rendu pur : stocks, taux, répartition de valeur et alertes viennent de
@@ -17,9 +26,34 @@ class TransformationArticles {
     this.obt = [];     // [{item_code, qty, taux_fixe, warehouse|null}]
     this.sim = null;
     this.ctx = null;
+    this.tache = null; // tâche « Construction » à laquelle l'écriture sera rattachée
     this._bind();
-    this._init();
+    this.pret = this._init();
   }
+
+  // Pré-remplit la machine à obtenir et ses composants (modèle ou bundle) ; la validation rattache l'écriture à la tâche.
+  async ouvrir_tache(tache) {
+    await this.pret;
+    const r = await frappe.call({ method: "customization_app.construction_machine.contexte_transformation", args: { tache } });
+    const c = r.message || {};
+    this.tache = tache;
+    this.obt = (c.obtenus || []).map((l) => ({ item_code: l.item_code, qty: l.qty, taux_fixe: null, warehouse: null }));
+    this.conso = (c.consommes || []).map((l) => ({ item_code: l.item_code, qty: l.qty, warehouse: l.warehouse || null }));
+    const esc = frappe.utils.escape_html;
+    const source = (c.sources || []).length ? `Composants proposés : ${esc(c.sources.join(", "))} — vérifiez-les.`
+      : "Aucun modèle pour cette machine : ajoutez les composants consommés (puis « 💾 Enregistrer comme modèle » pour la prochaine fois).";
+    this.$root.find("#ta-tache").remove();
+    this.$root.find("#ta-main").prepend(`<div id="ta-tache" class="ta-card" style="border-left:4px solid #2563eb">
+      <b>🔧 Construction <a href="/app/tache-de-travail/${encodeURIComponent(tache)}">${esc(tache)}</a></b>
+      ${c.commande ? ` · commande ${esc(c.commande)}` : " · pour le stock"}${c.client ? ` · ${esc(c.client)}` : ""}
+      ${c.transformation ? `<div style="color:#b45309">Déjà rattachée : ${esc(c.transformation)} — une nouvelle validation la remplacera.</div>` : ""}
+      <div class="ta-muted" style="font-size:12px">${source}</div>
+      <button class="btn btn-xs btn-default" data-action="quitter-tache" style="margin-top:4px">✕ Transformation sans tâche</button>
+    </div>`);
+    this._simuler();
+  }
+
+  _quitter_tache() { this.tache = null; this.$root.find("#ta-tache").remove(); }
 
   async _init() {
     try {
@@ -87,6 +121,7 @@ class TransformationArticles {
     this.$root.find("[data-action='composants-conso']").on("click", () => this._composants("obt", "conso"));
     this.$root.find("[data-action='composants-obt']").on("click", () => this._composants("conso", "obt"));
     this.$root.find("[data-action='valider']").on("click", () => this._valider());
+    this.$root.on("click", "[data-action='quitter-tache']", () => this._quitter_tache());
     this.$root.find("[data-action='modele']").on("click", () => this._dialog_modele());
     this.$root.on("click", ".ta-mod-charger", async (e) => {
       const $b = $(e.currentTarget);
@@ -243,13 +278,16 @@ class TransformationArticles {
       const r = await frappe.call({
         method: "customization_app.transformation_articles.valider",
         args: { consommes: this.conso, obtenus: this.obt, warehouse: this._magasin(),
-                posting_date: this.$root.find("#ta-date").val() || null, remarque: this.$root.find("#ta-remarque").val() || null },
+                posting_date: this.$root.find("#ta-date").val() || null, remarque: this.$root.find("#ta-remarque").val() || null,
+                tache: this.tache },
         freeze: true, freeze_message: "Création de l’écriture…",
       });
       const m = r.message;
       frappe.msgprint({ title: "Transformation validée", indicator: "green",
-        message: `Écriture <a href="/app/stock-entry/${m.name}" target="_blank">${m.name}</a> soumise : ${this._fmt(m.total_consomme)} consommés → ${this._fmt(m.total_obtenu)} obtenus.` });
+        message: `Écriture <a href="/app/stock-entry/${m.name}" target="_blank">${m.name}</a> soumise : ${this._fmt(m.total_consomme)} consommés → ${this._fmt(m.total_obtenu)} obtenus.`
+          + (m.tache ? `<br>Rattachée à la tâche <a href="/app/tache-de-travail/${encodeURIComponent(m.tache)}">${frappe.utils.escape_html(m.tache)}</a> : sa clôture peut se faire.` : "") });
       this.conso = []; this.obt = []; this.$root.find("#ta-remarque").val("");
+      this._quitter_tache();
       this._simuler(); this._recharger_hist();
     });
   }

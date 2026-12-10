@@ -323,10 +323,15 @@ def _assurer_type_ecriture() -> str:
 
 
 @frappe.whitelist()
-def valider(consommes, obtenus, warehouse=None, posting_date=None, remarque=None, posting_time=None):
+def valider(consommes, obtenus, warehouse=None, posting_date=None, remarque=None, posting_time=None, tache=None):
     """Crée et soumet l'écriture Reconditionnement. Renvoie son nom et le récapitulatif.
-    `posting_time` (optionnel, avec `posting_date`) : heure exacte, pour refaire une écriture à sa place."""
+    `posting_time` (optionnel, avec `posting_date`) : heure exacte, pour refaire une écriture à sa place.
+    `tache` (optionnel) : la tâche « Construction » d'où la page a été ouverte — elle garde l'écriture
+    (construction_machine.lier_transformation), sa clôture en dépend."""
     _verifier_acces()
+    if tache:
+        frappe.has_permission("Tache de travail", "read", doc=tache, throw=True)
+        remarque = " — ".join(filter(None, [_("Construction {0}").format(tache), (remarque or "").strip()]))
     warehouse = warehouse or MAGASIN_DEFAUT
     sim = simuler(consommes, obtenus, warehouse)
     if not sim["valide"]:
@@ -358,7 +363,10 @@ def valider(consommes, obtenus, warehouse=None, posting_date=None, remarque=None
         d.basic_amount = flt(flt(d.transfer_qty or d.qty) * t, PRECISION)
     doc.save()
     doc.submit()
-    return {"name": doc.name, "total_consomme": total_reel,
+    if tache:
+        from customization_app.construction_machine import lier_transformation
+        lier_transformation(tache, doc.name)
+    return {"name": doc.name, "tache": tache or None, "total_consomme": total_reel,
             "total_obtenu": flt(sum(flt(d.basic_amount) for d in doc.items if d.t_warehouse), PRECISION)}
 
 

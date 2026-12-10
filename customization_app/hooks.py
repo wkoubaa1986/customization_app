@@ -461,7 +461,9 @@ doc_events = {
         "on_trash": "customization_app.annulation_commande.on_trash_sales_order",
         # Bon de réduction : « Utilisé » à la validation de la commande, de nouveau « Émis » si elle est annulée.
         "before_submit": "customization_app.plafond_ristourne.verifier_commande",
-        "on_submit": "customization_app.bons_reduction.marquer_utilise",
+        # Machine à construire chez nous et pas déjà prête en stock : tâche « 🔧 Construction » (10/12/2026).
+        "on_submit": ["customization_app.bons_reduction.marquer_utilise",
+                      "customization_app.construction_machine.sur_commande_validee"],
         "on_cancel": [
             "customization_app.bons_reduction.liberer",
             "customization_app.api.on_sales_order_cancel",

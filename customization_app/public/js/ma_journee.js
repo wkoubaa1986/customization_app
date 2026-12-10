@@ -595,6 +595,10 @@ frappe.provide("frappe.views");
             }
             if (e.commande_requise && !e.commande) manque.push(__("commande liée"));
             if (e.rapport_requis && !e.rapport) manque.push(__("compte rendu"));
+            // Construction : la transformation, faite par celui en renfort (Hedi) — jamais levée par un code.
+            if (e.transformation && !e.transformation.ok)
+                manque.push(e.transformation.qui
+                    ? __("transformation ({0})", [e.transformation.qui]) : __("transformation"));
             return `<div class="mj-l"><span class="k">${__("Clôture")}</span><span>${
                 manque.length
                     ? `<span class="mj-manque">${__("Il manque")} : ${manque.map(esc).join(" · ")}</span>`

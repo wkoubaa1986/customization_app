@@ -153,7 +153,7 @@ TOLERANCE_ARRIVEE_DEFAUT = 15      # minutes : à l'heure jusqu'à 08:45
 # Prime de construction de machines (ses demandes du 07/12/2026) : un pourcentage du COÛT des
 # machines construites chez nous — bi-osmose, osmoseurs industriels, machines commerciales
 # transformées — pour celui qui construit, plus une part pour l'aide aux achats locaux. La prime
-# baisse avec le délai entre la commande et la livraison : entière jusqu'à 4 jours, 50 % jusqu'à 7,
+# baisse avec le délai entre la commande et la fin de la construction (tâche « Construction » close, à défaut la livraison) : entière jusqu'à 4 jours, 50 % jusqu'à 7,
 # 20 % jusqu'à 14, rien au-delà (délais réglables par machine). Tout se règle dans Config Prime.
 DATE_CONSTRUCTION_DEFAUT = "2026-01-01"         # sa décision (07/12/2026) : Sadok payé sur les machines de 2026
 # « Pour 2026, enlève par réglage l'impact du délai » (07/12/2026) : livrées avant ce jour, prime entière.
@@ -673,6 +673,48 @@ def part_selon_delai(jours, delais) -> float:
         if cint(jours) <= limite:
             return part
     return 0.0
+
+
+def jours_de_construction(date_commande, fin=None, livree=None):
+    """PURE. Le délai (jours) que mesure la prime de construction. Depuis le 10/12/2026 : de la commande à la FIN de
+    la construction (clôture de la tâche « Construction », `fin`) — une machine construite avant la commande (prête en
+    stock) compte 0 jour. Sans tâche close (machine d'avant les tâches, ou oubliée) : jusqu'à la livraison, comme
+    avant. Sans commande : None (prime entière, voir `part_selon_delai`)."""
+    if not date_commande:
+        return None
+    borne = fin or livree
+    if not borne:
+        return None
+    return max((getdate(borne) - getdate(date_commande)).days, 0)
+
+
+def constructions_servies(livraisons, constructions) -> dict:
+    """PURE. Les machines construites POUR LE STOCK (tâche « Construction » sans commande) servent, une unité chacune,
+    les premières livraisons qui les suivent (le jour même compte), pour UN article. `livraisons` [(clé, date,
+    quantité)], `constructions` [(date de la transformation, quantité, fin de la tâche, tâche)].
+    Rend {clé: (fin, tâche)} — la fin la plus tardive des unités prises par cette livraison."""
+    stock = []      # [[quantité restante, fin, tâche]] dans l'ordre des transformations
+    evenements = sorted([(str(d), 0, (flt(q), f, t)) for d, q, f, t in constructions if flt(q) > 0]
+                        + [(str(d), 1, (cle, flt(q))) for cle, d, q in livraisons if flt(q) > 0],
+                        key=lambda e: (e[0], e[1]))
+    out = {}
+    for _jour, sens, valeur in evenements:
+        if sens == 0:
+            stock.append([valeur[0], valeur[1], valeur[2]])
+            continue
+        cle, besoin = valeur
+        for lot in stock:
+            if besoin <= 0:
+                break
+            if lot[0] <= 0:
+                continue
+            pris = min(lot[0], besoin)
+            lot[0] -= pris
+            besoin -= pris
+            ancien = out.get(cle)
+            if not ancien or str(lot[1]) > str(ancien[0]):
+                out[cle] = (lot[1], lot[2])
+    return out
 
 
 def unites_transformees(livraisons, transformations) -> dict:
@@ -2451,6 +2493,79 @@ def _regles_techniciens(emp: dict, annee: int, debut: str, fin: str, lignes: lis
     return lignes
 
 
+def _taches_construction_actives() -> bool:
+    try:
+        return bool(frappe.get_meta("Tache de travail").has_field("construction_finie_le"))
+    except Exception:
+        return False
+
+
+def _fins_de_construction(commandes) -> dict:
+    """{commande: (fin, tâche)} : la tâche « Construction » close la plus tardive de chaque commande."""
+    commandes = tuple(c for c in set(commandes or []) if c)
+    if not commandes or not _taches_construction_actives():
+        return {}
+    out = {}
+    for r in frappe.db.sql("""
+        SELECT commande_client AS commande, name, construction_finie_le AS fin FROM `tabTache de travail`
+        WHERE custom_type_dintervention = 'Construction' AND status = 'Completed'
+          AND construction_finie_le IS NOT NULL AND commande_client IN %s
+    """, (commandes,), as_dict=True):
+        ancien = out.get(r.commande)
+        if not ancien or getdate(r.fin) > ancien[0]:
+            out[r.commande] = (getdate(r.fin), r.name)
+    return out
+
+
+def _constructions_pour_le_stock(articles, commandes_construites) -> dict[tuple, tuple]:
+    """{(bon de livraison, article): (fin, tâche)} : les livraisons servies par une machine construite d'avance (tâche
+    « Construction » close, sans commande, transformation rattachée), rapprochées dans l'ordre des dates
+    (`constructions_servies`). Les livraisons d'une commande qui a sa propre tâche ne puisent pas dans ce stock."""
+    articles = tuple(a for a in set(articles or []) if a)
+    if not articles or not _taches_construction_actives():
+        return {}
+    lots = defaultdict(list)
+    for r in frappe.db.sql("""
+        SELECT d.item_code, se.posting_date, SUM(d.transfer_qty) AS qte, t.construction_finie_le AS fin, t.name AS tache
+        FROM `tabTache de travail` t
+        JOIN `tabStock Entry` se ON se.name = t.transformation AND se.docstatus = 1
+        JOIN `tabStock Entry Detail` d ON d.parent = se.name
+        WHERE t.custom_type_dintervention = 'Construction' AND t.status = 'Completed'
+          AND IFNULL(t.commande_client, '') = '' AND t.construction_finie_le IS NOT NULL
+          AND d.item_code IN %s AND IFNULL(d.t_warehouse, '') != '' AND IFNULL(d.s_warehouse, '') = ''
+        GROUP BY d.item_code, se.name, t.name
+    """, (articles,), as_dict=True):
+        lots[r.item_code].append((r.posting_date, flt(r.qte), getdate(r.fin), r.tache))
+    if not lots:
+        return {}
+    exclues = tuple(c for c in set(commandes_construites or []) if c) or ("",)
+    livrees = defaultdict(list)
+    for r in frappe.db.sql("""
+        SELECT i.item_code, dn.name AS bl, MIN(dn.posting_date) AS posting_date, SUM(i.qty) AS qte
+        FROM `tabDelivery Note Item` i JOIN `tabDelivery Note` dn ON dn.name = i.parent
+        WHERE dn.docstatus = 1 AND dn.is_return = 0 AND i.item_code IN %s
+          AND IFNULL(i.against_sales_order, '') NOT IN %s
+        GROUP BY i.item_code, dn.name
+    """, (tuple(lots), exclues), as_dict=True):
+        livrees[r.item_code].append(((r.bl, r.item_code), r.posting_date, flt(r.qte)))
+    out = {}
+    for article, constructions in lots.items():
+        out.update(constructions_servies(livrees.get(article) or [], constructions))
+    return out
+
+
+def _renforts_des_taches(taches) -> dict[str, set]:
+    """{tâche: employés en renfort}."""
+    taches = tuple(t for t in set(taches or []) if t)
+    if not taches:
+        return {}
+    out = defaultdict(set)
+    for r in frappe.db.sql("""SELECT parent, employe FROM `tabTache Renfort`
+                              WHERE parenttype = 'Tache de travail' AND parent IN %s""", (taches,), as_dict=True):
+        out[r.parent].add(r.employe)
+    return dict(out)
+
+
 def _proportions_transformees(articles: list[str]) -> dict[tuple, float]:
     """Pour les machines « seulement si transformée » : la part de chaque livraison qui sort d'un
     reconditionnement validé — {(bon de livraison, article): fraction de 0 à 1}. On rapproche, par
@@ -2539,7 +2654,9 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
     """Les machines construites chez nous et livrées sur la période (bons de livraison validés,
     quel que soit le vendeur ; un retour vient en moins) : une ligne par ligne de bon de livraison.
     `cout` : quantité × coût unitaire HT (`cout_de_machine` : dernière entrée en stock réelle avant la livraison,
-    sinon un pourcentage du prix public HT) ; `jours` : le délai entre la commande du client et la livraison ;
+    sinon un pourcentage du prix public HT) ; `jours` : le délai entre la commande du client et la fin de la
+    construction (clôture de la tâche « Construction », 0 pour une machine construite d'avance), à défaut la livraison
+    (`jours_de_construction`, `mesure_delai` : tache | stock | livraison) ;
     `part` = coût × part selon le délai (entière pour une livraison d'avant `degression_depuis`), la base de la
     prime de construction ; une machine retirée à la main (`retiree`) reste affichée, à zéro. Rien avant la date de départ. Le groupe est celui de la fiche
     article d'aujourd'hui (celui recopié sur un ancien bon de livraison peut dater d'avant un
@@ -2568,6 +2685,10 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
     degression_depuis, retirees = construction.get("degression_depuis"), construction.get("retirees") or {}
     part_prix_public = flt(construction.get("prix_public", PRIX_PUBLIC_SANS_COUT_DEFAUT / 100.0))
     proportions = _proportions_transformees(sorted({r.item_code for r in rows if (regles[id(r)] or {}).get("transformee")}))
+    # Fin de construction (10/12/2026) : la tâche « Construction » close de la commande, sinon la machine construite
+    # d'avance pour le stock qui a servi la livraison ; sans l'une ni l'autre, la livraison (règle d'avant).
+    fins = _fins_de_construction({r.commande for r in rows if regles[id(r)]})
+    pour_stock = _constructions_pour_le_stock({r.item_code for r in rows if regles[id(r)]}, fins)
     lignes = []
     for r in rows:
         regle = regles[id(r)]
@@ -2581,7 +2702,12 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
             continue
         jour = getdate(r.posting_date)
         livree = getdate(r.date_origine) if retour and r.date_origine else jour
-        jours = max((livree - getdate(r.date_commande)).days, 0) if r.date_commande else None
+        fin, tache_construction, mesure = None, None, "livraison"
+        if r.commande in fins:
+            (fin, tache_construction), mesure = fins[r.commande], "tache"
+        elif ((r.return_against if retour else r.bl), r.item_code) in pour_stock:
+            (fin, tache_construction), mesure = pour_stock[((r.return_against if retour else r.bl), r.item_code)], "stock"
+        jours = jours_de_construction(r.date_commande, fin, livree)
         sans_degression = bool(degression_depuis) and str(livree) < str(degression_depuis)
         part_delai = 1.0 if sans_degression else part_selon_delai(jours, regle["delais"])
         prix_public = valeur_au(prix.get(r.item_code), livree)
@@ -2599,6 +2725,7 @@ def _machines_livrees(annee: int, debut: str, fin: str, config: dict) -> list[di
             "prix_public": prix_public if source == "prix_public" else None,
             "tva": tva.get(r.item_code, TVA_DEFAUT) if source == "prix_public" else None,
             "jours": jours, "part_delai": part_delai, "delais": list(regle["delais"]), "sans_degression": sans_degression,
+            "fin_construction": str(fin) if fin else None, "tache_construction": tache_construction, "mesure_delai": mesure,
             "part": 0.0 if retiree else flt(cout * part_delai, PRECISION), "retiree": retiree,
             "transformee": regle["transformee"], "retour": retour,
         })
@@ -2618,7 +2745,11 @@ def _constructions_employe(emp: dict, annee: int, debut: str, fin: str, config: 
         # En renfort de ceux qui construisent (les autres lignes du tableau) sur une tâche de la commande de la machine.
         chefs = [e for e, p in _parts_construction(config).items() if not p.get("renfort")]
         aides = PSA.renforts_par_commande({m.get("commande") for m in machines}, chefs)
-        machines = PSA.machines_en_renfort(machines, aides, emp.name)
+        # Machine construite d'avance (sans commande sur la tâche) : le renfort de SA tâche de construction.
+        par_tache = _renforts_des_taches({m.get("tache_construction") for m in machines if m.get("mesure_delai") == "stock"})
+        par_commande = {id(m) for m in PSA.machines_en_renfort(machines, aides, emp.name)}
+        machines = [m for m in machines if id(m) in par_commande
+                    or (m.get("mesure_delai") == "stock" and emp.name in (par_tache.get(m.get("tache_construction")) or ()))]
     return [{**m, "taux": part["taux"], "prime": prime_de(m["part"], part["taux"]), "renfort": bool(part.get("renfort"))}
             for m in machines]
 
@@ -2928,7 +3059,9 @@ def _resume_regles_employe(detail, regles, periode, taux_vente, taux_mo):
         if degression and not active(degression):
             texte += " Le taux s’applique en entier, quel que soit le délai de livraison."
         elif any(any(m.get("delais") or []) for m in machines):
-            conditions.append(depart(degression) + "la part acquise dépend du délai entre commande et livraison, selon la famille de machines.")
+            conditions.append(depart(degression) + "la part acquise dépend du délai entre la commande et la fin de la construction "
+                              "(clôture de la tâche « Construction », à défaut la livraison), selon la famille de machines ; "
+                              "machine construite d’avance pour le stock : délai nul.")
         ajouter("Construction de machines", depart(construction["depuis"]) + texte, conditions)
 
     tech = regles.get("techniciens") or {}
@@ -3673,7 +3806,7 @@ def _phrase_construction_pdf(construction: dict | None, format_date) -> str:
     renfort = " sur lesquelles il était en renfort (une tâche de la commande)" if construction.get("renfort") else ""
     return (f" · construction de machines ({construction.get('role') or 'Construction'}) : "
             f"{flt(flt(construction.get('taux')) * 100, 2):g} % du coût des machines construites chez nous et livrées{renfort}, "
-            f"dégressif selon le délai entre la commande et la livraison{degression}{depuis}{prix}")
+            f"dégressif selon le délai entre la commande et la fin de la construction (à défaut la livraison){degression}{depuis}{prix}")
 
 
 def _classe_pdf(l: dict) -> str:
