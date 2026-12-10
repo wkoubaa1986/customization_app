@@ -184,6 +184,89 @@ class TestMesures(unittest.TestCase):
         ], 2)
         self.assertEqual([(x["jours"], x["ok"]) for x in f], [(2, True), (3, False), (0, False)])   # F3 : sans pièce
 
+    def test_rupture_hors_articles_qui_tournent_peu(self):
+        # sa décision du 10/12/2026 : un article sorti moins de `rotation_min` fois dans la fenêtre ne compte pas
+        ouverture = {("A", "Mag"): 0.0, ("B", "Mag"): 0.0}
+        sorties = {"A": ["2026-12-01", "2026-12-10", "2026-12-20", "2026-12-28"], "B": ["2026-12-15"]}
+        r = PSA.ruptures_par_jour("2027-01-01", "2027-01-03", {"A", "B"}, ouverture, [], sorties, 90, rotation_min=4)
+        self.assertEqual(r["par_article"], {"A": 3})
+        self.assertEqual(PSA.ruptures_par_jour("2027-01-01", "2027-01-03", {"A", "B"}, ouverture, [], sorties, 90)["par_article"],
+                         {"A": 3, "B": 3})
+
+    def test_48_heures_sans_compter_le_dimanche(self):
+        self.assertEqual(str(PSA.echeance_hors_dimanche("2027-01-08", 2)), "2027-01-11")   # vendredi → lundi
+        self.assertEqual(str(PSA.echeance_hors_dimanche("2027-01-09", 2)), "2027-01-12")   # samedi → mardi
+        self.assertEqual(str(PSA.echeance_hors_dimanche("2027-01-10", 2)), "2027-01-12")   # dimanche → mardi
+        f = PSA.saisies_a_temps([
+            {"name": "F1", "bill_date": "2027-01-08", "posting_date": "2027-01-08", "creation": "2027-01-11 17:00:00", "fichiers": 1},
+            {"name": "F2", "bill_date": "2027-01-08", "posting_date": "2027-01-08", "creation": "2027-01-12 08:00:00", "fichiers": 1},
+        ], 2)
+        self.assertEqual([x["ok"] for x in f], [True, False])
+
+    def test_heures_ouvrees(self):
+        # du lundi au samedi, 8 h 30 – 18 h 30 ; le 04/01/2027 est un lundi
+        self.assertEqual(PSA.heures_ouvrees("2027-01-04 17:30:00", "2027-01-05 09:30:00"), 2.0)
+        self.assertEqual(PSA.heures_ouvrees("2027-01-09 18:00:00", "2027-01-11 09:00:00"), 1.0)     # dimanche sauté
+        self.assertEqual(PSA.heures_ouvrees("2027-01-04 07:00:00", "2027-01-04 08:00:00"), 0.0)
+        self.assertEqual(str(PSA.plus_heures_ouvrees("2027-01-04 17:30:00", 2)), "2027-01-05 09:30:00")
+        self.assertEqual(str(PSA.plus_heures_ouvrees("2027-01-09 18:00:00", 2)), "2027-01-11 10:00:00")
+        self.assertEqual(str(PSA.plus_heures_ouvrees("2027-01-04 20:00:00", 2)), "2027-01-05 10:30:00")
+
+    def test_etat_d_un_bl(self):
+        e = PSA.etat_bl("2027-01-04 10:00:00", "2027-01-04 11:30:00", None, 2, "2027-01-05 18:00:00")
+        self.assertEqual((e["a_temps"], e["attend"], e["bloque"]), (True, False, False))
+        e = PSA.etat_bl("2027-01-04 10:00:00", "2027-01-04 13:00:00", None, 2, "2027-01-05 18:00:00")
+        self.assertEqual((e["a_temps"], e["retard"]), (False, 1.0))
+        # la tâche de la commande commence plus tard : il suffit d'approuver avant
+        e = PSA.etat_bl("2027-01-04 10:00:00", "2027-01-05 17:00:00", "2027-01-06 09:00:00", 2, "2027-01-06 18:00:00")
+        self.assertTrue(e["a_temps"])
+        # toujours en attente : 11 heures ouvrées après l'échéance → bloqué
+        e = PSA.etat_bl("2027-01-04 10:00:00", None, None, 2, "2027-01-05 13:00:00")
+        self.assertEqual((e["attend"], e["echu"], e["retard"], e["bloque"]), (True, True, 11.0, True))
+        v = PSA.verification_a_temps("2027-01-04 16:00:00", "2027-01-05 15:00:00", "2027-01-06 12:00:00")
+        self.assertTrue(v["a_temps"])
+        self.assertFalse(PSA.verification_a_temps("2027-01-04 16:00:00", "2027-01-05 17:00:00", "2027-01-06 12:00:00")["a_temps"])
+
+    def test_conditions_des_factures(self):
+        factures = [{"name": f"F{i}", "supplier": "S", "bill_date": "2027-01-04", "posting_date": "2027-01-04",
+                     "creation": "2027-01-05 10:00:00", "fichiers": 1} for i in range(9)]
+        factures.append({"name": "F9", "supplier": "S", "bill_date": "2027-01-04", "posting_date": "2027-01-04",
+                         "creation": "2027-01-05 10:00:00", "fichiers": 0})
+        with patch.object(PSA, "_factures_locales", return_value=factures):
+            c = PSA.conditions_factures("2027-01-01", "2027-01-31", SA)
+        self.assertEqual((len(c), c[0]["cle"], c[0]["ok"]), (1, "saisies", True))            # 9 / 10 = 90 %
+        self.assertEqual([x["name"] for x in c[0]["detail"]["en_retard"]], ["F9"])
+        with patch.object(PSA, "_factures_locales", return_value=factures[8:]):
+            self.assertFalse(PSA.conditions_factures("2027-01-01", "2027-01-31", SA)[0]["ok"])   # 1 / 2
+        with patch.object(PSA, "_factures_locales", return_value=[]):
+            c = PSA.conditions_factures("2027-01-01", "2027-01-31", SA)
+        self.assertEqual((c[0]["ok"], c[0]["mesure"]), (True, "aucune facture datée du mois"))
+
+    def test_conditions_des_bl(self):
+        d = frappe._dict
+        bls = [
+            d(name="BL1", docstatus=1, workflow_state="Approved", verification=None, sorti_par="hedi@x",
+              sorti_le="2027-01-04 11:00:00", demande="2027-01-04 10:00:00", tache=None, verifie_le=None),
+            d(name="BL2", docstatus=1, workflow_state="Approved", verification=None, sorti_par="hedi@x",
+              sorti_le="2027-01-04 14:00:00", demande="2027-01-04 10:00:00", tache=None, verifie_le=None),
+            d(name="BL3", docstatus=0, workflow_state=PSA.EN_ATTENTE, verification=None, sorti_par=None,
+              sorti_le=None, demande="2027-01-04 08:00:00", tache=None, verifie_le=None),          # bloqué
+            d(name="BL4", docstatus=0, workflow_state=PSA.EN_ATTENTE, verification=None, sorti_par=None,
+              sorti_le=None, demande="2027-01-05 17:00:00", tache=None, verifie_le=None),          # pas encore échu
+            d(name="BL5", docstatus=1, workflow_state="Approved", verification="Conforme", sorti_par="autre@x",
+              sorti_le="2027-01-04 09:00:00", demande="2027-01-04 08:50:00", tache=None, verifie_le="2027-01-04 12:00:00"),
+            d(name="BL6", docstatus=1, workflow_state="Approved", verification=None, sorti_par="direction@x",
+              sorti_le="2027-01-04 09:00:00", demande="2027-01-04 08:50:00", tache=None, verifie_le=None),  # un autre principal
+        ]
+        emp = d(name="E1", user_id="hedi@x")
+        with patch.object(PSA, "_bls_en_attente", return_value=bls):
+            c = {x["cle"]: x for x in PSA.conditions_bl(emp, "2027-01-01", "2027-01-31", SA, "2027-01-05 18:00:00")}
+        self.assertEqual(list(c), ["bl_delai", "bl_bloques", "bl_verifs"])
+        self.assertFalse(c["bl_delai"]["ok"])                                                   # 1 / 3 à temps
+        self.assertEqual([x["name"] for x in c["bl_delai"]["detail"]["en_retard"]], ["BL2", "BL3"])
+        self.assertEqual(([x["name"] for x in c["bl_bloques"]["detail"]["bloques"]], c["bl_bloques"]["ok"]), (["BL3"], True))
+        self.assertTrue(c["bl_verifs"]["ok"])
+
     def test_hausse_sur_le_dernier_prix_local(self):
         lignes = [
             {"item_code": "T33", "facture": "P1", "date": "2026-11-01", "prix": 5.0, "commentaires": 0},
@@ -250,11 +333,28 @@ class TestSurLeSite(unittest.TestCase):
         blocs = [l for l in ls if l["type"] in (PSA.LIGNE_BLOC_STOCK, PSA.LIGNE_BLOC_ACHATS)]
         self.assertEqual([(b["type"], b["trimestre"], b["plein"]) for b in blocs],
                          [(PSA.LIGNE_BLOC_STOCK, "Q4", 180.0), (PSA.LIGNE_BLOC_ACHATS, "Q4", 120.0)])
-        self.assertTrue(all(len(b["conditions"]) == 3 and b["en_cours"] for b in blocs))
+        self.assertEqual([len(b["conditions"]) for b in blocs], [3, 2])      # achats : ruptures et prix (10/12/2026)
+        self.assertTrue(all(b["en_cours"] for b in blocs))
+        # sans date de départ, ni factures saisies ni validation des BL
+        self.assertFalse([l for l in ls if l["type"] in (PSA.LIGNE_BLOC_FACTURES, PSA.LIGNE_BLOC_BL)])
         conteneur = [l for l in ls if l["type"] == PSA.LIGNE_CONTENEUR][0]
         self.assertEqual((conteneur["jours"], conteneur["prime"], conteneur["trimestre"], conteneur["part_delai"]),
                          (10, 150.0, "Q4", 0.5))
         self.assertEqual(conteneur["part"], 0.0)            # la base « main-d'œuvre » de la ligne, lue par cout_employe
+
+    def test_factures_et_bl_chaque_mois(self):
+        emp = frappe._dict(name="EMP-INEXISTANT", employee_name="Personne", user_id=None)
+        sa = {**PSA.config(None), "depuis_factures_bl": "2026-11-01", "bloc_bl": 30.0}
+        ls = PSA.lignes(emp, 2026, "2026-01-01", "2026-12-31", sa, "2026-12-08")
+        fb = [(l["type"], l["mois"], l["plein"], len(l["conditions"])) for l in ls
+              if l["type"] in (PSA.LIGNE_BLOC_FACTURES, PSA.LIGNE_BLOC_BL)]
+        self.assertEqual(fb, [(PSA.LIGNE_BLOC_FACTURES, "2026-11", 40.0, 1), (PSA.LIGNE_BLOC_BL, "2026-11", 30.0, 3),
+                              (PSA.LIGNE_BLOC_FACTURES, "2026-12", 40.0, 1), (PSA.LIGNE_BLOC_BL, "2026-12", 30.0, 3)])
+        self.assertTrue(all(t in RP.TYPES_OBJECTIFS for t in PSA.TYPES_BLOCS))
+
+    def test_groupes_des_machines_existent(self):
+        for g in PSA.GROUPES_MACHINES:
+            self.assertTrue(frappe.db.exists("Item Group", g), g)
 
     def test_mouvement_gere(self):
         mv = PSA.mouvement_gere("2026-01-01", "2026-12-31")

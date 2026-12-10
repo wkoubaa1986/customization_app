@@ -1785,19 +1785,26 @@ class RapportPrime {
     const esc = frappe.utils.escape_html, f = (v) => this._fmt(v), jour = (v) => frappe.datetime.str_to_user(v);
     const r = sa.regles || {}, delais = r.delais_conteneur || [];
     const taches = det.taches || [];
-    const blocs = taches.filter((t) => t.type === "bloc_stock" || t.type === "bloc_achats");
+    // Les blocs viennent du serveur (stock, achats, puis factures saisies et validation des BL depuis le 10/12/2026).
+    const types = r.types_blocs || ["bloc_stock", "bloc_achats"];
+    const blocs = taches.filter((t) => types.includes(t.type));
     const conteneurs = taches.filter((t) => t.type === "conteneur");
-    const total = taches.reduce((a, t) => a + (t.trimestre && (t.type === "bloc_stock" || t.type === "bloc_achats" || t.type === "conteneur") ? flt(t.prime) : 0), 0);
+    const total = taches.reduce((a, t) => a + (t.trimestre && (types.includes(t.type) || t.type === "conteneur") ? flt(t.prime) : 0), 0);
     this.$root.find("#rp-sa-sub").text(`${f(total)} sur l’année · avant coefficient`);
     const regle = [`bloc stock ${f(r.bloc_stock)} par mois`, `bloc achats locaux ${f(r.bloc_achats)} par mois`,
-      "stock mensuel après validation du comptage, chaque condition vaut un tiers",
-      `conteneur ${f(r.conteneur_montant)} s’il est compté et rangé en ${delais[0]} jours, 50 % jusqu’à ${delais[1]} jours, 20 % jusqu’à ${delais[2]} jours, ensuite rien`,
-      "chaque bloc mensuel a un minimum de 0 DT"];
+      "stock mensuel après validation du comptage, chaque condition vaut un tiers"];
+    if (r.depuis_factures_bl) regle.push(`factures saisies ${f(r.bloc_factures)} par mois, tout ou rien`,
+      `validation des BL ${flt(r.bloc_bl) ? `${f(r.bloc_bl)} par mois, un tiers par condition` : "montant à fixer (suivi sans paiement)"}`);
+    regle.push(`conteneur ${f(r.conteneur_montant)} s’il est compté et rangé en ${delais[0]} jours, 50 % jusqu’à ${delais[1]} jours, 20 % jusqu’à ${delais[2]} jours, ensuite rien`,
+      "chaque bloc mensuel a un minimum de 0 DT");
     this.$root.find("#rp-sa-regle").html(esc(regle.join(" · ")) +
       (r.depuis_stock ? ` · Stock depuis le ${jour(r.depuis_stock)} · <a href="/app/comptage-mensuel">Comptage du stock</a>` : "") +
-      (r.depuis ? ` · Achats depuis le ${jour(r.depuis)}` : ""));
+      (r.depuis ? ` · Achats depuis le ${jour(r.depuis)}` : "") +
+      (r.depuis_factures_bl ? ` · Factures et BL depuis le ${jour(r.depuis_factures_bl)}` : ""));
     const l = (cls, gauche, droite) => `<div class="rp-mois-l ${cls}"><span>${gauche}</span><span>${droite}</span></div>`;
-    const noms = { bloc_stock: "Stock", bloc_achats: "Achats locaux" };
+    const noms = r.noms_blocs || { bloc_stock: "Stock", bloc_achats: "Achats locaux" };
+    const h_ouv = (v) => `${String(flt(v, 1)).replace(".", ",")} h ouvrées`;
+    const bl = (e) => `<a href="/app/delivery-note/${encodeURIComponent(e.name)}">${esc(e.name)}</a> (${e.attend ? "en attente, " : ""}${h_ouv(e.heures)})`;
     // Pour une condition manquée : ce qu'il faut regarder.
     const pourquoi = (c) => {
       const x = c.detail || {};
@@ -1805,6 +1812,8 @@ class RapportPrime {
       if (c.cle === "ruptures") return (x.pires || []).slice(0, 6).map((a) => `${esc(a.item_name || a.item_code)} (${a.jours} j)`).join(", ");
       if (c.cle === "saisies") return (x.en_retard || []).slice(0, 6).map((e) => `${esc(e.name)} (${e.fichiers ? `${e.jours} j` : "sans pièce"})`).join(", ");
       if (c.cle === "prix") return ((x.hausses || []).filter((y) => !y.explique)).slice(0, 6).map((y) => `${esc(y.item_name || y.item_code)} +${String(y.hausse).replace(".", ",")} % (${esc(y.facture)})`).join(", ");
+      if (c.cle === "bl_delai" || c.cle === "bl_verifs") return (x.en_retard || []).slice(0, 6).map(bl).join(", ");
+      if (c.cle === "bl_bloques") return (x.bloques || []).slice(0, 6).map(bl).join(", ");
       return "";
     };
     const par_q = {};
@@ -1817,7 +1826,8 @@ class RapportPrime {
         <div class="rp-mois-tete"><span>${esc(trim ? trim.libelle : q)}</span><span class="rp-mois-total">${f(bs.reduce((a, b) => a + flt(b.prime), 0))}</span></div>
         <div class="rp-mois-sous">${bs.map((b) => `${noms[b.type]}${b.mois ? " " + esc(b.mois) : ""} ${b.conditions.filter((c) => c.ok).length}/${b.conditions.length}`).join(" · ")}${en_cours ? " · à ce jour, arrêté à la fin du trimestre" : ""}</div>`;
       bs.forEach((b) => {
-        h += l("", `<b>${noms[b.type]}${b.mois ? " " + esc(b.mois) : ""}</b>`, `<b>${f(b.prime)}</b> <span class="rp-muted">/ ${f(b.plein)}</span>`);
+        h += l("", `<b>${noms[b.type]}${b.mois ? " " + esc(b.mois) : ""}</b>`, flt(b.plein) || b.type !== "bloc_bl"
+          ? `<b>${f(b.prime)}</b> <span class="rp-muted">/ ${f(b.plein)}</span>` : '<span class="rp-muted">montant à fixer</span>');
         b.conditions.forEach((c) => {
           const p = c.ok ? "" : pourquoi(c);
           h += l(c.ok ? "plus" : "moins", `${c.ok ? "✅" : "❌"} ${esc(c.libelle)}<br><span class="rp-muted">${esc(c.mesure)}${p ? ` — ${p}` : ""}</span>`, "");

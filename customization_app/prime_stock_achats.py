@@ -5,10 +5,17 @@ Ses décisions du 08/12/2026 (ma proposition acceptée, puis ses précisions) :
   tiers : toutes les zones du Magasin comptées au moins une fois ; perte nette des comptages au plus 1 % de la valeur
   comptée ; au moins 90 % des vérifications de stock des véhicules faites (une vérification ANNULÉE ne compte ni pour
   ni contre : départ du technicien, réglage coupé, comptage déjà fait) ;
-- BLOC ACHATS LOCAUX, 40 DT par mois (120 par trimestre), payé par tiers : au plus 3 articles achetés localement en
-  rupture en moyenne (Magasin + Hall à zéro alors qu'il en est sorti dans les 90 derniers jours) ; au moins 90 % des
-  factures d'achat locales saisies avec leur pièce dans les 2 jours ; aucune hausse de plus de 5 % sur le dernier prix
-  local payé sans un commentaire sur la facture ;
+- BLOC ACHATS LOCAUX, 40 DT par mois (120 par trimestre), payé par moitiés depuis le 10/12/2026 : au plus 3 articles
+  achetés localement en rupture en moyenne (Magasin + Hall à zéro, le soir) ; aucune hausse de plus de 5 % sur le
+  dernier prix local payé sans un commentaire sur la facture. Sa précision du 10/12/2026 : la rupture ne se mesure que
+  sur les articles achetés sur le marché local (rien d'importé dans l'année), hors machines osmoseurs et adoucisseurs,
+  et hors articles qui tournent peu (sortis moins de 4 fois dans les 90 derniers jours) ;
+- BLOC FACTURES SAISIES (10/12/2026), 40 DT par mois, tout ou rien : au moins 90 % des factures d'achat locales datées
+  du mois saisies avec leur pièce sous 48 h (le dimanche ne compte pas), qui que ce soit qui les saisisse ;
+- BLOC VALIDATION DES BL (10/12/2026), montant à fixer par la direction (0 : suivi sans être payé), payé par tiers :
+  au moins 90 % des BL approuvés dans les 2 heures ouvrées (ou avant le début de la tâche de la commande) ; au plus
+  1 BL resté plus d'un jour ouvré en attente après son échéance ; les sorties exceptionnelles des autres vérifiées
+  dans le jour ouvré ;
 - RÉCEPTION D'UN CONTENEUR : 300 DT s'il est compté et rangé dans la semaine (7 jours après l'arrivée) ; 50 % s'il faut
   3 jours de plus ; 20 % s'il en faut 4 de plus ; au-delà, rien. La direction saisit l'arrivée et le jour où tout est
   compté et rangé (Config Prime, onglet « Stock & achats ») ;
@@ -25,28 +32,48 @@ from __future__ import annotations
 
 from bisect import bisect_right
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 import json
 
 import frappe
-from frappe.utils import add_months, cint, flt, get_first_day, get_last_day, getdate, nowdate
+from frappe.utils import (add_months, cint, flt, get_datetime, get_first_day, get_last_day, getdate, now_datetime,
+                          nowdate)
 from frappe.utils.caching import request_cache
 
 MODE = "Stock & achats"
 LIGNE_BLOC_STOCK, LIGNE_BLOC_ACHATS, LIGNE_CONTENEUR = "bloc_stock", "bloc_achats", "conteneur"
-TYPES = (LIGNE_BLOC_STOCK, LIGNE_BLOC_ACHATS, LIGNE_CONTENEUR)
+#: ses décisions du 10/12/2026 : les factures saisies sous 48 h (40 DT par mois) et la validation des BL, blocs mensuels
+LIGNE_BLOC_FACTURES, LIGNE_BLOC_BL = "bloc_factures", "bloc_bl"
+EN_ATTENTE = "En attente validation magasin"           # workflow « Validation Magasin » (sorties_magasin)
+TYPES_BLOCS = (LIGNE_BLOC_STOCK, LIGNE_BLOC_ACHATS, LIGNE_BLOC_FACTURES, LIGNE_BLOC_BL)
+TYPES = TYPES_BLOCS + (LIGNE_CONTENEUR,)
+NOMS_BLOCS = {LIGNE_BLOC_STOCK: "Stock", LIGNE_BLOC_ACHATS: "Achats locaux", LIGNE_BLOC_FACTURES: "Factures saisies",
+              LIGNE_BLOC_BL: "Validation des BL"}
 DOCTYPE_CONTENEUR = "Config Prime Conteneur"
 #: Valeurs de départ des réglages (Config Prime, onglet « Stock & achats »), posées une fois par rapport_prime.poser_defauts
 DEFAUTS = {
     "date_stock_achats": "2027-01-01",
     "bloc_stock_mois": 60.0, "ecart_inventaire_max": 1.0, "verifications_min": 90.0,
-    "bloc_achats_mois": 40.0, "ruptures_max": 3.0, "jours_suivi_rupture": 90,
-    "delai_saisie_achat": 2, "saisies_min": 90.0, "hausse_prix_max": 5.0,
+    "bloc_achats_mois": 40.0, "ruptures_max": 3.0, "jours_suivi_rupture": 90, "rotation_min_sorties": 4,
+    "hausse_prix_max": 5.0,
+    # Factures et BL, blocs mensuels (ses décisions du 10/12/2026) ; le montant des BL : à fixer par la direction
+    "date_factures_bl": "2026-12-01", "bloc_factures_mois": 40.0, "delai_saisie_achat": 2, "saisies_min": 90.0,
+    "bloc_bl_mois": 0.0, "bl_heures": 2, "bl_min": 90.0, "bl_bloques_max": 1,
     "conteneur_montant": 300.0, "conteneur_jours_100": 7, "conteneur_jours_50": 10, "conteneur_jours_20": 14,
     "mouvement_hall": 1, "mouvement_aramex": 1,
 }
 PARTS_DELAI = (1.0, 0.5, 0.2)
+#: les ruptures ne comptent pas les MACHINES osmoseurs et adoucisseurs (sa décision du 10/12/2026) : ces groupes
+#: d'articles exactement — leurs accessoires et consommables restent comptés
+GROUPES_MACHINES = ("Appareils commerciaux", "RO domestique avec pompe", "RO domestique sans pompe", "RO flux direct",
+                    "Bi-osmose", "Osmoseurs Industriels", "Adoucisseurs Commerciaux", "Adoucisseurs Domestiques",
+                    "Adoucisseurs Industriels")
+#: un article importé dans l'année n'est pas « acheté sur le marché local » : sa rupture tient au conteneur
+JOURS_IMPORT = 365
+#: heures ouvrées des BL : du lundi au samedi, 8 h 30 – 18 h 30 ; un jour ouvré = 10 heures
+OUVERTURE, FERMETURE = time(8, 30), time(18, 30)
+JOUR_OUVRE_H = 10.0
 GROUPE_IMPORT = "Importation"       # groupe de fournisseurs des conteneurs
 PAYS_LOCAL = "Tunisia"
 #: une tâche de ces types ne fait pas d'un renfort une aide à la construction
@@ -90,7 +117,12 @@ def config(cfg) -> dict:
             "verifications_min": flt(v("verifications_min")) / 100.0,
             "bloc_achats": flt(v("bloc_achats_mois")), "ruptures_max": flt(v("ruptures_max")),
             "jours_suivi": cint(v("jours_suivi_rupture")) or DEFAUTS["jours_suivi_rupture"],
+            "rotation_min": max(1, cint(v("rotation_min_sorties"))),
+            "depuis_factures_bl": (str(cfg.get("date_factures_bl")) if cfg.get("date_factures_bl") else None) if cfg else None,
+            "bloc_factures": flt(v("bloc_factures_mois")),
             "delai_saisie": cint(v("delai_saisie_achat")), "saisies_min": flt(v("saisies_min")) / 100.0,
+            "bloc_bl": flt(v("bloc_bl_mois")), "bl_heures": flt(v("bl_heures")) or DEFAUTS["bl_heures"],
+            "bl_min": flt(v("bl_min")) / 100.0, "bl_bloques_max": cint(v("bl_bloques_max")),
             "hausse_max": flt(v("hausse_prix_max")) / 100.0,
             "conteneur_montant": flt(v("conteneur_montant")),
             "delais_conteneur": (cint(v("conteneur_jours_100")), cint(v("conteneur_jours_50")), cint(v("conteneur_jours_20"))),
@@ -99,8 +131,9 @@ def config(cfg) -> dict:
 
 
 def regles(sa: dict) -> dict:
-    """Pour l'écran et le PDF : les réglages sans la liste des conteneurs."""
-    return {k: (list(v) if isinstance(v, tuple) else v) for k, v in (sa or {}).items() if k not in ("conteneurs", "paliers_ecarts")}
+    """Pour l'écran et le PDF : les réglages sans la liste des conteneurs, avec les blocs et leurs noms."""
+    out = {k: (list(v) if isinstance(v, tuple) else v) for k, v in (sa or {}).items() if k not in ("conteneurs", "paliers_ecarts")}
+    return {**out, "types_blocs": list(TYPES_BLOCS), "noms_blocs": dict(NOMS_BLOCS)}
 
 
 # --------------------------------------------------------------------------- pur
@@ -138,11 +171,13 @@ def zones_couvertes(zones, inventaires, separateur: str) -> set:
     return out
 
 
-def ruptures_par_jour(debut, fin, articles, ouverture: dict, soldes: list, sorties: dict, jours_suivi: int) -> dict:
+def ruptures_par_jour(debut, fin, articles, ouverture: dict, soldes: list, sorties: dict, jours_suivi: int,
+                      rotation_min: int = 1) -> dict:
     """PURE. Les articles en rupture, jour par jour, du `debut` au `fin` compris.
     Un article est en rupture un jour donné quand son stock (tous les entrepôts suivis réunis) est à zéro ou moins
-    le soir, alors qu'il en est sorti (vente, chargement d'un véhicule…) dans les `jours_suivi` jours qui finissent ce
-    jour-là — un article que personne ne demande n'est pas une rupture.
+    le soir, alors qu'il en est sorti (vente, chargement d'un véhicule…) au moins `rotation_min` fois dans les
+    `jours_suivi` jours qui finissent ce jour-là — un article que personne ne demande, ou qui tourne peu (sa décision du
+    10/12/2026), n'est pas une rupture. Une sortie = une pièce (BL, sortie de stock…) d'un jour.
     `ouverture` : {(article, entrepôt): stock la veille du début} ; `soldes` : [(jour, article, entrepôt, stock après)]
     dans l'ordre des mouvements ; `sorties` : {article: [jours de sortie]}.
     → {"jours", "moyenne", "par_article": {article: jours en rupture}, "derniers": [en rupture le dernier jour]}."""
@@ -169,8 +204,8 @@ def ruptures_par_jour(debut, fin, articles, ouverture: dict, soldes: list, sorti
             if not js:
                 continue
             i = bisect_right(js, jour)
-            if not i or js[i - 1] <= jour - fenetre:
-                continue                            # pas de sortie dans la fenêtre : article non suivi ce jour-là
+            if i - bisect_right(js, jour - fenetre) < max(1, cint(rotation_min)):
+                continue                            # trop peu de sorties dans la fenêtre : article non suivi ce jour-là
             if sum(stock[article].values()) <= EPS:
                 du_jour.append(article)
         for article in du_jour:
@@ -183,16 +218,83 @@ def ruptures_par_jour(debut, fin, articles, ouverture: dict, soldes: list, sorti
             "derniers": sorted(derniers)}
 
 
+def echeance_hors_dimanche(jour, jours: int):
+    """PURE. Le dernier jour pour saisir : `jours` jours après `jour`, le dimanche ne compte pas (sa règle des 48 h du
+    10/12/2026 : une facture du vendredi se saisit au plus tard le lundi)."""
+    j, n = getdate(jour), 0
+    while n < cint(jours):
+        j += timedelta(days=1)
+        if j.weekday() != 6:
+            n += 1
+    return j
+
+
 def saisies_a_temps(factures, delai_jours: int) -> list[dict]:
     """PURE. Chaque facture d'achat : saisie à temps si elle a une pièce jointe ET qu'elle est entrée dans ERPNext au plus
-    `delai_jours` jours après la date de la facture du fournisseur (sinon sa date comptable).
+    tard `delai_jours` jours après la date de la facture du fournisseur (sinon sa date comptable), dimanche non compté.
     `factures` : [{name, bill_date, posting_date, creation, fichiers}] → mêmes lignes + {"jours", "ok"}."""
     out = []
     for f in factures or []:
         ref = f.get("bill_date") or f.get("posting_date")
         jours = max((getdate(f.get("creation")) - getdate(ref)).days, 0) if ref and f.get("creation") else 0
-        out.append({**f, "jours": jours, "ok": cint(f.get("fichiers")) > 0 and jours <= cint(delai_jours)})
+        a_temps = not (ref and f.get("creation")) or getdate(f.get("creation")) <= echeance_hors_dimanche(ref, delai_jours)
+        out.append({**f, "jours": jours, "ok": cint(f.get("fichiers")) > 0 and a_temps})
     return out
+
+
+def heures_ouvrees(debut, fin) -> float:
+    """PURE. Les heures entre deux moments comptées du lundi au samedi, de 8 h 30 à 18 h 30."""
+    a, b = get_datetime(debut), get_datetime(fin)
+    if b <= a:
+        return 0.0
+    total, jour = 0.0, a.date()
+    while jour <= b.date():
+        if jour.weekday() != 6:
+            x, y = max(a, datetime.combine(jour, OUVERTURE)), min(b, datetime.combine(jour, FERMETURE))
+            if y > x:
+                total += (y - x).total_seconds()
+        jour += timedelta(days=1)
+    return total / 3600.0
+
+
+def plus_heures_ouvrees(debut, heures: float):
+    """PURE. Le moment `heures` heures ouvrées après `debut` (une demande du soir court dès 8 h 30 le lendemain)."""
+    t, reste = get_datetime(debut), max(0.0, flt(heures)) * 3600.0
+    while True:
+        ouvre, ferme = datetime.combine(t.date(), OUVERTURE), datetime.combine(t.date(), FERMETURE)
+        if t.weekday() == 6 or t >= ferme:
+            t = datetime.combine(t.date() + timedelta(days=1), OUVERTURE)
+            continue
+        t = max(t, ouvre)
+        dispo = (ferme - t).total_seconds()
+        if reste <= dispo:
+            return t + timedelta(seconds=reste)
+        reste -= dispo
+        t = datetime.combine(t.date() + timedelta(days=1), OUVERTURE)
+
+
+def etat_bl(demande, approuve_le, tache, heures: float, maintenant) -> dict:
+    """PURE. Un BL en attente du magasinier (ses décisions du 10/12/2026) : à temps s'il est approuvé dans les `heures`
+    heures ouvrées après la demande — ou avant le début de la tâche de sa commande quand elle vient plus tard (un BL
+    préparé pour une installation à venir n'est pas urgent : la page Stock le montre en jaune). `retard` : heures
+    ouvrées après l'échéance, jusqu'à maintenant s'il attend encore ; plus d'un jour ouvré de retard = bloqué."""
+    demande = get_datetime(demande)
+    echeance = plus_heures_ouvrees(demande, heures)
+    if tache and get_datetime(tache) > echeance:
+        echeance = get_datetime(tache)
+    fin = get_datetime(approuve_le or maintenant)
+    retard = heures_ouvrees(echeance, fin)
+    return {"echeance": echeance, "heures": round(heures_ouvrees(demande, fin), 1), "attend": not approuve_le,
+            "echu": fin > echeance, "a_temps": bool(approuve_le) and fin <= echeance, "retard": round(retard, 1),
+            "bloque": retard > JOUR_OUVRE_H + EPS}
+
+
+def verification_a_temps(sortie_le, verifie_le, maintenant) -> dict:
+    """PURE. Une sortie exceptionnelle : vérifiée dans le jour ouvré qui suit (10 heures ouvrées) ?"""
+    echeance = plus_heures_ouvrees(sortie_le, JOUR_OUVRE_H)
+    fin = get_datetime(verifie_le or maintenant)
+    return {"echeance": echeance, "attend": not verifie_le, "echu": fin > echeance,
+            "a_temps": bool(verifie_le) and fin <= echeance, "heures": round(heures_ouvrees(sortie_le, fin), 1)}
 
 
 def hausses_de_prix(lignes, debut, seuil: float) -> list[dict]:
@@ -329,9 +431,11 @@ def _condition_fournisseur_local(alias: str = "s") -> str:
 
 
 def _articles_locaux(fin: str) -> dict[str, str]:
-    """{article: nom} des articles suivis en stock dont le DERNIER achat (avant `fin`) vient d'un fournisseur local."""
+    """{article: nom} des articles achetés sur le marché local (sa décision du 10/12/2026) : suivis en stock, dont le
+    DERNIER achat (avant `fin`) vient d'un fournisseur local, qui n'ont pas été importés dans l'année (facture ou
+    réception d'un fournisseur « Importation » ou étranger) et qui ne sont pas des machines osmoseurs / adoucisseurs."""
     rows = frappe.db.sql("""
-        SELECT i.item_code, it.item_name, s.supplier_group, s.country
+        SELECT i.item_code, it.item_name, it.item_group, s.supplier_group, s.country
         FROM `tabPurchase Invoice Item` i
         JOIN `tabPurchase Invoice` p ON p.name = i.parent
         JOIN `tabItem` it ON it.name = i.item_code
@@ -343,11 +447,27 @@ def _articles_locaux(fin: str) -> dict[str, str]:
     dernier = {}
     for r in rows:
         dernier[r.item_code] = r
+    importes = _articles_importes(str(getdate(fin) - timedelta(days=JOURS_IMPORT)), fin)
     return {a: r.item_name for a, r in dernier.items()
-            if (r.supplier_group or "") != GROUPE_IMPORT and (r.country or "") in ("", PAYS_LOCAL)}
+            if (r.supplier_group or "") != GROUPE_IMPORT and (r.country or "") in ("", PAYS_LOCAL)
+            and a not in importes and r.item_group not in GROUPES_MACHINES}
 
 
-def _ruptures(debut: str, fin: str, jours_suivi: int) -> dict:
+def _articles_importes(debut: str, fin: str) -> set:
+    """Les articles reçus ou facturés par un fournisseur « Importation » ou étranger entre `debut` et `fin`."""
+    p = {"d": debut, "f": fin, "import": GROUPE_IMPORT, "pays": PAYS_LOCAL}
+    etranger = "(s.supplier_group = %(import)s OR COALESCE(s.country, '') NOT IN ('', %(pays)s))"
+    out = set()
+    for doc in ("Purchase Invoice", "Purchase Receipt"):
+        out.update(frappe.db.sql_list(f"""
+            SELECT DISTINCT i.item_code FROM `tab{doc} Item` i JOIN `tab{doc}` p ON p.name = i.parent
+            LEFT JOIN `tabSupplier` s ON s.name = p.supplier
+            WHERE p.docstatus = 1 AND p.posting_date BETWEEN %(d)s AND %(f)s AND {etranger}
+        """, p))
+    return out
+
+
+def _ruptures(debut: str, fin: str, jours_suivi: int, rotation_min: int = 1) -> dict:
     """Les articles achetés localement en rupture au Magasin et au Hall réunis, jour par jour (voir `ruptures_par_jour`)."""
     articles = _articles_locaux(fin)
     entrepots = tuple(e for e in _entrepots() if e)
@@ -381,20 +501,23 @@ def _ruptures(debut: str, fin: str, jours_suivi: int) -> dict:
         GROUP BY item_code, posting_date, voucher_no HAVING q < 0
     """, p, as_dict=True):
         sorties[r.item_code].append(r.posting_date)
-    out = ruptures_par_jour(debut, fin, set(articles), ouverture, soldes, sorties, jours_suivi)
+    out = ruptures_par_jour(debut, fin, set(articles), ouverture, soldes, sorties, jours_suivi, rotation_min)
     out["noms"] = {a: articles.get(a) for a in out["par_article"]}
     out["articles"] = len(articles)
     return out
 
 
-def _factures_locales(debut: str, fin: str) -> list[dict]:
-    """Les factures d'achat locales de la période (hors avoirs), avec leurs pièces jointes."""
+def _factures_locales(debut: str, fin: str, par_date_facture: bool = False) -> list[dict]:
+    """Les factures d'achat locales de la période (hors avoirs), avec leurs pièces jointes. `par_date_facture` : la
+    période porte sur la date de la facture du fournisseur (à défaut la date comptable) — une facture saisie en retard
+    compte dans le mois de sa date."""
     return frappe.db.sql(f"""
         SELECT p.name, p.supplier, p.posting_date, p.bill_date, p.bill_no, p.creation, p.owner, p.base_grand_total AS montant,
                (SELECT COUNT(*) FROM `tabFile` f
                 WHERE f.attached_to_doctype = 'Purchase Invoice' AND f.attached_to_name = p.name) AS fichiers
         FROM `tabPurchase Invoice` p LEFT JOIN `tabSupplier` s ON s.name = p.supplier
-        WHERE p.docstatus = 1 AND p.is_return = 0 AND p.posting_date BETWEEN %(d)s AND %(f)s
+        WHERE p.docstatus = 1 AND p.is_return = 0
+          AND {"COALESCE(p.bill_date, p.posting_date)" if par_date_facture else "p.posting_date"} BETWEEN %(d)s AND %(f)s
           AND {_condition_fournisseur_local()}
         ORDER BY p.posting_date, p.creation
     """, {"d": debut, "f": fin, "import": GROUPE_IMPORT, "pays": PAYS_LOCAL}, as_dict=True)
@@ -694,26 +817,21 @@ def _bloc_stock_mensuel(employee, mois, fin, trimestre, sa, en_cours):
 
 
 def conditions_achats(debut: str, fin: str, sa: dict) -> list[dict]:
-    r = _ruptures(debut, fin, sa["jours_suivi"])
-    f = saisies_a_temps(_factures_locales(debut, fin), sa["delai_saisie"])
+    """Bloc ACHATS LOCAUX : les ruptures et les hausses de prix (la saisie des factures a son bloc depuis le 10/12/2026)."""
+    r = _ruptures(debut, fin, sa["jours_suivi"], sa.get("rotation_min", 1))
     h = _hausses(debut, fin, sa["hausse_max"])
-    en_retard = [x for x in f if not x["ok"]]
-    taux_f = (len(f) - len(en_retard)) / len(f) if f else None
     sans_mot = [x for x in h if not x["explique"]]
     pires = sorted(r["par_article"].items(), key=lambda x: -x[1])[:10]
+    rotation = sa.get("rotation_min", 1)
     return [
-        {"cle": "ruptures", "libelle": f"Articles achetés localement en rupture ≤ {nombre(sa['ruptures_max'], 1).rstrip('0').rstrip(',')} en moyenne",
+        {"cle": "ruptures", "libelle": f"Articles achetés localement en rupture ≤ {nombre(sa['ruptures_max'], 1).rstrip('0').rstrip(',')} en moyenne"
+                                       f" (hors machines osmoseurs et adoucisseurs, sortis au moins {rotation} fois en {sa['jours_suivi']} jours)",
          "ok": r["moyenne"] <= sa["ruptures_max"] + EPS,
          "mesure": f"{nombre(r['moyenne'], 1)} en moyenne sur {r['jours']} jour{'s' if r['jours'] > 1 else ''}"
                    f" · {len(r['derniers'])} le dernier jour",
          "detail": {"moyenne": r["moyenne"], "jours": r["jours"], "derniers": r["derniers"][:30],
                     "pires": [{"item_code": a, "item_name": r["noms"].get(a), "jours": j} for a, j in pires],
                     "articles": r.get("articles")}},
-        {"cle": "saisies", "libelle": f"Factures locales saisies avec leur pièce sous {sa['delai_saisie']} jour{'s' if sa['delai_saisie'] > 1 else ''} ≥ {pourcent(sa['saisies_min'], 0)}",
-         "ok": taux_f is None or taux_f >= sa["saisies_min"] - EPS,
-         "mesure": "aucune facture" if taux_f is None else f"{len(f) - len(en_retard)} / {len(f)} à temps ({pourcent(taux_f, 0)})",
-         "detail": {"factures": len(f), "en_retard": [{"name": x["name"], "supplier": x["supplier"], "jours": x["jours"],
-                                                       "fichiers": cint(x["fichiers"])} for x in en_retard]}},
         {"cle": "prix", "libelle": f"Aucune hausse de plus de {pourcent(sa['hausse_max'], 0)} sans commentaire sur la facture",
          "ok": not sans_mot,
          "mesure": "aucune hausse" if not h else
@@ -722,15 +840,130 @@ def conditions_achats(debut: str, fin: str, sa: dict) -> list[dict]:
     ]
 
 
+def conditions_factures(debut: str, fin: str, sa: dict) -> list[dict]:
+    """Bloc FACTURES SAISIES (sa décision du 10/12/2026, 40 DT par mois) : les factures d'achat locales DATÉES du mois,
+    qui que soit celui qui les saisit, entrées dans ERPNext avec leur pièce dans les 48 heures (2 jours, dimanche non
+    compté). Une facture saisie en retard compte dans le mois de sa date."""
+    f = saisies_a_temps(_factures_locales(debut, fin, par_date_facture=True), sa["delai_saisie"])
+    en_retard = [x for x in f if not x["ok"]]
+    taux = (len(f) - len(en_retard)) / len(f) if f else None
+    heures = cint(sa["delai_saisie"]) * 24
+    return [{"cle": "saisies", "libelle": f"Factures d’achat locales saisies avec leur pièce sous {heures} h (dimanche non compté) ≥ {pourcent(sa['saisies_min'], 0)}",
+             "ok": taux is None or taux >= sa["saisies_min"] - EPS,
+             "mesure": "aucune facture datée du mois" if taux is None else f"{len(f) - len(en_retard)} / {len(f)} à temps ({pourcent(taux, 0)})",
+             "detail": {"factures": len(f), "en_retard": [{"name": x["name"], "supplier": x["supplier"], "jours": x["jours"],
+                                                           "fichiers": cint(x["fichiers"])} for x in en_retard]}}]
+
+
+def _bls_en_attente(debut: str, fin: str) -> list[dict]:
+    """Les BL du Magasin ENTRÉS en attente du magasinier entre `debut` et `fin` (premier passage « En attente validation
+    magasin » de leur historique), hors retours et annulés : qui les a fait sortir, quand, et la tâche de leur commande."""
+    if not frappe.db.has_column("Delivery Note", "custom_sorti_par"):
+        return []
+    d, f = str(getdate(debut)), f"{getdate(fin)} 23:59:59"
+    bls = frappe.db.sql("""
+        SELECT dn.name, dn.customer_name AS client, dn.creation, dn.docstatus, dn.workflow_state,
+               dn.custom_sorti_par AS sorti_par, dn.custom_sorti_le AS sorti_le,
+               dn.custom_sortie_verification AS verification, dn.custom_verifie_le AS verifie_le,
+               COALESCE(NULLIF(dn.custom_commande, ''),
+                        (SELECT MIN(i.against_sales_order) FROM `tabDelivery Note Item` i WHERE i.parent = dn.name)) AS commande
+        FROM `tabDelivery Note` dn
+        WHERE dn.is_return = 0 AND dn.docstatus < 2 AND dn.custom_requires_store_approval = 1
+          AND dn.creation BETWEEN %(d0)s AND %(f)s
+    """, {"d0": str(getdate(debut) - timedelta(days=31)), "f": f}, as_dict=True)
+    if not bls:
+        return []
+    demandes = {}
+    for v in frappe.db.sql("""
+        SELECT docname, creation, data FROM `tabVersion`
+        WHERE ref_doctype = 'Delivery Note' AND docname IN %(n)s AND data LIKE %(m)s ORDER BY creation
+    """, {"n": tuple(b.name for b in bls), "m": f"%{EN_ATTENTE}%"}, as_dict=True):
+        try:
+            changes = json.loads(v.data).get("changed") or []
+        except ValueError:
+            continue
+        if any(c[0] == "workflow_state" and c[2] == EN_ATTENTE for c in changes if len(c) == 3):
+            demandes.setdefault(v.docname, v.creation)
+    bls = [b for b in bls if b.name in demandes and d <= str(demandes[b.name]) <= f]
+    commandes = tuple({b.commande for b in bls if b.commande}) or ("",)
+    taches = defaultdict(list)
+    for t in frappe.db.sql("""
+        SELECT commande_client, starts_on FROM `tabTache de travail`
+        WHERE commande_client IN %(c)s AND starts_on IS NOT NULL AND status != 'Cancelled' ORDER BY starts_on
+    """, {"c": commandes}, as_dict=True):
+        taches[t.commande_client].append(t.starts_on)
+    for b in bls:
+        b.demande = demandes[b.name]
+        b.tache = next((t for t in taches.get(b.commande, []) if get_datetime(t) > get_datetime(b.demande)), None)
+    return bls
+
+
+def conditions_bl(emp, debut: str, fin: str, sa: dict, maintenant=None) -> list[dict]:
+    """Bloc VALIDATION DES BL (ses décisions du 10/12/2026) : les BL du Magasin qu'il approuve dans les `bl_heures`
+    heures ouvrées (ou avant leur tâche), au plus `bl_bloques_max` BL en retard de plus d'un jour ouvré, et les sorties
+    exceptionnelles des autres vérifiées dans le jour ouvré. Un BL approuvé par un autre magasinier principal ne compte
+    pas ; une sortie exceptionnelle ne compte pas contre son délai (il était absent) mais se vérifie à temps."""
+    maintenant = get_datetime(maintenant or now_datetime())
+    user = emp.get("user_id")
+    bls = _bls_en_attente(debut, fin)
+    siens, sorties = [], []
+    for b in bls:
+        if b.docstatus == 1 and b.verification:                      # sortie exceptionnelle (ou validation automatique)
+            sorties.append({**b, **verification_a_temps(b.sorti_le or b.demande, b.verifie_le, maintenant)})
+        elif b.docstatus == 1 and user and b.sorti_par == user:      # approuvé par lui
+            siens.append({**b, **etat_bl(b.demande, b.sorti_le, b.tache, sa["bl_heures"], maintenant)})
+        elif b.docstatus == 0 and b.workflow_state == EN_ATTENTE:
+            siens.append({**b, **etat_bl(b.demande, None, b.tache, sa["bl_heures"], maintenant)})
+    mesures = [x for x in siens if not x["attend"] or x["echu"]]          # en attente dans les délais : pas encore jugé
+    a_temps = [x for x in mesures if x["a_temps"]]
+    taux = len(a_temps) / len(mesures) if mesures else None
+    bloques = [x for x in siens if x["bloque"]]
+    s_mesurees = [x for x in sorties if not x["attend"] or x["echu"]]
+    s_ok = [x for x in s_mesurees if x["a_temps"]]
+    taux_s = len(s_ok) / len(s_mesurees) if s_mesurees else None
+    heures = nombre(sa["bl_heures"], 1).replace(",0", "")
+
+    def court(x):
+        return {"name": x["name"], "client": x.get("client"), "demande": str(x["demande"])[:16], "heures": x["heures"],
+                "retard": x.get("retard"), "attend": x["attend"], "tache": str(x["tache"])[:16] if x.get("tache") else None}
+
+    return [
+        {"cle": "bl_delai", "libelle": f"BL du Magasin approuvés dans les {heures} heures ouvrées (ou avant leur tâche) ≥ {pourcent(sa['bl_min'], 0)}",
+         "ok": taux is None or taux >= sa["bl_min"] - EPS,
+         "mesure": "aucun BL à approuver" if taux is None else f"{len(a_temps)} / {len(mesures)} à temps ({pourcent(taux, 0)})",
+         "detail": {"en_retard": [court(x) for x in mesures if not x["a_temps"]][:30]}},
+        {"cle": "bl_bloques", "libelle": f"Au plus {sa['bl_bloques_max']} BL en retard de plus d’un jour ouvré",
+         "ok": len(bloques) <= sa["bl_bloques_max"],
+         "mesure": f"{len(bloques)} BL" + (f" ({', '.join(x['name'] for x in bloques[:5])})" if bloques else ""),
+         "detail": {"bloques": [court(x) for x in bloques][:30]}},
+        {"cle": "bl_verifs", "libelle": f"Sorties exceptionnelles vérifiées dans le jour ouvré ≥ {pourcent(sa['bl_min'], 0)}",
+         "ok": taux_s is None or taux_s >= sa["bl_min"] - EPS,
+         "mesure": "aucune sortie exceptionnelle" if taux_s is None else f"{len(s_ok)} / {len(s_mesurees)} vérifiées à temps",
+         "detail": {"en_retard": [{"name": x["name"], "client": x.get("client"), "heures": x["heures"], "attend": x["attend"]}
+                                  for x in s_mesurees if not x["a_temps"]][:30]}},
+    ]
+
+
+def _bloc_mensuel(typ, mensuel, conditions, mois, fin, trimestre, en_cours) -> dict:
+    part = part_des_conditions(conditions)
+    return {"type": typ, "trimestre": trimestre, "mois": str(mois)[:7], "debut": str(mois), "fin": str(fin),
+            "date_tache": str(fin), "plein": flt(mensuel, PRECISION), "part_bloc": part,
+            "prime": flt(flt(mensuel) * part, PRECISION), "mois_payes": 1, "conditions": conditions,
+            "en_cours": en_cours, "part": 0.0, "client": None}
+
+
 def lignes(emp, annee: int, debut: str, fin: str, sa: dict, aujourd_hui=None) -> list[dict]:
     """Les lignes de la prime « Stock & achats » d'un employé pour l'année : par trimestre écoulé ou en cours depuis la
-    date de départ, un bloc stock et un bloc achats (avec leurs conditions) ; puis ses conteneurs rangés dans l'année,
-    et ceux pas encore rangés (à zéro). Forme des lignes de main-d'œuvre : `part` 0, `client` None."""
+    date de départ, un bloc stock et un bloc achats (avec leurs conditions) ; chaque mois depuis `depuis_factures_bl`,
+    un bloc factures saisies et un bloc validation des BL ; puis ses conteneurs rangés dans l'année, et ceux pas
+    encore rangés (à zéro). Forme des lignes de main-d'œuvre : `part` 0, `client` None."""
     from customization_app.rapport_prime import TRIMESTRES, bornes_trimestre, trimestre_de
 
     aujourd_hui = getdate(aujourd_hui or nowdate())
+    maintenant = now_datetime() if aujourd_hui == getdate(nowdate()) else datetime.combine(aujourd_hui, FERMETURE)
     depuis, out = sa.get("depuis"), []
     depuis_stock = sa.get("depuis_stock")
+    depuis_fb = sa.get("depuis_factures_bl")
     for q in TRIMESTRES:
         d_q, f_q = bornes_trimestre(annee, q)
         fin_m = min(f_q, str(aujourd_hui), str(fin))
@@ -741,6 +974,15 @@ def lignes(emp, annee: int, debut: str, fin: str, sa: dict, aujourd_hui=None) ->
             mois = get_first_day(max(d_q, depuis_stock, str(debut)))
             while str(mois) <= fin_m:
                 out.append(_bloc_stock_mensuel(emp.name, mois, min(get_last_day(mois), getdate(fin_m)), q, sa, en_cours))
+                mois = add_months(mois, 1)
+        if depuis_fb and fin_m >= depuis_fb:
+            mois = get_first_day(max(d_q, depuis_fb, str(debut)))
+            while str(mois) <= fin_m:
+                fin_mois = min(get_last_day(mois), getdate(fin_m))
+                out.append(_bloc_mensuel(LIGNE_BLOC_FACTURES, sa["bloc_factures"],
+                                         conditions_factures(str(mois), str(get_last_day(mois)), sa), mois, fin_mois, q, en_cours))
+                out.append(_bloc_mensuel(LIGNE_BLOC_BL, sa["bloc_bl"], conditions_bl(emp, str(mois), str(fin_mois), sa, maintenant),
+                                         mois, fin_mois, q, en_cours))
                 mois = add_months(mois, 1)
         if not depuis or fin_m < depuis:
             continue

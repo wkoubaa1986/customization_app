@@ -2985,7 +2985,23 @@ def _resume_regles_employe(detail, regles, periode, taux_vente, taux_mo):
                      "Décembre 2026 est trimestriel. Dès 2027, le comptage annuel couvre tout le Magasin et le Hall à partir du premier lundi le 10 décembre ou après.",
                      f"Le comptage validé, la perte nette ≤ {nombre(stock['ecart_max'] * 100)} % et les vérifications véhicules ≥ {nombre(stock['verifications_min'] * 100)} % valent chacun un tiers."])
         if active(stock.get("depuis")):
-            ajouter("Achats locaux", depart(stock["depuis"]) + f"jusqu’à {nombre(stock['bloc_achats'])} DT par mois, selon les conditions du trimestre.")
+            ajouter("Achats locaux", depart(stock["depuis"]) + f"jusqu’à {nombre(stock['bloc_achats'])} DT par mois, selon les conditions du trimestre, une moitié chacune.",
+                    [f"Au plus {nombre(stock['ruptures_max'])} articles en rupture en moyenne (Magasin et Hall à zéro, le soir) : "
+                     f"seulement les articles achetés sur le marché local, hors machines osmoseurs et adoucisseurs, sortis au moins "
+                     f"{stock.get('rotation_min') or 1} fois dans les {stock['jours_suivi']} derniers jours.",
+                     f"Aucune hausse de plus de {nombre(stock['hausse_max'] * 100)} % sur le dernier prix local sans commentaire sur la facture."])
+        if active(stock.get("depuis_factures_bl")):
+            ajouter("Factures saisies", depart(stock["depuis_factures_bl"]) + f"{nombre(stock['bloc_factures'])} DT par mois, tout ou rien.",
+                    [f"Au moins {nombre(stock['saisies_min'] * 100)} % des factures d’achat locales datées du mois saisies avec leur pièce "
+                     f"sous {cint(stock['delai_saisie']) * 24} heures, le dimanche ne compte pas. Qui que ce soit qui les saisisse ; "
+                     "une facture saisie en retard compte dans le mois de sa date."])
+            ajouter("Validation des BL", depart(stock["depuis_factures_bl"]) + (
+                        f"jusqu’à {nombre(stock['bloc_bl'])} DT par mois, un tiers par condition." if flt(stock.get("bloc_bl"))
+                        else "montant à fixer par la direction : suivi chaque mois, sans paiement pour l’instant."),
+                    [f"Au moins {nombre(stock['bl_min'] * 100)} % des BL du Magasin approuvés dans les {nombre(stock['bl_heures'])} heures ouvrées "
+                     "(du lundi au samedi, 8 h 30 – 18 h 30), ou avant le début de la tâche de la commande.",
+                     f"Au plus {stock['bl_bloques_max']} BL resté plus d’un jour ouvré en attente après son échéance.",
+                     "Les sorties exceptionnelles faites par un autre employé vérifiées (Conforme / Écart) dans le jour ouvré."])
         delais = stock.get("delais_conteneur") or []
         conditions = [f"{pct} % jusqu’à {j} jours." for pct, j in zip((100, 50, 20), delais) if j]
         ajouter("Conteneurs", f"Montant de référence de {nombre(stock['conteneur_montant'])} DT par conteneur. La part acquise dépend du délai de comptage et de rangement.", conditions)
@@ -3938,13 +3954,17 @@ def _stock_achats_pdf(d: dict, m, esc, format_date) -> str:
     sa = d.get("stock_achats") or {}
     r = sa.get("regles") or {}
     taches = d.get("taches") or []
-    blocs = [t for t in taches if t.get("type") in (PSA.LIGNE_BLOC_STOCK, PSA.LIGNE_BLOC_ACHATS)]
-    noms = {PSA.LIGNE_BLOC_STOCK: "Stock", PSA.LIGNE_BLOC_ACHATS: "Achats locaux"}
-    h = [f"<h2>Stock &amp; achats — blocs du trimestre (chaque condition tenue vaut un tiers du bloc)</h2>"]
+    blocs = [t for t in taches if t.get("type") in PSA.TYPES_BLOCS]
+    noms = PSA.NOMS_BLOCS
+    h = [f"<h2>Stock &amp; achats — blocs du trimestre (chaque condition tenue vaut sa part du bloc)</h2>"]
     if r.get("depuis_stock"):
         h.append(f"<div class='muted'>Stock depuis le {format_date(r['depuis_stock'])} · {m(r.get('bloc_stock'))} par mois après validation du comptage.</div>")
     if r.get("depuis"):
         h.append(f"<div class='muted'>Achats locaux depuis le {format_date(r['depuis'])} · {m(r.get('bloc_achats'))} par mois.</div>")
+    if r.get("depuis_factures_bl"):
+        bl = f"{m(r.get('bloc_bl'))} par mois" if flt(r.get("bloc_bl")) else "montant à fixer"
+        h.append(f"<div class='muted'>Factures saisies et validation des BL depuis le {format_date(r['depuis_factures_bl'])} · "
+                 f"factures {m(r.get('bloc_factures'))} par mois · BL {bl}.</div>")
     if not blocs:
         h.append("<div class='muted'>Aucun trimestre compté sur la période.</div>")
     else:

@@ -71,10 +71,21 @@
   "bloc_achats_mois",
   "ruptures_max",
   "jours_suivi_rupture",
+  "rotation_min_sorties",
   "column_break_achats",
+  "hausse_prix_max",
+  "section_bloc_factures",
+  "date_factures_bl",
+  "bloc_factures_mois",
+  "column_break_factures",
   "delai_saisie_achat",
   "saisies_min",
-  "hausse_prix_max",
+  "section_bloc_bl",
+  "bloc_bl_mois",
+  "bl_heures",
+  "column_break_bl",
+  "bl_min",
+  "bl_bloques_max",
   "section_conteneurs",
   "conteneur_montant",
   "column_break_conteneurs",
@@ -452,7 +463,7 @@
   {
    "fieldname": "note_stock_achats",
    "fieldtype": "HTML",
-   "options": "<p class=\"text-muted\">Pour un employé réglé en mode « Stock &amp; achats » (onglet « Ventes, main-d’œuvre », Mode par employé). Le <b>bloc stock mensuel</b> commence en décembre 2026. L’employé désigné par la direction valide le comptage du Magasin et du Hall. Le comptage validé, le respect du seuil de perte et les vérifications véhicules valent chacun un tiers. Le bloc achats locaux suit ses conditions trimestrielles. Les <b>conteneurs</b> reçus sont payés selon le délai entre leur arrivée et le jour où tout est compté et rangé. Dans « Prime annuelle par tranches », la case « BL du Magasin et du Hall au coût de sortie » applique les tranches progressives au coût des marchandises livrées, retours déduits. Pour les affectations sans cette option, le mouvement suit les réglages Hall et Aramex. Chaque bloc mensuel a un minimum de zéro. La déduction sur les manques relève de la prime annuelle de précision. Sa part de la construction de machines se règle dans l’onglet « Construction de machines » (rôle « En renfort »).</p>"
+   "options": "<p class=\"text-muted\">Pour un employé réglé en mode « Stock &amp; achats » (onglet « Ventes, main-d’œuvre », Mode par employé). Le <b>bloc stock mensuel</b> commence en décembre 2026. L’employé désigné par la direction valide le comptage du Magasin et du Hall. Le comptage validé, le respect du seuil de perte et les vérifications véhicules valent chacun un tiers. Le bloc achats locaux (ruptures, prix) suit ses conditions trimestrielles. Les blocs <b>factures saisies</b> et <b>validation des BL</b> sont mensuels et payés en entier ou pas du tout pour les factures, par tiers pour les BL. Les <b>conteneurs</b> reçus sont payés selon le délai entre leur arrivée et le jour où tout est compté et rangé. Dans « Prime annuelle par tranches », la case « BL du Magasin et du Hall au coût de sortie » applique les tranches progressives au coût des marchandises livrées, retours déduits. Pour les affectations sans cette option, le mouvement suit les réglages Hall et Aramex. Chaque bloc mensuel a un minimum de zéro. La déduction sur les manques relève de la prime annuelle de précision. Sa part de la construction de machines se règle dans l’onglet « Construction de machines » (rôle « En renfort »).</p>"
   },
   {
    "fieldname": "date_stock_achats",
@@ -511,13 +522,20 @@
    "fieldtype": "Float",
    "label": "Articles achetés localement en rupture, en moyenne au plus",
    "default": "3",
-   "description": "Magasin et Hall réunis à zéro, le soir, alors que l’article est sorti dans la période ci-dessous. Article local : son dernier achat vient d’un fournisseur ni « Importation » ni étranger."
+   "description": "Magasin et Hall réunis à zéro, le soir. Ne comptent que les articles achetés sur le marché local : dernier achat chez un fournisseur ni « Importation » ni étranger, et aucun achat importé dans l’année. Les machines (osmoseurs, adoucisseurs, appareils commerciaux) ne comptent pas ; leurs accessoires et consommables, si."
   },
   {
    "fieldname": "jours_suivi_rupture",
    "fieldtype": "Int",
    "label": "Un article compte s’il est sorti dans les (jours)",
    "default": "90"
+  },
+  {
+   "default": "4",
+   "description": "Un article qui tourne peu (moins de sorties que ce nombre) ne compte pas en rupture.",
+   "fieldname": "rotation_min_sorties",
+   "fieldtype": "Int",
+   "label": "… et sorti au moins (fois dans cette période)"
   },
   {
    "fieldname": "column_break_achats",
@@ -528,7 +546,7 @@
    "fieldtype": "Int",
    "label": "Facture locale saisie, avec sa pièce, dans les (jours)",
    "default": "2",
-   "description": "Après la date de la facture du fournisseur."
+   "description": "Après la date de la facture du fournisseur ; le dimanche ne compte pas. Qui que ce soit qui la saisisse. Une facture saisie en retard compte dans le mois de sa date."
   },
   {
    "fieldname": "saisies_min",
@@ -541,6 +559,66 @@
    "fieldtype": "Percent",
    "label": "Hausse sur le dernier prix local sans commentaire sur la facture, au plus (%)",
    "default": "5"
+  },
+  {
+   "fieldname": "section_bloc_factures",
+   "fieldtype": "Section Break",
+   "label": "Bloc factures saisies"
+  },
+  {
+   "default": "2026-12-01",
+   "description": "Vide : ces deux blocs ne sont pas calculés.",
+   "fieldname": "date_factures_bl",
+   "fieldtype": "Date",
+   "label": "Les blocs factures saisies et validation des BL comptent à partir du"
+  },
+  {
+   "default": "40",
+   "description": "Payé en entier si le pourcentage de factures saisies à temps est tenu, sinon rien.",
+   "fieldname": "bloc_factures_mois",
+   "fieldtype": "Currency",
+   "label": "Bloc factures saisies, par mois (DT)"
+  },
+  {
+   "fieldname": "column_break_factures",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "section_bloc_bl",
+   "fieldtype": "Section Break",
+   "label": "Bloc validation des BL"
+  },
+  {
+   "default": "0",
+   "description": "À fixer par la direction. À 0, le bloc est suivi sur l’écran sans être payé. Trois conditions, un tiers chacune.",
+   "fieldname": "bloc_bl_mois",
+   "fieldtype": "Currency",
+   "label": "Bloc validation des BL, par mois (DT)"
+  },
+  {
+   "default": "2",
+   "description": "Du lundi au samedi, 8 h 30 – 18 h 30. Si la tâche de la commande commence plus tard, il suffit d’approuver avant son début.",
+   "fieldname": "bl_heures",
+   "fieldtype": "Float",
+   "label": "BL approuvé dans les (heures ouvrées)"
+  },
+  {
+   "fieldname": "column_break_bl",
+   "fieldtype": "Column Break"
+  },
+  {
+   "default": "90",
+   "fieldname": "bl_min",
+   "fieldtype": "Percent",
+   "label": "BL approuvés à temps, au moins (%)",
+   "description": "Même pourcentage pour la troisième condition : les sorties exceptionnelles faites par un autre employé vérifiées (Conforme / Écart) dans le jour ouvré."
+  },
+  {
+   "default": "1",
+   "description": "Un BL en attente qui a dépassé son échéance de plus de 10 heures ouvrées (un jour ouvré).",
+   "fieldname": "bl_bloques_max",
+   "fieldtype": "Int",
+   "label": "BL en attente plus d’un jour ouvré après l’échéance, au plus"
   },
   {
    "fieldname": "section_conteneurs",
@@ -954,7 +1032,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-09 21:20:00.000000",
+ "modified": "2026-12-10 01:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Prime",
