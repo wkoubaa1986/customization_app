@@ -38,6 +38,12 @@ hook ne passe. Sur un échéancier à plusieurs lignes, les échéances hors car
 quelques dinars à chaque enregistrement. D'où `memoriser_echeancier` (hook `before_validate`) : les montants
 tels qu'ils sont à l'écran sont gardés de côté, et ce sont eux qui font foi pour les échéances hors carte.
 
+LA VALIDATION REJOUE LE MÊME PIÈGE : quand `validate` tourne pour une validation, Frappe a déjà mis `docstatus` à 1,
+et ERPNext y ré-applique la règle de prix comme à chaque enregistrement. Ce hook doit donc repasser derrière lui à
+la validation aussi (`_en_saisie`), sinon la commande est validée SANS la majoration affichée à l'écran et encaissée
+au terminal (SAL-ORD-2026-04964, 09/12/2026 : 10 sacs de sel sous la règle « 5 sacs −20 % », 286,700 au terminal,
+281,000 validés → remise BIAT en écart de 5,700).
+
 Les fonctions de calcul sont pures (pas de base, pas de `flt` : il vaut 0 hors site).
 """
 from __future__ import annotations
@@ -251,6 +257,13 @@ def taux_pour_ecran() -> dict:
     return {"taux": taux_regle(), "pas": pas, "superieur": superieur}
 
 
+def _en_saisie(doc) -> bool:
+    """Un brouillon, ou le passage de VALIDATION d'un brouillon (Frappe a déjà mis `docstatus` à 1 quand `validate`
+    tourne, et ERPNext vient de ré-appliquer la règle de prix). Une commande DÉJÀ validée n'est jamais retouchée :
+    son bon de livraison existe aux prix de la commande (voir `avertir_apres_validation`)."""
+    return doc.docstatus == 0 or (doc.docstatus == 1 and doc.get("_action") == "submit")
+
+
 def _champs_presents(doc) -> bool:
     return bool(doc.meta.has_field(CHAMP_MONTANT)) and bool(doc.meta.get_field("items")) and \
         frappe.get_meta(doc.doctype + " Item").has_field(CHAMP_AVANT)
@@ -285,9 +298,9 @@ def _etat(doc, taux=None, total_avant=None, carte_avant=0.0, change=False) -> di
 
 
 def appliquer(doc, prevenir: bool = True) -> dict:
-    """Pose (ou retire) la majoration carte sur une commande en BROUILLON. Rejouable : sur une commande déjà
-    majorée et inchangée, rien ne bouge. Rend l'état (voir `_etat`)."""
-    if doc.doctype != "Sales Order" or doc.docstatus != 0 or not _champs_presents(doc):
+    """Pose (ou retire) la majoration carte sur une commande en saisie (brouillon, validation comprise).
+    Rejouable : sur une commande déjà majorée et inchangée, rien ne bouge. Rend l'état (voir `_etat`)."""
+    if doc.doctype != "Sales Order" or not _en_saisie(doc) or not _champs_presents(doc):
         return _etat(doc)
     echeances = doc.get("payment_schedule") or []
     par_carte = [e for e in echeances if e.mode_of_payment == MODE_CARTE]
@@ -379,7 +392,7 @@ def _poser(ligne, prix: float):
 def memoriser_echeancier(doc, method=None):
     """Hook `before_validate` : garde de côté les montants de l'échéancier tels qu'ils arrivent de l'écran,
     avant qu'ERPNext ne les recalcule depuis leurs parts (voir « le piège des règles de prix » en tête)."""
-    if doc.doctype != "Sales Order" or doc.docstatus != 0:
+    if doc.doctype != "Sales Order" or not _en_saisie(doc):
         return
     echeances = doc.get("payment_schedule") or []
     if len(echeances) < 2 or not any(e.mode_of_payment == MODE_CARTE for e in echeances):
@@ -412,7 +425,7 @@ def _realigner_echeancier(doc, total: float, par_carte: list):
         if flt(e.invoice_portion) and total:
             e.invoice_portion = flt(e.payment_amount) / total * 100
         e.base_payment_amount = flt(flt(e.payment_amount) * flt(doc.conversion_rate or 1), 3)
-        if doc.docstatus == 0:
+        if _en_saisie(doc):
             e.outstanding = e.payment_amount
             if e.meta.has_field("base_outstanding"):
                 e.base_outstanding = e.base_payment_amount

@@ -259,5 +259,75 @@ class TestCommandeDuSiteWeb(unittest.TestCase):
             self.assertIn('"%s"' % moyen, js)
 
 
+class _Doc:
+    """Ce que `_en_saisie` lit d'un document : son état et l'action en cours."""
+
+    def __init__(self, docstatus, action=None):
+        self.docstatus, self._action = docstatus, action
+
+    def get(self, cle, defaut=None):
+        return getattr(self, cle, defaut)
+
+
+class TestValidation(unittest.TestCase):
+    """SAL-ORD-2026-04964 (NOVATION TECH, 09/12/2026) : 10 sacs de sel sous la règle « 5 sacs −20 % », payés par carte.
+    L'écran affichait 286,700 (encaissés au terminal) ; à la validation ERPNext a ré-appliqué la règle (28,570 →
+    28,000) et la majoration, réservée aux brouillons, n'est pas repassée : commande validée à 281,000, remise BIAT
+    n° 0030 en écart de 5,700."""
+
+    def test_un_brouillon_et_sa_validation_sont_en_saisie(self):
+        self.assertTrue(M._en_saisie(_Doc(0)))
+        self.assertTrue(M._en_saisie(_Doc(0, "save")))
+        self.assertTrue(M._en_saisie(_Doc(1, "submit")))          # `validate` de la validation : docstatus déjà à 1
+
+    def test_une_commande_deja_validee_n_est_jamais_retouchee(self):
+        self.assertFalse(M._en_saisie(_Doc(1)))
+        self.assertFalse(M._en_saisie(_Doc(1, "update_after_submit")))
+        self.assertFalse(M._en_saisie(_Doc(2, "cancel")))
+
+    def test_le_calcul_et_l_echeancier_suivent_la_meme_regle(self):
+        import inspect
+        for f in (M.appliquer, M.memoriser_echeancier, M._realigner_echeancier):
+            source = inspect.getsource(f)
+            self.assertIn("_en_saisie(doc)", source, f.__name__)
+            self.assertNotIn("doc.docstatus", source, f.__name__)
+
+    def test_la_validation_garde_le_prix_affiche(self):
+        """Sur le site, SANS TRACE : la commande réelle rejouée en brouillon, puis les contrôles de sa validation."""
+        import frappe
+        from frappe.utils import flt, today
+        if not getattr(frappe.local, "site", None) or not frappe.db or not frappe.db.exists("Sales Order", "SAL-ORD-2026-04964"):
+            self.skipTest("commande d'origine absente de ce site")
+        if M.taux_regle() <= 0:
+            self.skipTest("majoration carte éteinte sur ce site")
+        frappe.db.savepoint("validation_carte")
+        self.addCleanup(frappe.db.rollback, save_point="validation_carte")
+        doc = frappe.copy_doc(frappe.get_doc("Sales Order", "SAL-ORD-2026-04964"))
+        doc.transaction_date = doc.delivery_date = today()
+        doc.status, doc.per_delivered, doc.per_billed, doc.advance_paid = "Draft", 0, 0, 0
+        doc.set(M.CHAMP_MONTANT, 0)
+        doc.set(M.CHAMP_TAUX, 0)
+        for l in doc.items:
+            l.delivery_date = today()
+            l.set(M.CHAMP_AVANT, 0)
+            l.set(M.CHAMP_AVEC, 0)
+        for e in doc.payment_schedule:
+            e.due_date = today()
+        doc.insert(ignore_permissions=True)
+        affiche = (flt(doc.grand_total, 3), [flt(l.rate, 3) for l in doc.items], flt(doc.get(M.CHAMP_MONTANT), 3))
+        if not affiche[2] or not any(M._a_une_regle(l) and flt(l.discount_percentage) > 0 for l in doc.items):
+            self.skipTest("la règle de prix ou la majoration ne s'applique plus à cette commande")
+
+        doc = frappe.get_doc("Sales Order", doc.name)
+        doc.docstatus, doc._action = 1, "submit"
+        doc.run_before_save_methods()
+
+        self.assertEqual((flt(doc.grand_total, 3), [flt(l.rate, 3) for l in doc.items], flt(doc.get(M.CHAMP_MONTANT), 3)), affiche)
+        for l in doc.items:
+            if flt(l.get(M.CHAMP_AVEC)):
+                self.assertAlmostEqual(flt(l.rate), flt(l.get(M.CHAMP_AVEC)), places=3)
+        self.assertAlmostEqual(sum(flt(e.payment_amount) for e in doc.payment_schedule), flt(doc.grand_total), places=3)
+
+
 if __name__ == "__main__":
     unittest.main()
