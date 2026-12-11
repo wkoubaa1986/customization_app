@@ -54,6 +54,13 @@
     .b2b-tend.down { color: #b91c1c; font-weight: 600; }
     .b2b-vide { color: var(--text-muted,#94a3b8); font-size: 12.5px; padding: 14px 4px; }
     .b2b-actions button { margin-left: 2px; }
+    /* Actions d’une ligne repliées sous le nom du client (11/12/2026) : une colonne de moins dans le tableau. */
+    .b2b-plus { margin-top: 3px; }
+    .b2b-plus > summary { display: inline-block; cursor: pointer; font-size: 11px; color: var(--text-muted,#64748b); list-style: none; padding: 1px 6px; border: 1px solid var(--border-color,#e2e8f0); border-radius: 10px; user-select: none; }
+    .b2b-plus > summary::-webkit-details-marker { display: none; }
+    .b2b-plus[open] > summary { background: var(--bg-light-gray,#f1f5f9); }
+    .b2b-plus .b2b-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+    .b2b-plus .b2b-actions .btn { margin-left: 0; font-size: 11px; line-height: 1.3; padding: 2px 7px; white-space: nowrap; border: 1px solid var(--border-color,#e2e8f0); border-radius: 6px; background: var(--card-bg,#fff); }
     .b2b-table td.coche, .b2b-table th.coche { width: 24px; text-align: center; cursor: default; }
     .b2b-visite-res { font-size: 11px; color: var(--text-muted,#64748b); }
     .b2b-table tr.b2b-secteur td { background: var(--bg-light-gray,#f1f5f9); font-weight: 700; font-size: 12px; padding: 7px 8px; }
@@ -254,7 +261,7 @@
           <li><b>Rythme</b> : nombre de jours entre deux achats du client (médiane sur ses 10 derniers jours d’achat). Sous 3 achats, c’est le rythme de son groupe qui sert.</li>
           <li><b>Dernier BL</b> : la dernière livraison, et depuis combien de jours.</li>
           <li><b>Tendance 6 m</b> : CA des 6 derniers mois comparé aux 6 mois d’avant.</li>
-          <li><b>Impayé</b> : factures validées non réglées (le seul chiffre lu sur les factures).</li>
+          <li><b>Impayé</b> : le reste ouvert des factures validées (le seul chiffre lu sur les factures). Ce n’est <b>pas</b> la dette de <i>Relance paiements</i> : une dette accordée y est enregistrée comme règlement « Dette non payée », et la facture est alors soldée. Sous le montant : <i>rien à réclamer</i> (arrondi, timbre fiscal, facture plus élevée que la commande, règlement resté sur la commande) ou <i>à vérifier</i> (aucun règlement trouvé). Cliquez le client : chaque facture est expliquée.</li>
           <li><b>Fiche client</b> : dernière connexion du client à <code>/fiche_client</code>, nombre de connexions sur 90 jours, et ce qu’il y a fait (recherches, photos, listes de prix, PDF, rapport ristourne).</li>
           <li><b>Ristourne</b> : palier atteint sur le CA HT depuis le 1er janvier, et ce qui manque pour le palier suivant.</li>
           <li><b>Visite</b> : dernière visite commerciale <b>réalisée dans une tournée</b> (résultat, relance prévue) ou notée à la main (bouton 🤝), et la prochaine visite planifiée.</li>

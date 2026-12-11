@@ -457,6 +457,9 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
         """select customer, sum(outstanding_amount) m from `tabSales Invoice`
            where docstatus = 1 and outstanding_amount > 0 and customer in %(c)s group by customer""",
         {"c": noms}, as_dict=True)}
+    # D'où vient ce reste de facture (11/12/2026) : arrondi, timbre, facture au-dessus de la commande…
+    from customization_app.impaye_explique import pour_clients as _impayes_expliques
+    impayes_detail = _impayes_expliques(noms)
     journal = frappe.db.sql(
         """select client, logging_time, ifnull(action, '') action, detail from `tabRistourne Dashboard Logging`
            where docstatus = 1 and client in %(c)s and logging_time >= %(d)s order by logging_time""",
@@ -572,6 +575,7 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
             "nb_bl_12m": nb_bl_12m,
             "tendance": t,
             "impaye": round(impayes.get(n, 0.0), 3),
+            "impaye_detail": impayes_detail.get(n),
             "derniere_connexion": str(conn.derniere) if conn else None,
             "jours_depuis_connexion": (aujourd_hui - dc).days if dc else None,
             "connexions": conn_periode.get(n, 0),
@@ -764,6 +768,9 @@ def fiche(client: str) -> dict:
     ligne = base["lignes"][0] if base["lignes"] else None
     if ligne:
         ligne["badge_paiement"] = badges_paiement([client], actualiser=True).get(client)
+        # Ce que le client doit vraiment (Relance paiements) : la colonne « Impayé » ne lit que les factures.
+        from customization_app.impaye_explique import dette_relance as _dette_relance
+        ligne["dette_relance"] = _dette_relance(client)
     debut_12m = _d(add_months(aujourd_hui, -12))
     mois = mois_glissants(aujourd_hui, 12)
 

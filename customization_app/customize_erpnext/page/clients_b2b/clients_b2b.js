@@ -30,6 +30,30 @@ const b2b_esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
 const b2b_m = (v) => (v == null ? "—" : format_currency(v, "TND", 0));
 const b2b_j = (n) => (n == null ? "—" : n === 0 ? "aujourd’hui" : n === 1 ? "hier" : `il y a ${n} j`);
 const b2b_date = (d) => (d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : "—");
+// « Impayé » expliqué (11/12/2026) : le reste ouvert d’une facture n’est pas la dette de Relance paiements.
+// `impaye_detail` vient de impaye_explique.py : chaque reste a sa cause, et un verdict par client.
+const b2b_m3 = (v) => (v == null ? "—" : format_currency(v, "TND", 3));
+const b2b_impaye_cellule = (l) => {
+  if (!(l.impaye > 1)) return '<span class="b2b-muted">—</span>';
+  const d = l.impaye_detail || {};
+  const explique = d.niveau === "explique";
+  const titre = (d.factures || []).map((f) => `${f.name} : ${(f.parts || []).map((p) => p.texte).join(" ")}`).join("\n");
+  const verdict = !d.niveau ? "" : `<br><span class="b2b-muted" style="font-size:11px;white-space:nowrap;">${explique ? "rien à réclamer" : "à vérifier : " + b2b_m3(d.a_verifier)}</span>`;
+  return `<span title="${b2b_esc(titre)}"><b style="color:${explique ? "#6b7280" : "#b91c1c"}">${b2b_m(l.impaye)}</b>${verdict}</span>`;
+};
+const b2b_impaye_bloc = (l) => {
+  const d = l.impaye_detail || {};
+  const dr = l.dette_relance;
+  const lignes = (d.factures || []).filter((f) => f.reste >= 0.01).map((f) => `<tr>
+      <td>${frappe.utils.get_form_link("Sales Invoice", f.name, true)}<br><span class="b2b-muted">${b2b_date(f.date)}</span></td>
+      <td class="num">${b2b_m3(f.total)}</td><td class="num"><b>${b2b_m3(f.reste)}</b></td>
+      <td>${(f.parts || []).map((p) => `<div${p.code === "sans_reglement" ? ' style="color:#b91c1c"' : ""}>• ${b2b_esc(p.texte)}</div>`).join("")}</td></tr>`).join("");
+  if (!lignes && !dr) return "";
+  return `<h5>D’où vient l’impayé</h5>
+      ${d.texte ? `<div class="b2b-note"><b>${b2b_esc(d.texte)}</b></div>` : ""}
+      ${dr ? `<div class="b2b-note">Ce client doit aujourd’hui <b>${b2b_m3(dr.total)}</b> dans <a href="/app/relance-paiements" target="_blank">Relance paiements</a>${dr.cheques || dr.traites ? ` (dettes ${b2b_m3(dr.dettes)}, chèques ${b2b_m3(dr.cheques)}, traites ${b2b_m3(dr.traites)})` : ""}. Ces dettes ne sont pas dans « Impayé », qui ne lit que le reste des factures.</div>` : ""}
+      ${lignes ? `<table><thead><tr><th>Facture</th><th class="num">Total</th><th class="num">Reste</th><th>Explication</th></tr></thead><tbody>${lignes}</tbody></table>` : ""}`;
+};
 
 function b2b_paiement_compact(paiement, nom, client) {
   if (!paiement?.badge) return `<small class="b2b-muted">${paiement === null ? "Badge indisponible" : "Calcul du badge…"}</small>`;
@@ -637,7 +661,14 @@ class ClientsB2B {
               <span class="b2b-paiement">${b2b_paiement_compact(l.paiement_calcule, l.nom)}</span>
               ${l.retour_aramex ? b2b_paiement_compact(l.retour_aramex, l.nom) : ""}</div>
             <span class="b2b-badge groupe">${b2b_esc(l.groupe)}</span>
-            <span class="b2b-muted">${b2b_esc(l.commercial || "sans commercial")}${l.telephone ? " · " + b2b_esc(l.telephone) : ""}</span></td>
+            <span class="b2b-muted">${b2b_esc(l.commercial || "sans commercial")}${l.telephone ? " · " + b2b_esc(l.telephone) : ""}</span>
+            <details class="b2b-plus"><summary title="Historique, visite, commercial, fiche">⋯ Actions</summary>
+              <div class="b2b-actions">
+                <button class="btn btn-xs btn-default b2b-historique" data-client="${b2b_esc(l.client)}">📜 Historique</button>
+                <button class="btn btn-xs btn-default b2b-visite" data-client="${b2b_esc(l.client)}">🤝 Noter une visite</button>
+                <button class="btn btn-xs btn-default b2b-commercial-btn" data-client="${b2b_esc(l.client)}">👤 Commercial</button>
+                <a class="btn btn-xs btn-default" href="/app/customer/${encodeURIComponent(l.client)}" target="_blank">↗ Fiche</a>
+              </div></details></td>
         <td>${zone}${!grouper ? `<br><span class="b2b-muted">${b2b_esc(b2b_secteur(l))}</span>` : ""}${g.lien ? ` <a href="${b2b_esc(g.lien)}" target="_blank" title="Google Maps">🗺</a>` : ""}${km}</td>
         <td class="num"><b>${b2b_m(l.ca_ht)}</b></td>
         <td class="num">${l.nb_bl}</td>
@@ -645,17 +676,11 @@ class ClientsB2B {
         <td class="num">${l.rythme ? l.rythme + " j" : '<span class="b2b-muted">—</span>'}</td>
         <td>${b2b_j(l.jours_depuis_bl)}<br><span class="b2b-muted">${b2b_date(l.derniere_bl)}</span></td>
         <td>${tend}</td>
-        <td class="num">${l.impaye > 1 ? `<b style="color:#b91c1c">${b2b_m(l.impaye)}</b>` : '<span class="b2b-muted">—</span>'}</td>
+        <td class="num">${b2b_impaye_cellule(l)}</td>
         <td>${fiche}</td>
         <td>${rist}</td>
         <td>${visite}</td>
-        <td>${badges}${relance}</td>
-        <td class="b2b-actions" style="white-space:nowrap;">
-          <button class="btn btn-xs btn-default b2b-historique" data-client="${b2b_esc(l.client)}" title="Historique client">📜</button>
-          <button class="btn btn-xs btn-default b2b-visite" data-client="${b2b_esc(l.client)}" title="Noter une visite">🤝</button>
-          <button class="btn btn-xs btn-default b2b-commercial-btn" data-client="${b2b_esc(l.client)}" title="Rattacher un commercial">👤</button>
-          <a class="btn btn-xs btn-default" href="/app/customer/${encodeURIComponent(l.client)}" target="_blank" title="Ouvrir la fiche">↗</a>
-        </td></tr>`;
+        <td>${badges}${relance}</td></tr>`;
     };
     const html = lignes.map((l) => {
       let entete = "";
@@ -664,7 +689,7 @@ class ClientsB2B {
         const du_secteur = lignes.filter((x) => b2b_secteur(x) === secteur_courant);
         const tous_coches = du_secteur.every((x) => this.selection.has(x.client));
         entete = `<tr class="b2b-secteur"><td class="coche"><input type="checkbox" class="b2b-coche-secteur" data-secteur="${b2b_esc(secteur_courant)}" ${tous_coches ? "checked" : ""} title="Tout cocher ce secteur"></td>
-          <td colspan="14">${b2b_esc(secteur_courant)} <span class="b2b-muted">· ${du_secteur.length} client(s)</span><span class="desc">${b2b_esc(desc[secteur_courant] || "")}</span></td></tr>`;
+          <td colspan="13">${b2b_esc(secteur_courant)} <span class="b2b-muted">· ${du_secteur.length} client(s)</span><span class="desc">${b2b_esc(desc[secteur_courant] || "")}</span></td></tr>`;
       }
       return entete + ligne_html(l);
     }).join("");
@@ -674,7 +699,7 @@ class ClientsB2B {
         ${th("Client", "nom")}${th(this.autour ? "Zone · km" : "Zone", this.autour ? "km" : "zone")}${th("CA HT", "ca_ht", "num")}${th("BL", "nb_bl", "num")}${th("Panier", "panier", "num")}
         ${th("Rythme", "rythme", "num")}${th("Dernier BL", "jours_depuis_bl")}${th("Tendance 6 m", "tendance")}
         ${th("Impayé", "impaye", "num")}${th("Fiche client", "connexion")}${th("Ristourne", "ca_ht_annee")}
-        ${th("Visite", "visite")}${th("Alertes", "score")}<th></th></tr></thead><tbody>${html}</tbody></table>
+        ${th("Visite", "visite")}${th("Alertes", "score")}</tr></thead><tbody>${html}</tbody></table>
         <div class="b2b-muted" style="padding:6px 8px;">${lignes.length} client(s)</div>`
       : '<div class="b2b-vide">Aucun client pour ces filtres.</div>');
     this.maj_selection();
@@ -903,7 +928,7 @@ class ClientsB2B {
         <div class="case"><div class="t">CA HT 12 mois</div><div class="v">${b2b_m(l.ca_ht)}</div><div class="b2b-muted">${l.nb_bl} BL · panier ${b2b_m(l.panier)}</div></div>
         <div class="case"><div class="t">Rythme</div><div class="v">${l.rythme ? l.rythme + " j" : "—"}</div><div class="b2b-muted">dernier BL ${b2b_j(l.jours_depuis_bl)}</div></div>
         <div class="case"><div class="t">Tendance 6 m</div><div class="v">${t.variation == null ? "—" : (t.variation >= 0 ? "▲ " : "▼ ") + Math.round(Math.abs(t.variation) * 100) + " %"}</div><div class="b2b-muted">${b2b_m(t.avant)} → ${b2b_m(t.recent)}</div></div>
-        <div class="case"><div class="t">Impayé</div><div class="v">${b2b_m(l.impaye)}</div></div>
+        <div class="case"><div class="t">Impayé</div><div class="v">${b2b_m(l.impaye)}</div>${(l.impaye_detail || {}).texte ? `<div class="b2b-muted">${b2b_esc(l.impaye_detail.texte)}</div>` : ""}${l.dette_relance ? `<div class="b2b-muted">Dette en cours (Relance paiements) : <b>${b2b_m3(l.dette_relance.total)}</b></div>` : ""}</div>
         <div class="case"><div class="t">Fiche client</div><div class="v">${l.derniere_connexion ? b2b_j(l.jours_depuis_connexion) : "jamais"}</div><div class="b2b-muted">${l.connexions_90} connexions / 90 j</div></div>
         <div class="case"><div class="t">Ristourne ${new Date().getFullYear()}</div><div class="v">${p ? p.taux + " %" : "—"}</div>
           <div class="b2b-muted">CA année ${b2b_m(l.ca_ht_annee)}${p && p.prochain ? ` · +${b2b_m(p.prochain.manque)} pour ${p.prochain.taux} %` : ""}${r.acquise != null ? ` · acquise ${b2b_m(r.acquise)}, utilisée ${b2b_m(r.utilisee)}` : ""}</div>
@@ -914,6 +939,7 @@ class ClientsB2B {
           <div class="b2b-muted">${b2b_esc((l.geo || {}).ville || "")}${(l.geo || {}).gouvernorat ? ` (${b2b_esc(l.geo.gouvernorat)})` : ""}${(l.geo || {}).ligne ? `<br>${b2b_esc(l.geo.ligne)}` : ""}${(l.geo || {}).lien ? ` <a href="${b2b_esc(l.geo.lien)}" target="_blank">🗺 carte</a>` : ""}</div>
           ${(l.geo || {}).lat != null ? `<div style="margin-top:4px;">${[5, 10, 20].map((k) => `<button class="btn btn-xs btn-default b2b-autour-btn" data-km="${k}">📍 Autour ${k} km</button>`).join(" ")}</div>` : '<div class="b2b-muted">pas de position GPS</div>'}</div>
       </div>
+      ${b2b_impaye_bloc(l)}
       <h5>Mois par mois</h5>
       <table><thead><tr><th>Mois</th><th class="num">CA HT</th><th></th><th class="num">BL</th><th class="num">Connexions</th><th></th></tr></thead><tbody>${mois}</tbody></table>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
