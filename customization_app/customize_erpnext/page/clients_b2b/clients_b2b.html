@@ -54,14 +54,12 @@
     .b2b-tend.down { color: #b91c1c; font-weight: 600; }
     .b2b-vide { color: var(--text-muted,#94a3b8); font-size: 12.5px; padding: 14px 4px; }
     .b2b-actions button { margin-left: 2px; }
-    /* Actions d’une ligne repliées sous le nom du client (11/12/2026) : une colonne de moins dans le tableau. */
-    .b2b-plus { margin-top: 3px; }
-    .b2b-plus > summary { display: inline-block; cursor: pointer; font-size: 11px; color: var(--text-muted,#64748b); list-style: none; padding: 1px 6px; border: 1px solid var(--border-color,#e2e8f0); border-radius: 10px; user-select: none; }
-    .b2b-plus > summary::-webkit-details-marker { display: none; }
-    .b2b-plus[open] > summary { background: var(--bg-light-gray,#f1f5f9); }
-    .b2b-plus .b2b-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
-    .b2b-plus .b2b-actions .btn { margin-left: 0; font-size: 11px; line-height: 1.3; padding: 2px 7px; white-space: nowrap; border: 1px solid var(--border-color,#e2e8f0); border-radius: 6px; background: var(--card-bg,#fff); }
-    .b2b-table td.coche, .b2b-table th.coche { width: 24px; text-align: center; cursor: default; }
+    /* Actions d’une ligne : une rangée horizontale sous le nom du client (11/12/2026), une colonne de moins dans le tableau. */
+    .b2b-actions-ligne { display: flex; flex-wrap: nowrap; gap: 4px; margin-top: 4px; }
+    .b2b-actions-ligne .btn { margin-left: 0; font-size: 13px; line-height: 1.3; padding: 2px 9px; white-space: nowrap; border: 1px solid var(--border-color,#e2e8f0); border-radius: 6px; background: var(--card-bg,#fff); }
+    .b2b-badge.jamais { background: #e0e7ff; color: #3730a3; }
+    .b2b-lot[hidden] { display: none; }
+    .b2b-table td.coche, .b2b-table th.coche { width: 24px; text-align: center; cursor: default; user-select: none; }
     .b2b-visite-res { font-size: 11px; color: var(--text-muted,#64748b); }
     .b2b-table tr.b2b-secteur td { background: var(--bg-light-gray,#f1f5f9); font-weight: 700; font-size: 12px; padding: 7px 8px; }
     .b2b-table tr.b2b-secteur .desc { font-weight: 400; color: var(--text-muted,#64748b); margin-left: 8px; }
@@ -234,9 +232,17 @@
         <option value="12m">12 derniers mois</option>
         <option value="annee">Depuis le 1er janvier</option>
       </select>
+      <select class="form-control" id="b2b-f-statut" style="width:auto;" title="Type de client : a déjà acheté ou non"><option value="">Tous les types de client</option></select>
+      <select class="form-control" id="b2b-f-profil" style="width:auto;max-width:260px;" title="Profil de paiement en vigueur"><option value="">Tous les profils de paiement</option></select>
       <input class="form-control" id="b2b-recherche" placeholder="Nom, code client, téléphone…">
       <button class="btn btn-default btn-xs" id="b2b-rafraichir">Rafraîchir</button>
+    </div>
+    <div class="b2b-barre" style="margin-top:8px;">
+      <span class="b2b-muted" style="font-weight:600;">Clients cochés :</span>
       <button class="btn btn-primary btn-xs" id="b2b-planifier" disabled>🧭 Mettre en tournée</button>
+      <button class="btn btn-default btn-xs b2b-lot" id="b2b-lot-commercial" disabled>👤 Commercial</button>
+      <button class="btn btn-default btn-xs b2b-lot" id="b2b-lot-message" disabled hidden>✉️ SMS / e-mail</button>
+      <button class="btn btn-default btn-xs b2b-lot" id="b2b-lot-vider" hidden>✖ Tout décocher</button>
       <span class="b2b-muted" id="b2b-selection"></span>
     </div>
     <div class="b2b-barre" style="margin-top:8px;">

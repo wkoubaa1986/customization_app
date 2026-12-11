@@ -408,6 +408,27 @@ def anciennete_client(livraisons, jour):
             "jusqu_au": (depart + timedelta(days=JOURS_NOUVEAU - 1)).isoformat()}
 
 
+def _profils_paiement(clients: list, aujourd_hui) -> dict:
+    """{client: {"cle", "libelle", "accord"}} : le profil de paiement en vigueur — l'accord du client s'il en a un,
+    sinon la règle de son groupe (`profils_paiement._regle_actuelle`, lu sans y toucher). Sert au filtre « Profil de
+    paiement » d'Activité clients (11/12/2026). Ne casse jamais le tableau : en cas d'erreur, pas de profil."""
+    try:
+        from customization_app import profils_paiement as PP
+
+        cfg = frappe.get_cached_doc("Config Prime")
+        accords = {l.customer for l in cfg.get("accords_paiement") or [] if PP._actif(l, aujourd_hui)}
+        out = {}
+        for c in clients:
+            regle = PP._regle_actuelle(cfg, c.name, c.customer_group, aujourd_hui) or {}
+            if regle.get("profil"):
+                out[c.name] = {"cle": regle["profil"], "libelle": regle.get("libelle_profil") or regle["profil"],
+                               "accord": c.name in accords}
+        return out
+    except Exception:
+        frappe.log_error(title="Clients B2B : profils de paiement illisibles", message=frappe.get_traceback()[:4000])
+        return {}
+
+
 def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: date | None = None) -> dict:
     aujourd_hui = aujourd_hui or _d(nowdate())
     debut = _debut_periode(periode, aujourd_hui)
@@ -460,6 +481,7 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
     # D'où vient ce reste de facture (11/12/2026) : arrondi, timbre, facture au-dessus de la commande…
     from customization_app.impaye_explique import pour_clients as _impayes_expliques
     impayes_detail = _impayes_expliques(noms)
+    profils_paiement_clients = _profils_paiement(clients, aujourd_hui)
     journal = frappe.db.sql(
         """select client, logging_time, ifnull(action, '') action, detail from `tabRistourne Dashboard Logging`
            where docstatus = 1 and client in %(c)s and logging_time >= %(d)s order by logging_time""",
@@ -576,6 +598,7 @@ def _charger(groupes, commercial=None, periode="12m", client=None, aujourd_hui: 
             "tendance": t,
             "impaye": round(impayes.get(n, 0.0), 3),
             "impaye_detail": impayes_detail.get(n),
+            "profil_paiement": profils_paiement_clients.get(n),
             "derniere_connexion": str(conn.derniere) if conn else None,
             "jours_depuis_connexion": (aujourd_hui - dc).days if dc else None,
             "connexions": conn_periode.get(n, 0),
@@ -872,3 +895,40 @@ def rattacher_commercial(client: str, sales_person: str = None) -> dict:
     doc.flags.ignore_permissions = True
     doc.save()
     return {"commercial": sales_person or None}
+
+
+@frappe.whitelist(methods=["POST"])
+def rattacher_commercial_lot(clients, sales_person: str = None) -> dict:
+    """Le même commercial (100 %) sur tous les clients cochés dans Activité clients (11/12/2026). Vide = aucun.
+    Tout ou rien : une fiche refusée annule le lot."""
+    _guard()
+    if isinstance(clients, str):
+        clients = frappe.parse_json(clients)
+    noms = list(dict.fromkeys(c.strip() for c in (clients or []) if isinstance(c, str) and c.strip()))
+    if not noms:
+        frappe.throw(_("Cochez au moins un client."))
+    if len(noms) > 500:
+        frappe.throw(_("Au plus 500 clients à la fois."))
+    sales_person = (sales_person or "").strip() or None
+    if sales_person:
+        vendeur = frappe.db.get_value("Sales Person", sales_person, ["enabled", "is_group"], as_dict=True)
+        if not vendeur or not vendeur.enabled or vendeur.is_group:
+            frappe.throw(_("Commercial inconnu ou inactif : {0}").format(sales_person))
+    connus = set(frappe.get_all("Customer", filters={"name": ["in", noms], "customer_group": ["in", GROUPES_B2B]},
+                                pluck="name", limit_page_length=0))
+    inconnus = [n for n in noms if n not in connus]
+    if inconnus:
+        frappe.throw(_("Pas un client B2B : {0}").format(", ".join(inconnus[:5])))
+    voulu = [(sales_person, 100.0)] if sales_person else []
+    modifies = 0
+    for nom in noms:
+        doc = frappe.get_doc("Customer", nom)
+        if [(r.sales_person, float(r.allocated_percentage or 0)) for r in doc.get("sales_team") or []] == voulu:
+            continue
+        doc.set("sales_team", [])
+        if sales_person:
+            doc.append("sales_team", {"sales_person": sales_person, "allocated_percentage": 100})
+        doc.flags.ignore_permissions = True
+        doc.save()
+        modifies += 1
+    return {"commercial": sales_person, "clients": len(noms), "modifies": modifies}

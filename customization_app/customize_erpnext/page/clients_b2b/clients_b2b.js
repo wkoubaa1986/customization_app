@@ -24,6 +24,7 @@ frappe.pages["clients-b2b"].on_page_show = function (wrapper) {
 };
 
 const B2B_API = "customization_app.clients_b2b";
+const ENVOI_API = "customization_app.envoi_groupe_b2b";
 /** Mêmes rôles de lecture que la page Ristournes (booking_ristourne). */
 const b2b_voit_ristournes = () => ["System Manager", "Sales Manager"].some((r) => frappe.user.has_role(r));
 const b2b_esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
@@ -88,13 +89,13 @@ function b2b_anciennete(statut, detail = false) {
       explication = "Première livraison le " + b2b_date(statut.premier_achat) + ". La période de 365 jours est terminée.";
       break;
     case "sans_livraison":
-      libelle = "Aucune livraison";
+      libelle = "N’a jamais acheté";
       explication = "Le premier bon de livraison validé hors retour ouvrira la période de 365 jours.";
       break;
     default:
       return "";
   }
-  const badge = `<span class="b2b-badge ${statut.statut === "nouveau" ? "ok" : "a1"}" title="${b2b_esc(explication)}">${libelle}</span>`;
+  const badge = `<span class="b2b-badge ${statut.statut === "nouveau" ? "ok" : statut.statut === "sans_livraison" ? "jamais" : "a1"}" title="${b2b_esc(explication)}">${libelle}</span>`;
   if (!detail) return badge;
   let regle = "Ce groupe de clients est hors du périmètre de la prime nouveau client.";
   if (statut.groupe_prime) {
@@ -353,6 +354,7 @@ class ClientsB2B {
     this.$root.find("#b2b-rafraichir").on("click", () => this.charger(true));
     this.$root.find("#b2b-commercial, #b2b-periode").on("change", () => this.charger());
     this.$root.find("#b2b-recherche").on("input", () => this.rendre_liste());
+    this.$root.find("#b2b-f-statut, #b2b-f-profil").on("change", () => this.rendre_liste());
     this.$root.on("click", ".b2b-chip.groupe", (e) => {
       const g = $(e.currentTarget).data("groupe");
       const i = this.groupes.indexOf(g);
@@ -397,6 +399,28 @@ class ClientsB2B {
       this.rendre_liste();
     });
     this.$root.find("#b2b-planifier").on("click", () => this.planifier([...this.selection]));
+    // Maj + clic : coche (ou décoche) toute la plage entre la dernière case cliquée et celle-ci, dans l'ordre affiché.
+    this.derniere_coche = null;
+    this.$root.on("click", "input.b2b-coche", (e) => {
+      const cases = this.$root.find("#b2b-liste input.b2b-coche").get();
+      const ici = cases.indexOf(e.currentTarget);
+      const depuis = cases.findIndex((c) => c.dataset.client === this.derniere_coche);
+      if (e.shiftKey && depuis >= 0 && depuis !== ici) {
+        const etat = e.currentTarget.checked;
+        cases.slice(Math.min(ici, depuis), Math.max(ici, depuis) + 1).forEach((c) => {
+          c.checked = etat;
+          etat ? this.selection.add(c.dataset.client) : this.selection.delete(c.dataset.client);
+        });
+        this.maj_selection();
+      }
+      this.derniere_coche = e.currentTarget.dataset.client;
+    });
+    // Actions groupées sur les clients cochés : commercial, SMS / e-mail (11/12/2026).
+    this.envoi = { peut: false };
+    this.$root.find("#b2b-lot-commercial").on("click", () => this.commercial_lot());
+    this.$root.find("#b2b-lot-message").on("click", () => this.message_lot());
+    this.$root.find("#b2b-lot-vider").on("click", () => { this.selection.clear(); this.derniere_coche = null; this.rendre_liste(); });
+    frappe.call({ method: ENVOI_API + ".contexte" }).then((r) => { this.envoi = r.message || { peut: false }; this.maj_selection(); }, () => {});
     // Zone : secteurs cochés, ville, regroupement, rayon autour d'un client.
     this.secteurs = [];
     this.autour = null;           // { client, nom, km, lat, lng }
@@ -476,7 +500,17 @@ class ClientsB2B {
   maj_selection() {
     const n = this.selection.size;
     this.$root.find("#b2b-planifier").prop("disabled", !n).text(n ? `🧭 Mettre en tournée (${n})` : "🧭 Mettre en tournée");
-    this.$root.find("#b2b-selection").text(n ? "" : "cochez des clients pour les mettre dans une tournée");
+    this.$root.find("#b2b-lot-commercial").prop("disabled", !n).text(n ? `👤 Commercial (${n})` : "👤 Commercial");
+    this.$root.find("#b2b-lot-message").prop("hidden", !(this.envoi || {}).peut).prop("disabled", !n).text(n ? `✉️ SMS / e-mail (${n})` : "✉️ SMS / e-mail");
+    this.$root.find("#b2b-lot-vider").prop("hidden", !n);
+    this.$root.find("#b2b-selection").text(n ? "" : "cochez des clients (Maj + clic = toute une plage) pour une tournée, un commercial ou un message");
+    // Les cases « tout cocher » suivent les lignes (utile après un Maj + clic, qui ne redessine pas le tableau).
+    const cases = this.$root.find("#b2b-liste input.b2b-coche").get();
+    this.$root.find("#b2b-coche-tout").prop("checked", cases.length > 0 && cases.every((c) => c.checked));
+    this.$root.find("#b2b-liste input.b2b-coche-secteur").each((_i, el) => {
+      const du_secteur = $(el).closest("tr").nextUntil("tr.b2b-secteur").find("input.b2b-coche").get();
+      el.checked = du_secteur.length > 0 && du_secteur.every((c) => c.checked);
+    });
   }
 
   async charger(actualiser_badges = false) {
@@ -501,6 +535,7 @@ class ClientsB2B {
     $c.append('<option value="(aucun)">Sans commercial</option>');
     (this.donnees.commerciaux || []).forEach((n) => $c.append(`<option value="${b2b_esc(n)}">${b2b_esc(n)}</option>`));
     $c.val(val || "");
+    this.maj_filtres_client();
     this.rendre();
     this.charger_relances();
     this.charger_demandes();
@@ -517,11 +552,41 @@ class ClientsB2B {
     });
   }
 
+  // Filtres « type de client » et « profil de paiement » : options et compteurs relus à chaque chargement.
+  maj_filtres_client() {
+    const lignes = (this.donnees || {}).lignes || [];
+    const statuts = {};
+    lignes.forEach((l) => { const s = (l.anciennete || {}).statut; if (s) statuts[s] = (statuts[s] || 0) + 1; });
+    const n = (s) => statuts[s] || 0;
+    const $s = this.$root.find("#b2b-f-statut"), statut = $s.val() || "";
+    $s.html([["", "Tous les types de client"], ["achete", `A déjà acheté (${n("nouveau") + n("existant")})`],
+      ["nouveau", `· Nouveau client (${n("nouveau")})`], ["existant", `· Client existant (${n("existant")})`],
+      ["sans_livraison", `N’a jamais acheté (${n("sans_livraison")})`]]
+      .map(([v, t]) => `<option value="${v}">${b2b_esc(t)}</option>`).join("")).val(statut);
+    const profils = new Map();
+    let sans = 0;
+    lignes.forEach((l) => {
+      const p = (l.profil_paiement || {}).libelle;
+      p ? profils.set(p, (profils.get(p) || 0) + 1) : sans++;
+    });
+    const $p = this.$root.find("#b2b-f-profil"), profil = $p.val() || "";
+    $p.html('<option value="">Tous les profils de paiement</option>'
+      + [...profils].sort((a, b) => b[1] - a[1]).map(([p, k]) => `<option value="${b2b_esc(p)}">${b2b_esc(p)} (${k})</option>`).join("")
+      + (sans ? `<option value="(aucun)">Sans profil (${sans})</option>` : ""));
+    $p.val(profil);
+    if ($p.val() !== profil) $p.val("");
+  }
+
   lignes_visibles() {
     const d = this.donnees || {};
     const rech = (this.$root.find("#b2b-recherche").val() || "").trim().toLowerCase();
     const ville = this.$root.find("#b2b-ville").val() || "";
+    const statut = this.$root.find("#b2b-f-statut").val() || "";
+    const profil = this.$root.find("#b2b-f-profil").val() || "";
+    const statut_de = (l) => (l.anciennete || {}).statut;
     return (d.lignes || []).filter((l) =>
+      (!statut || (statut === "achete" ? ["nouveau", "existant"].includes(statut_de(l)) : statut_de(l) === statut)) &&
+      (!profil || (profil === "(aucun)" ? !l.profil_paiement : (l.profil_paiement || {}).libelle === profil)) &&
       (!this.groupes.length || this.groupes.includes(l.groupe)) &&
       (!this.alerte || (l.alertes || []).includes(this.alerte)) &&
       (!this.secteurs.length || this.secteurs.includes(b2b_secteur(l))) &&
@@ -662,13 +727,12 @@ class ClientsB2B {
               ${l.retour_aramex ? b2b_paiement_compact(l.retour_aramex, l.nom) : ""}</div>
             <span class="b2b-badge groupe">${b2b_esc(l.groupe)}</span>
             <span class="b2b-muted">${b2b_esc(l.commercial || "sans commercial")}${l.telephone ? " · " + b2b_esc(l.telephone) : ""}</span>
-            <details class="b2b-plus"><summary title="Historique, visite, commercial, fiche">⋯ Actions</summary>
-              <div class="b2b-actions">
-                <button class="btn btn-xs btn-default b2b-historique" data-client="${b2b_esc(l.client)}">📜 Historique</button>
-                <button class="btn btn-xs btn-default b2b-visite" data-client="${b2b_esc(l.client)}">🤝 Noter une visite</button>
-                <button class="btn btn-xs btn-default b2b-commercial-btn" data-client="${b2b_esc(l.client)}">👤 Commercial</button>
-                <a class="btn btn-xs btn-default" href="/app/customer/${encodeURIComponent(l.client)}" target="_blank">↗ Fiche</a>
-              </div></details></td>
+            <div class="b2b-actions-ligne">
+              <button class="btn btn-xs btn-default b2b-historique" data-client="${b2b_esc(l.client)}" title="Historique du client">📜</button>
+              <button class="btn btn-xs btn-default b2b-visite" data-client="${b2b_esc(l.client)}" title="Noter une visite">🤝</button>
+              <button class="btn btn-xs btn-default b2b-commercial-btn" data-client="${b2b_esc(l.client)}" title="Changer le commercial">👤</button>
+              <a class="btn btn-xs btn-default" href="/app/customer/${encodeURIComponent(l.client)}" target="_blank" title="Ouvrir la fiche client">↗</a>
+            </div></td>
         <td>${zone}${!grouper ? `<br><span class="b2b-muted">${b2b_esc(b2b_secteur(l))}</span>` : ""}${g.lien ? ` <a href="${b2b_esc(g.lien)}" target="_blank" title="Google Maps">🗺</a>` : ""}${km}</td>
         <td class="num"><b>${b2b_m(l.ca_ht)}</b></td>
         <td class="num">${l.nb_bl}</td>
@@ -990,6 +1054,123 @@ class ClientsB2B {
       },
     });
     d.show();
+  }
+
+  // Le même commercial sur tous les clients cochés (comme « Mettre en tournée »).
+  commercial_lot() {
+    const clients = [...this.selection];
+    if (!clients.length) return;
+    const AUCUN = "— Aucun commercial —";
+    const par_client = new Map(((this.donnees || {}).lignes || []).map((l) => [l.client, l]));
+    const liste = clients.map((c) => {
+      const l = par_client.get(c) || {};
+      return `<li>${b2b_esc(l.nom || c)} <span class="b2b-muted">· ${b2b_esc(l.commercial || "sans commercial")}</span></li>`;
+    }).join("");
+    const d = new frappe.ui.Dialog({
+      title: `Commercial de ${clients.length} client(s)`,
+      fields: [
+        { fieldname: "sales_person", fieldtype: "Select", label: "Nouveau commercial", reqd: 1,
+          options: [""].concat((this.donnees || {}).commerciaux || [], [AUCUN]).join("\n") },
+        { fieldtype: "HTML", options: `<p class="b2b-muted">Le commercial choisi remplace celui de chacune des fiches cochées (100 %).</p>
+          <details><summary>Les ${clients.length} client(s) cochés, et leur commercial actuel</summary><ul>${liste}</ul></details>` },
+      ],
+      primary_action_label: "Rattacher",
+      primary_action: async (v) => {
+        const sales_person = v.sales_person === AUCUN ? null : v.sales_person;
+        d.get_primary_btn().prop("disabled", true);
+        try {
+          const { message } = await frappe.call({ method: B2B_API + ".rattacher_commercial_lot", type: "POST",
+            args: { clients, sales_person }, freeze: true });
+          d.hide();
+          this.repartition.donnees = null;
+          this.selection.clear();
+          frappe.show_alert({ message: `${message.modifies} fiche(s) modifiée(s) sur ${message.clients} · ${sales_person || "plus de commercial"}.`, indicator: "green" });
+          this.charger();
+        } finally {
+          d.get_primary_btn().prop("disabled", false);
+        }
+      },
+    });
+    d.show();
+  }
+
+  // SMS et / ou e-mail aux clients cochés. Le SMS passe par une campagne SMS en brouillon, à relire puis envoyer ;
+  // l'e-mail part après confirmation, aux seuls clients qui ont une adresse.
+  async message_lot() {
+    const clients = [...this.selection];
+    if (!clients.length) return;
+    const max = this.envoi.max_clients || 500;
+    if (clients.length > max) { frappe.msgprint(`Au plus ${max} clients à la fois : ${clients.length} sont cochés.`); return; }
+    let ap;
+    try {
+      ap = (await frappe.call({ method: ENVOI_API + ".apercu", type: "POST", args: { clients }, freeze: true })).message;
+    } catch (e) { return; }
+    const bloc = (titre, p) => `<div style="margin-bottom:6px;"><b>${titre} : ${p.retenus} client(s)</b>${(p.ecartes || []).length
+      ? `<ul class="b2b-muted" style="margin:2px 0 0;padding-left:18px;">${p.ecartes.map((x) =>
+        `<li>${x.nombre} ${b2b_esc(x.libelle)} : ${b2b_esc(x.noms.join(", "))}${x.nombre > x.noms.length ? "…" : ""}</li>`).join("")}</ul>` : ""}</div>`;
+    const recap = bloc("📱 SMS", ap.sms) + bloc("✉️ E-mail", ap.email);
+    const canaux = [];
+    if (ap.sms.retenus) canaux.push("SMS");
+    if (ap.email.retenus) canaux.push("E-mail");
+    if (ap.sms.retenus && ap.email.retenus) canaux.push("SMS + e-mail");
+    if (!canaux.length) { frappe.msgprint({ title: "Personne à qui écrire", message: recap }); return; }
+    const d = new frappe.ui.Dialog({
+      title: `Écrire à ${clients.length} client(s) cochés`,
+      fields: [
+        { fieldtype: "HTML", options: recap + (this.envoi.simulation
+          ? '<p class="b2b-muted">🧪 Site de test : les envois sont simulés, rien ne part.</p>' : "") },
+        { fieldname: "canal", fieldtype: "Select", label: "Envoyer par", reqd: 1, options: canaux.join("\n"), default: canaux[0] },
+        { fieldname: "sujet", fieldtype: "Data", label: "Objet de l’e-mail", depends_on: "eval:doc.canal !== \"SMS\"",
+          mandatory_depends_on: "eval:doc.canal !== \"SMS\"" },
+        { fieldname: "message", fieldtype: "Small Text", label: "Message", reqd: 1,
+          description: "Écrivez {{ nom_client }} là où le nom du client doit apparaître." },
+        { fieldname: "compteur", fieldtype: "HTML" },
+      ],
+      primary_action_label: "Continuer",
+      primary_action: async (v) => {
+        const sms = v.canal !== "E-mail", email = v.canal !== "SMS";
+        if (email && !(v.sujet || "").trim()) { frappe.msgprint("Écrivez l’objet de l’e-mail."); return; }
+        const faire = async () => {
+          d.get_primary_btn().prop("disabled", true);
+          const lignes = [];
+          let campagne = null;
+          try {
+            if (sms) {
+              const r = (await frappe.call({ method: ENVOI_API + ".campagne_sms", type: "POST",
+                args: { clients, message: v.message }, freeze: true })).message;
+              campagne = r.campagne;
+              lignes.push(`📱 Campagne SMS <b>${b2b_esc(campagne)}</b> préparée pour ${r.retenus} client(s). <b>Rien n’est encore parti</b> : ouvrez-la, relisez, puis « Envoyer SMS ».`);
+            }
+            if (email) {
+              const r = (await frappe.call({ method: ENVOI_API + ".emails", type: "POST",
+                args: { clients, sujet: v.sujet, message: v.message }, freeze: true })).message;
+              lignes.push(`✉️ ${r.partis} e-mail(s) ${r.simulation ? "simulé(s) (site de test, rien n’est parti)" : "envoyé(s)"}`
+                + ((r.echecs || []).length ? ` · échec pour : ${b2b_esc(r.echecs.join(", "))}` : "") + ".");
+            }
+          } catch (e) {
+            if (!lignes.length) { d.get_primary_btn().prop("disabled", false); return; }
+            lignes.push("⚠️ La suite a échoué : voyez le message d’erreur.");
+          }
+          d.hide();
+          const ouvrir = campagne ? { label: "Ouvrir la campagne SMS", action: () => { frappe.hide_msgprint(); frappe.set_route("Form", "Compagne SMS", campagne); } } : null;
+          frappe.msgprint(Object.assign({ title: "Message aux clients cochés", message: lignes.join("<br><br>"), indicator: "green" },
+            ouvrir ? { primary_action: ouvrir } : {}));
+        };
+        if (email) frappe.confirm(`Envoyer cet e-mail maintenant à <b>${ap.email.retenus}</b> client(s) ?`
+          + (sms ? " Le SMS, lui, sera seulement préparé." : ""), faire);
+        else faire();
+      },
+    });
+    const compter = () => {
+      const n = (d.get_value("message") || "").length;
+      const max_m = this.envoi.max_message || 1000;
+      d.fields_dict.compteur.$wrapper.html(`<span class="b2b-muted">${n} caractère(s) sur ${max_m}`
+        + (d.get_value("canal") !== "E-mail" && n ? ` · environ ${n <= 160 ? 1 : Math.ceil(n / 153)} SMS par client` : "") + "</span>");
+    };
+    d.fields_dict.message.$input.on("input", compter);
+    d.fields_dict.canal.$input.on("change", compter);
+    d.show();
+    compter();
   }
 
   rattacher(client) {
