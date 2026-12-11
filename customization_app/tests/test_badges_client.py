@@ -316,3 +316,27 @@ class TestFaitLuiMeme(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestClientDePassage(unittest.TestCase):
+    """PASSAGER porte les ventes anonymes du comptoir : il ne reçoit pas de badge Paiement."""
+
+    def test_le_client_de_comptoir_n_est_pas_juge(self):
+        with patch.object(BC, "clients_de_passage", return_value={"PASSAGER"}), \
+             patch("customization_app.badge_compte_pro.paiement",
+                   side_effect=AssertionError("PASSAGER ne doit pas être calculé")):
+            self.assertEqual(BC.paiement_en_direct("PASSAGER", politique={}),
+                             {"badge": "", "detail": "", "dette": 0.0})
+
+    def test_un_vrai_client_reste_juge(self):
+        calcul = {"badge": "En retard", "detail": "Échéance convenue dépassée.", "dette": 50.0}
+        with patch.object(BC, "clients_de_passage", return_value={"PASSAGER"}), \
+             patch("customization_app.badge_compte_pro.paiement", return_value=calcul):
+            self.assertEqual(BC.paiement_en_direct("Client", politique={}), calcul)
+
+    def test_la_liste_suit_le_reglage_et_retombe_sur_passager(self):
+        chemin = "customization_app.Maintenance.update_schedule.clients_generiques"
+        with patch(chemin, return_value=["PASSAGER", "COMPTOIR"]):
+            self.assertEqual(BC.clients_de_passage(), {"PASSAGER", "COMPTOIR"})
+        with patch(chemin, side_effect=RuntimeError("réglage illisible")):
+            self.assertEqual(BC.clients_de_passage(), {"PASSAGER"})

@@ -312,10 +312,26 @@ def _clients_du_partenaire(clients: list | None = None) -> set:
 
 
 
+def clients_de_passage() -> set:
+    """Les clients « de comptoir » (réglage `clients_generiques`, PASSAGER par défaut).
+
+    PASSAGER n'est pas un client : il porte les ventes anonymes du comptoir et les factures de fin de mois faites à
+    son nom, que personne ne règle « à lui ». Le juger donnait « Mauvais payeur » (271 échéances en retard,
+    240 762 DT de factures ouvertes au 11/12/2026) alors que le suivi ne lui connaît aucune dette.
+    """
+    try:
+        from customization_app.Maintenance.update_schedule import clients_generiques
+        return set(clients_generiques())
+    except Exception:
+        return {"PASSAGER"}
+
+
 def paiement_en_direct(client: str, cfg: dict | None = None, *, politique=None, sous_profil=None, acheteurs=None) -> dict:
     """Le badge de chaque client suit les échéances convenues sur ses ventes."""
     from customization_app import badge_compte_pro
 
+    if client in clients_de_passage():
+        return {"badge": "", "detail": "", "dette": 0.0}
     resultat = badge_compte_pro.paiement(client, config=politique)
     if resultat["badge"]:
         return resultat
