@@ -1,0 +1,233 @@
+{
+ "actions": [],
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "owner": "Administrator",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "name": "Facture Demandee",
+ "creation": "2026-12-11 14:00:00.000000",
+ "modified": "2026-12-11 14:00:00.000000",
+ "allow_rename": 0,
+ "autoname": "field:commande",
+ "naming_rule": "By fieldname",
+ "title_field": "nom_client",
+ "in_create": 1,
+ "track_changes": 1,
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Sales Manager"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Accounts Manager"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Accounts User"
+  }
+ ],
+ "fields": [
+  {
+   "fieldname": "commande",
+   "fieldtype": "Link",
+   "label": "Commande",
+   "options": "Sales Order",
+   "reqd": 1,
+   "unique": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "set_only_once": 1
+  },
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "label": "Client",
+   "options": "Customer",
+   "read_only": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "nom_client",
+   "fieldtype": "Data",
+   "label": "Nom du client",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "tache",
+   "fieldtype": "Link",
+   "label": "Tâche",
+   "options": "Tache de travail",
+   "read_only": 1
+  },
+  {
+   "fieldname": "montant",
+   "fieldtype": "Currency",
+   "label": "Montant de la commande",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "etat",
+   "fieldtype": "Select",
+   "label": "État",
+   "options": "À facturer\nFacture envoyée\nE-mail demandé par SMS\nMatricule fiscal manquant\nCoordonnées manquantes\nSans facture\nÉchec",
+   "default": "À facturer",
+   "reqd": 1,
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "a_faire",
+   "fieldtype": "Small Text",
+   "label": "À faire",
+   "read_only": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "sec_demande",
+   "fieldtype": "Section Break",
+   "label": "Demande"
+  },
+  {
+   "fieldname": "origine",
+   "fieldtype": "Select",
+   "label": "Origine",
+   "options": "Technicien\nReprise des dettes\nBureau",
+   "read_only": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "demandee_par",
+   "fieldtype": "Data",
+   "label": "Demandée par",
+   "read_only": 1
+  },
+  {
+   "fieldname": "demandee_le",
+   "fieldtype": "Datetime",
+   "label": "Demandée le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "matricule_note",
+   "fieldtype": "Data",
+   "label": "Matricule noté par le technicien",
+   "read_only": 1
+  },
+  {
+   "fieldname": "email_note",
+   "fieldtype": "Data",
+   "label": "E-mail noté ou confirmé",
+   "read_only": 1
+  },
+  {
+   "fieldname": "email_confirme_le",
+   "fieldtype": "Datetime",
+   "label": "E-mail confirmé par le client le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_envoi",
+   "fieldtype": "Section Break",
+   "label": "Facture et envoi"
+  },
+  {
+   "fieldname": "facture",
+   "fieldtype": "Link",
+   "label": "Facture",
+   "options": "Sales Invoice",
+   "read_only": 1
+  },
+  {
+   "fieldname": "envoyee_le",
+   "fieldtype": "Datetime",
+   "label": "Envoyée le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "envoyee_a",
+   "fieldtype": "Data",
+   "label": "Envoyée à",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "sms_le",
+   "fieldtype": "Datetime",
+   "label": "SMS envoyé le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sms_numero",
+   "fieldtype": "Data",
+   "label": "SMS envoyé au",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sms_texte",
+   "fieldtype": "Small Text",
+   "label": "Texte du SMS",
+   "read_only": 1
+  },
+  {
+   "fieldname": "jeton",
+   "fieldtype": "Data",
+   "label": "Jeton",
+   "hidden": 1,
+   "read_only": 1,
+   "search_index": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "sec_suite",
+   "fieldtype": "Section Break",
+   "label": "Journal"
+  },
+  {
+   "fieldname": "detail",
+   "fieldtype": "Small Text",
+   "label": "Dernier passage",
+   "read_only": 1
+  }
+ ]
+}

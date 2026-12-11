@@ -53,12 +53,28 @@ frappe.ui.form.on("Tache de travail", {
             callback: (r) => {
                 const ex = r.message || {};
                 if (!ex.concerne || !ex.actif) return;
-                if (tache_exigences_completes(ex)) return;
+                if (tache_exigences_completes(ex)) {
+                    // Tout est là, mais le client doit encore de l'argent : la question « demande-t-il une facture ? »
+                    // n'a de place que dans ce dialogue — il s'ouvre tant qu'elle est sans réponse (facture_demandee).
+                    if (!tache_dette_restante(ex)) return;
+                    frappe.call({ method: "customization_app.facture_demandee.etat_tache", args: { tache: frm.doc.name } })
+                        .then((r2) => {
+                            const f = r2.message || {};
+                            if (f.applicable && !f.repondu) tache_dialogue_cloture(frm, ex);
+                        });
+                    return;
+                }
                 tache_dialogue_cloture(frm, ex);
             },
         });
     },
 });
+
+// Un paiement de la commande liée est encore sur le compte des dettes : le client n'a pas tout payé.
+function tache_dette_restante(ex) {
+    return ((((ex || {}).commande_infos || {}).paiements) || [])
+        .some((p) => (p.compte || "").includes("Dettes") && (p.montant || 0) > 0.005);
+}
 
 function tache_maj_bouton_photos(frm) {
     frappe.call({
@@ -202,6 +218,8 @@ function tache_dialogue_cloture(frm, exigences) {
     }
     // Sous le rapport : paiements reçus de la commande + bons de livraison.
     champs.push({ fieldtype: "HTML", fieldname: "zone_infos" });
+    // 🧾 « Le client demande une facture ? » — entretien et réparation (facture_demandee, 11/12/2026).
+    champs.push({ fieldtype: "HTML", fieldname: "zone_facture" });
     champs.push(
         { fieldtype: "Section Break", label: __("Clôture sans photos") },
         {
@@ -237,6 +255,11 @@ function tache_dialogue_cloture(frm, exigences) {
             if (ex.transformation && !ex.transformation.ok) {
                 frappe.msgprint(__("La transformation de la machine est obligatoire ({0}) : {1} la fait avec le bouton « 🔄 Faire la transformation ». Le code superviseur ne la remplace pas.",
                     [ex.transformation.message || __("à faire"), ex.transformation.qui || __("le magasinier")]));
+                return;
+            }
+            // Une dette reste chez le client : il faut savoir s'il attend une facture pour payer.
+            if (fd && fd.applicable && !fd_repondu && facture_dette_restante()) {
+                frappe.msgprint(__("Le client n'a pas tout payé : dites s'il demande une facture (Oui ou Non), juste au-dessus."));
                 return;
             }
             const complet = tache_exigences_completes({
@@ -286,6 +309,92 @@ function tache_dialogue_cloture(frm, exigences) {
             });
         },
     });
+
+    // 🧾 Facture demandée par le client (11/12/2026). Le technicien répond Oui ou Non ; sur Oui, la facture part
+    // toute seule le lendemain si la fiche du client porte un matricule fiscal. Ce qui manque (matricule, e-mail) se
+    // demande au client SUR PLACE : deux cases, jamais obligatoires. Une panne ici ne doit jamais empêcher de clôturer.
+    let fd = null;              // l'état rendu par le serveur ; null tant qu'il n'a pas répondu
+    let fd_repondu = false;     // Oui ou Non a été touché (ou une demande existe déjà)
+    const FD = "customization_app.facture_demandee.";
+    const facture_commande = () => ex.commande || (d.fields_dict.commande ? d.get_value("commande") : "") || "";
+    const facture_dette_restante = () => tache_dette_restante(ex);
+
+    function charger_facture() {
+        if (!d.fields_dict.zone_facture) return;
+        frappe.call({ method: FD + "etat_tache", args: { tache: frm.docname, commande: facture_commande() } })
+            .then((r) => {
+                fd = r.message || { applicable: false };
+                if (fd.repondu) fd_repondu = true;
+                rendre_facture();
+            })
+            .catch(() => { fd = null; rendre_facture(); });
+    }
+
+    function repondre_facture(oui, extra) {
+        const z = d.fields_dict.zone_facture.$wrapper;
+        z.find("button").prop("disabled", true);
+        frappe.call({
+            method: FD + "demander", type: "POST",
+            args: Object.assign({ tache: frm.docname, commande: facture_commande(), demandee: oui ? 1 : 0,
+                                  dette: facture_dette_restante() ? 1 : 0 }, extra || {}),
+        }).then((r) => {
+            fd = r.message || fd;
+            fd_repondu = true;
+            fd.demandee = !!oui && fd.demandee;
+            rendre_facture();
+            if (extra) frappe.show_alert({ message: __("C'est noté."), indicator: "green" }, 4);
+        }).catch(() => rendre_facture());
+    }
+
+    function rendre_facture() {
+        const zf = d.fields_dict.zone_facture;
+        if (!zf) return;
+        if (!fd || !fd.applicable) { zf.$wrapper.html(""); return; }
+        const oui = !!fd.demandee, non = fd_repondu && !fd.demandee;
+        const bouton = (quoi, actif, couleur) => `<button type="button" class="btn btn-sm" data-facture="${quoi}"
+            style="min-width:76px;font-weight:700;border:2px solid ${actif ? couleur : "var(--border-color,#d1d8dd)"};
+                   background:${actif ? couleur : "#fff"};color:${actif ? "#fff" : "inherit"}">${quoi === "oui" ? __("Oui") : __("Non")}</button>`;
+        let suite = "";
+        if (oui) {
+            const lignes = [];
+            if (fd.matricule) {
+                lignes.push(`<div style="color:#166534">✅ ${fd.email
+                    ? __("La facture part demain par e-mail.")
+                    : fd.mobile ? __("La facture part demain. Sans e-mail, le client reçoit un SMS pour le donner.")
+                    : __("La facture sera prête demain, mais la fiche n'a ni e-mail ni mobile.")}</div>`);
+            } else {
+                lignes.push(`<div style="color:#92400e;font-weight:600">⚠️ ${__("Pas de matricule fiscal sur la fiche : demandez-le au client.")}</div>
+                    <input type="text" class="form-control input-sm" data-facture-matricule maxlength="60" style="margin-top:4px"
+                        placeholder="${__("Matricule fiscal (ex. 1234567 A/B/M/000)")}" value="${esc(fd.matricule_note || "")}">`);
+            }
+            if (!fd.email) {
+                lignes.push(`<input type="email" class="form-control input-sm" data-facture-email maxlength="140" style="margin-top:4px"
+                    placeholder="${__("E-mail du client pour la facture")}" value="${esc(fd.email_note || "")}">`);
+            }
+            if (!fd.matricule || !fd.email) {
+                lignes.push(`<button type="button" class="btn btn-xs btn-default" data-facture-noter style="margin-top:6px">${__("Enregistrer")}</button>`);
+            }
+            suite = `<div style="margin-top:6px;font-size:12.5px">${lignes.join("")}</div>`;
+        }
+        zf.$wrapper.html(`<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--border-color,#e5e7eb);
+                background:${!fd_repondu && facture_dette_restante() ? "#fffbeb" : "var(--fg-color,#fff)"}">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span style="flex:1;font-weight:600">🧾 ${__("Le client demande une facture ?")}</span>
+                ${bouton("oui", oui, "#16a34a")}${bouton("non", non, "#64748b")}
+            </div>${suite}</div>`);
+        zf.$wrapper.find("[data-facture]").on("click", function () {
+            repondre_facture($(this).attr("data-facture") === "oui");
+        });
+        zf.$wrapper.find("[data-facture-noter]").on("click", function () {
+            const email = (zf.$wrapper.find("[data-facture-email]").val() || "").trim();
+            const matricule = (zf.$wrapper.find("[data-facture-matricule]").val() || "").trim();
+            if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
+                frappe.msgprint(__("Cette adresse e-mail ne semble pas complète."));
+                return;
+            }
+            repondre_facture(true, { email, matricule });
+        });
+    }
 
     // Le serveur compte des photos par champ, pas des sujets : les coches se
     // distribuent donc DANS L'ORDRE des prises d'un même champ — 1 photo
@@ -398,6 +507,7 @@ function tache_dialogue_cloture(frm, exigences) {
         brancher_boutons_zone();
 
         rendre_infos();
+        charger_facture();
     }
 
     // Relire les exigences et repeindre tout le dialogue — après chaque popup

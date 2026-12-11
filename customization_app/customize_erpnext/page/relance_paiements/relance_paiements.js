@@ -33,6 +33,7 @@ class RelancePaiements {
 		// clients « À surveiller », y compris ceux dont la dette a été soldée.
 		this.badges = {};
 		this.surveiller = [];
+		this.factures = {};	// 🧾 factures demandées par client (facture_demandee, 11/12/2026)
 		this.surveiller_ouvert = false;
 		// 👤 Qui relance la dette de qui (Config Prime, onglet « Suivi des paiements ») : le résumé par
 		// personne, et le filtre posé en cliquant sur une de ses cartes (null = tout le monde).
@@ -330,6 +331,8 @@ class RelancePaiements {
 		this.page.add_menu_item(__('Exporter Excel'), () => this.export_excel());
 		this.page.add_menu_item(__('📖 Guide d\'utilisation'), () => this.open_guide_dialog());
 		this.page.set_secondary_action(__('📖 Guide'), () => this.open_guide_dialog());
+		// 🧾 Les factures demandées par les clients après un entretien ou une réparation : la liste de ce qu'il reste à faire.
+		this.page.add_inner_button(__('🧾 Factures demandées'), () => frappe.set_route('List', 'Facture Demandee'));
 	}
 
 	// ---------------------------------------------------------------
@@ -522,8 +525,37 @@ class RelancePaiements {
 				this.render_responsables();
 				this.apply_filters();
 				this.load_badges(lecture);
+				this.load_factures(lecture);
 			},
 		});
+	}
+
+	// 🧾 Factures demandées (facture_demandee) : qui attend une facture, et où elle en est. Une panne ici ne doit jamais
+	// empêcher de relancer : la page reste telle qu'avant.
+	load_factures(lecture) {
+		frappe.call({ method: 'customization_app.facture_demandee.par_client', args: { clients: this.clients.map((c) => c.customer) } })
+			.then((r) => {
+				if (lecture !== this.lecture) return;
+				this.factures = r.message || {};
+				if (Object.keys(this.factures).length) this.apply_filters();
+			}).catch(() => {});
+	}
+
+	facture_demandee_html(c) {
+		const lignes = this.factures[c.customer] || [];
+		if (!lignes.length) return '';
+		const styles = {
+			'Facture envoyée': ['✅', '#dcfce7', '#166534'], 'À facturer': ['🕒', '#dbeafe', '#1e40af'],
+			'E-mail demandé par SMS': ['📲', '#ffedd5', '#9a3412'], 'Matricule fiscal manquant': ['⛔', '#fee2e2', '#991b1b'],
+			'Coordonnées manquantes': ['⛔', '#fee2e2', '#991b1b'], 'Échec': ['⛔', '#fee2e2', '#991b1b'],
+		};
+		return lignes.map((l) => {
+			const [signe, fond, encre] = styles[l.etat] || ['🧾', '#f1f5f9', '#334155'];
+			const quand = l.etat === 'Facture envoyée' && l.envoyee_le ? ` ${__('le')} ${frappe.datetime.str_to_user(String(l.envoyee_le).slice(0, 10))}` : '';
+			const titre = [l.commande, l.facture, l.envoyee_a, l.a_faire].filter(Boolean).join(' · ');
+			return `<div><a href="/app/facture-demandee/${encodeURIComponent(l.commande)}" target="_blank" rel="noopener" title="${this.esc(titre)}"
+				style="display:inline-block;margin-top:3px;padding:1px 8px;border-radius:10px;font-size:11.5px;font-weight:600;text-decoration:none;background:${fond};color:${encre}">🧾 ${__('Facture demandée')} · ${signe} ${this.esc(__(l.etat))}${quand}</a></div>`;
+		}).join('');
 	}
 
 	// 🏷 Les badges de paiement des clients du tableau, et les clients « à surveiller ». Un badge ne doit jamais
@@ -748,7 +780,7 @@ class RelancePaiements {
 
 	// Politique de paiement (Config Prime) : ce client a une vente qui a dépassé le délai de son groupe.
 	hors_regle_html(c) {
-		return this.hors_regle_seul_html(c) + this.accord_html(c) + (this.perte_seule(c) ? '' : this.dette_livree_resume_html(c));
+		return this.hors_regle_seul_html(c) + this.accord_html(c) + this.facture_demandee_html(c) + (this.perte_seule(c) ? '' : this.dette_livree_resume_html(c));
 	}
 
 	// Le solde comptable reste la base des relances ; seuls les montants rattachés à un BL ont un âge de livraison.

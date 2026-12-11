@@ -255,3 +255,5 @@ customization_app.patches.profils_initiaux_historique
 customization_app.patches.relance_commandes_createur
 # Badge « Anomalie » : une dette posée sur le client de comptoir PASSAGER (11/12/2026).
 customization_app.patches.badge_paiement_anomalie
+# Facture demandée après un entretien / une réparation : 9 profils « 30 jours après facture », reprise des dettes (11/12/2026).
+customization_app.patches.facture_demandee_reprise

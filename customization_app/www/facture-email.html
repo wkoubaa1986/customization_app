@@ -1,0 +1,80 @@
+{% extends "templates/base.html" %}
+
+{% block title %}Votre facture — Aqua World & Servicing{% endblock %}
+
+{% block content %}
+<style>
+  body { background: #f1f5f9; }
+  .fe-page { max-width: 460px; margin: 20px auto 60px; padding: 0 14px; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .fe-carte { background: #fff; border-radius: 14px; padding: 22px 18px; box-shadow: 0 4px 18px rgba(15, 23, 42, .08); text-align: center; }
+  .fe-logo { font-weight: 800; color: #0e7490; font-size: 18px; margin-bottom: 14px; }
+  .fe-titre { font-size: 21px; font-weight: 800; color: #0f172a; margin: 6px 0 4px; line-height: 1.25; }
+  .fe-sous { color: #64748b; font-size: 14.5px; margin-bottom: 16px; }
+  .fe-champ { width: 100%; box-sizing: border-box; border: 1px solid #cbd5e1; border-radius: 10px; padding: 14px 12px; font-size: 17px;
+    font-family: inherit; text-align: center; }
+  .fe-bouton { display: block; width: 100%; box-sizing: border-box; border: none; border-radius: 12px; padding: 15px 10px; font-size: 16.5px;
+    font-weight: 800; color: #fff; background: #0e7490; cursor: pointer; margin-top: 12px; }
+  .fe-bouton:disabled { opacity: .55; }
+  .fe-note { font-size: 13px; color: #64748b; margin-top: 16px; }
+  .fe-note a { color: #0e7490; font-weight: 600; text-decoration: none; }
+  .fe-erreur { color: #b91c1c; font-size: 13.5px; margin-top: 10px; display: none; }
+</style>
+<div class="fe-page">
+  <div class="fe-carte">
+    <div class="fe-logo">Aqua World &amp; Servicing</div>
+    <div id="fe-contenu"></div>
+    <div class="fe-erreur" id="fe-erreur"></div>
+    {% if tel_support %}<div class="fe-note">Une question ? <a href="tel:{{ tel_support }}">{{ tel_support }}</a></div>{% endif %}
+  </div>
+</div>
+<script>
+(function () {
+  var code = {{ code | tojson }};
+  var etat = {{ etat | tojson }};
+  var el = document.getElementById("fe-contenu"), err = document.getElementById("fe-erreur");
+  function esc(s) { return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]; }); }
+  function erreur(t) { err.textContent = t || ""; err.style.display = t ? "block" : "none"; }
+
+  function peindre() {
+    if (!etat || !etat.valide) {
+      el.innerHTML = '<div class="fe-titre">Ce lien n’est plus valable.</div><div class="fe-sous">Merci de votre confiance.</div>';
+      return;
+    }
+    if (etat.fait) {
+      el.innerHTML = '<div class="fe-titre">Merci ' + esc(etat.nom) + ' !</div>'
+        + '<div class="fe-sous">Votre facture arrive par e-mail dans quelques minutes.</div>';
+      return;
+    }
+    el.innerHTML = '<div class="fe-sous" style="margin-bottom:4px">Bonjour ' + esc(etat.nom) + '</div>'
+      + '<div class="fe-titre">Votre facture est prête.</div>'
+      + '<div class="fe-sous">Écrivez votre adresse e-mail : nous vous l’envoyons tout de suite.</div>'
+      + '<input class="fe-champ" id="fe-email" type="email" inputmode="email" autocomplete="email" maxlength="140" placeholder="nom@exemple.com">'
+      + '<button type="button" class="fe-bouton" id="fe-envoyer">Recevoir ma facture</button>';
+    var b = document.getElementById("fe-envoyer"), champ = document.getElementById("fe-email");
+    function envoyer() {
+      var adresse = champ.value.trim();
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(adresse)) { erreur("Cette adresse ne semble pas complète. Vérifiez-la."); return; }
+      erreur("");
+      b.disabled = true;
+      // Le jeton CSRF est posé par Frappe à la fin du <body> : il n’est lu qu’au moment de l’appel (après un clic).
+      var entetes = { "Content-Type": "application/json", "Accept": "application/json" };
+      if (window.frappe && frappe.csrf_token && frappe.csrf_token !== "None") entetes["X-Frappe-CSRF-Token"] = frappe.csrf_token;
+      fetch("/api/method/customization_app.facture_demandee.confirmer_email",
+        { method: "POST", headers: entetes, body: JSON.stringify({ c: code, email: adresse }) })
+        .then(function (r) { if (!r.ok) throw new Error("refus"); return r.json(); })
+        .then(function (d) {
+          var m = d.message || {};
+          if (!m.valide) { etat = { valide: false }; peindre(); return; }
+          if (m.fait) { etat.fait = true; peindre(); return; }
+          b.disabled = false;
+          erreur("Cette adresse n’est pas valable. Vérifiez-la.");
+        })
+        .catch(function () { b.disabled = false; erreur("Cela n’a pas marché. Vérifiez votre connexion et réessayez."); });
+    }
+    b.addEventListener("click", envoyer);
+    champ.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); envoyer(); } });
+  }
+  peindre();
+})();
+</script>
+{% endblock %}

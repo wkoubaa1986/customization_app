@@ -1022,6 +1022,10 @@ scheduler_events = {
         # pas rendues, reçues sans technicien, livraisons pas clôturées) sont rappelées à la personne du réglage.
         "30 8 * * 1-6": ["customization_app.reparation_osmoseur.rappel_quotidien"],
 
+        # Factures demandées par les clients hors B2B après un entretien ou une réparation, lundi–samedi à 08:45 : la
+        # facture est créée, puis envoyée par e-mail ; sans e-mail, un SMS le demande au client (facture_demandee).
+        "45 8 * * 1-6": ["customization_app.facture_demandee.run_cron"],
+
         # Réunion d'équipe (Suivi d'activité) : rappel aux participants la veille à 18:00 et le jour à 08:00.
         "0 18 * * *": ["customization_app.reunion_activite.cron_rappel_veille"],
         "0 8 * * *": ["customization_app.reunion_activite.cron_rappel_jour"],
