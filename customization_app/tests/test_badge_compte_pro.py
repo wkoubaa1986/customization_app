@@ -135,6 +135,71 @@ class TestDetteReconnueSansDate(TestCase):
 
 
 class TestBadgeSelonProfil(TestCase):
+    def test_perte_ou_dette_native_sous_le_seuil(self):
+        for mode in ("Perte de paiement", "Dette non payée"):
+            pieces = {"PE": frappe._dict(mode_of_payment="Espèces"), "ECART": frappe._dict(mode_of_payment=mode)}
+            for montant in (4.999, 5, 9):
+                with self.subTest(mode=mode, montant=montant):
+                    vente = dict(source([dict(piece="PE", jour="2026-11-02", montant=100-montant, cibles=[]),
+                                         dict(piece="ECART", jour="2026-12-01", montant=montant, cibles=[])]), dettes=[])
+                    termes, doute = B.evaluer_vente(vente, lambda _: REGLE, pieces, JOUR)
+                    self.assertEqual(doute, montant >= B.PP.SEUIL)
+                    if not doute:
+                        self.assertEqual((termes[0]["reste"], termes[0]["tardif"]), (0, 0))
+
+    def test_ecriture_affectee_datee_et_piece_manquante(self):
+        couverture = dict(piece="JV", piece_type="Journal Entry", jour="2026-11-18", montant=100, cibles=["BL"])
+        vente = dict(source([couverture]), dettes=[])
+        termes, doute = B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR)
+        self.assertFalse(doute)
+        self.assertEqual((termes[0]["reste"], termes[0]["tardif"], termes[0]["retard"]), (0, 100, 2))
+        couverture["piece_type"] = "Payment Entry"
+        self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR), ([], True))
+
+    def test_facture_groupee_avoir_et_arrondi_par_ligne(self):
+        factures = [frappe._dict(name="FAC")]
+        avoir = frappe._dict(name="AV", return_against="FAC")
+        resolution = dict(commandes={"FAC": ["A", "B"], "AV": ["B"]}, factures_fiables={"FAC": True, "AV": True},
+                          lignes={i: dict(facture=f, sales_order=c) for i, f, c in
+                                  [("L1", "FAC", "A"), ("L2", "FAC", "B"), ("L3", "AV", "B")]})
+        with patch.object(frappe, "get_all", return_value=[avoir]), \
+                patch.object(B, "charger_liens_factures", return_value=resolution), \
+                patch.object(frappe.db, "sql", side_effect=[[("L1", 99.999), ("L2", 100), ("L3", -10)],
+                                                             [("A", 100), ("B", 100)]]) as sql:
+            self.assertEqual(B._couvertes_par_montants({"A", "B"}, factures, "C", JOUR), {"A"})
+            resolution["factures_fiables"]["AV"] = False
+            self.assertEqual(B._couvertes_par_montants({"A", "B"}, factures, "C", JOUR), set())
+            self.assertEqual(sql.call_count, 2)
+
+    def test_dette_non_livree_et_solde_supplementaire_inexplique(self):
+        vente = dict(source(), livraisons=[], dettes=[dict(montant=100)])
+        with patch.object(frappe.db, "sql_list", side_effect=[[], ["SO"], [], ["SO"]]), \
+                patch.object(frappe, "get_all", return_value=[]), patch.object(B, "accords_valides", return_value={}), \
+                patch("customization_app.fiabilite_paiement.titres_rejetes", return_value=(0, 0, [])), \
+                patch("customization_app.api._repartition_par_compte", side_effect=[{"total": 100}, {"total": 105}]), \
+                patch("customization_app.rapport_prime._dettes_ouvertes", return_value={"SO": {"montant": 100}}), \
+                patch.object(B, "lire_commandes", return_value={"SO": vente}) as lire, \
+                patch.object(B, "_ventilation_ouverte", return_value={"non_livree": 100}):
+            premier = B.paiement("C", JOUR, config=CONFIG, groupe="Compte Pro")
+            self.assertEqual((premier["badge"], premier["dette"]), ("Dette en cours", 100))
+            self.assertIn("100.000 DT de commande non livrée", premier["detail"])
+            self.assertEqual(lire.call_args.args[0], ["SO"])
+            self.assertEqual(B.paiement("C", JOUR, config=CONFIG, groupe="Compte Pro")["badge"], B.RAPPROCHER)
+
+    def test_retenue_attendue_seulement_sur_la_piece_rapprochee(self):
+        vente = dict(source([dict(piece="PE", montant=9900, jour="2026-11-01", cibles=[])]), factures=["FAC"])
+        preuve = dict(piece_doctype="Sales Invoice", piece="FAC", montant=100, ttc=10000)
+        reglement = frappe._dict(mode_of_payment="Virement", en_banque=True)
+        def detecter():
+            return B._retenue_attendue(vente, {"livree": 100, "total": 100}, {"PE": reglement},
+                                       JOUR, lambda: [preuve], {"FAC": {"SO": 100}})
+        self.assertEqual(detecter(), 100)
+        for changements in ({"certificat_recu": "CERT"}, {"montant": 99}, {"piece": "AUTRE"}, {"ttc": 10010}):
+            with self.subTest(changements=changements), patch.dict(preuve, changements):
+                self.assertEqual(detecter(), 0)
+        reglement.en_banque = False
+        self.assertEqual(detecter(), 0)
+
     def test_retenue_imputee_et_cheque_selon_son_encaissement(self):
         vente = dict(source([
             dict(piece="CHEQUE", montant=90, jour="2026-11-04", cibles=["BL"]),

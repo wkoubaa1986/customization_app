@@ -1,17 +1,19 @@
 """Badge de paiement selon le profil applicable à chaque livraison ou facture."""
 from datetime import timedelta
+from functools import cache
 
 import frappe
 from frappe.utils import add_months, flt, getdate, nowdate
 
 from customization_app import politique_paiement as PP
 from customization_app.accord_commande import accords_valides
-from customization_app.credit_facture import (PAR_NOM, PROFIL_INITIAL, comptes_bancaires_reglement,
+from customization_app.credit_facture import (PAR_NOM, PROFIL_INITIAL, cartes_encaissees, comptes_bancaires_reglement,
                                              facture_pour_suivi, lire as lire_factures)
 from customization_app.dette_livree_lecture import lire_commandes
 from customization_app.echeances_paiement import projeter_tiers
 from customization_app.profils_paiement import presentation_condition
 from customization_app.rapprochement_liens import CHAMPS_LIENS, charger_liens_factures
+from customization_app.relance_retenue import detecter as detecter_retenues, ressemble_a_une_retenue
 from customization_app.retenue_source import RAS_MODE
 
 RETARD = "En retard"
@@ -81,7 +83,7 @@ def noter(terme, montant, limite, jour, ouvert):
         terme["premier_retard"] = limite
 
 
-def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
+def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None, retenue_attendue=0):
     non_datee = flt((ventilation or {}).get("livree_non_datee"), 3) > 0
     termes = []
     for lot in vente["livraisons"]:
@@ -107,17 +109,20 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
         if non_datee and len(c["cibles"]) != 1:
             continue
         piece = pieces.get(c["piece"])
-        retenue = piece is not None and piece.mode_of_payment == RAS_MODE
-        if not retenue and (piece is None or piece.mode_of_payment in PP.MODES_HORS):
+        journal = c.get("piece_type") == "Journal Entry"
+        mode = piece.mode_of_payment if piece is not None and not journal else None
+        ajustement = mode == RAS_MODE or (mode in ("Perte de paiement", "Dette non payée")
+                                          and 0 < c["montant"] < PP.SEUIL)
+        if not (journal or ajustement) and (piece is None or mode in PP.MODES_HORS):
             if non_datee:
                 continue
             return [], True
-        papier = PP.est_papier(piece.mode_of_payment)
-        # Espèces, ou carte passée au terminal : le client a payé le jour de la pièce.
-        especes = piece.mode_of_payment == "Espèces" or bool(piece.get("carte_encaissee"))
-        if not (retenue or piece.en_banque or especes or (papier and piece.paid_to in PP.PORTEFEUILLES)):
+        papier = PP.est_papier(mode)
+        # L'écriture affectée, les espèces et la carte au terminal sont datées sur leur pièce.
+        date_piece = journal or mode == "Espèces" or bool(piece and piece.get("carte_encaissee"))
+        if not (ajustement or date_piece or piece.en_banque or (papier and piece.paid_to in PP.PORTEFEUILLES)):
             return [], True
-        recu = getdate(piece.custom_reception_reglement_le) if piece.custom_reception_reglement_le else None
+        recu = getdate(piece.custom_reception_reglement_le) if papier and piece.custom_reception_reglement_le else None
         en_attente = papier and not piece.en_banque
         if en_attente and not recu:
             recu = getdate(c["jour"])
@@ -135,8 +140,8 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
                 continue
             t["reste"] = flt(t["reste"] - part, 3)
             reste = flt(reste - part, 3)
-            if retenue:
-                # La part fiscale imputée réduit le net à encaisser pour cette échéance.
+            if ajustement:
+                # La part imputée réduit le net exigible sans dater un encaissement.
                 continue
             if papier:
                 # Remise tardive et entrée tardive du même papier ne forment qu’un incident.
@@ -151,7 +156,7 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
                 elif t["limite"] < min(fin, jour):
                     remise_inconnue = True
             else:
-                encaisse = getdate(c["jour"] if especes else piece.clearance_date or c["jour"])
+                encaisse = getdate(c["jour"] if date_piece else piece.clearance_date or c["jour"])
                 if encaisse > jour:
                     t["a_encaisser"] = t.get("a_encaisser", 0) + part
                 noter(t, part, t["limite"], min(encaisse, jour), encaisse > jour)
@@ -162,7 +167,9 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
         # La dette courante sera ajoutée uniquement par les BL datés du moteur.
         for t in termes:
             t["reste"] = 0
-        return termes, True
+        return termes, remise_inconnue or not retenue_attendue
+    if retenue_attendue and flt(sum(t["reste"] for t in termes) - retenue_attendue, 3) == 0:
+        return termes, remise_inconnue
     if sum(t["reste"] for t in termes) < PP.SEUIL:
         for t in termes:
             t["reste"] = 0
@@ -171,37 +178,44 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
     return termes, remise_inconnue
 
 
-def cartes_encaissees(pieces, jour):
-    """Paiements par carte tenus pour encaissés à leur date, parmi `pieces`.
-
-    Un paiement par carte attend sur le compte d'attente du terminal (« Cartes à encaisser ») que la remise de la
-    banque soit rapprochée : ce compte n'est ni une banque ni un portefeuille de titres. Le client, lui, a payé au
-    terminal. Sont retenus : le paiement que la banque a relevé (une transaction de remise le porte), et le paiement
-    trop récent pour l'être déjà. Un paiement ancien que la banque n'a jamais relevé (saisi « par carte » sans passer
-    au terminal ?) reste un doute, comme dans le suivi des remises.
-    """
-    try:
-        from bank_retenue_sync.bank import monetique
-    except ImportError:
-        return set()
-    attente = monetique.compte_attente()
-    cartes = {p.name: p for p in pieces.values() if attente and p.get("paid_to") == attente}
-    if not cartes:
-        return set()
-    releves = set(frappe.get_all(monetique.DOCTYPE_TRANSACTION, filters={"paiement": ["in", list(cartes)]},
-                                 pluck="paiement", limit_page_length=0))
-    jour = getdate(jour)
-    recents = {nom for nom, p in cartes.items()
-               if p.get("posting_date") and (jour - getdate(p.posting_date)).days <= monetique.DELAI_SANS_RELEVE}
-    return releves | recents
-
-
 def _ventilation_ouverte(vente, jour):
     from customization_app.dette_livree_moteur import ventiler_commande
     try:
         return ventiler_commande(vente, aujourdhui=jour)
     except ValueError:
         return None
+
+
+def _retenue_attendue(vente, ventilation, pieces, jour, retenues_du_client, liens):
+    """Isoler le reliquat fiscal d'une vente livrée dont le règlement net est effectivement encaissé."""
+    if not ventilation or not vente["fifo_fiable"] or vente.get("bls_avec_retour") or len(vente["couvertures"]) != 1:
+        return 0.
+    reste = ventilation.get("livree", 0)
+    if reste <= 0 or reste != ventilation.get("total"):
+        return 0.
+    couverture = vente["couvertures"][0]
+    if not ressemble_a_une_retenue(couverture["montant"] + reste, reste):
+        return 0.
+    piece = pieces.get(couverture["piece"])
+    if not piece or piece.mode_of_payment in PP.MODES_HORS:
+        return 0.
+    if not (piece.en_banque or piece.carte_encaissee or piece.mode_of_payment == "Espèces"):
+        return 0.
+    if PP.est_papier(piece.mode_of_payment) and not piece.custom_reception_reglement_le:
+        return 0.
+    banque = None if piece.carte_encaissee or piece.mode_of_payment == "Espèces" else piece.clearance_date
+    if PP.est_papier(piece.mode_of_payment):
+        banque = banque or piece.reference_date
+    if banque and getdate(banque) > jour:
+        return 0.
+    for r in retenues_du_client():
+        reference = r["piece"]
+        rattachee = (reference == vente["commande"] if r["piece_doctype"] == "Sales Order" else
+                     reference in vente.get("factures", []) and set(liens.get(reference, {})) == {vente["commande"]})
+        if (rattachee and not r.get("certificat_recu") and flt(r["montant"] - reste, 3) == 0
+                and abs(flt(r["ttc"] - couverture["montant"] - reste, 3)) <= 0.001):
+            return reste
+    return 0.
 
 
 def montant_en_attente_facture(vente, ventilation, regle_lot):
@@ -345,6 +359,37 @@ def _liens_factures(factures):
     return liens, incertaines
 
 
+def _couvertes_par_montants(candidates, factures, client, jour):
+    """Comparer le net HT après remises, dans la devise commerciale commune des liens vérifiés."""
+    if not candidates or not factures:
+        return set()
+    noms = {f.name for f in factures}
+    avoirs = frappe.get_all("Sales Invoice", filters={"customer": client, "docstatus": 1, "is_return": 1,
+                            "posting_date": ["<=", jour]}, fields=["name", "return_against"], limit_page_length=0)
+    resolution = charger_liens_factures(noms | {a.name for a in avoirs})
+    commandes = resolution["commandes"]
+    # Un avoir sans lignes attribuables ne prouve pas quelle commande de sa facture a été créditée.
+    douteuses = set()
+    for avoir in avoirs:
+        origine = set(commandes.get(avoir.return_against, []))
+        if not resolution["factures_fiables"][avoir.name] or (origine and not set(commandes[avoir.name]) <= origine):
+            douteuses.update(origine)
+            douteuses.update(l.get("sales_order") for l in resolution["lignes"].values() if l["facture"] == avoir.name)
+    fiables = candidates - douteuses
+    par_ligne = {nom: l["sales_order"] for nom, l in resolution["lignes"].items()
+                 if resolution["factures_fiables"][l["facture"]] and l.get("sales_order") in fiables}
+    if not par_ligne:
+        return set()
+    montants = {}
+    for ligne, net in frappe.db.sql("SELECT name, net_amount FROM `tabSales Invoice Item` WHERE name IN %s",
+                                     (tuple(par_ligne),)):
+        commande = par_ligne[ligne]
+        montants[commande] = montants.get(commande, 0) + net
+    totaux = frappe.db.sql("SELECT name, net_total FROM `tabSales Order` WHERE name IN %s", (tuple(candidates),))
+    # Les arrondis par ligne peuvent écarter les deux bases d'un millime.
+    return {c for c, net in totaux if net > 0 and c in montants and abs(flt(net - montants[c], 3)) <= 0.001}
+
+
 def paiement(client, jour=None, *, config=None, groupe=None):
     jour = getdate(jour or nowdate())
     debut = getdate(add_months(jour, -12))
@@ -369,9 +414,14 @@ def paiement(client, jour=None, *, config=None, groupe=None):
     factures = frappe.get_all("Sales Invoice", filters={"customer":client,"docstatus":1,"is_return":0,
             "is_opening":["!=","Yes"],"posting_date":["<=",jour],"base_grand_total":[">",0]},
             fields=["name","posting_date","due_date","payment_terms_template",PROFIL_INITIAL,"debit_to","outstanding_amount","is_pos","is_consolidated"])
+    from customization_app.rapport_prime import _dettes_ouvertes
+    dettes_clients = _dettes_ouvertes() if dette >= PP.SEUIL else {}
+    ouvertes = frappe.db.sql_list("""SELECT name FROM `tabSales Order` WHERE customer=%s AND docstatus=1
+                                     AND transaction_date<=%s AND name IN %s""",
+                                  (client, jour, tuple(dettes_clients))) if dettes_clients else []
     liens, incertaines = _liens_factures(factures)
     noms_commandes = {c for ventes in liens.values() for c in ventes if c}
-    accords = accords_valides(noms_commandes.union(commandes))
+    accords = accords_valides(noms_commandes.union(commandes, ouvertes))
     factures_client, sur_facture, facture_mixte = [], {}, False
     for f in factures:
         f = facture_pour_suivi(f)
@@ -408,9 +458,9 @@ def paiement(client, jour=None, *, config=None, groupe=None):
             continue
         factures_client.append(f)
         sur_facture.update({c: pct for c, pct in ventes.items() if c})
-    commandes = [c for c in commandes if c not in sur_facture]
-    from customization_app.rapport_prime import _dettes_ouvertes
-    dettes_clients = _dettes_ouvertes() if any((accords.get(c) or {}).get("aramex") for c in commandes) else {}
+    commandes = [c for c in dict.fromkeys([*commandes, *ouvertes]) if c not in sur_facture]
+    if not dettes_clients and any((accords.get(c) or {}).get("aramex") for c in commandes):
+        dettes_clients = _dettes_ouvertes()
     commandes = [c for c in commandes if not (accords.get(c) or {}).get("aramex") or c in dettes_clients]
     ventes = lire_commandes(commandes, aujourdhui=jour, inclure_soldees=True) if commandes else {}
     noms = {c["piece"] for v in ventes.values() for c in v["couvertures"]}
@@ -421,29 +471,42 @@ def paiement(client, jour=None, *, config=None, groupe=None):
     for piece in pieces.values():
         piece.en_banque = piece.paid_to in banques
         piece.carte_encaissee = piece.name in cartes
-    termes, doute = [], facture_mixte or any(flt(pct) < 99.999 for pct in sur_facture.values())
+    partielles = {c for c, pct in sur_facture.items() if flt(pct) < 99.999}
+    termes, doute = [], facture_mixte or bool(partielles - _couvertes_par_montants(partielles, factures_client, client, jour))
     # Avant consolidation, le ticket peut encore porter un solde non repris sur facture.
     if frappe.get_all("POS Invoice", filters={"customer":client, "docstatus":1, "is_return":0,
             "consolidated_invoice":["is","not set"], "posting_date":["<=",jour], "outstanding_amount":[">=",PP.SEUIL]},
             pluck="name", limit_page_length=1):
         doute = True
-    non_datee = en_attente_facture = 0.
+    non_datee = en_attente_facture = non_livree = 0.
+    @cache
+    def retenues_du_client():
+        return detecter_retenues([client]).get(client, [])
+
+    certificats_attendus = {}
     exemples_non_repartis = []
     for c, v in ventes.items():
         ventilation = _ventilation_ouverte(v, jour) if any(flt(d.get("montant")) > 0 for d in v["dettes"]) else None
+        non_livree += flt((ventilation or {}).get("non_livree"))
         part_non_datee = flt((ventilation or {}).get("livree_non_datee"), 3)
-        non_datee = flt(non_datee + part_non_datee, 3)
-        doute |= part_non_datee > 0
+        attendue = 0.
+        if dette >= PP.SEUIL and not (accords.get(c) or {}).get("aramex"):
+            attendue = _retenue_attendue(v, ventilation, pieces, jour, retenues_du_client, liens)
+            if attendue:
+                certificats_attendus[c] = attendue
+        non_datee = flt(non_datee + max(0, part_non_datee - attendue), 3)
+        doute |= part_non_datee > attendue
         if (accords.get(c) or {}).get("aramex"):
             lignes = echeances_ouvertes_rapprochees(v, config, accords[c], jour, ventilation, groupe=groupe)
             termes.extend(lignes)
-            doute |= bool(v["dettes"]) and not lignes
+            dette_transporteur = sum(d["montant"] for d in v["dettes"]) - flt((ventilation or {}).get("non_livree"))
+            doute |= flt(dette_transporteur, 3) > 0 and not lignes
             continue
         def regle(date, accord=accords.get(c)):
             return PP.regle_vente(config, client, groupe, date, accord)
         if c not in noms_commandes and not incertaines:
             en_attente_facture += montant_en_attente_facture(v, ventilation, regle)
-        lignes, incertain = evaluer_vente(v, regle, pieces, jour, ventilation)
+        lignes, incertain = evaluer_vente(v, regle, pieces, jour, ventilation, attendue)
         if incertain and v["dettes"] and (not lignes or part_non_datee > 0):
             ouvertes = echeances_ouvertes_rapprochees(v, config, accords.get(c), jour, ventilation, groupe=groupe)
             lignes = _fusionner_echeances(lignes + ouvertes) if part_non_datee > 0 else ouvertes
@@ -464,14 +527,30 @@ def paiement(client, jour=None, *, config=None, groupe=None):
             continue
         ouvert = f["montant_hors"]
         source = "Profil sur facture" if f.get("libelle_profil") in PAR_NOM else "Échéance de la facture"
-        termes.append(dict(facture=f.get("facture"), profil=f.get("libelle_profil"), source=source,
-                           limite=getdate(f.get("limite_remise") or f["limite"]), banque=getdate(f["limite"]),
-                           premier_retard=getdate(f["premier_retard"] or f["limite"]), tardif=f["montant_retard_total"],
-                           ouvert=flt(ouvert), reste=flt(f["solde"]), retard=f["retard"]))
-    if flt(dette - en_attente_facture, 3) >= PP.SEUIL and not any(t["reste"] > 0 or t.get("a_encaisser", 0) > 0 for t in termes):
+        terme = dict(facture=f.get("facture"), profil=f.get("libelle_profil"), source=source,
+                     limite=getdate(f.get("limite_remise") or f["limite"]), banque=getdate(f["limite"]),
+                     premier_retard=getdate(f["premier_retard"] or f["limite"]), tardif=f["montant_retard_total"],
+                     ouvert=flt(ouvert), reste=flt(f["solde"]), retard=f["retard"])
+        if dette >= PP.SEUIL and f.get("hors_retenue") and any(
+                r["piece_doctype"] == "Sales Invoice" and r["piece"] == f["facture"] and not r["certificat_recu"]
+                and flt(r["montant"] - f["solde"], 3) == 0 and flt(r["ttc"] - f["a_couvrir"], 3) == 0
+                for r in retenues_du_client()):
+            terme.update(f["hors_retenue"], ouvert=0.)
+            certificats_attendus[f["facture"]] = f["solde"]
+        termes.append(terme)
+    sans_terme = flt(dette - en_attente_facture - non_livree - sum(certificats_attendus.values()), 3)
+    if sans_terme >= PP.SEUIL and not any(t["reste"] > 0 or t.get("a_encaisser", 0) > 0 for t in termes):
         doute = True
     resultat = classer(termes, 0, doute, dette, jour, rejet_regle=any(i["regle_le"] > debut for i in regles),
                        non_datee=non_datee, remises_a_verifier=remises_a_verifier)
+    for reference, montant in certificats_attendus.items():
+        motif = f"Retenue à la source attendue sur {reference} ({montant:.3f} DT)."
+        resultat["detail"] += " " + motif
+        resultat["infobulle"]["motifs"].append(motif)
+    if non_livree and resultat["badge"]:
+        motif = f"{non_livree:.3f} DT de commande non livrée, sans échéance exigible."
+        resultat["detail"] += " " + motif
+        resultat["infobulle"]["motifs"].append(motif)
     if en_attente_facture and resultat["badge"]:
         attente = f"{en_attente_facture:.3f} DT livrés en attente de facturation. Le délai de paiement commence à la date de facture."
         resultat["detail"] += " " + attente

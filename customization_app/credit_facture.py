@@ -8,6 +8,7 @@ from customization_app import historique_reglements_prime
 from customization_app.profils_paiement import MODELES_FACTURE, PROFILS, _regle_actuelle, verifier_client_mensuel
 from customization_app.politique_paiement import PORTEFEUILLES, est_papier
 from customization_app.plafonds_b2b import EXCLUS
+from customization_app.relance_retenue import ressemble_a_une_retenue
 
 PAR_NOM = {nom: cle for cle, nom in MODELES_FACTURE.items()}
 PROFIL_INITIAL = "custom_profil_initial_echeance"
@@ -20,6 +21,31 @@ def facture_pour_suivi(facture):
         return facture
     return frappe._dict(dict(facture, payment_terms_template=MODELES_FACTURE[profil],
                              due_date=add_days(facture.posting_date, PROFILS[profil]["jours_banque"])))
+
+
+def cartes_encaissees(pieces, jour):
+    """Paiements par carte tenus pour encaissés à leur date, parmi `pieces`.
+
+    Un paiement par carte attend sur le compte d'attente du terminal (« Cartes à encaisser ») que la remise de la
+    banque soit rapprochée : ce compte n'est ni une banque ni un portefeuille de titres. Le client, lui, a payé au
+    terminal. Sont retenus : le paiement que la banque a relevé (une transaction de remise le porte), et le paiement
+    trop récent pour l'être déjà. Un paiement ancien que la banque n'a jamais relevé (saisi « par carte » sans passer
+    au terminal ?) reste un doute, comme dans le suivi des remises.
+    """
+    try:
+        from bank_retenue_sync.bank import monetique
+    except ImportError:
+        return set()
+    attente = monetique.compte_attente()
+    cartes = {nom: p for nom, p in pieces.items() if attente and p.get("paid_to") == attente}
+    if not cartes:
+        return set()
+    releves = set(frappe.get_all(monetique.DOCTYPE_TRANSACTION, filters={"paiement": ["in", list(cartes)]},
+                                 pluck="paiement", limit_page_length=0))
+    jour = getdate(jour)
+    recents = {nom for nom, p in cartes.items()
+               if p.get("posting_date") and 0 <= (jour - getdate(p.posting_date)).days <= monetique.DELAI_SANS_RELEVE}
+    return releves | recents
 
 
 def comptes_bancaires_reglement():
@@ -79,7 +105,7 @@ def _date_encaissement(m, compte, banques):
     return depot
 
 
-def bilan(facture, mouvements, banques, caisses, jour):
+def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset()):
     """Le grand livre d'imputation est en devise du compte client (avances réconciliées incluses)."""
     limite = getdate(facture.due_date)
     jour = getdate(jour)
@@ -93,6 +119,7 @@ def bilan(facture, mouvements, banques, caisses, jour):
     reception_manquante = None
     impaye = False
     origine = False
+    recus = set()
     for m in mouvements:
         montant = -flt(m.amount_in_account_currency)
         if m.voucher_type == "Sales Invoice" and m.voucher_no == facture.name:
@@ -107,10 +134,13 @@ def bilan(facture, mouvements, banques, caisses, jour):
             continue
         compte = m.paid_to if m.payment_type == "Receive" else m.paid_from
         ajustement = m.mode_of_payment in ("Perte de paiement", "Avoir client", "Retenue a la source vente")
+        carte = m.payment_type == "Receive" and m.voucher_no in cartes
+        encaisse = carte or compte in banques or (compte in caisses and m.mode_of_payment == "Espèces")
         if ajustement:
             ajustements += montant
-        elif compte in banques or (compte in caisses and m.mode_of_payment == "Espèces"):
-            recu = _date_encaissement(m, compte, banques)
+        elif encaisse:
+            recu = getdate(m.posting_date) if carte else _date_encaissement(m, compte, banques)
+            recus.add(m.voucher_no)
             if recu > getdate(jour):
                 attente += montant
             elif recu <= limite:
@@ -131,9 +161,8 @@ def bilan(facture, mouvements, banques, caisses, jour):
             doute = True
         if remise and not ajustement:
             portefeuille = compte in PORTEFEUILLES and est_papier(m.mode_of_payment)
-            encaisse = compte in banques or (compte in caisses and m.mode_of_payment == "Espèces")
             if portefeuille or encaisse:
-                date_banque = _date_encaissement(m, compte, banques) if encaisse else None
+                date_banque = recu if encaisse else None
                 reception = m.get("custom_reception_reglement_le") if est_papier(m.mode_of_payment) else date_banque
                 if portefeuille:
                     reception = reception or m.posting_date
@@ -157,6 +186,13 @@ def bilan(facture, mouvements, banques, caisses, jour):
             # L'imputation d'un recouvrement au client ne prouve pas sa part par facture.
             doute = True
     reste = flt(max(0, courant - ajustements - ponctuel - tardif), 3)
+    # Le badge peut isoler la part fiscale après confirmation sur la pièce native.
+    # Les autres lecteurs conservent le solde et l'échéance du grand livre.
+    hors_retenue = None
+    if (origine and not doute and not ajustements and not impaye and len(recus) == 1
+            and abs(flt(attente - reste, 3)) <= 0.001 and ressemble_a_une_retenue(courant, reste)):
+        hors_retenue = dict(tardif=flt(tardif + retard_remise_seule, 3),
+                            premier_retard=premier_retard, retard=dernier_retard)
     age = date_diff(jour, limite)
     a_remettre = flt(max(0, reste - remis_en_attente), 3) if remise else 0
     hors = reste if age > 0 or (impaye and not remise) else min(reste, montant_rejete)
@@ -190,7 +226,7 @@ def bilan(facture, mouvements, banques, caisses, jour):
                 retard=retard_ouvert if etat == "hors" else dernier_retard if etat == "retard" else 0,
                 a_couvrir=flt(courant, 3) if origine else None, avances=flt(avances, 3),
                 a_temps=flt(ponctuel, 3), tardif=flt(tardif, 3), ajustements=flt(ajustements, 3),
-                solde=None if etat == "a_rapprocher" else reste)
+                solde=None if etat == "a_rapprocher" else reste, hors_retenue=hors_retenue)
 
 
 def _receptions_archivees(factures, groupes, banques, jour):
@@ -248,7 +284,10 @@ def lire(factures, jour):
     banques = comptes_bancaires_reglement()
     _receptions_archivees(factures, groupes, banques, getdate(jour))
     caisses = set(frappe.get_all("Account", filters={"is_group": 0, "account_type": "Cash"}, pluck="name")) - EXCLUS
-    return {f.name: bilan(f, groupes[f.name], banques, caisses, jour) for f in factures}
+    recus = {m.voucher_no: m for mouvements in groupes.values() for m in mouvements
+             if m.voucher_type == "Payment Entry" and m.payment_type == "Receive"}
+    cartes = cartes_encaissees(recus, jour) if recus else set()
+    return {f.name: bilan(f, groupes[f.name], banques, caisses, jour, cartes=cartes) for f in factures}
 
 
 @frappe.whitelist()

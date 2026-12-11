@@ -36,6 +36,50 @@ def mouvement(dt="Payment Entry", nom="PE", montant=-100, **champs):
 
 
 class TestCreditFacture(TestCase):
+    def test_lecture_carte_groupee_sur_deux_factures(self):
+        docs = [facture(name=n) for n in ("F1", "F2")]
+        lignes = []
+        for doc in docs:
+            lignes.extend([mouvement("Sales Invoice", doc.name, 100, against_voucher_no=doc.name),
+                           mouvement(nom="CARTE", paid_to="Terminal", mode_of_payment="Carte",
+                                     against_voucher_no=doc.name)])
+        with patch.object(frappe.db, "sql", return_value=lignes), \
+                patch.object(C, "comptes_bancaires_reglement", return_value=set()), \
+                patch.object(frappe, "get_all", return_value=[]), \
+                patch.object(C, "cartes_encaissees", return_value={"CARTE"}) as cartes:
+            bilans = C.lire(docs, "2026-12-30")
+        cartes.assert_called_once()
+        self.assertEqual(set(cartes.call_args.args[0]), {"CARTE"})
+        self.assertEqual([bilans[d.name]["etat"] for d in docs], ["ok", "ok"])
+
+    def test_carte_sur_facture_mensuelle_aux_dates_du_terminal(self):
+        doc = facture(payment_terms_template=C.MODELES_FACTURE["facture_15_60"], due_date="2027-01-29")
+        pe = mouvement(nom="CARTE", montant=-1000, paid_to="Terminal", mode_of_payment="Carte",
+                       posting_date="2026-12-12", clearance_date="2027-02-01")
+        lignes = [mouvement("Sales Invoice", "FAC", 1000), pe]
+        def bilan(cartes):
+            return C.bilan(doc, lignes, set(), set(), "2027-02-02", cartes=cartes)
+        self.assertEqual(bilan(set())["etat"], "a_rapprocher")
+        self.assertEqual(bilan({"CARTE"})["etat"], "ok")
+        pe.posting_date = "2026-12-17"
+        self.assertEqual((bilan({"CARTE"})["etat"], bilan({"CARTE"})["retard"]), ("retard", 2))
+        pe.payment_type = "Pay"
+        self.assertEqual(bilan({"CARTE"})["etat"], "a_rapprocher")
+
+    def test_retenue_sur_facture_conserve_le_vrai_retard_et_le_solde_comptable(self):
+        doc = facture(payment_terms_template=C.MODELES_FACTURE["facture_30"])
+        dette = mouvement(nom="DETTE", montant=-10, mode_of_payment="Dette non payée", paid_to="Dettes - A&S")
+        virement = mouvement(montant=-990, posting_date="2027-01-02")
+        lignes = [mouvement("Sales Invoice", "FAC", 1000), dette, virement]
+        def bilan():
+            return C.bilan(doc, lignes, {"Banque"}, set(), "2027-02-01")
+        s = bilan()
+        self.assertEqual((s["solde"], s["montant_hors"]), (10, 10))
+        self.assertEqual((s["hors_retenue"]["tardif"], s["hors_retenue"]["retard"]), (990, 3))
+        virement.amount_in_account_currency = -500
+        lignes.append(mouvement(nom="PE2", montant=-490))
+        self.assertIsNone(bilan()["hors_retenue"])
+
     def test_tawfir_sans_fiche_bancaire_est_encaisse(self):
         tawfir = "Compte TAWFIR - Banque Zitouna - A&S"
 
