@@ -365,7 +365,7 @@ class RelancePaiements {
 					pas encore livrés est marquée <b>📦 Pas livré</b>, n'est pas cochée et ne part pas dans les SMS / e-mails
 					(on peut la cocher à la main). Le tableau est trié sur ce qui se relance.</li>
 				<li><b>Qui relance</b> : pour un client hors B2B (pas Technicien, Quincaillerie, Compte Pro ni Pro Grand Rayon), une
-					commande de plus de 1 000 DT livrés (seuil réglable dans Config Prime) est relancée par celui qui l'a créée
+					commande de plus de 500 DT livrés (seuil réglable dans Config Prime) est relancée par celui qui l'a créée
 					(celles de Néjib et de Wassim par Salma) ; le reste, et tout client B2B, suit la règle d'avant
 					(client affecté à la main, sinon son vendeur, sinon la personne réglée). Un client peut donc avoir deux
 					personnes, chacune pour sa part.</li>

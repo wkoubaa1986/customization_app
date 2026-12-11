@@ -12,7 +12,7 @@ cette affectation passe avant toute la règle, pour la dette comme pour la reten
 Pour la retenue, un client non affecté va à la personne réglée pour les retenues, sinon à la
 règle de la dette. Les deux pages se filtrent par personne.
 
-Depuis le 10/12/2026 (sa demande) : une COMMANDE dont la valeur livrée dépasse le seuil réglé (1 000 DT TTC) est
+Depuis le 10/12/2026 (sa demande) : une COMMANDE dont la valeur livrée dépasse le seuil réglé (500 DT TTC depuis le 11/12/2026, 1 000 avant) est
 relancée par la personne qui l'a créée — pour les clients HORS B2B seulement (les groupes Technicien, Quincaillerie,
 Compte Pro, Pro Grand Rayon de `clients_b2b.GROUPES_B2B` gardent la règle du client) ; les commandes de certains créateurs sont confiées à quelqu'un d'autre (celles
 de Néjib → Salma). La règle se juge commande par commande : un client peut avoir plusieurs responsables, chacun pour
@@ -35,7 +35,7 @@ JOURS_RELANCE_DEFAUT = 15
 MARQUEUR_PAIEMENT = "[RELANCE-PAIEMENT]"
 SANS_RESPONSABLE = "Personne (à régler)"
 CHAMP_CLIENT = "custom_relance_par"
-SEUIL_CREATEUR_DEFAUT = 1000.0
+SEUIL_CREATEUR_DEFAUT = 500.0
 RAISON_CREATEUR = "createur"                # a créé la grosse commande
 RAISON_CREATEUR_CONFIE = "createur_confie"  # grosse commande d'un créateur dont les relances sont confiées
 MILLIEME = 0.0005
@@ -191,7 +191,7 @@ def reglage() -> dict:
         return {"defaut": None, "ras": None, "renvois": {}, "jours": JOURS_RELANCE_DEFAUT, "seuil_createur": 0.0,
                 "renvois_createurs": {}}
     cfg = frappe.get_cached_doc("Config Prime")
-    # Champ jamais enregistré (avant la migration qui le pose) : le seuil qu'il a dit, 1 000 DT.
+    # Champ jamais enregistré (avant la migration qui le pose) : le seuil qu'il a dit, 500 DT (11/12/2026).
     seuil = cfg.get("seuil_commande_createur")
     return {"defaut": cfg.get("paiements_defaut") or None, "ras": cfg.get("paiements_ras") or None,
             "renvois": {l.sales_person: l.employee for l in cfg.get("paiements_renvois") or [] if l.sales_person and l.employee},
