@@ -12,7 +12,9 @@ CE QUE FAIT LE BOUTON
 Pour chaque dette choisie (pièce « Dette non payée » portée au compte « Dettes - A&S ») :
 
 1. la pièce de dette est remplacée par la même pièce en mode « Perte de paiement », portée au compte
-   « Perte de non paiement - A&S », datée du jour de la décision — même montant, mêmes commandes ou factures ;
+   « Perte de non paiement - A&S », datée du jour de la décision — même montant, mêmes commandes ou factures.
+   La pièce de dette, annulée, est ensuite SUPPRIMÉE (sa demande du 11/12/2026, comme le fait le Server Script
+   de régénération) : il ne reste pas de dette annulée dans la liste des paiements du client ;
 2. la ligne de l'échéancier de la commande suit (mode et date), avec l'empreinte qu'attend le Server Script
    « re-generate payment after sales order » : il laisse donc la pièce en place à la prochaine modification ;
 3. la décision est écrite dans le journal « Perte Dette Client » : qui, quand, pourquoi, et SURTOUT si la
@@ -253,6 +255,21 @@ def _changer(nom: str, client: str, depuis: tuple, vers: tuple, jour, note: str)
             "date_ancienne": str(original.posting_date), "sur": [(r.reference_doctype, r.reference_name) for r in references]}
 
 
+def _supprimer(nom: str) -> dict:
+    """Supprime la pièce annulée qu'une autre vient de remplacer. -> {supprime, raison}.
+
+    Jamais `force` : Frappe refuse de supprimer un document encore référencé ailleurs, et ce refus protège.
+    Quand il tombe, la pièce reste annulée (elle ne compte nulle part) et on dit pourquoi."""
+    if frappe.db.get_value("Payment Entry", nom, "docstatus") != 2:
+        return {"supprime": False, "raison": "la pièce n'est pas annulée"}
+    try:
+        frappe.delete_doc("Payment Entry", nom, ignore_permissions=True)
+        return {"supprime": True, "raison": None}
+    except Exception as e:  # noqa: BLE001
+        frappe.log_error(title="Perte de dette : pièce annulée conservée", message="%s : %s" % (nom, str(e)[:1000]))
+        return {"supprime": False, "raison": str(e)[:200]}
+
+
 def _recalculer_badge(client: str):
     """Le badge suit tout de suite. Un échec ici ne doit pas défaire une écriture juste."""
     try:
@@ -308,6 +325,8 @@ def passer_en_perte(client, pieces, impact, motif):
         decision.flags.ignore_permissions = True
         decision.insert()
         fait["decision"] = decision.name
+        # La perte est validée et notée : la dette annulée n'a plus de raison de rester.
+        fait["suppression"] = _supprimer(fait["ancienne"])
         faites.append(fait)
     _recalculer_badge(client)
     return {"client": client, "faites": faites, "total": flt(sum(f["montant"] for f in faites), 3), "impact": impact}
@@ -328,10 +347,13 @@ def remettre_en_dette(decision):
                                                     frappe.utils.get_fullname(frappe.session.user)))
     fait = _changer(perte, d.client, (MODE_PERTE, COMPTE_PERTE), (MODE_DETTE, COMPTE_DETTE), jour, note)
     d.flags.ignore_permissions = True
+    # Le lien vers la perte est retiré AVANT de la supprimer (un lien vivant bloquerait la suppression) ;
+    # son numéro reste écrit dans le journal.
     d.db_set({"annulee": 1, "annulee_par": frappe.session.user, "annulee_le": now_datetime(),
-              "dette_retablie": fait["nouvelle"]})
+              "dette_retablie": fait["nouvelle"], "ecriture_perte": None, "perte_supprimee": perte})
+    suppression = _supprimer(perte)
     _recalculer_badge(d.client)
-    return {"client": d.client, "dette": fait["nouvelle"], "montant": fait["montant"]}
+    return {"client": d.client, "dette": fait["nouvelle"], "montant": fait["montant"], "suppression": suppression}
 
 
 # ── Lecture ──────────────────────────────────────────────────────────────────
@@ -397,6 +419,18 @@ def fiche_relance(client: str) -> dict:
     return {"customer": client, "customer_name": c.get("customer_name") or client,
             "customer_group": c.get("customer_group") or "", "telephone": c.get("custom_liste_telephone") or "",
             "email": c.get("email_id") or "", "dettes": 0.0, "cheques": 0.0, "traites": 0.0, "total": 0.0}
+
+
+@frappe.whitelist()
+def pour_fiche(client):
+    """Les dettes de ce client passées en perte par la direction, pour sa fiche : on y lit que la somme n'est
+    plus due, depuis quand, pourquoi, et si elle compte dans son profil de paiement."""
+    if not client or not frappe.has_permission("Customer", "read", client):
+        return []
+    return [{"montant": flt(d.montant, 3), "date": str(d.date_perte or ""), "piece": d.piece or d.commande or "",
+             "impact": int(d.impact_profil or 0), "motif": d.motif or "",
+             "par": frappe.utils.get_fullname(d.decide_par) if d.decide_par else ""}
+            for d in _journal([client])]
 
 
 @frappe.whitelist()

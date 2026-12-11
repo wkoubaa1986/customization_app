@@ -26,6 +26,7 @@
   "date_dette",
   "ecriture_perte",
   "date_perte",
+  "perte_supprimee",
   "dette_retablie"
  ],
  "fields": [
@@ -148,7 +149,7 @@
   {
    "fieldname": "dette_origine",
    "fieldtype": "Data",
-   "label": "Dette d’origine (annulée)",
+   "label": "Dette d’origine (supprimée)",
    "read_only": 1
   },
   {
@@ -172,6 +173,13 @@
    "read_only": 1
   },
   {
+   "fieldname": "perte_supprimee",
+   "fieldtype": "Data",
+   "label": "Écriture de perte (supprimée)",
+   "depends_on": "annulee",
+   "read_only": 1
+  },
+  {
    "fieldname": "dette_retablie",
    "fieldtype": "Link",
    "label": "Dette rétablie",
@@ -183,7 +191,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-11 17:00:00.000000",
+ "modified": "2026-12-11 17:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Perte Dette Client",
