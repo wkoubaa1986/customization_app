@@ -14,8 +14,12 @@ Sont écartés, et comptés dans l'aperçu : fiche désactivée, client qui a di
 (`Customer.custom_envoi_sms`, `relances_config.clients_refus_sms`), pas de mobile tunisien valable (SMS), pas
 d'adresse valable (e-mail), et pour le SMS les clients sans « accès fiche client » — la campagne SMS les ignore.
 
+Balises du message (`customization_app.balises_message`) : valeurs du client ({{ nom_client }}, {{ commercial }},
+{{ manque_palier }}…) et articles ({{ article("CODE") }}, {{ prix("CODE") }} = le prix de SA liste). Un client sans
+valeur pour une balise du message ne reçoit rien : il est écarté et compté (« valeur_absente »).
+
 Réservé à qui peut créer une campagne SMS (Responsable des ventes, direction) parmi les rôles de la page.
-`repartir`, `texte_pour` et `page_email` sont PURES (tests sans base).
+`repartir` et `page_email` sont PURES (tests sans base).
 """
 import re
 
@@ -25,7 +29,7 @@ from frappe.utils import cint
 
 MAX_CLIENTS = 500
 MAX_MESSAGE = 1000
-VARIABLE_NOM = re.compile(r"\{\{\s*nom_client\s*\}\}")
+APERCUS = 3
 MOTIFS_SMS = ("inactif", "refus", "sans_acces_fiche", "sans_mobile")
 MOTIFS_EMAIL = ("inactif", "refus", "sans_email")
 LIBELLES = {
@@ -34,6 +38,7 @@ LIBELLES = {
     "sans_acces_fiche": "sans accès à la fiche client (la campagne SMS les ignore)",
     "sans_mobile": "sans numéro de mobile valable",
     "sans_email": "sans adresse e-mail valable",
+    "valeur_absente": "sans valeur pour une balise du message",
 }
 
 
@@ -55,14 +60,10 @@ def repartir(fiches: list) -> dict:
     return out
 
 
-def texte_pour(message: str, nom_client: str) -> str:
-    """Le message d'un client : « {{ nom_client }} » remplacé par son nom. PURE."""
-    return VARIABLE_NOM.sub(lambda _m: nom_client or "", message or "").strip()
-
-
-def page_email(message: str, nom_client: str, signature: str = "", numeros: str = "") -> str:
-    """Le corps HTML d'un e-mail : le texte saisi, échappé, un paragraphe par ligne vide, puis la signature. PURE."""
-    echappe = frappe.utils.escape_html(texte_pour(message, nom_client))
+def page_email(texte: str, signature: str = "", numeros: str = "") -> str:
+    """Le corps HTML d'un e-mail : le texte du client (balises déjà remplacées), échappé, un paragraphe par ligne
+    vide, puis la signature. PURE."""
+    echappe = frappe.utils.escape_html((texte or "").strip())
     paragraphes = [p.strip().replace("\n", "<br>") for p in re.split(r"\n\s*\n", echappe) if p.strip()]
     pied = " · ".join(x for x in (frappe.utils.escape_html(signature or ""), frappe.utils.escape_html(numeros or "")) if x)
     return ('<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;color:#1f2937;">%s%s</div>'
@@ -133,6 +134,30 @@ def _fiches(noms: list) -> list:
     return out
 
 
+def _texte(message: str, f: dict, sans_ristourne: bool = False) -> str:
+    from customization_app import balises_message
+
+    return balises_message.rendre(message, f["client"], f["nom"], f.get("groupe") or "", sans_ristourne=sans_ristourne)
+
+
+def _sans_valeur(message: str, partie: dict, *autres_textes) -> dict:
+    """Retire de `partie["retenus"]` les clients pour qui une balise du message (ou de l'objet) n'a pas de valeur.
+    Vérification rapide : la ristourne, jamais absente, n'est pas calculée ici."""
+    from customization_app.balises_message import ValeurAbsente
+
+    gardes, absents = [], []
+    for f in partie["retenus"]:
+        try:
+            for t in (message,) + autres_textes:
+                _texte(t, f, sans_ristourne=True)
+            gardes.append(f)
+        except ValeurAbsente as e:
+            absents.append("%s (%s)" % (f["nom"], e))
+    partie["retenus"] = gardes
+    partie["ecartes"]["valeur_absente"] = absents
+    return partie
+
+
 def _resume(partie: dict) -> dict:
     return {"retenus": len(partie["retenus"]),
             "ecartes": [{"motif": m, "libelle": LIBELLES[m], "nombre": len(noms), "noms": noms[:12]}
@@ -146,8 +171,10 @@ def contexte() -> dict:
     """Pour la page : montrer ou non le bouton « SMS / e-mail », et dire si les envois sont simulés (dev)."""
     from customization_app import bons_email
 
+    from customization_app import balises_message
+
     return {"peut": peut(), "simulation": bool(bons_email.simulation()), "max_clients": MAX_CLIENTS,
-            "max_message": MAX_MESSAGE}
+            "max_message": MAX_MESSAGE, "balises": balises_message.pour_ecran()}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -159,13 +186,57 @@ def apercu(clients) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
+def apercu_message(clients, message, sujet=None, canal=None) -> dict:
+    """Le message tel que le liront les premiers clients cochés (balises remplacées), et son coût en SMS.
+    Un client sans valeur pour une balise est montré avec la raison : il ne recevra rien. Lecture seule."""
+    from customization_app import balises_message, modeles_sms
+
+    _exiger()
+    message = (message or "").strip() if isinstance(message, str) else ""
+    if not message:
+        return {"apercus": []}
+    r = repartir(_fiches(_noms(clients)))
+    sujet = sujet.strip() if isinstance(sujet, str) and canal != "SMS" else ""
+    try:
+        return _apercu(r, message, sujet, canal)
+    except frappe.ValidationError as e:
+        # Balise inconnue, article inconnu, accolade oubliée : l'écran l'affiche sous le message, sans fenêtre
+        # d'erreur à chaque frappe.
+        frappe.clear_messages()
+        return {"erreur": frappe.utils.strip_html(str(e))[:300], "apercus": []}
+
+
+def _apercu(r: dict, message: str, sujet: str, canal) -> dict:
+    from customization_app import balises_message, modeles_sms
+
+    out = {}
+    for cle, avec in (("sms", canal != "E-mail"), ("email", canal != "SMS")):
+        if not avec:
+            continue
+        partie = _sans_valeur(message, r[cle], *([sujet] if sujet and cle == "email" else []))
+        out[cle] = {"clients": len(partie["retenus"]), "absents": len(partie["ecartes"]["valeur_absente"]),
+                    "exemples_absents": partie["ecartes"]["valeur_absente"][:4]}
+    retenus = (r["sms"]["retenus"] if canal != "E-mail" else []) or r["email"]["retenus"]
+    apercus = []
+    for f in retenus[:APERCUS]:
+        try:
+            texte = _texte(message, f)
+            objet = _texte(sujet, f) if sujet else ""
+        except balises_message.ValeurAbsente:        # valeur disparue entre les deux lectures : on passe
+            continue
+        a = modeles_sms.analyser(texte)
+        apercus.append({"nom": f["nom"], "texte": texte, "objet": objet, "longueur": a["longueur"], "segments": a["segments"]})
+    return dict(out, apercus=apercus)
+
+
+@frappe.whitelist(methods=["POST"])
 def campagne_sms(clients, message, titre=None) -> dict:
     """Prépare une « Compagne SMS » en BROUILLON avec les clients cochés. Aucun SMS ne part d'ici."""
     _exiger()
     message = _verifier_message(message)
-    r = repartir(_fiches(_noms(clients)))["sms"]
+    r = _sans_valeur(message, repartir(_fiches(_noms(clients)))["sms"])
     if not r["retenus"]:
-        frappe.throw(_("Aucun des clients cochés ne peut recevoir de SMS."))
+        frappe.throw(_("Aucun des clients cochés ne peut recevoir ce SMS."))
     doc = frappe.new_doc("Compagne SMS")
     doc.titre = (titre or "").strip()[:140] or "Activité clients — %s" % frappe.utils.format_datetime(
         frappe.utils.now_datetime(), "dd/MM/yyyy HH:mm")
@@ -185,14 +256,14 @@ def emails(clients, sujet, message) -> dict:
     _exiger()
     message = _verifier_message(message, sujet, avec_sujet=True)
     sujet = sujet.strip()[:140]
-    r = repartir(_fiches(_noms(clients)))["email"]
+    r = _sans_valeur(message, repartir(_fiches(_noms(clients)))["email"], sujet)
     if not r["retenus"]:
-        frappe.throw(_("Aucun des clients cochés n'a d'adresse e-mail valable."))
+        frappe.throw(_("Aucun des clients cochés ne peut recevoir cet e-mail."))
     signature, numeros = bons_email._coordonnees()
     simulation = bool(bons_email.simulation())
     partis, echecs = 0, []
     for f in r["retenus"]:
-        envoi = bons_email.envoyer(f["client"], sujet, page_email(message, f["nom"], signature, numeros))
+        envoi = bons_email.envoyer(f["client"], _texte(sujet, f)[:140], page_email(_texte(message, f), signature, numeros))
         if not bons_email.parti(envoi):
             echecs.append(f["nom"])
             continue

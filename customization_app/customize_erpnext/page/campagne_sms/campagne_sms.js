@@ -36,7 +36,10 @@ class CampagneSMS {
     if (o.simulation) this.$("#cs-sim").show().html("🧪 <b>Mode développement</b> : aucun SMS ne part réellement, tout est simulé. Les résultats affichent « Simulé ».");
     this.$("#cs-groupes").html((o.groupes || []).map((g) => `<span class="cs-chip" data-g="${cs_esc(g.nom)}">${cs_esc(g.nom || "— sans groupe")} <small>${g.clients} · ${g.joignables}</small></span>`).join(""));
     this.$("#cs-secteurs").html((o.secteurs || []).map((s) => `<span class="cs-chip" data-s="${cs_esc(s)}">${cs_esc(s)}</span>`).join(""));
-    this.$("#cs-balises").html((o.balises || []).map((b) => `<span class="cs-balise" data-b="${cs_esc(b)}">${cs_esc(b)}</span>`).join(""));
+    // Balises : valeurs du client et articles à SON prix (customization_app.balises_message, la même liste partout).
+    const detail = o.balises_detail || { valeurs: (o.balises || []).map((b) => ({ balise: b, libelle: b })), articles: [] };
+    this.$("#cs-balises").html(detail.valeurs.map((b) => `<span class="cs-balise" data-b="${cs_esc(b.balise)}" title="${cs_esc(b.balise)}">${cs_esc(b.libelle)}</span>`).join("")
+      + ((detail.articles || []).length ? `<span class="cs-balise cs-article" title="Le nom d’un article et son prix, celui de la liste de prix de chaque client">➕ Article et prix…</span>` : ""));
     if (o.mon_numero) this.$("#cs-test-num").val(o.mon_numero);
     this.rendre_recentes(o.recentes || []);
     const nom = frappe.route_options && frappe.route_options.campagne;
@@ -75,12 +78,34 @@ class CampagneSMS {
     this.$("#cs-tout").on("click", () => { this.lignes.filter((l) => !l.exclu).forEach((l) => this.coches.add(l.client)); this.rendre_liste(); this.apercu(); });
     this.$("#cs-rien").on("click", () => { this.coches.clear(); this.rendre_liste(); this.apercu(); });
     this.$("#cs-filtre, #cs-voir-exclus").on("input change", () => this.rendre_liste());
-    this.$("#cs-balises").on("click", ".cs-balise", (e) => {
-      const ta = this.$("#cs-message")[0], b = $(e.currentTarget).data("b");
+    const inserer = (b) => {
+      const ta = this.$("#cs-message")[0];
       const s = ta.selectionStart || 0, f = ta.selectionEnd || 0;
       ta.value = ta.value.slice(0, s) + b + ta.value.slice(f);
       ta.focus(); ta.selectionStart = ta.selectionEnd = s + b.length;
       this.apercu();
+    };
+    this.$("#cs-balises").on("click", ".cs-balise:not(.cs-article)", (e) => inserer($(e.currentTarget).attr("data-b")));
+    this.$("#cs-balises").on("click", ".cs-article", () => {
+      const FORMES = {
+        "Nom et prix du client": (c) => `{{ article(${c}) }} à {{ prix(${c}) }} DT`,
+        "Nom, prix du client et prix public": (c) => `{{ article(${c}) }} à {{ prix(${c}) }} DT au lieu de {{ prix_public(${c}) }} DT`,
+        "Nom seul": (c) => `{{ article(${c}) }}`,
+        "Prix du client seul": (c) => `{{ prix(${c}) }}`,
+      };
+      const p = new frappe.ui.Dialog({
+        title: "Insérer un article",
+        fields: [
+          { fieldname: "item", fieldtype: "Link", options: "Item", label: "Article", reqd: 1,
+            get_query: () => ({ filters: { disabled: 0, is_sales_item: 1, has_variants: 0 } }) },
+          { fieldname: "forme", fieldtype: "Select", label: "Ce qui s’écrit dans le message", reqd: 1,
+            options: Object.keys(FORMES).join("\n"), default: Object.keys(FORMES)[0] },
+          { fieldtype: "HTML", options: '<p class="text-muted">Le prix est celui de la liste de prix de chaque client, TTC, comme sur sa fiche client. Un client sans prix pour cet article ne reçoit pas le message.</p>' },
+        ],
+        primary_action_label: "Insérer",
+        primary_action: (v) => { p.hide(); inserer(FORMES[v.forme](JSON.stringify(v.item))); },
+      });
+      p.show();
     });
     let t2;
     this.$("#cs-message").on("input", () => { clearTimeout(t2); t2 = setTimeout(() => this.apercu(), 450); });

@@ -59,6 +59,15 @@
     .b2b-actions-ligne .btn { margin-left: 0; font-size: 13px; line-height: 1.3; padding: 2px 9px; white-space: nowrap; border: 1px solid var(--border-color,#e2e8f0); border-radius: 6px; background: var(--card-bg,#fff); }
     .b2b-badge.jamais { background: #e0e7ff; color: #3730a3; }
     .b2b-lot[hidden] { display: none; }
+    /* Fenêtre « Écrire aux clients cochés » : pastilles des balises et aperçu du message. */
+    .b2b-balises { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; margin: -6px 0 6px; font-size: 11.5px; }
+    .b2b-balise { border: 1px dashed #94a3b8; border-radius: 6px; padding: 2px 7px; cursor: pointer; background: #f8fafc; color: #334155; user-select: none; }
+    .b2b-balise:hover { background: #e2e8f0; }
+    .b2b-balise.article { border-style: solid; background: #eef2ff; color: #3730a3; }
+    .b2b-apercu-msg { border: 1px solid var(--border-color,#e2e8f0); border-radius: 8px; padding: 6px 9px; margin-top: 5px; font-size: 12.5px; }
+    .b2b-apercu-msg .texte { white-space: pre-wrap; margin-top: 2px; }
+    .b2b-apercu-msg.absent { background: #fff7ed; border-color: #fed7aa; color: #9a3412; }
+    .b2b-apercu-msg.erreur { background: #fef2f2; border-color: #fecaca; color: #991b1b; }
     .b2b-table td.coche, .b2b-table th.coche { width: 24px; text-align: center; cursor: default; user-select: none; }
     .b2b-visite-res { font-size: 11px; color: var(--text-muted,#64748b); }
     .b2b-table tr.b2b-secteur td { background: var(--bg-light-gray,#f1f5f9); font-weight: 700; font-size: 12px; padding: 7px 8px; }

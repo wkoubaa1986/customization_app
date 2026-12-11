@@ -1122,9 +1122,10 @@ class ClientsB2B {
         { fieldname: "canal", fieldtype: "Select", label: "Envoyer par", reqd: 1, options: canaux.join("\n"), default: canaux[0] },
         { fieldname: "sujet", fieldtype: "Data", label: "Objet de l’e-mail", depends_on: "eval:doc.canal !== \"SMS\"",
           mandatory_depends_on: "eval:doc.canal !== \"SMS\"" },
-        { fieldname: "message", fieldtype: "Small Text", label: "Message", reqd: 1,
-          description: "Écrivez {{ nom_client }} là où le nom du client doit apparaître." },
+        { fieldname: "message", fieldtype: "Small Text", label: "Message", reqd: 1 },
+        { fieldname: "balises", fieldtype: "HTML" },
         { fieldname: "compteur", fieldtype: "HTML" },
+        { fieldname: "apercu", fieldtype: "HTML" },
       ],
       primary_action_label: "Continuer",
       primary_action: async (v) => {
@@ -1139,12 +1140,12 @@ class ClientsB2B {
               const r = (await frappe.call({ method: ENVOI_API + ".campagne_sms", type: "POST",
                 args: { clients, message: v.message }, freeze: true })).message;
               campagne = r.campagne;
-              lignes.push(`📱 Campagne SMS <b>${b2b_esc(campagne)}</b> préparée pour ${r.retenus} client(s). <b>Rien n’est encore parti</b> : ouvrez-la, relisez, puis « Envoyer SMS ».`);
+              lignes.push(`📱 Campagne SMS <b>${b2b_esc(campagne)}</b> préparée pour ${r.retenus} client(s)${sans_valeur(r)}. <b>Rien n’est encore parti</b> : ouvrez-la pour voir l’aperçu, faire un SMS de test, puis envoyer.`);
             }
             if (email) {
               const r = (await frappe.call({ method: ENVOI_API + ".emails", type: "POST",
                 args: { clients, sujet: v.sujet, message: v.message }, freeze: true })).message;
-              lignes.push(`✉️ ${r.partis} e-mail(s) ${r.simulation ? "simulé(s) (site de test, rien n’est parti)" : "envoyé(s)"}`
+              lignes.push(`✉️ ${r.partis} e-mail(s) ${r.simulation ? "simulé(s) (site de test, rien n’est parti)" : "envoyé(s)"}${sans_valeur(r)}`
                 + ((r.echecs || []).length ? ` · échec pour : ${b2b_esc(r.echecs.join(", "))}` : "") + ".");
             }
           } catch (e) {
@@ -1152,11 +1153,12 @@ class ClientsB2B {
             lignes.push("⚠️ La suite a échoué : voyez le message d’erreur.");
           }
           d.hide();
-          const ouvrir = campagne ? { label: "Ouvrir la campagne SMS", action: () => { frappe.hide_msgprint(); frappe.set_route("Form", "Compagne SMS", campagne); } } : null;
+          // L'assistant « Campagne SMS » : aperçu par client, coût, SMS de test, envoi suivi numéro par numéro.
+          const ouvrir = campagne ? { label: "Ouvrir la campagne SMS", action: () => { frappe.hide_msgprint(); frappe.route_options = { campagne }; frappe.set_route("campagne-sms"); } } : null;
           frappe.msgprint(Object.assign({ title: "Message aux clients cochés", message: lignes.join("<br><br>"), indicator: "green" },
             ouvrir ? { primary_action: ouvrir } : {}));
         };
-        if (email) frappe.confirm(`Envoyer cet e-mail maintenant à <b>${ap.email.retenus}</b> client(s) ?`
+        if (email) frappe.confirm(`Envoyer cet e-mail maintenant à <b>${dernier && dernier.email ? dernier.email.clients : ap.email.retenus}</b> client(s) ?`
           + (sms ? " Le SMS, lui, sera seulement préparé." : ""), faire);
         else faire();
       },
@@ -1164,11 +1166,86 @@ class ClientsB2B {
     const compter = () => {
       const n = (d.get_value("message") || "").length;
       const max_m = this.envoi.max_message || 1000;
-      d.fields_dict.compteur.$wrapper.html(`<span class="b2b-muted">${n} caractère(s) sur ${max_m}`
-        + (d.get_value("canal") !== "E-mail" && n ? ` · environ ${n <= 160 ? 1 : Math.ceil(n / 153)} SMS par client` : "") + "</span>");
+      // Le nombre de SMS par client se lit dans l'aperçu : il dépend des valeurs qui remplacent les balises.
+      d.fields_dict.compteur.$wrapper.html(`<span class="b2b-muted">${n} caractère(s) écrits sur ${max_m}</span>`);
     };
-    d.fields_dict.message.$input.on("input", compter);
-    d.fields_dict.canal.$input.on("change", compter);
+    const sans_valeur = (r) => {
+      const x = (r.ecartes || []).find((e) => e.motif === "valeur_absente");
+      return x ? ` · <b>${x.nombre}</b> écarté(s), ${b2b_esc(x.libelle)}` : "";
+    };
+    // Balises : une valeur propre à chaque client (nom, commercial, palier de ristourne…) ou un article à SON prix.
+    // La liste vient du serveur (customization_app.balises_message), la même que dans l'assistant Campagne SMS.
+    const bal = this.envoi.balises || { valeurs: [], articles: [] };
+    d.fields_dict.balises.$wrapper.html(`<div class="b2b-balises"><span class="b2b-muted">Insérer une valeur du client :</span>`
+      + bal.valeurs.map((b) => `<span class="b2b-balise" data-b="${b2b_esc(b.balise)}" title="${b2b_esc(b.balise)}">${b2b_esc(b.libelle)}</span>`).join("")
+      + `<span class="b2b-balise article" title="Le nom d’un article et son prix, celui de la liste de prix de chaque client">➕ Article et prix…</span></div>`);
+    let cible = "message";
+    d.fields_dict.message.$input.on("focus", () => { cible = "message"; });
+    d.fields_dict.sujet.$input.on("focus", () => { cible = "sujet"; });
+    const inserer = async (texte) => {
+      const nom = cible === "sujet" && d.get_value("canal") !== "SMS" ? "sujet" : "message";
+      const el = d.fields_dict[nom].$input[0];
+      const debut = el.selectionStart == null ? el.value.length : el.selectionStart;
+      const fin = el.selectionEnd == null ? debut : el.selectionEnd;
+      await d.set_value(nom, el.value.slice(0, debut) + texte + el.value.slice(fin));
+      el.focus();
+      el.selectionStart = el.selectionEnd = debut + texte.length;
+      compter();
+      apercevoir();
+    };
+    d.fields_dict.balises.$wrapper.on("click", ".b2b-balise:not(.article)", (e) => inserer($(e.currentTarget).attr("data-b")));
+    d.fields_dict.balises.$wrapper.on("click", ".b2b-balise.article", () => {
+      const FORMES = {
+        "Nom et prix du client": (c) => `{{ article(${c}) }} à {{ prix(${c}) }} DT`,
+        "Nom, prix du client et prix public": (c) => `{{ article(${c}) }} à {{ prix(${c}) }} DT au lieu de {{ prix_public(${c}) }} DT`,
+        "Nom seul": (c) => `{{ article(${c}) }}`,
+        "Prix du client seul": (c) => `{{ prix(${c}) }}`,
+      };
+      const p = new frappe.ui.Dialog({
+        title: "Insérer un article",
+        fields: [
+          { fieldname: "item", fieldtype: "Link", options: "Item", label: "Article", reqd: 1,
+            get_query: () => ({ filters: { disabled: 0, is_sales_item: 1, has_variants: 0 } }) },
+          { fieldname: "forme", fieldtype: "Select", label: "Ce qui s’écrit dans le message", reqd: 1,
+            options: Object.keys(FORMES).join("\n"), default: Object.keys(FORMES)[0] },
+          { fieldtype: "HTML", options: '<p class="b2b-muted">Le prix est celui de la liste de prix de chaque client, TTC, comme sur sa fiche client. Un client sans prix pour cet article ne reçoit pas le message.</p>' },
+        ],
+        primary_action_label: "Insérer",
+        primary_action: (v) => { p.hide(); inserer(FORMES[v.forme](JSON.stringify(v.item))); },
+      });
+      p.show();
+    });
+    // Aperçu : le message tel que le liront les premiers clients, et combien n'auront rien faute de valeur.
+    let minuteur = null, tour = 0, dernier = null;
+    const apercevoir = () => {
+      clearTimeout(minuteur);
+      minuteur = setTimeout(async () => {
+        const $a = d.fields_dict.apercu.$wrapper;
+        const message = d.get_value("message") || "";
+        if (!message.trim()) { dernier = null; $a.html(""); return; }
+        const moi = ++tour;
+        let r;
+        try {
+          r = (await frappe.call({ method: ENVOI_API + ".apercu_message", type: "POST",
+            args: { clients, message, sujet: d.get_value("sujet") || "", canal: d.get_value("canal") } })).message || {};
+        } catch (e) { return; }
+        if (moi !== tour) return;
+        dernier = r;
+        if (r.erreur) { $a.html(`<div class="b2b-apercu-msg erreur">⚠️ ${b2b_esc(r.erreur)}</div>`); return; }
+        const absents = [["sms", "le SMS"], ["email", "l’e-mail"]].filter(([k]) => r[k] && r[k].absents).map(([k, quoi]) =>
+          `<div class="b2b-apercu-msg absent">⚠️ <b>${r[k].absents}</b> client(s) ne recevront pas ${quoi}, faute de valeur : `
+          + `${b2b_esc(r[k].exemples_absents.join(" ; "))}${r[k].absents > r[k].exemples_absents.length ? "…" : ""}</div>`).join("");
+        $a.html(`<div class="b2b-muted" style="font-weight:600;margin-top:6px;">Aperçu</div>`
+          + ((r.apercus || []).map((x) => `<div class="b2b-apercu-msg"><b>${b2b_esc(x.nom)}</b> <span class="b2b-muted">· ${x.longueur} car.`
+            + `${d.get_value("canal") !== "E-mail" ? ` · ${x.segments} SMS` : ""}</span>`
+            + `${x.objet ? `<div class="b2b-muted">Objet : ${b2b_esc(x.objet)}</div>` : ""}<div class="texte">${b2b_esc(x.texte)}</div></div>`).join("")
+            || '<div class="b2b-apercu-msg absent">Aucun client coché ne peut recevoir ce message.</div>')
+          + absents);
+      }, 600);
+    };
+    d.fields_dict.message.$input.on("input", () => { compter(); apercevoir(); });
+    d.fields_dict.sujet.$input.on("input", apercevoir);
+    d.fields_dict.canal.$input.on("change", () => { compter(); apercevoir(); });
     d.show();
     compter();
   }

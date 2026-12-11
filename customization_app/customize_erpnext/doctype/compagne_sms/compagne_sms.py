@@ -511,7 +511,10 @@ class CompagneSMS(Document):
         if not self.message:
             frappe.throw(_("Merci de saisir un message."))
 
+        from customization_app import balises_message
+
         template = self.message
+        sans_valeur = []           # clients écartés : une balise du message n'a pas de valeur pour eux
         total_numbers = 0          # nombre total de numéros appelés
         total_segments = 0         # nombre total de SMS (segments de 160 caractères)
         dry_run_log = []
@@ -528,20 +531,6 @@ class CompagneSMS(Document):
             nom_client = row.nom_client or ""
             group_client = row.group_client or ""
 
-            if customer_name:
-                ristourne_acc = get_ristourne_acc(customer_name)
-                ristourne_uti = get_ristourne_uti(customer_name)
-            else:
-                ristourne_acc = 0.0
-                ristourne_uti = 0.0
-
-            context = {
-                "nom_client": nom_client,
-                "group_client": group_client,
-                "ristourne_acc": ristourne_acc,
-                "ristourne_uti": ristourne_uti,
-            }
-
             # Numéros nets (8 chiffres tunisiens)
             nums_valides = traiter_numero_tel(row.liste_tel)
             if not nums_valides:
@@ -550,8 +539,14 @@ class CompagneSMS(Document):
             # 👉 Ajout du prefixe international '216' pour chaque numéro
             nums_to_send = [f"216{n}" for n in nums_valides]
 
-            # Rendu du message avec le contexte
-            msg_text = frappe.render_template(template, context)
+            # Rendu du message : les mêmes balises que l'assistant (customization_app.balises_message — valeurs du
+            # client, articles, prix de sa liste). Un client sans valeur pour une balise ne reçoit rien : pas de
+            # message à trou. Il est listé à la fin.
+            try:
+                msg_text = balises_message.rendre(template, customer_name, nom_client, group_client, row.get("secteur") or "")
+            except balises_message.ValeurAbsente as e:
+                sans_valeur.append(f"{nom_client} : {e}")
+                continue
 
             # Nombre de segments pour CE message
             segments = max(1, math.ceil(len(msg_text) / 160.0))
@@ -569,6 +564,10 @@ class CompagneSMS(Document):
 
         # 👉 On met le total des SMS segments dans le champ nombre_total_compagne
         self.nombre_total_compagne = total_segments
+        if sans_valeur:
+            frappe.msgprint(_("{0} client(s) n'ont rien reçu, faute de valeur pour une balise du message :<br>{1}").format(
+                len(sans_valeur), "<br>".join(frappe.utils.escape_html(x) for x in sans_valeur[:30])),
+                title=_("Clients écartés"), indicator="orange")
 
         if DRY_RUN or simulation_dev():
             log_text = "<br>".join(dry_run_log) if dry_run_log else _("Aucun destinataire valide.")

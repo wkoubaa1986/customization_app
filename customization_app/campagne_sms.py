@@ -16,14 +16,14 @@ import frappe
 from frappe import _
 from frappe.utils import cint, now_datetime, nowdate
 
-from customization_app import modeles_sms
+from customization_app import balises_message, modeles_sms
 from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import (
     envoyer_sms_verifie, get_ristourne_acc, get_ristourne_uti, is_customer_authorized_from_dict, normaliser_sms,
     simulation_dev, traiter_numero_tel)
 
 DOCTYPE = "Compagne SMS"
 ROLES = ("System Manager", "Sales Manager")
-BALISES = ["{{ nom_client }}", "{{ group_client }}", "{{ secteur }}", "{{ ristourne_acc }}", "{{ ristourne_uti }}"]
+BALISES = ["{{ %s }}" % n for n, _l in balises_message.BALISES]   # les mêmes partout : customization_app.balises_message
 APERCU_MAX = 5
 LOT_REALTIME = 5
 
@@ -55,6 +55,7 @@ def options():
                               order_by="creation desc", limit=12)
     emp = frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "cell_number")
     return {"groupes": groupes, "secteurs": secteurs, "recentes": recentes, "balises": BALISES,
+            "balises_detail": balises_message.pour_ecran(),
             "simulation": simulation_dev(), "mon_numero": (traiter_numero_tel(emp or "") or [""])[0]}
 
 
@@ -136,16 +137,10 @@ def rechercher_clients(texte):
 
 # ── 2. Message ───────────────────────────────────────────────────────────────
 
-def contexte(client: str, nom: str, groupe: str, secteur: str = "") -> dict:
-    return {"nom_client": nom or "", "group_client": groupe or "", "secteur": secteur or "",
-            "ristourne_acc": get_ristourne_acc(client) if client else 0.0, "ristourne_uti": get_ristourne_uti(client) if client else 0.0}
-
-
-def rendre(message: str, ctx: dict) -> str:
-    try:
-        return frappe.render_template(message or "", ctx)
-    except Exception as e:
-        frappe.throw(_("Balise ou syntaxe invalide dans le message : {0}").format(str(e)[:120]))
+def rendre_pour(message: str, client: str, nom: str, groupe: str, secteur: str = "") -> str:
+    """Le message d'un client, avec toutes les balises (valeurs du client, articles, prix de SA liste).
+    `balises_message.ValeurAbsente` : ce client n'a pas de valeur pour une balise, il ne doit rien recevoir."""
+    return balises_message.rendre(message, client, nom, groupe, secteur)
 
 
 @frappe.whitelist()
@@ -155,7 +150,13 @@ def apercu(message, lignes=None):
     lignes = [l for l in _json(lignes, []) if not l.get("exclu")]
     out, total_segments, total_numeros = [], 0, 0
     for l in lignes[:APERCU_MAX]:
-        texte = rendre(message, contexte(l.get("client"), l.get("nom"), l.get("groupe"), l.get("secteur")))
+        try:
+            texte = rendre_pour(message, l.get("client"), l.get("nom"), l.get("groupe"), l.get("secteur"))
+        except balises_message.ValeurAbsente as e:
+            # Pas de trou dans un message : ce client ne recevra rien, on le dit dans l'aperçu.
+            out.append({"nom": l.get("nom"), "texte": "⚠️ Ne recevra rien : %s." % e, "absent": 1,
+                        "analyse": modeles_sms.analyser("")})
+            continue
         out.append({"nom": l.get("nom"), "texte": texte, "analyse": modeles_sms.analyser(texte)})
     # Estimation : le rendu change peu d'un client à l'autre (nom) → segments du plus long aperçu × numéros.
     seg = max((a["analyse"]["segments"] for a in out), default=modeles_sms.analyser(message or "")["segments"])
@@ -212,7 +213,10 @@ def envoyer_test(numero, message, client=None, nom=None, groupe=None):
     nums = traiter_numero_tel(numero or "")
     if not nums:
         frappe.throw(_("Numéro de test invalide (mobile tunisien à 8 chiffres)."))
-    texte = rendre(message, contexte(client, nom or "Ahmed Farhat", groupe or "Individuel"))
+    try:
+        texte = rendre_pour(message, client, nom or "Ahmed Farhat", groupe or "Individuel")
+    except balises_message.ValeurAbsente as e:
+        frappe.throw(_("Le client du test n'a pas de valeur pour une balise ({0}) : choisissez-en un autre.").format(e))
     statut, detail = _envoyer_un(nums[0], texte)
     return {"statut": statut, "detail": detail, "texte": texte, "analyse": modeles_sms.analyser(texte)}
 
@@ -243,7 +247,7 @@ def _executer(name):
             frappe.db.set_value("SMS client", r.name, {"statut_envoi": "Sans numéro", "envoye_le": now_datetime()}, update_modified=False)
             continue
         try:
-            texte = rendre(doc.message, contexte(r.client, r.nom_client, r.group_client, r.get("secteur")))
+            texte = rendre_pour(doc.message, r.client, r.nom_client, r.group_client, r.get("secteur"))
         except Exception as e:
             echecs += 1
             frappe.db.set_value("SMS client", r.name, {"statut_envoi": "Échec", "detail": str(e)[:200], "envoye_le": now_datetime()}, update_modified=False)

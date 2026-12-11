@@ -54,25 +54,15 @@ class TestRepartir(unittest.TestCase):
             self.assertEqual(total, len(fiches))
 
 
-class TestTextes(unittest.TestCase):
-    def test_le_nom_du_client_est_remplace(self):
-        self.assertEqual(EG.texte_pour("Bonjour {{ nom_client }}, promo.", "Sté X"), "Bonjour Sté X, promo.")
-        self.assertEqual(EG.texte_pour("Bonjour {{nom_client}} !", "Y"), "Bonjour Y !")
-
-    def test_sans_variable_le_message_est_rendu_tel_quel(self):
-        self.assertEqual(EG.texte_pour("  Bonjour à tous.  ", "X"), "Bonjour à tous.")
-
-    def test_un_nom_avec_antislash_ne_casse_rien(self):
-        self.assertEqual(EG.texte_pour("{{ nom_client }}", r"A\1B"), r"A\1B")
-
+class TestPageEmail(unittest.TestCase):
     def test_la_page_email_echappe_le_html_et_garde_les_paragraphes(self):
-        page = EG.page_email("Bonjour {{ nom_client }},\n\nNouveau <b>tarif</b>.\nÀ bientôt.", "A & B", "Aqua World", "71 000 000")
+        page = EG.page_email("Bonjour A & B,\n\nNouveau <b>tarif</b>.\nÀ bientôt.", "Aqua World", "71 000 000")
         self.assertIn("<p>Bonjour A &amp; B,</p>", page)
         self.assertIn("Nouveau &lt;b&gt;tarif&lt;/b&gt;.<br>À bientôt.", page)
         self.assertIn("Aqua World · 71 000 000", page)
 
     def test_la_page_email_sans_signature(self):
-        self.assertNotIn("border-top", EG.page_email("Bonjour", "X"))
+        self.assertNotIn("border-top", EG.page_email("Bonjour"))
 
 
 if __name__ == "__main__":
