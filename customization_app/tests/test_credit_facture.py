@@ -36,6 +36,18 @@ def mouvement(dt="Payment Entry", nom="PE", montant=-100, **champs):
 
 
 class TestCreditFacture(TestCase):
+    def test_dates_des_encaissements_reels_sans_ajustement_ni_titre_en_attente(self):
+        mouvements = [mouvement("Sales Invoice", "FAC", 113),
+                      mouvement(nom="CASH", montant=-1, paid_to="Caisse", mode_of_payment="Espèces", posting_date="2026-12-01"),
+                      mouvement(nom="CHQ", montant=-112, mode_of_payment="Chèque",
+                                posting_date="2026-12-02", clearance_date="2026-12-03"),
+                      mouvement("Journal Entry", "AJUST", montant=-5),
+                      mouvement(nom="PAPIER", montant=-25, paid_to="Chèques - A&S", mode_of_payment="Chèque")]
+        def bilan(jour):
+            return C.bilan(facture(), mouvements, {"Banque"}, {"Caisse"}, jour, avec_dates=True)
+        self.assertEqual(bilan("2026-12-02")["encaissements"], [(getdate("2026-12-01"), 1)])
+        self.assertEqual(bilan("2026-12-03")["encaissements"], [(getdate("2026-12-01"), 1), (getdate("2026-12-03"), 112)])
+
     def test_lecture_carte_groupee_sur_deux_factures(self):
         docs = [facture(name=n) for n in ("F1", "F2")]
         lignes = []

@@ -105,7 +105,7 @@ def _date_encaissement(m, compte, banques):
     return depot
 
 
-def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset()):
+def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset(), avec_dates=False):
     """Le grand livre d'imputation est en devise du compte client (avances réconciliées incluses)."""
     limite = getdate(facture.due_date)
     jour = getdate(jour)
@@ -120,6 +120,7 @@ def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset()):
     impaye = False
     origine = False
     recus = set()
+    encaissements = []
     for m in mouvements:
         montant = -flt(m.amount_in_account_currency)
         if m.voucher_type == "Sales Invoice" and m.voucher_no == facture.name:
@@ -140,6 +141,8 @@ def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset()):
             ajustements += montant
         elif encaisse:
             recu = getdate(m.posting_date) if carte else _date_encaissement(m, compte, banques)
+            if avec_dates and recu <= jour:
+                encaissements.append((recu, montant))
             recus.add(m.voucher_no)
             if recu > getdate(jour):
                 attente += montant
@@ -226,7 +229,8 @@ def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset()):
                 retard=retard_ouvert if etat == "hors" else dernier_retard if etat == "retard" else 0,
                 a_couvrir=flt(courant, 3) if origine else None, avances=flt(avances, 3),
                 a_temps=flt(ponctuel, 3), tardif=flt(tardif, 3), ajustements=flt(ajustements, 3),
-                solde=None if etat == "a_rapprocher" else reste, hors_retenue=hors_retenue)
+                solde=None if etat == "a_rapprocher" else reste, hors_retenue=hors_retenue,
+                **({"encaissements": sorted(encaissements)} if avec_dates else {}))
 
 
 def _receptions_archivees(factures, groupes, banques, jour):
@@ -262,7 +266,7 @@ def _receptions_archivees(factures, groupes, banques, jour):
                     m.custom_reception_reglement_le = reception
 
 
-def lire(factures, jour):
+def lire(factures, jour, *, avec_dates=False):
     if not factures:
         return {}
     groupes = defaultdict(list)
@@ -287,7 +291,7 @@ def lire(factures, jour):
     recus = {m.voucher_no: m for mouvements in groupes.values() for m in mouvements
              if m.voucher_type == "Payment Entry" and m.payment_type == "Receive"}
     cartes = cartes_encaissees(recus, jour) if recus else set()
-    return {f.name: bilan(f, groupes[f.name], banques, caisses, jour, cartes=cartes) for f in factures}
+    return {f.name: bilan(f, groupes[f.name], banques, caisses, jour, cartes=cartes, avec_dates=avec_dates) for f in factures}
 
 
 @frappe.whitelist()

@@ -135,6 +135,87 @@ class TestDetteReconnueSansDate(TestCase):
 
 
 class TestBadgeSelonProfil(TestCase):
+    def test_avoir_affecte_a_sa_date_et_retour_apres_reglement_integral(self):
+        vente = dict(source(), dettes=[], total=95, bls_avec_retour=["BL"])
+        avoir = frappe._dict(commande="SO", piece="JE", ttc=100, montant=100, jour=date(2026, 11, 1))
+        with patch.object(frappe.db, "sql", return_value=[avoir]):
+            B._reglements_directs({"SO": vente}, "C", JOUR)
+        self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR), ([], False))
+        vente = dict(source(), dettes=[])
+        avoir.jour = date(2026, 11, 20)
+        with patch.object(frappe.db, "sql", return_value=[avoir]):
+            B._reglements_directs({"SO": vente}, "C", JOUR)
+        termes, doute = B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR)
+        self.assertFalse(doute)
+        self.assertEqual((termes[0]["tardif"], termes[0]["retard"], termes[0]["reste"]), (100, 4, 0))
+
+    def test_especes_affectees_le_jour_de_la_vente_malgre_la_ligne_negative(self):
+        for montant, doute in [(100, False), (95, True)]:
+            with self.subTest(montant=montant):
+                vente = dict(source([dict(piece="PE", jour="2026-11-01", montant=montant, cibles=[])]),
+                             total=100, fifo_fiable=False, dettes=[])
+                vente["livraisons"][0]["montant"] = 110
+                recu = frappe._dict(commande="SO", piece="PE", jour=date(2026, 11, 1), ttc=100)
+                with patch.object(frappe.db, "sql", side_effect=[[], [recu]]):
+                    B._reglements_directs({"SO": vente}, "C", JOUR)
+                self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR), ([], doute))
+
+    def test_paiements_groupes_avec_deux_echeances_distinctes(self):
+        dates = [(date(2026, 1, 6), 1), (date(2026, 1, 7), 112)]
+        def comptant(_):
+            return {"jours_dette": 0, "jours_echeance": 0}
+        def terme(montant, jour, encaissements):
+            vente = dict(total=montant, livraisons=[dict(bl="BL", jour=jour, montant=montant)])
+            return B._terme_facture_groupee(vente, comptant, encaissements)
+        premier = terme(50, "2026-01-05", dates)
+        second = terme(63, "2026-01-06", dates)
+        self.assertEqual((premier["tardif"], premier["retard"], second["tardif"], second["retard"]), (50, 2, 62, 1))
+        self.assertEqual(B.classer([premier, second], 0, False, 0, JOUR)["badge"], "Mauvais payeur")
+        # Si 49 DT étaient déjà payés, la première commande pourrait avoir entre 1 et 50 DT en retard.
+        dates = [(date(2026, 1, 5), 49), (date(2026, 1, 7), 64)]
+        self.assertIsNone(terme(50, "2026-01-05", dates))
+        self.assertEqual(terme(63, "2026-01-07", dates)["tardif"], 0)
+
+    def test_ecart_ancien_et_echeance_de_janvier_sur_bl_de_decembre(self):
+        vente = dict(source(), dettes=[], fifo_fiable=False)
+        vente["livraisons"][0]["jour"] = "2025-12-20"
+        self.assertEqual(B.evaluer_vente(vente, lambda _: {"jours_dette": 7, "jours_echeance": 7}, {}, JOUR), ([], False))
+        self.assertEqual(B.evaluer_vente(vente, lambda _: {"jours_dette": 7, "jours_echeance": 15}, {}, JOUR),
+                         ([], True))
+        vente.update(fifo_fiable=True, couvertures=[dict(piece="CASH", montant=100, jour="2026-01-15", cibles=[])])
+        lignes, doute = B.evaluer_vente(vente, lambda _: {"jours_dette": 15, "jours_echeance": 15},
+                                         {"CASH": frappe._dict(mode_of_payment="Espèces")}, JOUR)
+        self.assertFalse(doute)
+        self.assertEqual(B.classer(lignes, 0, doute, 0, JOUR)["badge"], "À surveiller")
+
+    def test_dette_du_jour_avec_ancienne_traite_encaissee(self):
+        ancienne = dict(source([dict(piece="TRAITE", jour="2026-12-01", montant=100, cibles=[])]), dettes=[])
+        actuelle = dict(source(), dettes=[dict(montant=100, nature="Dettes", jour=JOUR)],
+                        livraisons=[dict(bl="NOUVEAU", montant=100, jour=JOUR)])
+        piece = frappe._dict(name="TRAITE", mode_of_payment="Chèque", paid_to="Banque",
+                             clearance_date="2026-12-01")
+        with patch.object(frappe.db, "sql_list", return_value=["A", "B"]), \
+                patch.object(frappe, "get_all", side_effect=lambda dt, **kw: [piece] if dt == "Payment Entry" else []), \
+                patch.object(B, "accords_valides", return_value={}), \
+                patch.object(B, "lire_commandes", return_value={"A": ancienne, "B": actuelle}), \
+                patch.object(B, "comptes_bancaires_reglement", return_value={"Banque"}), \
+                patch.object(B, "_ventilation_ouverte", return_value={}), \
+                patch("customization_app.fiabilite_paiement.titres_rejetes", return_value=(0, 0, [])), \
+                patch("customization_app.api._repartition_par_compte", return_value={"total": 100}), \
+                patch("customization_app.rapport_prime._dettes_ouvertes", return_value={}):
+            def badge(jour=JOUR):
+                return B.paiement("C", jour, config=CONFIG, groupe="Compte Pro", decisions_pertes={})
+            r = badge()
+            self.assertEqual(r["badge"], "Dette en cours")
+            self.assertIn("titres déjà encaissés", r["detail"])
+            self.assertEqual(badge(date(2026, 12, 11))["badge"], "Dette en cours")
+            self.assertEqual(badge(date(2026, 12, 26))["badge"], B.RETARD)
+            actuelle["dettes"][0]["jour"] = "2026-12-09"
+            self.assertEqual(badge()["badge"], B.RAPPROCHER)
+            actuelle["dettes"][0]["jour"] = JOUR
+            piece.paid_to = "Inconnu"
+            self.assertEqual(badge()["badge"], B.RAPPROCHER)
+
     def test_decision_neutre_sur_la_seule_piece_designee(self):
         debut = "2026-11-01"
         vente = dict(source(), total=100, dettes=[], couvertures=[
