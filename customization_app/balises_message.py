@@ -9,7 +9,10 @@ l'assistant « Campagne SMS » (`campagne_sms`) et l'ancien bouton « Envoyer SM
 - Valeurs du client : `{{ nom_client }}`, `{{ commercial }}`, `{{ dernier_achat }}`, `{{ ca_annee }}`,
   `{{ ristourne_acc }}`, `{{ ristourne_uti }}`, `{{ taux_ristourne }}`, `{{ manque_palier }}`, `{{ taux_suivant }}`…
 - Articles : `{{ article("CODE") }}` (son nom), `{{ prix("CODE") }}` (le prix TTC de la liste de prix DU CLIENT, le
-  même que sur sa fiche client), `{{ prix_public("CODE") }}` (liste « Vente standard »).
+  même que sur sa fiche client), `{{ prix_public("CODE") }}` (liste « Vente standard »), `{{ remise("CODE") }}`
+  (sa remise sur le prix public, en %), `{{ remises_quantite("CODE") }}` (« -5 % dès 3, -10 % dès 8 » : les
+  remises par quantité de SA liste de prix, donc de son groupe — les mêmes règles que sa fiche client),
+  `{{ prix_quantite("CODE", 10) }}` (son prix à la pièce pour 10, remise par quantité déduite).
 
 RÈGLE : un message ne part jamais avec un trou. Si une balise du message n'a pas de valeur pour un client (pas de
 commercial, jamais acheté, pas de palier suivant, pas de prix dans sa liste…), CE client ne reçoit rien et il est
@@ -40,6 +43,21 @@ FONCTIONS = (
     ("article", "Nom de l’article"),
     ("prix", "Prix du client (TTC)"),
     ("prix_public", "Prix public (TTC)"),
+    ("remise", "Remise du client sur le prix public (%)"),
+    ("remises_quantite", "Remises par quantité de sa liste de prix"),
+    ("prix_quantite", "Prix du client à partir d’une quantité"),
+)
+# Ce que la fenêtre « Insérer un article » propose d'écrire : (libellé, modèle, demande une quantité).
+# __CODE__ et __QTE__ sont remplacés à l'écran par l'article et la quantité choisis.
+FORMES_ARTICLE = (
+    ("Nom et prix du client", "{{ article(__CODE__) }} à {{ prix(__CODE__) }} DT", 0),
+    ("Nom, prix du client et prix public", "{{ article(__CODE__) }} à {{ prix(__CODE__) }} DT au lieu de {{ prix_public(__CODE__) }} DT", 0),
+    ("Nom, prix du client et remises par quantité", "{{ article(__CODE__) }} à {{ prix(__CODE__) }} DT, {{ remises_quantite(__CODE__) }}", 0),
+    ("Nom et prix à partir d’une quantité", "{{ article(__CODE__) }} à {{ prix_quantite(__CODE__, __QTE__) }} DT pièce dès __QTE__", 1),
+    ("Remises par quantité seules", "{{ remises_quantite(__CODE__) }}", 0),
+    ("Remise du client sur le prix public", "{{ remise(__CODE__) }} %", 0),
+    ("Nom seul", "{{ article(__CODE__) }}", 0),
+    ("Prix du client seul", "{{ prix(__CODE__) }}", 0),
 )
 LIBELLES = dict(BALISES)
 # Lues dans la ligne « Activité clients » du client (clients_b2b), quand il est B2B.
@@ -87,6 +105,39 @@ def jour(v) -> str | None:
     if len(texte) != 10:
         return None
     return "%s/%s/%s" % (texte[8:10], texte[5:7], texte[0:4])
+
+
+def texte_remises(paliers: list | None) -> str | None:
+    """[{min_qty, pct}, …] → « -5 % dès 3, -10 % dès 8, -15 % dès 15 ». Un seuil par quantité (la meilleure remise),
+    et seulement les seuils qui font gagner plus que le précédent. None s'il n'y a rien à annoncer. PURE."""
+    par_seuil = {}
+    for p in paliers or []:
+        seuil, pct = float(p.get("min_qty") or 1), float(p.get("pct") or 0)
+        if pct > par_seuil.get(seuil, 0):
+            par_seuil[seuil] = pct
+    morceaux, mieux = [], 0.0
+    for seuil in sorted(par_seuil):
+        if par_seuil[seuil] > mieux:
+            mieux = par_seuil[seuil]
+            morceaux.append("-%s %% dès %s" % (taux(mieux), taux(seuil)))
+    return ", ".join(morceaux) or None
+
+
+def remise_pour(paliers: list | None, qte) -> float:
+    """La remise (en %) atteinte pour cette quantité : la meilleure des règles dont le seuil est atteint et le
+    plafond (max_qty) non dépassé. 0 s'il n'y en a pas. PURE."""
+    qte = float(qte or 0)
+    return max((float(p.get("pct") or 0) for p in paliers or []
+                if float(p.get("min_qty") or 1) <= qte and (not p.get("max_qty") or qte <= float(p["max_qty"]))),
+               default=0.0)
+
+
+def remise_sur_public(prix_client, prix_public) -> float | None:
+    """La remise du client sur le prix public, en %, arrondie au dixième ; None s'il n'y en a pas. PURE."""
+    if not prix_client or not prix_public or float(prix_public) <= 0:
+        return None
+    r = round((float(prix_public) - float(prix_client)) / float(prix_public) * 100, 1)
+    return r if r > 0 else None
 
 
 def valeurs_ligne(ligne: dict | None) -> dict:
@@ -166,6 +217,17 @@ def _liste_du_client(client: str) -> str:
     return m[client]
 
 
+def _paliers(code: str, liste: str) -> list:
+    """Les remises par quantité de l'article dans cette liste de prix : les règles de la fiche client."""
+    from booking_ristourne.catalogue_client import _remises_quantite
+
+    m = _memoire("paliers")
+    if (liste, code) not in m:
+        groupe = frappe.db.get_value("Item", code, "item_group")
+        m[(liste, code)] = _remises_quantite([{"item_code": code, "item_group": groupe}], liste).get(code) or []
+    return m[(liste, code)]
+
+
 def _fonctions(client: str) -> dict:
     def article(code):
         return _nom_article(str(code))
@@ -186,7 +248,38 @@ def _fonctions(client: str) -> dict:
             frappe.throw(_("Pas de prix public pour l'article {0}.").format(code))
         return montant(p)
 
-    return {"article": article, "prix": prix, "prix_public": prix_public}
+    def remise(code):
+        code, liste = str(code), _liste_du_client(client)
+        _nom_article(code)
+        r = remise_sur_public(_prix_liste(code, liste), _prix_liste(code, LISTE_PUBLIQUE))
+        if r is None:
+            raise ValeurAbsente(_("pas de remise sur {0} dans sa liste « {1} »").format(code, liste))
+        return taux(r)
+
+    def remises_quantite(code):
+        code, liste = str(code), _liste_du_client(client)
+        _nom_article(code)
+        texte = texte_remises(_paliers(code, liste))
+        if not texte:
+            raise ValeurAbsente(_("pas de remise par quantité sur {0} dans sa liste « {1} »").format(code, liste))
+        return texte
+
+    def prix_quantite(code, quantite):
+        code, liste = str(code), _liste_du_client(client)
+        _nom_article(code)
+        try:
+            quantite = float(quantite)
+        except (TypeError, ValueError):
+            quantite = 0
+        if quantite <= 0:
+            frappe.throw(_("Quantité invalide pour le prix de {0}.").format(code))
+        p = _prix_liste(code, liste)
+        if not p:
+            raise ValeurAbsente(_("pas de prix pour {0} dans sa liste « {1} »").format(code, liste))
+        return montant(round(p * (1 - remise_pour(_paliers(code, liste), quantite) / 100.0), 3))
+
+    return {"article": article, "prix": prix, "prix_public": prix_public, "remise": remise,
+            "remises_quantite": remises_quantite, "prix_quantite": prix_quantite}
 
 
 def contexte(client: str, nom: str, groupe: str, secteur: str = "", message: str | None = None,
@@ -245,4 +338,31 @@ def rendre(message: str, client: str, nom: str, groupe: str, secteur: str = "", 
 def pour_ecran() -> dict:
     """Les pastilles à montrer sous le message."""
     return {"valeurs": [{"balise": "{{ %s }}" % n, "libelle": l} for n, l in BALISES],
-            "articles": [{"fonction": n, "libelle": l} for n, l in FONCTIONS]}
+            "articles": [{"fonction": n, "libelle": l} for n, l in FONCTIONS],
+            "formes": [{"libelle": l, "modele": m, "quantite": q} for l, m, q in FORMES_ARTICLE]}
+
+
+@frappe.whitelist()
+def exemple_article(article: str, quantite=None) -> dict:
+    """Pour la fenêtre « Insérer un article » : ce que chaque liste de prix (donc chaque groupe de clients) lira
+    pour cet article — prix, remise sur le prix public, remises par quantité, prix pour la quantité demandée."""
+    if not frappe.has_permission("Compagne SMS", "create"):
+        frappe.throw(_("Réservé à qui peut créer une campagne SMS."), frappe.PermissionError)
+    article = (article or "").strip()
+    nom = _nom_article(article)
+    try:
+        quantite = float(quantite or 0)
+    except (TypeError, ValueError):
+        quantite = 0
+    listes = frappe.get_all("Price List", filters={"selling": 1, "enabled": 1}, pluck="name", order_by="name")
+    public = _prix_liste(article, LISTE_PUBLIQUE)
+    lignes = []
+    for liste in sorted(listes, key=lambda x: (x == LISTE_PUBLIQUE, x)):
+        p = _prix_liste(article, liste)
+        paliers = _paliers(article, liste)
+        r = remise_sur_public(p, public) if liste != LISTE_PUBLIQUE else None
+        lignes.append({"liste": liste, "prix": montant(p) if p else None, "remise": taux(r) if r else None,
+                       "remises_quantite": texte_remises(paliers),
+                       "prix_quantite": montant(round(p * (1 - remise_pour(paliers, quantite) / 100.0), 3))
+                       if p and quantite > 0 else None})
+    return {"article": article, "nom": nom, "quantite": quantite or None, "lignes": lignes}

@@ -39,7 +39,7 @@ class CampagneSMS {
     // Balises : valeurs du client et articles à SON prix (customization_app.balises_message, la même liste partout).
     const detail = o.balises_detail || { valeurs: (o.balises || []).map((b) => ({ balise: b, libelle: b })), articles: [] };
     this.$("#cs-balises").html(detail.valeurs.map((b) => `<span class="cs-balise" data-b="${cs_esc(b.balise)}" title="${cs_esc(b.balise)}">${cs_esc(b.libelle)}</span>`).join("")
-      + ((detail.articles || []).length ? `<span class="cs-balise cs-article" title="Le nom d’un article et son prix, celui de la liste de prix de chaque client">➕ Article et prix…</span>` : ""));
+      + ((detail.articles || []).length ? `<span class="cs-balise cs-article" title="Le nom d’un article et son prix, celui de la liste de prix de chaque client">➕ Article, prix et remises…</span>` : ""));
     if (o.mon_numero) this.$("#cs-test-num").val(o.mon_numero);
     this.rendre_recentes(o.recentes || []);
     const nom = frappe.route_options && frappe.route_options.campagne;
@@ -87,24 +87,47 @@ class CampagneSMS {
     };
     this.$("#cs-balises").on("click", ".cs-balise:not(.cs-article)", (e) => inserer($(e.currentTarget).attr("data-b")));
     this.$("#cs-balises").on("click", ".cs-article", () => {
-      const FORMES = {
-        "Nom et prix du client": (c) => `{{ article(${c}) }} à {{ prix(${c}) }} DT`,
-        "Nom, prix du client et prix public": (c) => `{{ article(${c}) }} à {{ prix(${c}) }} DT au lieu de {{ prix_public(${c}) }} DT`,
-        "Nom seul": (c) => `{{ article(${c}) }}`,
-        "Prix du client seul": (c) => `{{ prix(${c}) }}`,
-      };
+      const formes = ((this.options || {}).balises_detail || {}).formes || [];
+      if (!formes.length) return;
+      const avec_quantite = formes.filter((f) => f.quantite).map((f) => f.libelle);
       const p = new frappe.ui.Dialog({
         title: "Insérer un article",
         fields: [
           { fieldname: "item", fieldtype: "Link", options: "Item", label: "Article", reqd: 1,
-            get_query: () => ({ filters: { disabled: 0, is_sales_item: 1, has_variants: 0 } }) },
+            get_query: () => ({ filters: { disabled: 0, is_sales_item: 1, has_variants: 0 } }), onchange: () => exemple() },
           { fieldname: "forme", fieldtype: "Select", label: "Ce qui s’écrit dans le message", reqd: 1,
-            options: Object.keys(FORMES).join("\n"), default: Object.keys(FORMES)[0] },
-          { fieldtype: "HTML", options: '<p class="text-muted">Le prix est celui de la liste de prix de chaque client, TTC, comme sur sa fiche client. Un client sans prix pour cet article ne reçoit pas le message.</p>' },
+            options: formes.map((f) => f.libelle).join("\n"), default: formes[0].libelle, onchange: () => exemple() },
+          { fieldname: "quantite", fieldtype: "Int", label: "Quantité", default: 10,
+            depends_on: "eval:" + JSON.stringify(avec_quantite) + ".includes(doc.forme)", onchange: () => exemple() },
+          { fieldname: "exemple", fieldtype: "HTML" },
         ],
         primary_action_label: "Insérer",
-        primary_action: (v) => { p.hide(); inserer(FORMES[v.forme](JSON.stringify(v.item))); },
+        primary_action: (v) => {
+          const f = formes.find((x) => x.libelle === v.forme);
+          if (!f) return;
+          if (f.quantite && !(v.quantite > 0)) { frappe.msgprint("Indiquez la quantité."); return; }
+          p.hide();
+          inserer(f.modele.split("__CODE__").join(JSON.stringify(v.item)).split("__QTE__").join(String(v.quantite || "")));
+        },
       });
+      // Exemple chiffré : ce que lira chaque groupe de clients, selon sa liste de prix (prix TTC, remises par quantité).
+      let tour_exemple = 0;
+      const exemple = async () => {
+        const $e = p.fields_dict.exemple.$wrapper, article = p.get_value("item");
+        if (!article) { $e.html(""); return; }
+        const moi = ++tour_exemple;
+        const quantite = avec_quantite.includes(p.get_value("forme")) ? p.get_value("quantite") : null;
+        let r;
+        try {
+          r = (await frappe.call({ method: "customization_app.balises_message.exemple_article", args: { article, quantite } })).message;
+        } catch (e) { return; }
+        if (moi !== tour_exemple || !r) return;
+        const v = (x) => (x == null ? '<span class="text-muted">—</span>' : cs_esc(x));
+        $e.html(`<div class="text-muted" style="font-weight:600;margin-bottom:4px;">Exemple — ${cs_esc(r.nom)} : ce que lira chaque client, selon sa liste de prix</div>
+          <table class="table table-bordered" style="font-size:12px;margin-bottom:4px;"><thead><tr><th>Liste de prix du client</th><th>Prix TTC</th><th>Remise sur le prix public</th><th>Remises par quantité</th>${r.quantite ? `<th>Prix pièce pour ${cs_esc(r.quantite)}</th>` : ""}</tr></thead>
+          <tbody>${r.lignes.map((l) => `<tr><td>${cs_esc(l.liste)}</td><td>${v(l.prix)}</td><td>${l.remise ? "-" + cs_esc(l.remise) + " %" : v(null)}</td><td>${v(l.remises_quantite)}</td>${r.quantite ? `<td>${v(l.prix_quantite)}</td>` : ""}</tr>`).join("")}</tbody></table>
+          <div class="text-muted">Un tiret = pas de valeur : ces clients ne recevront pas un message qui l’utilise.</div>`);
+      };
       p.show();
     });
     let t2;

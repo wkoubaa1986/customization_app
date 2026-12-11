@@ -46,6 +46,48 @@ class TestFormats(unittest.TestCase):
         self.assertIsNone(BM.jour(""))
 
 
+PALIERS = [{"min_qty": 3.0, "max_qty": 7.0, "pct": 5.0}, {"min_qty": 8.0, "max_qty": 14.0, "pct": 10.0},
+           {"min_qty": 15.0, "max_qty": None, "pct": 15.0}]
+
+
+class TestRemises(unittest.TestCase):
+    def test_le_texte_des_remises_par_quantite(self):
+        self.assertEqual(BM.texte_remises(PALIERS), "-5 % dès 3, -10 % dès 8, -15 % dès 15")
+
+    def test_le_texte_est_trie_meme_si_les_regles_ne_le_sont_pas(self):
+        self.assertEqual(BM.texte_remises(list(reversed(PALIERS))), "-5 % dès 3, -10 % dès 8, -15 % dès 15")
+
+    def test_un_seuil_qui_ne_fait_rien_gagner_de_plus_n_est_pas_annonce(self):
+        paliers = [{"min_qty": 5, "pct": 10}, {"min_qty": 10, "pct": 10}, {"min_qty": 10, "pct": 8}, {"min_qty": 20, "pct": 12.5}]
+        self.assertEqual(BM.texte_remises(paliers), "-10 % dès 5, -12,5 % dès 20")
+
+    def test_sans_regle_rien_a_annoncer(self):
+        self.assertIsNone(BM.texte_remises([]))
+        self.assertIsNone(BM.texte_remises(None))
+
+    def test_la_remise_atteinte_pour_une_quantite(self):
+        self.assertEqual(BM.remise_pour(PALIERS, 2), 0.0)
+        self.assertEqual(BM.remise_pour(PALIERS, 3), 5.0)
+        self.assertEqual(BM.remise_pour(PALIERS, 7), 5.0)
+        self.assertEqual(BM.remise_pour(PALIERS, 10), 10.0)
+        self.assertEqual(BM.remise_pour(PALIERS, 500), 15.0)
+        self.assertEqual(BM.remise_pour([], 10), 0.0)
+
+    def test_la_remise_du_client_sur_le_prix_public(self):
+        self.assertEqual(BM.remise_sur_public(95, 120), 20.8)
+        self.assertIsNone(BM.remise_sur_public(120, 120))        # même prix : pas de remise à annoncer
+        self.assertIsNone(BM.remise_sur_public(130, 120))
+        self.assertIsNone(BM.remise_sur_public(None, 120))
+        self.assertIsNone(BM.remise_sur_public(95, None))
+
+    def test_chaque_forme_proposee_n_appelle_que_des_fonctions_connues(self):
+        connues = {f for f, _l in BM.FONCTIONS}
+        for libelle, modele, avec_quantite in BM.FORMES_ARTICLE:
+            texte = modele.replace("__CODE__", '"A-1"').replace("__QTE__", "10")
+            self.assertTrue(BM.noms_utilises(texte) <= connues, libelle)
+            self.assertEqual("__QTE__" in modele, bool(avec_quantite), libelle)
+
+
 class TestValeursLigne(unittest.TestCase):
     def test_un_client_qui_achete(self):
         self.assertEqual(BM.valeurs_ligne(LIGNE), {
