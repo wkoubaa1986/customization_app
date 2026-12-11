@@ -323,11 +323,23 @@ class TestClientDePassage(unittest.TestCase):
 
     def test_le_client_de_comptoir_n_est_pas_juge(self):
         with patch.object(BC, "clients_de_passage", return_value={"PASSAGER"}), \
+             patch("customization_app.perte_dette.decisions", return_value={}), \
              patch("customization_app.api._repartition_par_compte", return_value={"total": 0.0}), \
              patch("customization_app.badge_compte_pro.paiement",
                    side_effect=AssertionError("PASSAGER ne doit pas être calculé")):
             self.assertEqual(BC.paiement_en_direct("PASSAGER", politique={}),
                              {"badge": "", "detail": "", "dette": 0.0})
+
+    def test_perte_decidee_et_titre_rejete_conservent_chacun_son_montant(self):
+        decision = {"PE": dict(impact=True, montant=80, date_perte="2026-01-01")}
+        with patch.object(BC, "clients_de_passage", return_value={"PASSAGER"}), \
+                patch("customization_app.perte_dette.decisions", return_value=decision), \
+                patch("customization_app.api._repartition_par_compte", return_value={"total": 21}), \
+                patch("customization_app.fiabilite_paiement.titres_rejetes", return_value=(21, 5, [])):
+            badge = BC.paiement_en_direct("PASSAGER")
+        self.assertEqual((badge["badge"], badge["dette"]), (BC.IMPAYE, 21))
+        for texte in ("21.000 DT restant", "5.000 DT · passé en perte", "80.000 DT comptés"):
+            self.assertIn(texte, badge["detail"])
 
     def _anomalie(self, pieces, total):
         """dette_de_passage avec la base remplacée : pièces de dette, commandes référencées, créateurs."""

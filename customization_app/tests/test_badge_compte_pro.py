@@ -110,7 +110,7 @@ class TestDetteReconnueSansDate(TestCase):
         def lire(doctype, **kwargs):
             if doctype == "Sales Invoice":
                 return [facture]
-            if doctype in ("Bank Account", "POS Invoice"):
+            if doctype in ("Bank Account", "POS Invoice", "Perte Dette Client"):
                 return []
             raise AssertionError(doctype)
 
@@ -135,6 +135,41 @@ class TestDetteReconnueSansDate(TestCase):
 
 
 class TestBadgeSelonProfil(TestCase):
+    def test_decision_neutre_sur_la_seule_piece_designee(self):
+        debut = "2026-11-01"
+        vente = dict(source(), total=100, dettes=[], couvertures=[
+            dict(piece="ARGENT", jour="2026-11-21", montant=40, cibles=["BL"]),
+            dict(piece="PERTE", jour="2026-12-10", montant=60, cibles=["BL"])])
+        pieces = {"ARGENT": frappe._dict(mode_of_payment="Espèces"),
+                  "PERTE": frappe._dict(mode_of_payment=B.perte_dette.MODE_PERTE, perte_neutre=True)}
+        vente["livraisons"] = [dict(bl="BL", jour=debut, montant=100)]
+        termes, doute = B.evaluer_vente(vente, lambda _: REGLE, pieces, JOUR)
+        self.assertFalse(doute)
+        self.assertEqual((termes[0]["reste"], termes[0]["ouvert"], termes[0]["tardif"]), (0, 0, 40))
+        pieces["PERTE"].perte_neutre = False
+        self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, pieces, JOUR), ([], True))
+
+    def test_impact_retenu_une_fois_a_sa_date_meme_sous_le_seuil(self):
+        decisions = {nom: dict(impact=impact, montant=montant, date_perte=date_perte) for nom, impact, montant, date_perte in
+                     [("PERTE", True, 0.485, JOUR), ("NEUTRE", False, 120, JOUR),
+                      ("FUTURE", True, 300, "2026-12-11")]}
+        with patch.object(B.perte_dette, "decisions", return_value=decisions) as lire, \
+                patch("customization_app.api._repartition_par_compte", return_value={"total": 0}), \
+                patch("customization_app.fiabilite_paiement.titres_rejetes", return_value=(0, 0, [])):
+            badge = B.paiement("Client", JOUR)
+        lire.assert_called_once_with("Client")
+        self.assertEqual((badge["badge"], badge["dette"]), ("Attention impayé", 0))
+        self.assertIn("0.485 DT", badge["detail"])
+        self.assertNotIn("sans provision", badge["detail"])
+
+    def test_perte_integrale_ne_demande_aucune_date_meme_si_la_repartition_est_inconnue(self):
+        couverture = dict(piece="PERTE", jour="2026-12-10", montant=100, cibles=[])
+        vente = dict(source([couverture]), dettes=[], fifo_fiable=False)
+        pieces = {"PERTE": frappe._dict(mode_of_payment=B.perte_dette.MODE_PERTE, perte_neutre=True)}
+        self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, pieces, JOUR), ([], False))
+        couverture["montant"] = 80
+        self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, pieces, JOUR), ([], True))
+
     def test_perte_ou_dette_native_sous_le_seuil(self):
         for mode in ("Perte de paiement", "Dette non payée"):
             pieces = {"PE": frappe._dict(mode_of_payment="Espèces"), "ECART": frappe._dict(mode_of_payment=mode)}

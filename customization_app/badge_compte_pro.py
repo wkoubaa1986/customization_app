@@ -5,7 +5,7 @@ from functools import cache
 import frappe
 from frappe.utils import add_months, flt, getdate, nowdate
 
-from customization_app import politique_paiement as PP
+from customization_app import perte_dette, politique_paiement as PP
 from customization_app.accord_commande import accords_valides
 from customization_app.credit_facture import (PAR_NOM, PROFIL_INITIAL, cartes_encaissees, comptes_bancaires_reglement,
                                              facture_pour_suivi, lire as lire_factures)
@@ -94,6 +94,12 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None, retenue_atte
     if not any(t["reste"] > 0 for t in termes):
         return [], False
     if not vente["fifo_fiable"] or vente.get("bls_avec_retour"):
+        # Si la direction neutralise la vente entière, aucune date de règlement n'est à reconstituer.
+        couvertures = vente["couvertures"]
+        if (couvertures and not vente["dettes"]
+                and all((pieces.get(c["piece"]) or {}).get("perte_neutre") for c in couvertures)
+                and flt(sum(c["montant"] for c in couvertures) - vente["total"], 3) == 0):
+            return [], False
         return [], True
     couvertures = sorted(vente["couvertures"], key=lambda x: (x["jour"], x["piece"]))
     couvert = sum(x["montant"] for x in couvertures)
@@ -111,8 +117,8 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None, retenue_atte
         piece = pieces.get(c["piece"])
         journal = c.get("piece_type") == "Journal Entry"
         mode = piece.mode_of_payment if piece is not None and not journal else None
-        ajustement = mode == RAS_MODE or (mode in ("Perte de paiement", "Dette non payée")
-                                          and 0 < c["montant"] < PP.SEUIL)
+        ajustement = (mode == RAS_MODE or (mode == perte_dette.MODE_PERTE and piece.get("perte_neutre"))
+                      or (mode in ("Perte de paiement", "Dette non payée") and 0 < c["montant"] < PP.SEUIL))
         if not (journal or ajustement) and (piece is None or mode in PP.MODES_HORS):
             if non_datee:
                 continue
@@ -390,16 +396,21 @@ def _couvertes_par_montants(candidates, factures, client, jour):
     return {c for c, net in totaux if net > 0 and c in montants and abs(flt(net - montants[c], 3)) <= 0.001}
 
 
-def paiement(client, jour=None, *, config=None, groupe=None):
+def paiement(client, jour=None, *, config=None, groupe=None, decisions_pertes=None):
     jour = getdate(jour or nowdate())
     debut = getdate(add_months(jour, -12))
     from customization_app.api import _repartition_par_compte
     from customization_app.fiabilite_paiement import titres_rejetes
+    from customization_app.badges_client import badge_impaye
     soldes = _repartition_par_compte(client)
     dette = flt(soldes.get("total"), 3)
     restant_impaye, perte, regles = titres_rejetes(client, jour)
-    if restant_impaye or perte:
-        return classer([], restant_impaye, False, dette, jour, perte=perte)
+    if decisions_pertes is None:
+        decisions_pertes = perte_dette.decisions(client)
+    applicables = {nom: d for nom, d in decisions_pertes.items() if getdate(d["date_perte"]) <= jour}
+    perte_decidee = flt(sum(d["montant"] for d in applicables.values() if d["impact"]), 3)
+    if restant_impaye or perte or perte_decidee:
+        return badge_impaye(restant_impaye, dette, perte, perte_decidee=perte_decidee)
     if config is None:
         config = PP.regles()
     if groupe is None:
@@ -471,6 +482,8 @@ def paiement(client, jour=None, *, config=None, groupe=None):
     for piece in pieces.values():
         piece.en_banque = piece.paid_to in banques
         piece.carte_encaissee = piece.name in cartes
+        piece.perte_neutre = (piece.mode_of_payment == perte_dette.MODE_PERTE and piece.name in applicables
+                              and not applicables[piece.name]["impact"])
     partielles = {c for c, pct in sur_facture.items() if flt(pct) < 99.999}
     termes, doute = [], facture_mixte or bool(partielles - _couvertes_par_montants(partielles, factures_client, client, jour))
     # Avant consolidation, le ticket peut encore porter un solde non repris sur facture.

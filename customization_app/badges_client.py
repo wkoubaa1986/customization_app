@@ -104,13 +104,17 @@ def badge_paiement(etat: dict | None, faits: dict | None, jours_toleres: int = F
     return {"badge": "", "detail": "", "dette": 0.0}
 
 
-def badge_impaye(restant, dette, perte=0):
+def badge_impaye(restant, dette, perte=0, *, perte_decidee=0):
     motifs = []
     if restant:
         motifs.append(f"{restant:.3f} DT restant à régulariser")
     if perte:
         motifs.append(f"{perte:.3f} DT · passé en perte")
-    return {"badge": IMPAYE, "detail": "Chèque ou traite sans provision · " + " / ".join(motifs), "dette": dette}
+    detail = "Chèque ou traite sans provision · " + " / ".join(motifs) if motifs else ""
+    if perte_decidee:
+        decision = f"Dette non payée passée en perte par la direction · {perte_decidee:.3f} DT comptés dans le profil de paiement."
+        detail = f"{detail}. {decision}" if detail else decision
+    return {"badge": IMPAYE, "detail": detail, "dette": dette}
 
 
 def badge_entretien(m: dict | None, annulations_max: int = 2, relances_par_entretien: float = 3.0,
@@ -399,6 +403,10 @@ def paiement_en_direct(client: str, cfg: dict | None = None, *, politique=None, 
     from customization_app import badge_compte_pro
 
     if client in clients_de_passage():
+        from customization_app.perte_dette import decisions
+        pertes = decisions(client)
+        if any(d["impact"] and getdate(d["date_perte"]) <= getdate(nowdate()) for d in pertes.values()):
+            return badge_compte_pro.paiement(client, config=politique, decisions_pertes=pertes)
         return dette_de_passage(client)
     resultat = badge_compte_pro.paiement(client, config=politique)
     if resultat["badge"]:
@@ -514,6 +522,10 @@ def recalculer_paiement(journal: bool | None = None, clients=None) -> dict:
 
     journal = (not _premier_passage()) if journal is None else journal
     cible = clients is not None
+    if cible:
+        # Le bouton peut remplacer une dette après une première lecture dans la même requête.
+        frappe.flags.pop("_prime_dettes", None)
+        frappe.flags.pop("_prime_dettes_pieces", None)
     noms = sorted(set(clients)) if cible else frappe.get_all("Customer", pluck="name", order_by="name")
     acheteurs = None if cible else badge_compte_pro.clients_avec_achat()
     resultat = {"ecrits": 0, "journal": 0, "candidats": len(noms)}
@@ -642,7 +654,7 @@ def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_
     par = ("%g" % flt(relances_par_entretien)).replace(".", ",")
     return [
         {"famille": "Paiement", "sous_titre": "Chaque client, particulier ou professionnel, est évalué selon les conditions de ses ventes. Le profil validé sur la commande est prioritaire. À défaut, l’accord du client puis la règle du groupe déterminent le délai. Un profil sur facture suit la date de la facture. Une échéance compte à partir de 5 DT de retard.", "badges": [
-            {"badge": IMPAYE, "phrase": "Un chèque ou une traite rejeté reste à régulariser, même partiellement. Un titre passé en perte conserve le badge avec la mention « passé en perte »."},
+            {"badge": IMPAYE, "phrase": "Un chèque ou une traite rejeté reste à régulariser, même partiellement. Un titre passé en perte conserve le badge. Une dette passée en perte par la direction compte aussi si elle a choisi de l’imputer au profil."},
             {"badge": RETOUR_ARAMEX, "phrase": "Un retour de colis Aramex a été constaté au magasin. Ce badge peut accompagner le badge de paiement."},
             {"badge": "En retard", "phrase": "Une échéance convenue est dépassée et un montant reste à encaisser ou un titre reste à recevoir."},
             {"badge": "À rapprocher", "phrase": "Les pièces disponibles ne permettent pas de rattacher un montant à une échéance fiable."},
