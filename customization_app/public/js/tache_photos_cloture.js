@@ -60,7 +60,8 @@ frappe.ui.form.on("Tache de travail", {
                     frappe.call({ method: "customization_app.facture_demandee.etat_tache", args: { tache: frm.doc.name } })
                         .then((r2) => {
                             const f = r2.message || {};
-                            if (f.applicable && !f.repondu) tache_dialogue_cloture(frm, ex);
+                            const manque = f.demandee && (!f.identite || (!f.email && !f.sans_email));
+                            if (f.applicable && (!f.repondu || manque)) tache_dialogue_cloture(frm, ex);
                         });
                     return;
                 }
@@ -262,6 +263,12 @@ function tache_dialogue_cloture(frm, exigences) {
                 frappe.msgprint(__("Le client n'a pas tout payé : dites s'il demande une facture (Oui ou Non), juste au-dessus."));
                 return;
             }
+            const facture_a_noter = facture_manque();
+            if (facture_a_noter.length) {
+                frappe.msgprint(__("Le client n'a pas tout payé et demande une facture : notez {0} juste au-dessus, puis touchez « Enregistrer ».",
+                    [facture_a_noter.join(__(" et "))]));
+                return;
+            }
             const complet = tache_exigences_completes({
                 ...ex,
                 commande: ex.commande || v.commande,
@@ -312,12 +319,21 @@ function tache_dialogue_cloture(frm, exigences) {
 
     // 🧾 Facture demandée par le client (11/12/2026). Le technicien répond Oui ou Non ; sur Oui, la facture part
     // toute seule le lendemain si la fiche du client porte un matricule fiscal. Ce qui manque (matricule, e-mail) se
-    // demande au client SUR PLACE : deux cases, jamais obligatoires. Une panne ici ne doit jamais empêcher de clôturer.
+    // demande au client SUR PLACE. AVEC UNE DETTE (décision du 11/12/2026) : la réponse est obligatoire et, sur « Oui »,
+    // le matricule fiscal ou le CIN (une seule case) et l'e-mail aussi — sauf « Le client n'a pas d'e-mail ». Sans
+    // dette, rien n'est obligatoire. Une panne du serveur ici ne doit jamais empêcher de clôturer (fd reste null).
     let fd = null;              // l'état rendu par le serveur ; null tant qu'il n'a pas répondu
     let fd_repondu = false;     // Oui ou Non a été touché (ou une demande existe déjà)
     const FD = "customization_app.facture_demandee.";
     const facture_commande = () => ex.commande || (d.fields_dict.commande ? d.get_value("commande") : "") || "";
     const facture_dette_restante = () => tache_dette_restante(ex);
+    const facture_manque = () => {
+        if (!fd || !fd.applicable || !fd.demandee || !facture_dette_restante()) return [];
+        const manque = [];
+        if (!fd.identite) manque.push(__("le matricule fiscal ou le CIN"));
+        if (!fd.email && !fd.sans_email) manque.push(__("l'e-mail du client"));
+        return manque;
+    };
 
     function charger_facture() {
         if (!d.fields_dict.zone_facture) return;
@@ -357,27 +373,38 @@ function tache_dialogue_cloture(frm, exigences) {
         let suite = "";
         if (oui) {
             const lignes = [];
+            const oblige = facture_dette_restante();
+            const etoile = oblige ? ` <span style="color:#dc2626">* ${__("obligatoire")}</span>` : ` <span style="color:#94a3b8">${__("(facultatif)")}</span>`;
+            const titre = (t, avec) => `<div style="margin-top:6px;font-weight:600">${t}${avec ? etoile : ""}</div>`;
             if (fd.matricule) {
                 lignes.push(`<div style="color:#166534">✅ ${fd.email
                     ? __("La facture part demain par e-mail.")
+                    : fd.sans_email ? __("La facture sera prête demain : le bureau la remet au client.")
                     : fd.mobile ? __("La facture part demain. Sans e-mail, le client reçoit un SMS pour le donner.")
                     : __("La facture sera prête demain, mais la fiche n'a ni e-mail ni mobile.")}</div>`);
+            } else if (fd.identite) {
+                lignes.push(`<div style="color:#475569">🪪 ${__("CIN noté sur la fiche : le bureau prépare la facture.")}</div>`);
             } else {
-                lignes.push(`<div style="color:#92400e;font-weight:600">⚠️ ${__("Pas de matricule fiscal sur la fiche : demandez-le au client.")}</div>
-                    <input type="text" class="form-control input-sm" data-facture-matricule maxlength="60" style="margin-top:4px"
-                        placeholder="${__("Matricule fiscal (ex. 1234567 A/B/M/000)")}" value="${esc(fd.matricule_note || "")}">`);
+                lignes.push(`${titre(__("Matricule fiscal ou CIN"), true)}
+                    <input type="text" class="form-control input-sm" data-facture-matricule maxlength="60" style="margin-top:2px"
+                        placeholder="${__("Matricule, ou CIN à 8 chiffres")}" value="${esc(fd.matricule_note || "")}">`);
             }
             if (!fd.email) {
-                lignes.push(`<input type="email" class="form-control input-sm" data-facture-email maxlength="140" style="margin-top:4px"
-                    placeholder="${__("E-mail du client pour la facture")}" value="${esc(fd.email_note || "")}">`);
+                lignes.push(`${titre(__("E-mail du client"), true)}
+                    <input type="email" class="form-control input-sm" data-facture-email maxlength="140" style="margin-top:2px"
+                        placeholder="${__("nom@exemple.tn")}" value="${esc(fd.email_note || "")}" ${fd.sans_email ? "disabled" : ""}>
+                    <label style="display:flex;align-items:center;gap:6px;margin:6px 0 0;font-weight:400">
+                        <input type="checkbox" data-facture-sans-email ${fd.sans_email ? "checked" : ""} style="margin:0">
+                        ${__("Le client n'a pas d'e-mail")}</label>`);
             }
-            if (!fd.matricule || !fd.email) {
-                lignes.push(`<button type="button" class="btn btn-xs btn-default" data-facture-noter style="margin-top:6px">${__("Enregistrer")}</button>`);
+            if (!fd.identite || !fd.email) {
+                lignes.push(`<button type="button" class="btn btn-sm ${facture_manque().length ? "btn-primary" : "btn-default"}" data-facture-noter
+                    style="margin-top:8px">${__("Enregistrer")}</button>`);
             }
             suite = `<div style="margin-top:6px;font-size:12.5px">${lignes.join("")}</div>`;
         }
         zf.$wrapper.html(`<div style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid var(--border-color,#e5e7eb);
-                background:${!fd_repondu && facture_dette_restante() ? "#fffbeb" : "var(--fg-color,#fff)"}">
+                background:${(!fd_repondu && facture_dette_restante()) || facture_manque().length ? "#fffbeb" : "var(--fg-color,#fff)"}">
             <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
                 <span style="flex:1;font-weight:600">🧾 ${__("Le client demande une facture ?")}</span>
                 ${bouton("oui", oui, "#16a34a")}${bouton("non", non, "#64748b")}
@@ -385,14 +412,31 @@ function tache_dialogue_cloture(frm, exigences) {
         zf.$wrapper.find("[data-facture]").on("click", function () {
             repondre_facture($(this).attr("data-facture") === "oui");
         });
+        zf.$wrapper.find("[data-facture-sans-email]").on("change", function () {
+            zf.$wrapper.find("[data-facture-email]").prop("disabled", this.checked);
+        });
         zf.$wrapper.find("[data-facture-noter]").on("click", function () {
-            const email = (zf.$wrapper.find("[data-facture-email]").val() || "").trim();
+            const sans_email = zf.$wrapper.find("[data-facture-sans-email]").is(":checked");
+            const email = sans_email ? "" : (zf.$wrapper.find("[data-facture-email]").val() || "").trim();
             const matricule = (zf.$wrapper.find("[data-facture-matricule]").val() || "").trim();
             if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
                 frappe.msgprint(__("Cette adresse e-mail ne semble pas complète."));
                 return;
             }
-            repondre_facture(true, { email, matricule });
+            if (facture_dette_restante()) {
+                if (!fd.identite && !matricule) {
+                    frappe.msgprint(__("Demandez au client son matricule fiscal (société) ou son CIN (particulier)."));
+                    return;
+                }
+                if (!fd.email && !email && !sans_email) {
+                    frappe.msgprint(__("Demandez au client son e-mail. S'il n'en a pas, cochez « Le client n'a pas d'e-mail »."));
+                    return;
+                }
+            }
+            // Ce qui est tapé reste à l'écran si le serveur refuse (matricule ou CIN mal écrit).
+            fd.matricule_note = matricule || fd.matricule_note;
+            fd.email_note = email || fd.email_note;
+            repondre_facture(true, { email, matricule, sans_email: sans_email ? 1 : 0 });
         });
     }
 

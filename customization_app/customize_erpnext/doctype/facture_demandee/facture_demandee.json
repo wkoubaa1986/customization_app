@@ -12,7 +12,7 @@
  "states": [],
  "name": "Facture Demandee",
  "creation": "2026-12-11 14:00:00.000000",
- "modified": "2026-12-11 14:00:00.000000",
+ "modified": "2026-12-11 14:45:00.000000",
  "allow_rename": 0,
  "autoname": "field:commande",
  "naming_rule": "By fieldname",
@@ -148,13 +148,20 @@
   {
    "fieldname": "matricule_note",
    "fieldtype": "Data",
-   "label": "Matricule noté par le technicien",
+   "label": "Matricule fiscal ou CIN noté par le technicien",
    "read_only": 1
   },
   {
    "fieldname": "email_note",
    "fieldtype": "Data",
    "label": "E-mail noté ou confirmé",
+   "read_only": 1
+  },
+  {
+   "default": "0",
+   "fieldname": "sans_email",
+   "fieldtype": "Check",
+   "label": "Le client n’a pas d’e-mail (noté par le technicien)",
    "read_only": 1
   },
   {

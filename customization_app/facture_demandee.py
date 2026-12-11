@@ -12,13 +12,23 @@ restent en dette quand le client « paie sur facture » — et la facture venait
 PÉRIMÈTRE (sa précision du 11/12/2026) : seulement les clients HORS B2B. Un client des groupes pros (Technicien,
 Quincaillerie, Compte Pro, Pro Grand Rayon) garde ses règles à lui : la question ne lui est pas posée, rien ne part.
 
+CLÔTURE AVEC UNE DETTE (sa décision du 11/12/2026, plus tard) : quand le client n'a pas tout payé, la question est
+obligatoire ; sur « Oui », le technicien note SUR PLACE le matricule fiscal ou le CIN (une seule case, `identite`) et
+l'e-mail si la fiche n'en a pas. Ce qu'il note est écrit sur la fiche du client quand elle est vide (jamais par-dessus).
+Sans dette, rien n'est obligatoire. Un client sans e-mail : la case « pas d'e-mail » (`sans_email`), le bureau remet
+la facture autrement (« Facture remise »).
+
+QUI SE VOIT POSER LA QUESTION (sa décision du 11/12/2026, après-midi) : seulement les clients qui ont un profil de paiement
+posé dans le paramétrage (Config Prime, accords par client — `profil_du_client`). Les autres paient comptant : le
+technicien ne leur propose pas de facture. La reprise des dettes déjà là, elle, ne regarde pas le profil.
+
 Une ligne « Facture Demandee » par commande porte tout l'état. ⚠️ `Customer.tax_id` contient souvent un CIN
 (« CIN : 0049… ») : ce n'est pas un matricule fiscal (`est_matricule`).
 
 ⛔ DEV : la base de dev porte les vraies adresses et les vrais numéros. Rien ne part en developer_mode (même garde que
 les SMS et les e-mails des bons) ; la facture, elle, est bien créée.
 
-`est_matricule`, `canal`, `texte_sms`, `contenu_email`, `a_faire` sont PURES.
+`est_matricule`, `identite`, `canal`, `texte_sms`, `contenu_email`, `a_faire` sont PURES.
 """
 from __future__ import annotations
 
@@ -71,6 +81,21 @@ def est_matricule(valeur) -> bool:
     return bool(_MATRICULE.match(v))
 
 
+_CIN_SAISI = re.compile(r"^(?:c\W*i\W*n?\W*(?:n\W*)?)?(\d{8})$", re.I)
+
+
+def identite(valeur) -> tuple[str, str]:
+    """Ce que le technicien tape dans la case unique « Matricule fiscal ou CIN » : ('matricule', la valeur),
+    ('cin', 'CIN : 01234567') ou ('', '') quand ce n'est ni l'un ni l'autre. PURE."""
+    v = " ".join(str(valeur or "").split())
+    if est_matricule(v):
+        return "matricule", v[:60]
+    m = _CIN_SAISI.match(v)
+    if m:
+        return "cin", "CIN : %s" % m.group(1)
+    return "", ""
+
+
 def canal(matricule: bool, email: str | None, mobile: str | None, sms_deja: bool = False) -> str:
     """Ce que le passage fait d'une facture prête : 'matricule' (bloquée), 'email', 'sms', 'attente_email' (SMS déjà
     parti, on attend l'adresse) ou 'rien' (ni e-mail ni mobile). PURE."""
@@ -115,7 +140,7 @@ def a_faire(etat: str, precision: str = "") -> str:
         ENVOYEE: "",
         SMS_ENVOYE: "Le client doit donner son e-mail (SMS envoyé). Sans réponse : l’appeler, saisir l’e-mail sur sa fiche, puis « Renvoyer ».",
         SANS_MATRICULE: "Demander le matricule fiscal au client, le saisir sur sa fiche, puis « Renvoyer ». Particulier : « Pas de facture ».",
-        SANS_COORDONNEES: "Ni e-mail ni mobile sur la fiche : appeler le client, saisir son e-mail, puis « Renvoyer ».",
+        SANS_COORDONNEES: "Pas d’e-mail pour envoyer la facture : la remettre au client autrement puis « Facture remise », ou saisir son e-mail sur sa fiche puis « Renvoyer ».",
         SANS_FACTURE: "",
         ECHEC: "À regarder, puis « Renvoyer ».",
     }
@@ -136,6 +161,19 @@ def hors_b2b(client: str | None) -> bool:
     from customization_app.clients_b2b import GROUPES_B2B
 
     return bool(client) and frappe.db.get_value("Customer", client, "customer_group") not in GROUPES_B2B
+
+
+def profil_du_client(client: str) -> str | None:
+    """Le profil de paiement posé SUR LE CLIENT dans le paramétrage (Config Prime, accord en cours). None : le client n'y
+    est pas — il paie comptant à la livraison, et le technicien ne lui propose pas de facture."""
+    if not client:
+        return None
+    for l in frappe.get_all("Config Prime Accord Paiement", filters={"parenttype": "Config Prime", "customer": client},
+                            fields=["profil_paiement", "valable_jusqu_au"]):
+        if l.profil_paiement and l.profil_paiement != "comptant" and (
+                not l.valable_jusqu_au or getdate(l.valable_jusqu_au) >= getdate(nowdate())):
+            return l.profil_paiement
+    return None
 
 
 def _tache(commande: str) -> dict | None:
@@ -230,7 +268,7 @@ def _ligne(commande: str):
 
 
 def inscrire(commande: str, origine: str, par: str | None = None, tache: str | None = None, email: str | None = None,
-             matricule: str | None = None):
+             matricule: str | None = None, sans_email=None):
     """Crée (ou reprend) la ligne de suivi d'une commande. Ne refait rien pour une facture déjà envoyée."""
     from customization_app import bons_email
 
@@ -249,7 +287,9 @@ def inscrire(commande: str, origine: str, par: str | None = None, tache: str | N
     if doc.etat in (SANS_FACTURE, None, ""):
         doc.etat = A_FACTURER
     if email and bons_email.premiere_adresse(email):
-        doc.email_note = bons_email.premiere_adresse(email)
+        doc.email_note, doc.sans_email = bons_email.premiere_adresse(email), 0
+    elif sans_email is not None:
+        doc.sans_email = cint(sans_email)
     if matricule and str(matricule).strip():
         doc.matricule_note = " ".join(str(matricule).split())[:60]
     doc.a_faire = a_faire(doc.etat)
@@ -261,10 +301,12 @@ def inscrire(commande: str, origine: str, par: str | None = None, tache: str | N
 def _resume_pour_technicien(commande: str, doc=None) -> dict:
     """Ce que le technicien lit sous sa réponse : ce qui va se passer, et ce qu'il peut demander au client sur place."""
     client = frappe.db.get_value("Sales Order", commande, "customer")
-    matricule = est_matricule(frappe.db.get_value("Customer", client, "tax_id"))
+    fiche = " ".join(str(frappe.db.get_value("Customer", client, "tax_id") or "").split())
+    matricule = est_matricule(fiche)
     email, mobile = coordonnees(client, doc.email_note if doc else None)
     return {"demandee": bool(doc and doc.etat != SANS_FACTURE), "repondu": bool(doc), "etat": doc.etat if doc else None,
-            "matricule": matricule, "email": bool(email), "mobile": bool(mobile),
+            "matricule": matricule, "identite": bool(fiche), "email": bool(email), "mobile": bool(mobile),
+            "sans_email": bool(doc and cint(doc.sans_email)),
             "matricule_note": (doc.matricule_note if doc else "") or "", "email_note": (doc.email_note if doc else "") or ""}
 
 
@@ -285,7 +327,31 @@ def _commande_de_la_tache(tache: str, commande: str | None = None) -> str | None
     so = frappe.db.get_value("Sales Order", retenue, ["customer", "docstatus"], as_dict=True)
     if not so or so.docstatus == 2 or not hors_b2b(so.customer):
         return None
+    from customization_app.badges_client import clients_de_passage
+
+    if so.customer in clients_de_passage():        # PASSAGER n'est pas un client : pas de fiche à compléter ni à facturer
+        return None
+    if not profil_du_client(so.customer):           # hors du paramétrage des profils : comptant, pas de facture proposée
+        return None
     return retenue
+
+
+def _noter_sur_la_fiche(client: str, valeur: str, email: str | None, tache: str) -> None:
+    """Ce que le technicien a obtenu sur place va sur la fiche du client QUAND ELLE EST VIDE — jamais par-dessus une
+    valeur : un matricule tapé alors que la fiche porte déjà autre chose reste sur la ligne, le bureau tranche."""
+    from customization_app import bons_email
+
+    ecrit = []
+    if valeur and not (frappe.db.get_value("Customer", client, "tax_id") or "").strip():
+        frappe.db.set_value("Customer", client, "tax_id", valeur)
+        ecrit.append(valeur)
+    adresse = bons_email.premiere_adresse(email) if email else None
+    if adresse and not (frappe.db.get_value("Customer", client, "email_id") or "").strip():
+        frappe.db.set_value("Customer", client, "email_id", adresse, update_modified=False)
+        ecrit.append(adresse)
+    if ecrit:
+        frappe.get_doc("Customer", client).add_comment("Comment", "🧾 Noté par %s à la clôture de %s (facture demandée) : %s." % (
+            escape_html(frappe.utils.get_fullname(frappe.session.user)), escape_html(tache), escape_html(" ; ".join(ecrit))))
 
 
 @frappe.whitelist()
@@ -298,7 +364,7 @@ def etat_tache(tache, commande=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def demander(tache, demandee=1, email=None, matricule=None, commande=None, dette=0):
+def demander(tache, demandee=1, email=None, matricule=None, commande=None, dette=0, sans_email=None):
     """La réponse du technicien à « Le client demande une facture ? ». Oui : la ligne de suivi est créée (ou
     complétée). Non : une demande pas encore traitée est retirée ; si le client doit encore de l'argent (`dette`),
     le « non » est gardé (ligne « Sans facture ») pour ne pas reposer la question et pour que le suivi le sache."""
@@ -307,9 +373,15 @@ def demander(tache, demandee=1, email=None, matricule=None, commande=None, dette
         frappe.throw("La facture se demande sur un entretien ou une réparation qui a une commande.")
     if email and not frappe.utils.validate_email_address(str(email).strip()):
         frappe.throw("Cette adresse e-mail n’est pas valable.")
+    valeur = ""
+    if cint(demandee) and matricule and str(matricule).strip():
+        valeur = identite(matricule)[1]
+        if not valeur:
+            frappe.throw("Tapez le matricule fiscal (des chiffres puis une lettre, ex. 1234567 A/B/M/000) ou le CIN (8 chiffres).")
     doc = _ligne(commande)
     if cint(demandee):
-        doc = inscrire(commande, O_TECHNICIEN, tache=tache, email=email, matricule=matricule)
+        doc = inscrire(commande, O_TECHNICIEN, tache=tache, email=email, matricule=valeur or None, sans_email=sans_email)
+        _noter_sur_la_fiche(doc.client, valeur, email, tache)
     elif doc and doc.origine == O_TECHNICIEN and doc.etat in OUVERTS and not doc.facture and not cint(dette):
         frappe.delete_doc(DOCTYPE, doc.name, ignore_permissions=True, force=True)
         doc = None
@@ -437,7 +509,10 @@ def traiter(doc, today=None, dry_run: bool = False, force: bool = False) -> dict
     if fiche.get("custom_generation_facture_mensuelle") == "Oui":
         return fin(SANS_FACTURE, detail="Client en facturation mensuelle : sa facture part avec le mois.")
     if not est_matricule(fiche.get("tax_id")):
-        note = ("Le technicien a noté : %s." % doc.matricule_note) if doc.matricule_note else ""
+        fiche_id = " ".join(str(fiche.get("tax_id") or "").split())
+        note = ("La fiche porte « %s » : ce n’est pas un matricule fiscal." % fiche_id) if fiche_id else ""
+        if doc.matricule_note and doc.matricule_note != fiche_id:
+            note = ("%s Le technicien a noté : %s." % (note, doc.matricule_note)).strip()
         return fin(SANS_MATRICULE, precision=note, action="bloquée : pas de matricule fiscal")
 
     facture, brouillon = facture_de(doc.commande)
@@ -463,6 +538,11 @@ def traiter(doc, today=None, dry_run: bool = False, force: bool = False) -> dict
 
     email, mobile = coordonnees(so.customer, doc.email_note)
     quoi = canal(True, email, mobile, bool(doc.sms_le))
+    if not email and cint(doc.sans_email):
+        # Le technicien l'a demandé sur place : le client n'a pas d'e-mail. Inutile de le lui redemander par SMS.
+        return fin(SANS_COORDONNEES, precision="Le technicien a noté : le client n’a pas d’e-mail.",
+                   detail="Facture %s prête ; le client n’a pas d’e-mail (noté par le technicien)." % (facture or ""),
+                   action="bloquée : le client n’a pas d’e-mail")
     if quoi == "email":
         if dry_run:
             return fin(ENVOYEE, action="e-mail à %s" % email)
@@ -583,6 +663,21 @@ def pas_de_facture(nom, motif=None):
         frappe.throw("La facture %s existe déjà : cette ligne ne peut plus être retirée." % doc.facture)
     _poser(doc, SANS_FACTURE, detail="Pas de facture, décidé par %s%s." % (
         frappe.utils.get_fullname(frappe.session.user), (" : %s" % motif.strip()) if motif and motif.strip() else ""))
+    doc.flags.ignore_permissions = True
+    doc.save()
+    return {"etat": doc.etat}
+
+
+@frappe.whitelist(methods=["POST"])
+def remise(nom, comment=None):
+    """Bouton « Facture remise » : la facture a été donnée au client autrement (imprimée, WhatsApp). La ligne se ferme."""
+    _guard()
+    doc = frappe.get_doc(DOCTYPE, nom)
+    if not doc.facture:
+        frappe.throw("La facture n’existe pas encore : « Renvoyer » la crée d’abord.")
+    qui = frappe.utils.get_fullname(frappe.session.user)
+    doc.envoyee_le, doc.envoyee_a = now_datetime(), ("remise par %s%s" % (qui, (" — %s" % comment.strip()) if comment and comment.strip() else ""))[:140]
+    _poser(doc, ENVOYEE, detail="Facture %s remise au client par %s." % (doc.facture, qui))
     doc.flags.ignore_permissions = True
     doc.save()
     return {"etat": doc.etat}

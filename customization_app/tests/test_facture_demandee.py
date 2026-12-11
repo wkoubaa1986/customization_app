@@ -20,6 +20,26 @@ class TestMatriculeFiscal(unittest.TestCase):
             self.assertFalse(F.est_matricule(v), v)
 
 
+class TestIdentiteSaisie(unittest.TestCase):
+    """La case unique du technicien : matricule fiscal OU CIN."""
+
+    def test_un_matricule_est_garde_tel_quel(self):
+        self.assertEqual(F.identite(" 1234567  A/B/M/000 "), ("matricule", "1234567 A/B/M/000"))
+        self.assertEqual(F.identite("1922751W"), ("matricule", "1922751W"))
+
+    def test_un_cin_prend_la_forme_de_la_fiche(self):
+        for v in ("01234567", "cin 01234567", "CIN : 01234567", "CIN:01234567", "C I N° 01234567", "cin n° 01234567"):
+            self.assertEqual(F.identite(v), ("cin", "CIN : 01234567"), v)
+
+    def test_le_reste_est_refuse(self):
+        for v in ("", None, "1234", "abc", "123456789012", "0123456", "client@exemple.tn", "CIN", "cin 1234"):
+            self.assertEqual(F.identite(v), ("", ""), v)
+
+    def test_ce_qui_est_ecrit_sur_la_fiche_reste_lisible_par_le_passage(self):
+        self.assertTrue(F.est_matricule(F.identite("1234567 A/B/M/000")[1]))
+        self.assertFalse(F.est_matricule(F.identite("01234567")[1]))
+
+
 class TestCanal(unittest.TestCase):
     def test_sans_matricule_rien_ne_part(self):
         self.assertEqual(F.canal(False, "a@b.tn", "98000000"), "matricule")
@@ -64,6 +84,7 @@ class TestMessages(unittest.TestCase):
     def test_a_faire_dit_quoi_faire(self):
         self.assertIn("matricule fiscal", F.a_faire(F.SANS_MATRICULE))
         self.assertIn("Le technicien a noté", F.a_faire(F.SANS_MATRICULE, "Le technicien a noté : 123456 A."))
+        self.assertIn("Facture remise", F.a_faire(F.SANS_COORDONNEES))
         self.assertEqual(F.a_faire(F.ENVOYEE), "")
         self.assertEqual(F.a_faire(F.SANS_FACTURE), "")
         for etat in F.OUVERTS:

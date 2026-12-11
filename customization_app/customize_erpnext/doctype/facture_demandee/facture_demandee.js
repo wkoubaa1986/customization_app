@@ -1,4 +1,4 @@
-// Facture demandée par un client (11/12/2026) : deux boutons pour celle qui suit les factures.
+// Facture demandée par un client (11/12/2026) : les boutons de celle qui suit les factures.
 // « Renvoyer » refait le pas tout de suite (après avoir complété la fiche du client) ; « Pas de facture » retire la ligne.
 frappe.ui.form.on("Facture Demandee", {
     refresh(frm) {
@@ -15,6 +15,16 @@ frappe.ui.form.on("Facture Demandee", {
                         frm.reload_doc();
                     });
             }).addClass("btn-primary");
+        }
+        if (ouverte && frm.doc.facture) {
+            // Pas d'e-mail : la facture a été donnée autrement (imprimée, WhatsApp) — la ligne se ferme.
+            frm.add_custom_button(__("✅ Facture remise"), () => {
+                frappe.prompt([{ fieldtype: "Data", fieldname: "comment", label: __("Comment (facultatif)"),
+                                 description: __("Exemple : imprimée et remise en main propre, envoyée par WhatsApp.") }],
+                    (v) => frappe.call({ method: M + "remise", args: { nom: frm.doc.name, comment: v.comment || "" } })
+                        .then(() => frm.reload_doc()),
+                    __("La facture a été remise au client"), __("Confirmer"));
+            });
         }
         if (ouverte && !frm.doc.facture) {
             frm.add_custom_button(__("🚫 Pas de facture"), () => {
