@@ -1,0 +1,516 @@
+{
+ "politique_paiement": [
+  {
+   "customer_group": "Compte Pro",
+   "profil_paiement": "livraison_30",
+   "jours_dette": 30,
+   "jours_echeance": 30
+  },
+  {
+   "customer_group": "Quincaillerie",
+   "profil_paiement": "15_90",
+   "jours_dette": 15,
+   "jours_echeance": 90
+  },
+  {
+   "customer_group": "Technicien",
+   "profil_paiement": "livraison_7",
+   "jours_dette": 15,
+   "jours_echeance": 7
+  },
+  {
+   "customer_group": "Pro Grand Rayon",
+   "profil_paiement": "livraison_7",
+   "jours_dette": 15,
+   "jours_echeance": 7
+  },
+  {
+   "customer_group": null,
+   "profil_paiement": "livraison_7",
+   "jours_dette": 7,
+   "jours_echeance": 7
+  }
+ ],
+ "accords_paiement": [
+  {
+   "customer": "ECONOMIQ AQUA SOLUTIONS",
+   "profil_paiement": "tiers_fin_mois",
+   "jours_dette": 30,
+   "jours_echeance": 90,
+   "valable_jusqu_au": null,
+   "remarque": "paiement sur 3 echéance au mois",
+   "accorde_par": "Wassim Koubaa",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "ABC MED",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "ADADA CONSULTING",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "ALPHA GROUP CONSULTING",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Advancia Training",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Ambassade de Suisse en Tunisie",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Ambassade de l'Inde",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "BUSINESS HOTEL MANAGEMENT TUNIS - BHM",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Belhiba Kamel",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Biopharme industries",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "CBM Medical",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "EQUISERV-ENT CHOUCHENE",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "EXPENSYA",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Expertise France",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Ferchiou et associés",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Golden COFEE",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "JUS NATUR ALL",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "KELIBIA LA BLANCHE -LEISURE & LIFESTYLE SA",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "LABORATOIRE SNO",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Lycée Pierre Mendès France",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Naturalium",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "OPCI Internationale",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "SOCIETE BIWAI",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "SOCOBAT",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "SPH Khamsa",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "STE LABORATOIRE LES ROSES",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "STE TAURUS",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Société Industrielle de Parfumerie",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté  D M T",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté De Détergents de Tunisie",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté Distribution Soltani JUS",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté HPR INDUSTRIES",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté KEMVET",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté NOUR",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté S G I",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté TULIPE DE SOUKRA",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté VEGA CABLE",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Sté le Glaçon",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "Techno Transfere Tunisia 3T",
+   "profil_paiement": "facture_30",
+   "jours_dette": 0,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 30 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "AMERICAN COOPERATIVE SCHOOL OF TUNIS ACST",
+   "profil_paiement": "facture_60",
+   "jours_dette": 0,
+   "jours_echeance": 60,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 60 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "AMERICAN EMBASSY TUNIS",
+   "profil_paiement": "facture_60",
+   "jours_dette": 0,
+   "jours_echeance": 60,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 60 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "MARRIOT TUNIS \" Sté Mango Limited - Hôtel Marriot Tunis \"",
+   "profil_paiement": "facture_60",
+   "jours_dette": 0,
+   "jours_echeance": 60,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 60 jours après la date de facture, demandé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "R.N.T.A",
+   "profil_paiement": "facture_60",
+   "jours_dette": 0,
+   "jours_echeance": 60,
+   "valable_jusqu_au": null,
+   "remarque": "Accord individuel de paiement à 60 jours après la date de facture, confirmé le 10/12/2026.",
+   "accorde_par": "Administrator",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "CFP",
+   "profil_paiement": "facture_15_30",
+   "jours_dette": 30,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "wassim",
+   "accorde_par": "Wassim Koubaa",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "FM WATER PLUS",
+   "profil_paiement": "facture_15_30",
+   "jours_dette": 30,
+   "jours_echeance": 30,
+   "valable_jusqu_au": null,
+   "remarque": "wassim",
+   "accorde_par": "Wassim Koubaa",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "BEN Sassi BIOAQUA",
+   "profil_paiement": "facture_15_90",
+   "jours_dette": 30,
+   "jours_echeance": 90,
+   "valable_jusqu_au": null,
+   "remarque": "wassim",
+   "accorde_par": "Wassim Koubaa",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "SCPS.Tn",
+   "profil_paiement": "facture_15_90",
+   "jours_dette": 15,
+   "jours_echeance": 90,
+   "valable_jusqu_au": null,
+   "remarque": "Jamel",
+   "accorde_par": "Wassim Koubaa",
+   "accorde_le": "2026-12-10"
+  },
+  {
+   "customer": "SOMECO",
+   "profil_paiement": "facture_15_60",
+   "jours_dette": 15,
+   "jours_echeance": 60,
+   "valable_jusqu_au": null,
+   "remarque": "wassim",
+   "accorde_par": "Wassim Koubaa",
+   "accorde_le": "2026-12-10"
+  }
+ ]
+}

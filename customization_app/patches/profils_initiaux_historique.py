@@ -83,8 +83,11 @@ def reprendre(config):
 
 
 def execute():
+    from customization_app.patches import profils_clients_20261211
+
     create_custom_fields({"Sales Invoice": [dict(fieldname=PROFIL_INITIAL, fieldtype="Data", read_only=1,
         no_copy=1, hidden=1, insert_after="payment_terms_template", label="Profil initial de suivi sur facture")]})
+    profils_clients_20261211.execute()
     cfg = frappe.get_doc("Config Prime", "Config Prime", for_update=True)
     commandes, factures = reprendre(PP.regles(cfg))
     if commandes or factures:

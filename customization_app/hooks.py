@@ -1076,6 +1076,8 @@ scheduler_events = {
 # modification était retombée à celle du fichier. Un patch ne se rejoue pas :
 # il faut donc le reposer à chaque migration. La fonction est idempotente.
 after_migrate = [
+    # Images où la reprise des ventes historiques a déjà tourné en production.
+    "customization_app.patches.profils_clients_20261211.execute",
     "customization_app.patches.ensure_plafonds_b2b.execute",
     "customization_app.patches.accords_paiement_commande.execute",
     # Fiches de paie : rôle, champs, composants et structures CDI / CIVP / Gérant, droits, format d'impression.
