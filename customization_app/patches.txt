@@ -253,3 +253,5 @@ customization_app.patches.grille_paiement_prod_20261211
 customization_app.patches.profils_initiaux_historique
 # Grosses commandes (> 1 000 DT livrés) relancées par celui qui les a créées ; Néjib et Wassim → Salma (10/12/2026).
 customization_app.patches.relance_commandes_createur
+# Badge « Anomalie » : une dette posée sur le client de comptoir PASSAGER (11/12/2026).
+customization_app.patches.badge_paiement_anomalie

@@ -255,7 +255,7 @@ class TestLegende(unittest.TestCase):
 
     def test_tous_les_badges_sont_expliques(self):
         vus = [b["badge"] for f in BC.legende_des_badges() for b in f["badges"]]
-        self.assertEqual(vus, [BC.IMPAYE, BC.RETOUR_ARAMEX, "En retard", "À rapprocher", BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.EN_REGLE, BC.AUCUN_ACHAT, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
+        self.assertEqual(vus, [BC.IMPAYE, BC.RETOUR_ARAMEX, "En retard", "À rapprocher", BC.MAUVAIS, BC.DOIT, BC.SURVEILLER, BC.ANOMALIE, BC.EN_REGLE, BC.AUCUN_ACHAT, BC.FIABLE, BC.RELANCER, BC.COUTEUX, BC.NOUVEAU,
                                BC.FAIT_SEUL, BC.HORS, BC.PARTENAIRE])
         self.assertTrue(all(b["phrase"] for f in BC.legende_des_badges() for b in f["badges"]))
 
@@ -323,10 +323,57 @@ class TestClientDePassage(unittest.TestCase):
 
     def test_le_client_de_comptoir_n_est_pas_juge(self):
         with patch.object(BC, "clients_de_passage", return_value={"PASSAGER"}), \
+             patch("customization_app.api._repartition_par_compte", return_value={"total": 0.0}), \
              patch("customization_app.badge_compte_pro.paiement",
                    side_effect=AssertionError("PASSAGER ne doit pas être calculé")):
             self.assertEqual(BC.paiement_en_direct("PASSAGER", politique={}),
                              {"badge": "", "detail": "", "dette": 0.0})
+
+    def _anomalie(self, pieces, total):
+        """dette_de_passage avec la base remplacée : pièces de dette, commandes référencées, créateurs."""
+        def sql(requete, *a, **k):
+            if "tabGL Entry" in requete:
+                return [frappe._dict(p) for p in pieces]
+            if "tabPayment Entry Reference" in requete:
+                return [("PE-2", "SO-2")]
+            if "tabSales Order" in requete:
+                return [("SO-1", "badis@x"), ("SO-2", "jamel@x")]
+            raise AssertionError(requete)
+        noms = {"badis@x": "Badis Nasri", "jamel@x": "Jamel Aloui", "salma@x": "Salma"}
+        with patch("customization_app.api._repartition_par_compte", return_value={"total": total}), \
+             patch("customization_app.api._relance_account_list", return_value=["Dettes - A&S"]), \
+             patch.object(frappe.db, "sql", side_effect=sql), \
+             patch.object(frappe.db, "has_column", return_value=True), \
+             patch.object(frappe.db, "get_value", side_effect=lambda dt, nom, champ: noms.get(nom)):
+            return BC.dette_de_passage("PASSAGER")
+
+    def test_une_dette_sur_passager_est_une_anomalie_et_nomme_son_auteur(self):
+        r = self._anomalie([
+            dict(piece="PE-1", jour="2026-12-11", auteur="badis@x", source="SO-1", restant=7.0),
+            dict(piece="PE-2", jour="2026-12-10", auteur="salma@x", source=None, restant=80.0),
+        ], 87.0)
+        self.assertEqual((r["badge"], r["dette"]), (BC.ANOMALIE, 87.0))
+        self.assertIn("Dette de 87.000 DT sur un client de comptoir", r["detail"])
+        self.assertIn("SO-1 du 11/12/2026 (7.000 DT), créée par Badis Nasri ;", r["detail"])
+        # La commande vient de la référence du paiement ; celui qui a enregistré la dette n'est pas son créateur.
+        self.assertIn("SO-2 du 10/12/2026 (80.000 DT), créée par Jamel Aloui, dette enregistrée par Salma.", r["detail"])
+        self.assertEqual([l["par"] for l in r["infobulle"]["anomalie"]], ["Badis Nasri", "Jamel Aloui"])
+        self.assertIn(BC.ANOMALIE, BC.PAIEMENTS)
+
+    def test_au_dela_de_trois_pieces_le_detail_compte_le_reste(self):
+        pieces = [dict(piece=f"PE-{i}", jour="2026-12-0%d" % i, auteur="salma@x", source=None, restant=10.0) for i in range(1, 6)]
+        detail = self._anomalie(pieces, 50.0)["detail"]
+        self.assertEqual(detail.count("créée par"), 3)
+        self.assertIn("Et 2 autres.", detail)
+
+    def test_un_solde_d_arrondi_n_est_pas_une_anomalie(self):
+        with patch("customization_app.api._repartition_par_compte", return_value={"total": 0.004}), \
+             patch.object(frappe.db, "sql", side_effect=AssertionError("aucune lecture attendue")):
+            self.assertEqual(BC.dette_de_passage("PASSAGER"), {"badge": "", "detail": "", "dette": 0.0})
+
+    def test_la_legende_explique_l_anomalie(self):
+        paiement = BC.legende_des_badges()[0]["badges"]
+        self.assertIn(BC.ANOMALIE, [b["badge"] for b in paiement])
 
     def test_un_vrai_client_reste_juge(self):
         calcul = {"badge": "En retard", "detail": "Échéance convenue dépassée.", "dette": 50.0}

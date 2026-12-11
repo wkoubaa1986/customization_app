@@ -38,7 +38,7 @@ from __future__ import annotations
 import json
 
 import frappe
-from frappe.utils import add_days, add_months, cint, date_diff, flt, formatdate, now_datetime, nowdate
+from frappe.utils import add_days, add_months, cint, date_diff, flt, formatdate, getdate, now_datetime, nowdate
 
 from customization_app import fiabilite_paiement as FP
 from customization_app.utils.run_safely import run_safely
@@ -53,7 +53,8 @@ FAIT_SEUL = "Fait lui-même"
 MAIN_OEUVRE = ("M-E-", "M-I-", "M-R-")      # entretien, installation, réparation — « M-75 » est une membrane, pas un service
 EN_REGLE, AUCUN_ACHAT = "En règle", "Aucun achat"
 DESCRIPTION_PAIEMENT = "Calculé selon les achats validés et les échéances convenues sur chaque vente."
-PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER, "En retard", "À rapprocher", EN_REGLE, AUCUN_ACHAT)
+ANOMALIE = "Anomalie"               # une dette posée sur un client de comptoir (PASSAGER) : une erreur de saisie
+PAIEMENTS = (IMPAYE, MAUVAIS, DOIT, SURVEILLER, "En retard", "À rapprocher", EN_REGLE, AUCUN_ACHAT, ANOMALIE)
 ENTRETIENS = (FIABLE, RELANCER, COUTEUX, NOUVEAU, FAIT_SEUL, HORS, PARTENAIRE)
 
 JOURNAL = "Badge Client Journal"
@@ -326,12 +327,79 @@ def clients_de_passage() -> set:
         return {"PASSAGER"}
 
 
+def _nom_utilisateur(identifiant) -> str:
+    return frappe.db.get_value("User", identifiant, "full_name") or identifiant or "?"
+
+
+def dette_de_passage(client: str) -> dict:
+    """Le badge d'un client de comptoir : rien, ou « Anomalie » si une dette est posée sur lui.
+
+    Dans le suivi des paiements (comptes Dettes, Chèques et Traites sans provision), PASSAGER ne doit jamais rien :
+    une vente de comptoir se paie sur place. Une dette à son nom est une erreur de saisie (mauvais client, mode
+    « Dette non payée » choisi à tort). Le détail nomme chaque pièce et la personne qui l'a créée, pour qu'elle la
+    corrige. Les factures de fin de mois faites à son nom ne comptent pas ici.
+    """
+    from customization_app.api import _relance_account_list, _repartition_par_compte
+
+    dette = flt(_repartition_par_compte(client).get("total"), 3)
+    if dette <= SEUIL:
+        return {"badge": "", "detail": "", "dette": 0.0}
+    source = "pe.custom_source_sales_order" if frappe.db.has_column("Payment Entry", "custom_source_sales_order") else "NULL"
+    pieces = frappe.db.sql(f"""
+        SELECT COALESCE(origine.name, pe.name) AS piece, MIN(COALESCE(origine.posting_date, pe.posting_date)) AS jour,
+               MIN(COALESCE(origine.owner, pe.owner)) AS auteur, MIN({source}) AS source,
+               SUM(gle.debit - gle.credit) AS restant
+        FROM `tabGL Entry` gle
+        INNER JOIN `tabPayment Entry` pe ON pe.name = gle.voucher_no
+        LEFT JOIN `tabPayment Entry` origine
+            ON pe.payment_type = 'Internal Transfer'
+           AND pe.paid_from = 'Chèques sans provision - A&S'
+           AND (origine.name = pe.custom_impaye_origine
+                OR (pe.paid_to = 'Espèces - A&S' AND origine.name = pe.reference_no))
+           AND origine.docstatus = 1
+        WHERE gle.voucher_type = 'Payment Entry' AND gle.is_cancelled = 0 AND gle.account IN %(comptes)s
+          AND COALESCE(origine.party_type, pe.party_type) = 'Customer'
+          AND COALESCE(origine.party, pe.party) = %(client)s
+        GROUP BY COALESCE(origine.name, pe.name)
+        HAVING restant > %(seuil)s
+        ORDER BY jour DESC, piece DESC
+    """, {"comptes": _relance_account_list(), "client": client, "seuil": SEUIL}, as_dict=True)
+    noms = [p.piece for p in pieces]
+    commandes = {}
+    if noms:
+        commandes = dict(frappe.db.sql("""
+            SELECT r.parent, MIN(r.reference_name) FROM `tabPayment Entry Reference` r
+            WHERE r.parent IN %s AND r.reference_doctype = 'Sales Order' GROUP BY r.parent""", (tuple(noms),)))
+    createurs = {}
+    ventes = {p.source or commandes.get(p.piece) for p in pieces} - {None, ""}
+    if ventes:
+        createurs = dict(frappe.db.sql("SELECT name, owner FROM `tabSales Order` WHERE name IN %s", (tuple(ventes),)))
+    lignes = []
+    for p in pieces:
+        commande = p.source or commandes.get(p.piece)
+        # Qui a créé la commande ; et, si c'est quelqu'un d'autre, qui y a enregistré la dette.
+        par, saisie = _nom_utilisateur(createurs.get(commande) or p.auteur), _nom_utilisateur(p.auteur)
+        lignes.append({"piece": p.piece, "commande": commande, "jour": str(p.jour), "restant": flt(p.restant, 3),
+                       "par": par, "dette_par": saisie if saisie != par else ""})
+    detail = f"Dette de {dette:.3f} DT sur un client de comptoir, qui ne doit jamais en avoir."
+    if lignes:
+        detail += " " + " ; ".join(
+            f"{l['commande'] or l['piece']} du {getdate(l['jour']):%d/%m/%Y} ({l['restant']:.3f} DT), créée par {l['par']}"
+            + (f", dette enregistrée par {l['dette_par']}" if l["dette_par"] else "")
+            for l in lignes[:3]) + "."
+        if len(lignes) > 3:
+            detail += f" Et {len(lignes) - 3} autre{'s' if len(lignes) > 4 else ''}."
+    detail += " À corriger par son auteur : mettre le vrai client, ou encaisser la vente."
+    return {"badge": ANOMALIE, "detail": detail, "dette": dette,
+            "infobulle": {"motifs": [detail], "anomalie": lignes}}
+
+
 def paiement_en_direct(client: str, cfg: dict | None = None, *, politique=None, sous_profil=None, acheteurs=None) -> dict:
     """Le badge de chaque client suit les échéances convenues sur ses ventes."""
     from customization_app import badge_compte_pro
 
     if client in clients_de_passage():
-        return {"badge": "", "detail": "", "dette": 0.0}
+        return dette_de_passage(client)
     resultat = badge_compte_pro.paiement(client, config=politique)
     if resultat["badge"]:
         return resultat
@@ -581,6 +649,7 @@ def legende_des_badges(jours: int = FP.JOURS_RETARD, jours_pros: int = FP.JOURS_
             {"badge": MAUVAIS, "phrase": "Au moins deux échéances distinctes en retard sur 12 mois."},
             {"badge": DOIT, "phrase": "Le montant restant à encaisser est dans le délai convenu."},
             {"badge": SURVEILLER, "phrase": "Un rejet régularisé dans les 12 derniers mois reste prioritaire sur les autres retards. Une seule échéance régularisée en retard sur cette période donne aussi ce badge."},
+            {"badge": ANOMALIE, "phrase": "Une dette est posée sur un client de comptoir (PASSAGER), qui ne doit jamais en avoir. Le détail nomme la personne qui l’a créée."},
             {"badge": EN_REGLE, "phrase": "Le client a effectué au moins un achat. Aucun incident ni solde à suivre ne ressort de ses ventes."},
             {"badge": AUCUN_ACHAT, "phrase": "Aucun achat de montant positif retrouvé dans les livraisons, factures, tickets de caisse et ventes directes validés, sur tout l’historique."},
         ]},

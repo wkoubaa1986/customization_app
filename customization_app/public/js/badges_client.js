@@ -7,6 +7,7 @@
     "À surveiller · Retour Aramex": ["📦", "#fffbeb", "#fcd34d", "#92400e"],
     "Attention impayé": ["⛔", "#fecaca", "#ef4444", "#7f1d1d"],
     "Mauvais payeur": ["🔴", "#fee2e2", "#fca5a5", "#7f1d1d"],
+    "Anomalie": ["⚠️", "#fecaca", "#ef4444", "#7f1d1d"],          // une dette posée sur un client de comptoir
     "En retard": ["⏱", "#ffedd5", "#f97316", "#7c2d12"],
     "À rapprocher": ["?", "#f1f5f9", "#94a3b8", "#334155"],
     "Dette en cours": ["🟠", "#ffedd5", "#fdba74", "#7c2d12"],
@@ -302,7 +303,7 @@
     const contenu = lignes(b, entretien, b?.client, frm.doc.customer_name);
     if (!contenu) return;
     const p = b.paiement || {};
-    const rouge = p.badge === "Mauvais payeur" || p.badge === "Attention impayé";
+    const rouge = p.badge === "Mauvais payeur" || p.badge === "Attention impayé" || p.badge === "Anomalie";
     $zone.prepend(`<div class="aw-badges-fiche" style="margin:10px 15px 0;padding:8px 12px;border-radius:8px;font-size:13px;
       display:flex;flex-direction:column;gap:6px;background:${rouge ? "#fef2f2" : "var(--bg-light-gray,#f8fafc)"};
       border:1px solid ${rouge ? "#fca5a5" : "var(--border-color,#e2e8f0)"}">${contenu}</div>`);
@@ -350,7 +351,7 @@
     if (!b) return;
     bandeau(frm, b, false);
     const p = b.paiement || {};
-    if (alerte && (p.badge === "Attention impayé" || p.badge === "Mauvais payeur" || p.badge === "Dette en cours"))
+    if (alerte && (p.badge === "Attention impayé" || p.badge === "Mauvais payeur" || p.badge === "Dette en cours" || p.badge === "Anomalie"))
       frappe.show_alert({ message: `${afficher(p, {nom: frm.doc.customer_name || client})} — ${esc(p.detail)}`, indicator: p.badge === "Dette en cours" ? "orange" : "red" }, 12);
   }
   frappe.ui.form.on("Sales Order", {
