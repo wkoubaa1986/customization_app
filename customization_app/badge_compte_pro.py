@@ -113,7 +113,8 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
                 continue
             return [], True
         papier = PP.est_papier(piece.mode_of_payment)
-        especes = piece.mode_of_payment == "Espèces"
+        # Espèces, ou carte passée au terminal : le client a payé le jour de la pièce.
+        especes = piece.mode_of_payment == "Espèces" or bool(piece.get("carte_encaissee"))
         if not (retenue or piece.en_banque or especes or (papier and piece.paid_to in PP.PORTEFEUILLES)):
             return [], True
         recu = getdate(piece.custom_reception_reglement_le) if piece.custom_reception_reglement_le else None
@@ -168,6 +169,31 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None):
     for t in termes:
         noter(t, t["reste"], t["limite"], jour, True)
     return termes, remise_inconnue
+
+
+def cartes_encaissees(pieces, jour):
+    """Paiements par carte tenus pour encaissés à leur date, parmi `pieces`.
+
+    Un paiement par carte attend sur le compte d'attente du terminal (« Cartes à encaisser ») que la remise de la
+    banque soit rapprochée : ce compte n'est ni une banque ni un portefeuille de titres. Le client, lui, a payé au
+    terminal. Sont retenus : le paiement que la banque a relevé (une transaction de remise le porte), et le paiement
+    trop récent pour l'être déjà. Un paiement ancien que la banque n'a jamais relevé (saisi « par carte » sans passer
+    au terminal ?) reste un doute, comme dans le suivi des remises.
+    """
+    try:
+        from bank_retenue_sync.bank import monetique
+    except ImportError:
+        return set()
+    attente = monetique.compte_attente()
+    cartes = {p.name: p for p in pieces.values() if attente and p.get("paid_to") == attente}
+    if not cartes:
+        return set()
+    releves = set(frappe.get_all(monetique.DOCTYPE_TRANSACTION, filters={"paiement": ["in", list(cartes)]},
+                                 pluck="paiement", limit_page_length=0))
+    jour = getdate(jour)
+    recents = {nom for nom, p in cartes.items()
+               if p.get("posting_date") and (jour - getdate(p.posting_date)).days <= monetique.DELAI_SANS_RELEVE}
+    return releves | recents
 
 
 def _ventilation_ouverte(vente, jour):
@@ -389,10 +415,12 @@ def paiement(client, jour=None, *, config=None, groupe=None):
     ventes = lire_commandes(commandes, aujourdhui=jour, inclure_soldees=True) if commandes else {}
     noms = {c["piece"] for v in ventes.values() for c in v["couvertures"]}
     pieces = {p.name:p for p in frappe.get_all("Payment Entry", filters={"name":["in",list(noms)]},
-              fields=["name","mode_of_payment","paid_to","reference_date","clearance_date","custom_reception_reglement_le"])} if noms else {}
+              fields=["name","mode_of_payment","paid_to","posting_date","reference_date","clearance_date","custom_reception_reglement_le"])} if noms else {}
     banques = comptes_bancaires_reglement() if pieces else set()
+    cartes = cartes_encaissees(pieces, jour) if pieces else set()
     for piece in pieces.values():
         piece.en_banque = piece.paid_to in banques
+        piece.carte_encaissee = piece.name in cartes
     termes, doute = [], facture_mixte or any(flt(pct) < 99.999 for pct in sur_facture.values())
     # Avant consolidation, le ticket peut encore porter un solde non repris sur facture.
     if frappe.get_all("POS Invoice", filters={"customer":client, "docstatus":1, "is_return":0,

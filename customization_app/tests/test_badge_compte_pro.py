@@ -305,3 +305,57 @@ class TestBadgeSelonProfil(TestCase):
                          (100, 9, 34.720))
         self.assertEqual((aide["echeance"]["bl"], aide["echeance"]["date"]), ("BL1", "01/12/2026"))
         self.assertEqual(B.classer(termes, .001, False, 100, JOUR, rejet_regle=True)["badge"], "Attention impayé")
+
+
+class TestPaiementParCarte(TestCase):
+    """Une carte passée au terminal attend sur « Cartes à encaisser » : le client, lui, a payé ce jour-là."""
+    ATTENTE = "Cartes à encaisser - A&S"
+
+    def _vente(self, jour_paiement):
+        regle = profils.appliquer_profil({"profil_paiement": "livraison_7"})
+        vente = dict(source([dict(piece="CARTE", montant=100, jour=jour_paiement, cibles=[])]), dettes=[])
+        return vente, (lambda _: regle)
+
+    def _piece(self, **plus):
+        return frappe._dict(name="CARTE", mode_of_payment="Carte de crédit", paid_to=self.ATTENTE, en_banque=False, **plus)
+
+    def test_carte_encaissee_payee_a_temps_sans_doute(self):
+        vente, regle = self._vente("2026-11-01")
+        termes, doute = B.evaluer_vente(vente, regle, {"CARTE": self._piece(carte_encaissee=True)}, JOUR)
+        self.assertFalse(doute)
+        self.assertEqual(B.classer(termes, 0, doute, 0, JOUR)["badge"], "")
+
+    def test_carte_encaissee_en_retard_reste_un_retard(self):
+        vente, regle = self._vente("2026-11-20")          # BL du 01/11, 7 jours : limite le 08/11
+        termes, doute = B.evaluer_vente(vente, regle, {"CARTE": self._piece(carte_encaissee=True)}, JOUR)
+        self.assertFalse(doute)
+        self.assertEqual(B.classer(termes, 0, doute, 0, JOUR)["badge"], "À surveiller")
+
+    def test_carte_jamais_relevee_reste_a_rapprocher(self):
+        vente, regle = self._vente("2026-11-01")
+        termes, doute = B.evaluer_vente(vente, regle, {"CARTE": self._piece(carte_encaissee=False)}, JOUR)
+        self.assertEqual((termes, doute), ([], True))
+        # Une pièce sans la marque (ancien appelant) se comporte comme avant.
+        self.assertEqual(B.evaluer_vente(vente, regle, {"CARTE": self._piece()}, JOUR), ([], True))
+
+    def test_cartes_tenues_pour_encaissees(self):
+        from bank_retenue_sync.bank import monetique
+        pieces = {
+            "RELEVEE": frappe._dict(name="RELEVEE", paid_to=self.ATTENTE, posting_date="2026-10-01"),
+            "RECENTE": frappe._dict(name="RECENTE", paid_to=self.ATTENTE, posting_date="2026-12-05"),
+            "LIMITE": frappe._dict(name="LIMITE", paid_to=self.ATTENTE, posting_date="2026-12-03"),     # 7 jours
+            "ANCIENNE": frappe._dict(name="ANCIENNE", paid_to=self.ATTENTE, posting_date="2026-12-02"),  # 8 jours
+            "BANQUE": frappe._dict(name="BANQUE", paid_to="BIAT - A&S", posting_date="2026-12-09"),
+        }
+        with patch.object(monetique, "compte_attente", return_value=self.ATTENTE), \
+             patch.object(frappe, "get_all", return_value=["RELEVEE"]) as lecture:
+            self.assertEqual(B.cartes_encaissees(pieces, JOUR), {"RELEVEE", "RECENTE", "LIMITE"})
+        filtres = lecture.call_args.kwargs["filters"]["paiement"][1]
+        self.assertEqual(sorted(filtres), ["ANCIENNE", "LIMITE", "RECENTE", "RELEVEE"])   # la banque n'est pas demandée
+
+    def test_sans_compte_d_attente_regle_rien_n_est_retenu(self):
+        from bank_retenue_sync.bank import monetique
+        pieces = {"P": frappe._dict(name="P", paid_to=self.ATTENTE, posting_date="2026-12-09")}
+        with patch.object(monetique, "compte_attente", return_value=None), \
+             patch.object(frappe, "get_all", side_effect=AssertionError("aucune lecture attendue")):
+            self.assertEqual(B.cartes_encaissees(pieces, JOUR), set())
