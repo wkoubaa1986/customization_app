@@ -105,12 +105,14 @@ def _date_encaissement(m, compte, banques):
     return depot
 
 
-def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset(), avec_dates=False):
+def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset(), avec_dates=False, tolerance=0):
     """Le grand livre d'imputation est en devise du compte client (avances réconciliées incluses)."""
     limite = getdate(facture.due_date)
     jour = getdate(jour)
     profil = PROFILS.get(PAR_NOM.get(facture.payment_terms_template), {})
     remise = add_days(getdate(facture.posting_date), profil["jours_remise"]) if profil.get("mensuel") else None
+    limite_toleree = add_days(limite, tolerance)
+    remise_toleree = add_days(remise, tolerance) if remise else None
     remis_en_attente = retard_remise_seule = montant_rejete = 0.0
     premier_retard = None
     courant = ponctuel = tardif = attente = ajustements = avances = 0.0
@@ -146,7 +148,7 @@ def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset(), av
             recus.add(m.voucher_no)
             if recu > getdate(jour):
                 attente += montant
-            elif recu <= limite:
+            elif recu <= limite_toleree:
                 ponctuel += montant
                 if recu < getdate(facture.posting_date):
                     avances += montant
@@ -169,18 +171,18 @@ def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset(), av
                 reception = m.get("custom_reception_reglement_le") if est_papier(m.mode_of_payment) else date_banque
                 if portefeuille:
                     reception = reception or m.posting_date
-                if not reception and date_banque and date_banque <= remise:
+                if not reception and date_banque and date_banque <= remise_toleree:
                     reception = date_banque
                 en_attente = not date_banque or date_banque > jour
                 if reception and getdate(reception) <= jour:
                     if en_attente:
                         remis_en_attente += montant
-                    if getdate(reception) > remise:
+                    if getdate(reception) > remise_toleree:
                         premier_retard = min(premier_retard or remise, remise)
                         dernier_retard = max(dernier_retard, date_diff(reception, remise))
-                        if (en_attente and jour <= limite) or (not en_attente and date_banque <= limite):
+                        if (en_attente and jour <= limite_toleree) or (not en_attente and date_banque <= limite_toleree):
                             retard_remise_seule += montant
-                elif not reception and jour > remise and (not date_banque or date_banque <= limite or jour <= limite):
+                elif not reception and jour > remise_toleree and (not date_banque or date_banque <= limite_toleree or jour <= limite_toleree):
                     doute = True
                     if montant > 0 and m.payment_type == "Receive" and date_banque and est_papier(m.mode_of_payment):
                         exemple = (date_banque, m.voucher_no)
@@ -198,13 +200,13 @@ def bilan(facture, mouvements, banques, caisses, jour, *, cartes=frozenset(), av
                             premier_retard=premier_retard, retard=dernier_retard)
     age = date_diff(jour, limite)
     a_remettre = flt(max(0, reste - remis_en_attente), 3) if remise else 0
-    hors = reste if age > 0 or (impaye and not remise) else min(reste, montant_rejete)
-    if remise and jour > remise:
+    hors = reste if age > tolerance or (impaye and not remise) else min(reste, montant_rejete)
+    if remise and jour > remise_toleree:
         hors = max(hors, a_remettre)
     retard_ouvert = max(0, age) if hors else 0
     if hors:
         premiere = limite
-        if remise and a_remettre and jour > remise:
+        if remise and a_remettre and jour > remise_toleree:
             premiere = remise
             retard_ouvert = max(retard_ouvert, date_diff(jour, remise))
         premier_retard = min(premier_retard or premiere, premiere)
@@ -266,7 +268,7 @@ def _receptions_archivees(factures, groupes, banques, jour):
                     m.custom_reception_reglement_le = reception
 
 
-def lire(factures, jour, *, avec_dates=False):
+def lire(factures, jour, *, avec_dates=False, tolerance=0):
     if not factures:
         return {}
     groupes = defaultdict(list)
@@ -291,7 +293,8 @@ def lire(factures, jour, *, avec_dates=False):
     recus = {m.voucher_no: m for mouvements in groupes.values() for m in mouvements
              if m.voucher_type == "Payment Entry" and m.payment_type == "Receive"}
     cartes = cartes_encaissees(recus, jour) if recus else set()
-    return {f.name: bilan(f, groupes[f.name], banques, caisses, jour, cartes=cartes, avec_dates=avec_dates) for f in factures}
+    return {f.name: bilan(f, groupes[f.name], banques, caisses, jour, cartes=cartes,
+                          avec_dates=avec_dates, tolerance=tolerance) for f in factures}
 
 
 @frappe.whitelist()

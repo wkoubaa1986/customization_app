@@ -142,12 +142,12 @@ class TestBadgeSelonProfil(TestCase):
             B._reglements_directs({"SO": vente}, "C", JOUR)
         self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR), ([], False))
         vente = dict(source(), dettes=[])
-        avoir.jour = date(2026, 11, 20)
+        avoir.jour = date(2026, 11, 22)
         with patch.object(frappe.db, "sql", return_value=[avoir]):
             B._reglements_directs({"SO": vente}, "C", JOUR)
         termes, doute = B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR)
         self.assertFalse(doute)
-        self.assertEqual((termes[0]["tardif"], termes[0]["retard"], termes[0]["reste"]), (100, 4, 0))
+        self.assertEqual((termes[0]["tardif"], termes[0]["retard"], termes[0]["reste"]), (100, 6, 0))
 
     def test_especes_affectees_le_jour_de_la_vente_malgre_la_ligne_negative(self):
         for montant, doute in [(100, False), (95, True)]:
@@ -160,6 +160,28 @@ class TestBadgeSelonProfil(TestCase):
                     B._reglements_directs({"SO": vente}, "C", JOUR)
                 self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR), ([], doute))
 
+    def test_retour_apres_paiement_integral_en_especes(self):
+        vente = dict(source([dict(piece="PE", jour="2026-11-01", montant=100, cibles=[])]),
+                     total=90, bls_avec_retour=["BL"], dettes=[])
+        vente["livraisons"][0]["montant"] = 90
+        recu = frappe._dict(commande="SO", piece="PE", jour=date(2026, 11, 1), ttc=100)
+        with patch.object(frappe.db, "sql", side_effect=[[], [recu]]):
+            B._reglements_directs({"SO": vente}, "C", JOUR)
+        self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR), ([], False))
+
+    def test_titre_collecte_par_economiq_date_sur_la_piece(self):
+        vente = dict(source([dict(piece="PE", jour="2026-11-10", montant=100, cibles=["BL"])]), dettes=[])
+        for mode in ("Chèque", "Traite bancaire LC"):
+            p = frappe._dict(name="PE", mode_of_payment=mode, paid_to=B.COMPTE_ECONOMIQ,
+                             en_banque=False, reference_date="2027-01-01")
+            with self.subTest(mode=mode), patch.object(frappe.db, "sql_list", return_value=["PE"]) as gl:
+                pieces = {"PE": p}
+                self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, pieces, JOUR), ([], True))
+                p.collecte_economiq = p.name in B._titres_collectes_economiq(pieces, "C", JOUR)
+                self.assertEqual(gl.call_args.args[1], (("PE",), "C", JOUR))
+                termes, doute = B.evaluer_vente(vente, lambda _: REGLE, pieces, JOUR)
+                self.assertEqual((doute, termes[0]["tardif"], termes[0]["reste"]), (False, 0, 0))
+
     def test_paiements_groupes_avec_deux_echeances_distinctes(self):
         dates = [(date(2026, 1, 6), 1), (date(2026, 1, 7), 112)]
         def comptant(_):
@@ -169,10 +191,15 @@ class TestBadgeSelonProfil(TestCase):
             return B._terme_facture_groupee(vente, comptant, encaissements)
         premier = terme(50, "2026-01-05", dates)
         second = terme(63, "2026-01-06", dates)
-        self.assertEqual((premier["tardif"], premier["retard"], second["tardif"], second["retard"]), (50, 2, 62, 1))
+        self.assertEqual((premier["tardif"], second["tardif"]), (0, 0))
+        self.assertEqual(B.classer([premier, second], 0, False, 0, JOUR)["badge"], "")
+        dates = [(date(2026, 1, 11), 1), (date(2026, 1, 12), 112)]
+        premier = terme(50, "2026-01-05", dates)
+        second = terme(63, "2026-01-06", dates)
+        self.assertEqual((premier["tardif"], premier["retard"], second["tardif"], second["retard"]), (50, 7, 62, 6))
         self.assertEqual(B.classer([premier, second], 0, False, 0, JOUR)["badge"], "Mauvais payeur")
         # Si 49 DT étaient déjà payés, la première commande pourrait avoir entre 1 et 50 DT en retard.
-        dates = [(date(2026, 1, 5), 49), (date(2026, 1, 7), 64)]
+        dates = [(date(2026, 1, 5), 49), (date(2026, 1, 12), 64)]
         self.assertIsNone(terme(50, "2026-01-05", dates))
         self.assertEqual(terme(63, "2026-01-07", dates)["tardif"], 0)
 
@@ -209,7 +236,9 @@ class TestBadgeSelonProfil(TestCase):
             self.assertEqual(r["badge"], "Dette en cours")
             self.assertIn("titres déjà encaissés", r["detail"])
             self.assertEqual(badge(date(2026, 12, 11))["badge"], "Dette en cours")
-            self.assertEqual(badge(date(2026, 12, 26))["badge"], B.RETARD)
+            self.assertEqual(badge(date(2026, 12, 30))["badge"], "Dette en cours")
+            retard = badge(date(2026, 12, 31))
+            self.assertEqual((retard["badge"], retard["infobulle"]["retard_max_jours"]), (B.RETARD, 6))
             actuelle["dettes"][0]["jour"] = "2026-12-09"
             self.assertEqual(badge()["badge"], B.RAPPROCHER)
             actuelle["dettes"][0]["jour"] = JOUR
@@ -219,7 +248,7 @@ class TestBadgeSelonProfil(TestCase):
     def test_decision_neutre_sur_la_seule_piece_designee(self):
         debut = "2026-11-01"
         vente = dict(source(), total=100, dettes=[], couvertures=[
-            dict(piece="ARGENT", jour="2026-11-21", montant=40, cibles=["BL"]),
+            dict(piece="ARGENT", jour="2026-11-22", montant=40, cibles=["BL"]),
             dict(piece="PERTE", jour="2026-12-10", montant=60, cibles=["BL"])])
         pieces = {"ARGENT": frappe._dict(mode_of_payment="Espèces"),
                   "PERTE": frappe._dict(mode_of_payment=B.perte_dette.MODE_PERTE, perte_neutre=True)}
@@ -264,11 +293,11 @@ class TestBadgeSelonProfil(TestCase):
                         self.assertEqual((termes[0]["reste"], termes[0]["tardif"]), (0, 0))
 
     def test_ecriture_affectee_datee_et_piece_manquante(self):
-        couverture = dict(piece="JV", piece_type="Journal Entry", jour="2026-11-18", montant=100, cibles=["BL"])
+        couverture = dict(piece="JV", piece_type="Journal Entry", jour="2026-11-23", montant=100, cibles=["BL"])
         vente = dict(source([couverture]), dettes=[])
         termes, doute = B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR)
         self.assertFalse(doute)
-        self.assertEqual((termes[0]["reste"], termes[0]["tardif"], termes[0]["retard"]), (0, 100, 2))
+        self.assertEqual((termes[0]["reste"], termes[0]["tardif"], termes[0]["retard"]), (0, 100, 7))
         couverture["piece_type"] = "Payment Entry"
         self.assertEqual(B.evaluer_vente(vente, lambda _: REGLE, {}, JOUR), ([], True))
 
@@ -334,8 +363,8 @@ class TestBadgeSelonProfil(TestCase):
         cheque.update(en_banque=False, paid_to=B.PP.PORTEFEUILLES[0])
         terme, badge = bilan(JOUR)
         self.assertEqual((terme["a_encaisser"], badge), (90, "Dette en cours"))
-        cheque.update(en_banque=True, clearance_date="2027-01-31")
-        terme, badge = bilan(date(2027, 2, 1))
+        cheque.update(en_banque=True, clearance_date="2027-02-05")
+        terme, badge = bilan(date(2027, 2, 5))
         self.assertEqual((terme["tardif"], badge), (90, "À surveiller"))
 
     def test_retenue_ne_solde_que_le_montant_impute(self):
@@ -389,7 +418,7 @@ class TestBadgeSelonProfil(TestCase):
         config = {"groupes": {"Technicien": dict(base, profil_paiement="livraison_7"),
                               "Compte Pro": dict(base, profil_paiement="livraison_30")}, "accords": {}}
         ventes = {c: dict(source(), commande=c, total=100, dettes=[dict(montant=100)],
-                          livraisons=[dict(bl="BL-"+c, jour="2026-12-01", montant=100)]) for c in ("A","B")}
+                          livraisons=[dict(bl="BL-"+c, jour="2026-11-27", montant=100)]) for c in ("A","B")}
         fige = profils.appliquer_profil(dict(base, profil_paiement="livraison_30", accord_commande=True))
         with patch.object(frappe.db, "sql_list", return_value=list(ventes)), patch.object(frappe, "get_all", return_value=[]), \
                 patch("customization_app.api._repartition_par_compte", return_value={"total":200}), \
@@ -401,7 +430,7 @@ class TestBadgeSelonProfil(TestCase):
             self.assertEqual(resultat["badge"], B.RETARD)
             self.assertIn("100.000 DT", resultat["detail"])
             self.assertIn("BL-A · Règle de groupe", resultat["detail"])
-            self.assertIn("08/12/2026", resultat["detail"])
+            self.assertIn("04/12/2026", resultat["detail"])
             config["accords"]["C"] = dict(base, profil_paiement="livraison_15")
             self.assertEqual(B.paiement("C", JOUR, config=config, groupe="Technicien")["badge"], "Dette en cours")
             fige.update(profils.appliquer_profil(dict(base, profil_paiement="comptant", accord_commande=True)))
@@ -440,7 +469,7 @@ class TestBadgeSelonProfil(TestCase):
         self.assertEqual(statut["badge"], "En retard")
         self.assertIn("55.000 DT", statut["detail"])
         self.assertIn("Échéance de la facture", statut["detail"])
-        factures.assert_called_once_with([facture], JOUR)
+        factures.assert_called_once_with([facture], JOUR, tolerance=5)
 
     def test_facture_avec_autre_modele_ne_reporte_pas_la_derogation_commande(self):
         facture = frappe._dict(name="FAC", payment_terms_template=profils.MODELES_FACTURE["facture_60"])
@@ -464,7 +493,10 @@ class TestBadgeSelonProfil(TestCase):
     def test_virement_juge_a_la_date_de_banque_et_compte_inconnu_a_rapprocher(self):
         regle = profils.appliquer_profil({"profil_paiement":"livraison_7"})
         v = dict(source([dict(piece="V", montant=100, jour="2026-11-07", cibles=["BL"])]), dettes=[])
-        piece = frappe._dict(mode_of_payment="Virement", en_banque=True, clearance_date="2026-11-10")
+        piece = frappe._dict(mode_of_payment="Virement", en_banque=True, clearance_date="2026-11-13")
+        termes, doute = B.evaluer_vente(v, lambda _:regle, {"V":piece}, JOUR)
+        self.assertEqual((termes[0]["tardif"], doute), (0, False))
+        piece.clearance_date = "2026-11-14"
         termes, doute = B.evaluer_vente(v, lambda _:regle, {"V":piece}, JOUR)
         self.assertFalse(doute)
         self.assertEqual(B.classer(termes, 0, doute, 0, JOUR)["badge"], "À surveiller")

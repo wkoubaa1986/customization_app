@@ -12,12 +12,14 @@ from customization_app.credit_facture import (PAR_NOM, PROFIL_INITIAL, cartes_en
 from customization_app.dette_livree_lecture import lire_commandes
 from customization_app.echeances_paiement import projeter_tiers
 from customization_app.plafonds_b2b import EXCLUS
+from customization_app.pertes_prime_lecture import COMPTE_ECONOMIQ
 from customization_app.profils_paiement import presentation_condition
 from customization_app.rapprochement_liens import CHAMPS_LIENS, charger_liens_factures
 from customization_app.relance_retenue import detecter as detecter_retenues, ressemble_a_une_retenue
 from customization_app.retenue_source import RAS_MODE
 
 RETARD = "En retard"
+TOLERANCE_RETARD = 5  # Jours calendaires, uniquement pour le badge de paiement.
 RAPPROCHER = "À rapprocher"
 DEBUT_RAPPROCHEMENT = date(2026, 1, 1)
 
@@ -52,7 +54,8 @@ def _reglements_directs(ventes, client, jour):
         if (v["fifo_fiable"] and v.get("bls_avec_retour") and not v["dettes"] and len(v["couvertures"]) == 1
                 and flt(a.montant - a.ttc, 3) == 0 and all(getdate(l["jour"]) >= a.jour for l in v["livraisons"])):
             v["reglee_avant_livraison"] = True
-    especes = [c for c in candidates if not ventes[c]["fifo_fiable"] and not ventes[c]["dettes"]
+    especes = [c for c in candidates if (not ventes[c]["fifo_fiable"] or ventes[c].get("bls_avec_retour"))
+               and not ventes[c]["dettes"]
                and len(ventes[c]["couvertures"]) == 1]
     if not especes:
         return
@@ -73,6 +76,26 @@ def _reglements_directs(ventes, client, jour):
         if (couverture["piece"] == r.piece and flt(couverture["montant"] - r.ttc, 3) == 0
                 and all(getdate(l["jour"]) >= r.jour for l in v["livraisons"])):
             v["reglee_avant_livraison"] = True
+
+
+def _titres_collectes_economiq(pieces, client, jour):
+    """Un débit au compte de collecte du partenaire solde le crédit client sur la même pièce."""
+    candidats = tuple(p.name for p in pieces.values() if p.paid_to == COMPTE_ECONOMIQ and PP.est_papier(p.mode_of_payment))
+    if not candidats:
+        return set()
+    return set(frappe.db.sql_list("""
+        select distinct pe.name from `tabPayment Entry` pe
+        join `tabGL Entry` g on g.voucher_type='Payment Entry' and g.voucher_no=pe.name
+          and g.company=pe.company and g.posting_date=pe.posting_date and g.is_cancelled=0
+          and g.account=pe.paid_to and g.debit>0 and g.credit=0
+        join `tabGL Entry` c on c.voucher_type=g.voucher_type and c.voucher_no=g.voucher_no
+          and c.company=g.company and c.posting_date=g.posting_date and c.is_cancelled=0
+          and c.account=pe.paid_from and c.party_type=pe.party_type and c.party=pe.party
+          and c.credit=g.debit and c.debit=0
+        where pe.name in %s and pe.docstatus=1 and pe.payment_type='Receive' and pe.party_type='Customer'
+          and pe.party=%s and pe.posting_date<=%s and g.debit=pe.base_received_amount
+          and c.credit=pe.base_paid_amount
+        """, (candidats, client, jour)))
 
 
 def clients_sous_profil(config, client=None):
@@ -127,13 +150,14 @@ def echeances_bl(lot, regle):
 
 
 def noter(terme, montant, limite, jour, ouvert):
-    if montant <= 0 or jour <= limite:
+    jours = (jour - limite).days
+    if montant <= 0 or jours <= TOLERANCE_RETARD:
         return
     terme["tardif"] += montant
     if ouvert:
         terme["ouvert"] += montant
-        terme["retard_ouvert"] = max(terme.get("retard_ouvert", 0), (jour - limite).days)
-    terme["retard"] = max(terme["retard"], (jour - limite).days)
+        terme["retard_ouvert"] = max(terme.get("retard_ouvert", 0), jours)
+    terme["retard"] = max(terme["retard"], jours)
     if not terme["premier_retard"] or limite < terme["premier_retard"]:
         terme["premier_retard"] = limite
 
@@ -183,9 +207,10 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None, retenue_atte
             if non_datee:
                 continue
             return [], ecart_a_juger
-        papier = PP.est_papier(mode)
-        # L'écriture affectée, les espèces et la carte au terminal sont datées sur leur pièce.
-        date_piece = journal or mode == "Espèces" or bool(piece and piece.get("carte_encaissee"))
+        collecte = bool(piece and piece.get("collecte_economiq"))
+        papier = PP.est_papier(mode) and not collecte
+        # Le partenaire a repris la créance à la date de la pièce ; son délai bancaire ne revient pas au client.
+        date_piece = journal or collecte or mode == "Espèces" or bool(piece and piece.get("carte_encaissee"))
         if not (ajustement or date_piece or piece.en_banque or (papier and piece.paid_to in PP.PORTEFEUILLES)):
             return [], ecart_a_juger
         recu = getdate(piece.custom_reception_reglement_le) if papier and piece.custom_reception_reglement_le else None
@@ -215,11 +240,11 @@ def evaluer_vente(vente, regle_lot, pieces, jour, ventilation=None, retenue_atte
                 if regle_banque:
                     t["a_encaisser"] = t.get("a_encaisser", 0) + part
                 fin = jour if regle_banque else banque
-                if fin > t["banque"]:
+                if (fin - t["banque"]).days > TOLERANCE_RETARD:
                     noter(t, part, t["banque"], fin, regle_banque)
                 elif recu and recu <= jour:
                     noter(t, part, t["limite"], recu, False)
-                elif t["limite"] < min(fin, jour):
+                elif (min(fin, jour) - t["limite"]).days > TOLERANCE_RETARD:
                     remise_inconnue = True
             else:
                 encaisse = getdate(c["jour"] if date_piece else piece.clearance_date or c["jour"])
@@ -473,7 +498,7 @@ def _factures_groupees_soldees(factures, liens, ventes, client, jour):
     if not candidates:
         return {}
     parts = lire_parts([f.name for f in candidates])
-    bilans = lire_factures(candidates, jour, avec_dates=True)
+    bilans = lire_factures(candidates, jour, avec_dates=True, tolerance=TOLERANCE_RETARD)
     resultat = {}
     for f in candidates:
         cs = set(liens[f.name])
@@ -504,8 +529,9 @@ def _terme_facture_groupee(vente, regle, encaissements):
     terme, = echeances_bl(lot, profil)
     if terme["limite"] != terme["banque"]:
         return None
-    avant = sum(m for date, m in encaissements if date <= terme["limite"])
-    apres = sum(m for date, m in encaissements if date > terme["limite"])
+    dernier_jour = terme["limite"] + timedelta(days=TOLERANCE_RETARD)
+    avant = sum(m for date, m in encaissements if date <= dernier_jour)
+    apres = sum(m for date, m in encaissements if date > dernier_jour)
     minimum = max(0, flt(lot["montant"] - avant, 3))
     if minimum < PP.SEUIL <= min(lot["montant"], apres):
         return None
@@ -609,9 +635,11 @@ def paiement(client, jour=None, *, config=None, groupe=None, decisions_pertes=No
               fields=["name","mode_of_payment","paid_to","posting_date","reference_date","clearance_date","custom_reception_reglement_le"])} if noms else {}
     banques = comptes_bancaires_reglement() if pieces else set()
     cartes = cartes_encaissees(pieces, jour) if pieces else set()
+    collectes = _titres_collectes_economiq(pieces, client, jour)
     for piece in pieces.values():
         piece.en_banque = piece.paid_to in banques
         piece.carte_encaissee = piece.name in cartes
+        piece.collecte_economiq = piece.name in collectes
         piece.perte_neutre = (piece.mode_of_payment == perte_dette.MODE_PERTE and piece.name in applicables
                               and not applicables[piece.name]["impact"])
     partielles = {c for c, pct in sur_facture.items() if flt(pct) < 99.999}
@@ -665,7 +693,8 @@ def paiement(client, jour=None, *, config=None, groupe=None, decisions_pertes=No
             dette_datee = all(d.get("nature") == "Dettes" and d.get("jour") and getdate(d["jour"]) <= jour
                               and (getdate(d["jour"]) == jour or getdate(d["jour"]) in jours_bl) for d in v["dettes"])
             montant = sum(d["montant"] for d in v["dettes"])
-            if dette_datee and flt(sum(t["reste"] for t in lignes if t["limite"] >= jour) - montant, 3) == 0:
+            dans_le_delai = sum(t["reste"] for t in lignes if (jour - t["limite"]).days <= TOLERANCE_RETARD)
+            if dette_datee and flt(dans_le_delai - montant, 3) == 0:
                 dette_dans_le_delai += montant
         if incertain and v["dettes"] and (not lignes or part_non_datee > 0):
             ouvertes = echeances_ouvertes_rapprochees(v, config, accords.get(c), jour, ventilation, groupe=groupe)
@@ -683,7 +712,7 @@ def paiement(client, jour=None, *, config=None, groupe=None, decisions_pertes=No
                 dernier_bl = max((getdate(l["jour"]) for l in v["livraisons"]), default=debut)
                 exemples_non_repartis.append((dernier_bl, c, v["motif_facture_groupee"]))
     remises_a_verifier = []
-    for f in lire_factures(factures_client, jour).values():
+    for f in lire_factures(factures_client, jour, tolerance=TOLERANCE_RETARD).values():
         if f["etat"] == "a_rapprocher":
             if f.get("limite") and getdate(f["limite"]) < DEBUT_RAPPROCHEMENT:
                 continue

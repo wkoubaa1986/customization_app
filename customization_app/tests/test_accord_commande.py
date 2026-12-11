@@ -123,9 +123,10 @@ class TestBadgeComptePro(TestCase):
         cheque = frappe._dict(mode_of_payment="Chèque", en_banque=False, paid_to="Chèques - A&S",
                               custom_reception_reglement_le="2026-01-03", reference_date="2026-01-08")
         self.assertEqual(self.analyser(date(2026, 1, 8), [paiement], "2_7", cheque)["badge"], "Dette en cours")
-        statut = self.analyser(date(2026, 1, 9), [paiement], "2_7", cheque)
+        self.assertEqual(self.analyser(date(2026, 1, 13), [paiement], "2_7", cheque)["badge"], "Dette en cours")
+        statut = self.analyser(date(2026, 1, 14), [paiement], "2_7", cheque)
         self.assertEqual(statut["badge"], "En retard")
-        self.assertIn("1 jour.", statut["detail"])
+        self.assertIn("6 jours.", statut["detail"])
 
     def analyser(self, jour, couvertures, regle="tiers_livraison", piece=None):
         verse = sum(c["montant"] for c in couvertures)

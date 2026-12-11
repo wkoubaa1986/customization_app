@@ -36,6 +36,34 @@ def mouvement(dt="Payment Entry", nom="PE", montant=-100, **champs):
 
 
 class TestCreditFacture(TestCase):
+    def test_tolerance_du_badge_sur_facture_soldee_ou_ouverte(self):
+        doc = facture(posting_date="2026-12-01", due_date="2026-12-10")
+        origine = mouvement("Sales Invoice", "FAC", 100)
+        for jour, etat_paye, etat_ouvert, retard in [("2026-12-15", "ok", "delai", 0),
+                                                      ("2026-12-16", "retard", "hors", 6)]:
+            with self.subTest(jour=jour):
+                lignes = [origine, mouvement(posting_date=jour)]
+                paye = C.bilan(doc, lignes, {"Banque"}, set(), jour, tolerance=5)
+                ouvert = C.bilan(doc, [origine], {"Banque"}, set(), jour, tolerance=5)
+                self.assertEqual((paye["etat"], paye["retard"]), (etat_paye, retard))
+                self.assertEqual((ouvert["etat"], ouvert["retard"], ouvert["limite"]),
+                                 (etat_ouvert, retard, "2026-12-10"))
+                self.assertEqual(C.bilan(doc, lignes, {"Banque"}, set(), jour)["etat"], "retard")
+
+    def test_tolerance_sur_remise_et_encaissement_du_cheque_mensuel(self):
+        doc = facture(posting_date="2026-11-25", due_date="2027-01-24",
+                      payment_terms_template=C.MODELES_FACTURE["facture_15_60"])
+        pe = mouvement(mode_of_payment="Chèque", posting_date="2027-01-24")
+        lignes = [mouvement("Sales Invoice", "FAC", 100), pe]
+        for remise, banque, etat, jours in [("2026-12-15", "2027-01-29", "ok", 0),
+                                            ("2026-12-16", "2027-01-29", "retard", 6),
+                                            ("2026-12-15", "2027-01-30", "retard", 6)]:
+            with self.subTest(remise=remise, banque=banque):
+                pe.update(custom_reception_reglement_le=remise, clearance_date=banque)
+                b = C.bilan(doc, lignes, {"Banque"}, set(), banque, tolerance=5)
+                self.assertEqual((b["etat"], b["retard"], b["montant_retard_total"]), (etat, jours, 100 if jours else 0))
+                self.assertEqual(b["limite_remise"], "2026-12-10")
+
     def test_dates_des_encaissements_reels_sans_ajustement_ni_titre_en_attente(self):
         mouvements = [mouvement("Sales Invoice", "FAC", 113),
                       mouvement(nom="CASH", montant=-1, paid_to="Caisse", mode_of_payment="Espèces", posting_date="2026-12-01"),
