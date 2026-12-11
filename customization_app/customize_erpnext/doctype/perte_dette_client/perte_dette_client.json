@@ -13,6 +13,7 @@
   "col_1",
   "decide_par",
   "decide_le",
+  "classement",
   "annulee",
   "annulee_par",
   "annulee_le",
@@ -25,6 +26,7 @@
   "dette_origine",
   "date_dette",
   "ecriture_perte",
+  "ecriture_journal",
   "date_perte",
   "perte_supprimee",
   "dette_retablie"
@@ -86,6 +88,14 @@
    "label": "Décidé le",
    "in_list_view": 1,
    "read_only": 1
+  },
+  {
+   "fieldname": "classement",
+   "fieldtype": "Check",
+   "label": "Perte ancienne, classée après coup",
+   "in_standard_filter": 1,
+   "read_only": 1,
+   "description": "La perte existait déjà : la direction a seulement dit si elle compte dans le profil de paiement."
   },
   {
    "fieldname": "annulee",
@@ -167,6 +177,14 @@
    "read_only": 1
   },
   {
+   "fieldname": "ecriture_journal",
+   "fieldtype": "Link",
+   "label": "Écriture de journal de perte",
+   "options": "Journal Entry",
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
    "fieldname": "date_perte",
    "fieldtype": "Date",
    "label": "Date de la perte",
@@ -191,7 +209,7 @@
  "in_create": 1,
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-11 17:30:00.000000",
+ "modified": "2026-12-11 17:50:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Perte Dette Client",

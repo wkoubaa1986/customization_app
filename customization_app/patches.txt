@@ -261,3 +261,5 @@ customization_app.patches.facture_demandee_reprise
 customization_app.patches.relance_seuil_createur_500
 # Enda Tamwil et The delights of sea : profil « 30 jours après facture » (11/12/2026).
 customization_app.patches.profil_facture_30_enda_delights
+# Pertes de non paiement déjà passées : classées « ne compte pas », sauf deux clients (décision du 11/12/2026).
+customization_app.patches.pertes_existantes_classees

@@ -100,5 +100,46 @@ class TestDivers(unittest.TestCase):
         self.assertEqual(PD.resume_pertes([]), {"montant": 0.0, "nombre": 0})
 
 
+class TestClassementDesPertesExistantes(unittest.TestCase):
+    """Les pertes déjà passées : la direction dit après coup, client par client, si elles comptent."""
+
+    def perte(self, nom="ACC-PAY-2026-02500", client="Adnane Cherif", montant=90.0, type_="Payment Entry",
+              jour="2026-05-09"):
+        return {"type": type_, "name": nom, "client": client, "montant": montant, "jour": jour}
+
+    def test_seuls_les_clients_designes_comptent(self):
+        comptent = ("Adnane Cherif", "Koubaâ Mahmoud")
+        self.assertEqual(PD.impact_classe("Adnane Cherif", comptent), 1)
+        self.assertEqual(PD.impact_classe("Koubaâ Mahmoud", comptent), 1)
+        self.assertEqual(PD.impact_classe("Association -Antony", comptent), 0)
+        self.assertEqual(PD.impact_classe("Amri Sadok", ()), 0)
+        self.assertEqual(PD.impact_classe("Amri Sadok", None), 0)
+
+    def test_une_perte_deja_decidee_n_est_pas_reclassee(self):
+        pertes = [self.perte(), self.perte("ACC-JV-2024-00701", montant=176.63, type_="Journal Entry", jour="2024-09-30")]
+        deja = {("Payment Entry", "ACC-PAY-2026-02500", "Adnane Cherif")}
+        self.assertEqual([p["name"] for p in PD.a_classer(pertes, deja)], ["ACC-JV-2024-00701"])
+        self.assertEqual(PD.a_classer(pertes, deja | {("Journal Entry", "ACC-JV-2024-00701", "Adnane Cherif")}), [])
+
+    def test_une_ecriture_de_journal_se_classe_client_par_client(self):
+        pertes = [self.perte("ACC-JV-1", "A", 10, "Journal Entry"), self.perte("ACC-JV-1", "B", 20, "Journal Entry")]
+        reste = PD.a_classer(pertes, {("Journal Entry", "ACC-JV-1", "A")})
+        self.assertEqual([(p["name"], p["client"]) for p in reste], [("ACC-JV-1", "B")])
+
+    def test_meme_numero_mais_autre_type_de_piece(self):
+        # Le journal retient le type : une pièce de paiement classée ne masque pas une écriture homonyme.
+        self.assertEqual(len(PD.a_classer([self.perte("X-1", type_="Journal Entry")], {("Payment Entry", "X-1", "Adnane Cherif")})), 1)
+
+    def test_une_perte_sans_montant_est_ignoree(self):
+        self.assertEqual(PD.a_classer([self.perte(montant=0), self.perte(montant=None)], set()), [])
+
+    def test_une_perte_passee_apres_la_relecture_attend_sa_decision(self):
+        import datetime
+        pertes = [self.perte("A", jour=datetime.date(2026, 12, 11)), self.perte("B", jour="2026-12-12"),
+                  self.perte("C", jour=datetime.date(2024, 12, 31))]
+        self.assertEqual([p["name"] for p in PD.a_classer(pertes, set(), "2026-12-11")], ["A", "C"])
+        self.assertEqual(len(PD.a_classer(pertes, set())), 3)
+
+
 if __name__ == "__main__":
     unittest.main()

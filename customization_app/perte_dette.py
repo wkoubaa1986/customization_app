@@ -339,6 +339,9 @@ def remettre_en_dette(decision):
     d = frappe.get_doc(JOURNAL, decision)
     if d.annulee:
         frappe.throw("Cette perte a déjà été remise en dette.")
+    if d.get("classement"):
+        frappe.throw("Cette perte n'a pas été créée par ce bouton : elle a seulement été classée. "
+                     "Rien à remettre en dette.")
     perte = _ecriture_vivante(d)
     if not perte:
         frappe.throw("L'écriture de perte de cette décision est introuvable : à rectifier à la main.")
@@ -361,6 +364,9 @@ def remettre_en_dette(decision):
 def _ecriture_vivante(d) -> str | None:
     """La pièce de perte d'une décision, telle qu'elle existe AUJOURD'HUI : le Server Script peut l'avoir
     recréée sous un autre numéro si l'échéancier a été retouché."""
+    if d.get("ecriture_journal"):
+        return (d.get("ecriture_journal")
+                if frappe.db.get_value("Journal Entry", d.get("ecriture_journal"), "docstatus") == 1 else None)
     if d.get("ecriture_perte") and frappe.db.get_value("Payment Entry", d.get("ecriture_perte"), "docstatus") == 1:
         return d.get("ecriture_perte")
     if d.get("commande") and d.get("ligne_uid"):
@@ -380,31 +386,130 @@ def _journal(clients=None) -> list:
         filtres["client"] = ["in", list(clients)]
     return frappe.get_all(JOURNAL, filters=filtres, limit_page_length=0, order_by="decide_le",
                           fields=["name", "client", "montant", "impact_profil", "motif", "piece_type", "piece",
-                                  "commande", "ligne_uid", "ecriture_perte", "date_perte", "date_dette",
-                                  "decide_par", "decide_le"])
+                                  "commande", "ligne_uid", "ecriture_perte", "ecriture_journal", "classement",
+                                  "date_perte", "date_dette", "decide_par", "decide_le"])
 
 
 def decisions(client=None) -> dict:
     """CONTRAT DE LECTURE POUR LE BADGE DE PAIEMENT.
 
-    {nom de la pièce « Perte de paiement » : {"impact": bool, "montant", "client", "piece", "commande",
-    "date_perte", "date_dette", "decision"}} — seulement les pertes DÉCIDÉES par ce bouton et non défaites.
+    {nom de la pièce de perte : {"impact": bool, "montant", "client", "piece", "commande", "date_perte",
+    "date_dette", "decision", "type", "classement"}} — les pertes DÉCIDÉES et non défaites : celles du bouton,
+    et les pertes plus anciennes que la direction a classées après coup (`classement` vrai).
     `impact` False : la perte ne compte pas dans le profil de paiement (ajustement neutre). `impact` True :
-    elle compte — le client n'a pas payé. Une perte absente de ce dictionnaire garde la règle d'avant."""
+    elle compte — le client n'a pas payé. Une perte absente de ce dictionnaire garde la règle d'avant.
+
+    `type` : « Payment Entry » ou « Journal Entry ». Une perte classée peut être une pièce de paiement dont le
+    mode n'est PAS « Perte de paiement » (les pertes de 2024 sont des « Dette non payée » portées au compte de
+    perte) ou une écriture de journal : la clé est son nom, quel que soit son type. Une écriture de journal qui
+    porte la perte de plusieurs clients additionne ici les montants du client demandé."""
     out = {}
     for d in _journal([client] if client else None):
         nom = _ecriture_vivante(d)
-        if nom:
-            out[nom] = {"impact": bool(d.impact_profil), "montant": flt(d.montant, 3), "client": d.client,
-                        "piece": d.piece, "commande": d.commande, "date_perte": d.date_perte,
-                        "date_dette": d.date_dette, "decision": d.name}
+        if not nom:
+            continue
+        if nom in out and out[nom]["client"] == d.client:
+            out[nom]["montant"] = flt(out[nom]["montant"] + flt(d.montant, 3), 3)
+            out[nom]["impact"] = out[nom]["impact"] or bool(d.impact_profil)
+            continue
+        out[nom] = {"impact": bool(d.impact_profil), "montant": flt(d.montant, 3), "client": d.client,
+                    "piece": d.piece, "commande": d.commande, "date_perte": d.date_perte,
+                    "date_dette": d.date_dette, "decision": d.name,
+                    "type": "Journal Entry" if d.ecriture_journal else "Payment Entry",
+                    "classement": bool(d.classement)}
     return out
+
+
+# ── Pertes déjà passées : la direction les classe après coup ──────────────────
+
+def impact_classe(client: str, comptent) -> int:
+    """1 si la direction a dit que les pertes de ce client COMPTENT dans son profil, 0 sinon."""
+    return 1 if client in set(comptent or ()) else 0
+
+
+def a_classer(pertes: list, deja: set, jusqu_au=None) -> list:
+    """Les pertes qui n'ont pas encore de décision. `deja` : {(type, nom de la pièce, client)}.
+    `jusqu_au` : la direction n'a tranché que sur les pertes qu'elle a VUES — une perte passée après ce jour
+    attend sa propre décision. Pure."""
+    limite = str(jusqu_au)[:10] if jusqu_au else None
+    return [p for p in pertes
+            if (p.get("type"), p.get("name"), p.get("client")) not in deja and flt(p.get("montant"), 3) > 0
+            and not (limite and str(p.get("jour") or "")[:10] > limite)]
+
+
+def pertes_existantes(client=None) -> list:
+    """Toutes les pertes de non paiement des clients, quelle que soit leur origine : pièce de paiement portée au
+    compte de perte (bouton, livraison partielle, échéancier, anciennes « Dette non payée » de 2024) et écriture
+    de journal qui débite le compte de perte en créditant un client. Lecture seule."""
+    filtre_pe = "AND pe.party = %(client)s" if client else ""
+    filtre_je = "AND b.party = %(client)s" if client else ""
+    args = {"compte": COMPTE_PERTE, "client": client}
+    pieces = frappe.db.sql("""
+        SELECT 'Payment Entry' AS type, pe.name, pe.posting_date AS jour, pe.party AS client, pe.paid_amount AS montant,
+               (SELECT r.reference_doctype FROM `tabPayment Entry Reference` r WHERE r.parent = pe.name ORDER BY r.idx LIMIT 1) AS piece_type,
+               (SELECT r.reference_name FROM `tabPayment Entry Reference` r WHERE r.parent = pe.name ORDER BY r.idx LIMIT 1) AS piece
+        FROM `tabPayment Entry` pe
+        WHERE pe.docstatus = 1 AND pe.payment_type = 'Receive' AND pe.party_type = 'Customer'
+          AND pe.paid_to = %(compte)s {0}""".format(filtre_pe), args, as_dict=True)
+    ecritures = frappe.db.sql("""
+        SELECT 'Journal Entry' AS type, je.name, je.posting_date AS jour, b.party AS client, SUM(b.credit) AS montant,
+               MAX(b.reference_type) AS piece_type, MAX(b.reference_name) AS piece
+        FROM `tabJournal Entry` je
+        JOIN `tabJournal Entry Account` b ON b.parent = je.name
+        WHERE je.docstatus = 1 AND b.party_type = 'Customer' AND b.credit > 0 {0}
+          AND EXISTS (SELECT 1 FROM `tabJournal Entry Account` a
+                      WHERE a.parent = je.name AND a.account = %(compte)s AND a.debit > 0)
+        GROUP BY je.name, je.posting_date, b.party""".format(filtre_je), args, as_dict=True)
+    return [p for p in list(pieces) + list(ecritures) if p.client]
+
+
+def classer_existantes(comptent=(), motif="", apercu=False, jusqu_au=None) -> dict:
+    """Écrit la décision de la direction sur les pertes DÉJÀ passées et pas encore classées : « compte » pour les
+    clients de `comptent`, « ne compte pas » pour tous les autres. Aucune écriture comptable : seulement le journal.
+    Rejouable : une perte déjà classée (ou décidée par le bouton) n'est pas touchée. `jusqu_au` : les pertes
+    passées après ce jour ne sont pas classées (la direction ne les a pas vues)."""
+    deja = set()
+    for d in frappe.get_all(JOURNAL, filters={"annulee": 0}, limit_page_length=0,
+                            fields=["client", "ecriture_perte", "ecriture_journal"]):
+        if d.ecriture_journal:
+            deja.add(("Journal Entry", d.ecriture_journal, d.client))
+        if d.ecriture_perte:
+            deja.add(("Payment Entry", d.ecriture_perte, d.client))
+    lignes = a_classer(pertes_existantes(), deja, jusqu_au)
+    bilan = {"classees": 0, "comptent": 0, "montant": 0.0, "montant_comptent": 0.0, "clients_comptent": set()}
+    for p in lignes:
+        impact = impact_classe(p.client, comptent)
+        bilan["classees"] += 1
+        bilan["montant"] = flt(bilan["montant"] + flt(p.montant, 3), 3)
+        if impact:
+            bilan["comptent"] += 1
+            bilan["montant_comptent"] = flt(bilan["montant_comptent"] + flt(p.montant, 3), 3)
+            bilan["clients_comptent"].add(p.client)
+        if apercu:
+            continue
+        piece_type = p.piece_type if p.piece_type in ("Sales Order", "Sales Invoice") and p.piece else None
+        doc = frappe.get_doc({
+            "doctype": JOURNAL, "client": p.client,
+            "nom_client": frappe.db.get_value("Customer", p.client, "customer_name") or p.client,
+            "montant": flt(p.montant, 3), "impact_profil": impact, "motif": motif, "classement": 1,
+            "piece_type": piece_type, "piece": p.piece if piece_type else None,
+            "commande": p.piece if piece_type == "Sales Order" else None,
+            "ecriture_perte": p.name if p.type == "Payment Entry" else None,
+            "ecriture_journal": p.name if p.type == "Journal Entry" else None,
+            "date_perte": p.jour, "decide_par": frappe.session.user, "decide_le": now_datetime(),
+        })
+        doc.flags.ignore_permissions = True
+        doc.insert()
+    bilan["clients_comptent"] = sorted(bilan["clients_comptent"])
+    return bilan
 
 
 def lignes_pour_relance() -> dict:
     """{client: [lignes]} au format des impayés passés en perte de `api.get_relance_clients`."""
     out = {}
     for d in _journal():
+        if d.classement:
+            continue        # perte ancienne classée après coup : elle n'a jamais été une dette de cette page
         out.setdefault(d.client, []).append(frappe._dict(
             name=d.ecriture_perte, restant=flt(d.montant, 3), posting_date=d.date_perte,
             reference_no=d.piece or d.commande or "", je=None, customer=d.client,
