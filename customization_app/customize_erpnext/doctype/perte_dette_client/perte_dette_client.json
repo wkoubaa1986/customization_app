@@ -1,0 +1,218 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-11 17:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "client",
+  "nom_client",
+  "montant",
+  "impact_profil",
+  "motif",
+  "col_1",
+  "decide_par",
+  "decide_le",
+  "annulee",
+  "annulee_par",
+  "annulee_le",
+  "sec_pieces",
+  "piece_type",
+  "piece",
+  "commande",
+  "ligne_uid",
+  "col_2",
+  "dette_origine",
+  "date_dette",
+  "ecriture_perte",
+  "date_perte",
+  "dette_retablie"
+ ],
+ "fields": [
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "label": "Client",
+   "options": "Customer",
+   "reqd": 1,
+   "in_standard_filter": 1,
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "nom_client",
+   "fieldtype": "Data",
+   "label": "Nom du client",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "montant",
+   "fieldtype": "Currency",
+   "label": "Montant passé en perte",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "impact_profil",
+   "fieldtype": "Check",
+   "label": "Compte dans son profil de paiement",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Coché : le client n’a pas payé, son badge de paiement en tient compte. Décoché : la perte ne lui est pas reprochée.",
+   "read_only": 1
+  },
+  {
+   "fieldname": "motif",
+   "fieldtype": "Small Text",
+   "label": "Motif",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "decide_par",
+   "fieldtype": "Link",
+   "label": "Décidé par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "decide_le",
+   "fieldtype": "Datetime",
+   "label": "Décidé le",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "annulee",
+   "fieldtype": "Check",
+   "label": "Remise en dette",
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "annulee_par",
+   "fieldtype": "Link",
+   "label": "Remise en dette par",
+   "options": "User",
+   "depends_on": "annulee",
+   "read_only": 1
+  },
+  {
+   "fieldname": "annulee_le",
+   "fieldtype": "Datetime",
+   "label": "Remise en dette le",
+   "depends_on": "annulee",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_pieces",
+   "fieldtype": "Section Break",
+   "label": "Pièces"
+  },
+  {
+   "fieldname": "piece_type",
+   "fieldtype": "Link",
+   "label": "Type de pièce",
+   "options": "DocType",
+   "read_only": 1
+  },
+  {
+   "fieldname": "piece",
+   "fieldtype": "Dynamic Link",
+   "label": "Commande ou facture",
+   "options": "piece_type",
+   "read_only": 1
+  },
+  {
+   "fieldname": "commande",
+   "fieldtype": "Link",
+   "label": "Commande de l’échéancier",
+   "options": "Sales Order",
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "ligne_uid",
+   "fieldtype": "Data",
+   "label": "Ligne d’échéancier",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "dette_origine",
+   "fieldtype": "Data",
+   "label": "Dette d’origine (annulée)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "date_dette",
+   "fieldtype": "Date",
+   "label": "Date de la dette",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ecriture_perte",
+   "fieldtype": "Link",
+   "label": "Écriture de perte",
+   "options": "Payment Entry",
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "date_perte",
+   "fieldtype": "Date",
+   "label": "Date de la perte",
+   "read_only": 1
+  },
+  {
+   "fieldname": "dette_retablie",
+   "fieldtype": "Link",
+   "label": "Dette rétablie",
+   "options": "Payment Entry",
+   "depends_on": "annulee",
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-11 17:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Perte Dette Client",
+ "naming_rule": "Random",
+ "autoname": "hash",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Accounts Manager"
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "nom_client",
+ "track_changes": 1
+}

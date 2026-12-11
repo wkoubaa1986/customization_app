@@ -2955,6 +2955,15 @@ def get_relance_clients(search=None, customer_group=None, debt_type=None, avec_p
             clients[p.customer]["cheques"] -= p.restant
             pertes.setdefault(p.customer, []).append(p)
 
+    # 💸 Les dettes de commande passées en perte par la direction (bouton de la page, 11/12/2026) : le client ne doit
+    # plus rien — il n'est donc plus dans les écritures ci-dessus — mais la page doit pouvoir le montrer.
+    if frappe.utils.cint(avec_pertes):
+        from customization_app import perte_dette
+        for client, lignes in perte_dette.lignes_pour_relance().items():
+            if client not in clients:
+                clients[client] = perte_dette.fiche_relance(client)
+            pertes.setdefault(client, []).extend(lignes)
+
     # ⚠️ AVANT LE FILTRE, PAS APRÈS. La recherche texte compare aussi le TÉLÉPHONE : complété
     # ensuite, un client trouvé par un numéro venu de son contact resterait introuvable.
     _completer_coordonnees(list(clients.values()))
@@ -3240,7 +3249,10 @@ def _perte_du_client(lignes):
     if not lignes:
         return None
     pieces = [{"piece": p.name, "montant": round(float(p.restant or 0), 3), "date": str(p.get("posting_date") or ""),
-               "reference_no": p.get("reference_no") or "", "je": p.je} for p in lignes]
+               "reference_no": p.get("reference_no") or "", "je": p.je,
+               # Dette de commande passée en perte par la direction : sa décision, pour pouvoir la défaire.
+               "decision": p.get("decision") or "", "impact": p.get("impact"), "motif": p.get("motif") or ""}
+              for p in lignes]
     montant = round(sum(x["montant"] for x in pieces), 3)
     return {"montant": montant, "pieces": pieces} if montant > 0.009 else None
 

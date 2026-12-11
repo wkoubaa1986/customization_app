@@ -42,6 +42,7 @@ class RelancePaiements {
 		this.surveiller = [];
 		this.factures = {};	// 🧾 factures demandées par client (facture_demandee, 11/12/2026)
 		this.retenues = {};	// 🧾 dettes qui sont une retenue à la source attendue (relance_retenue, 11/12/2026)
+		this.perte_dette = { peut: false };	// 💸 la direction peut passer une dette en perte (perte_dette, 11/12/2026)
 		this.surveiller_ouvert = false;
 		// 👤 Qui relance la dette de qui (Config Prime, onglet « Suivi des paiements ») : le résumé par
 		// personne, et le filtre posé en cliquant sur une de ses cartes (null = tout le monde).
@@ -380,6 +381,10 @@ class RelancePaiements {
 				<li><b>💸 Passé en perte</b> : un chèque ou une traite impayé passé en perte (écriture « Perte de non paiement ») n'est
 					plus dû en comptabilité. Ces clients sont cachés ; la carte « Passé en perte » (ou « Relancé par ») les montre,
 					sans les compter dans les totaux. On peut noter un appel 📞 ; pas de SMS / e-mail, il n'y a plus de montant dû.</li>
+				<li><b>💸 Passer en perte</b> (direction seulement) : dans le détail d’un client, cochez les dettes de commande que
+					l’on n’attend plus, puis « Passer en perte ». La fenêtre demande si la perte <b>compte</b> ou <b>ne compte pas</b>
+					dans son profil de paiement, et un motif. Le client ne doit plus la somme ; il rejoint la carte « Passé en perte »,
+					d’où « ↩ Remettre en dette » revient en arrière.</li>
 				<li>Les indicateurs en haut résument le total global et le nombre de clients.</li>
 				<li><b>⛔ Attention impayé</b> · Un chèque ou une traite rejeté présente encore un solde, même après un règlement partiel. Une perte clôturée affiche « passé en perte » sur la fiche.</li>
                 <li><b>🟡 À surveiller</b> · Un titre rejeté a été intégralement régularisé ou un autre incident de paiement est suivi.</li>
@@ -535,8 +540,101 @@ class RelancePaiements {
 				this.load_badges(lecture);
 				this.load_factures(lecture);
 				this.load_retenues(lecture);
+				this.load_perte_dette();
 			},
 		});
+	}
+
+	// 💸 Passer une dette en perte de non paiement (perte_dette) : le bouton n'existe que pour la direction, et le
+	// serveur refait le contrôle. Lu une seule fois ; une panne ici laisse la page telle qu'avant.
+	load_perte_dette() {
+		if (this.perte_dette.lu) return;
+		this.perte_dette.lu = true;
+		frappe.call({ method: 'customization_app.perte_dette.contexte' })
+			.then((r) => { this.perte_dette.peut = !!(r.message && r.message.peut); })
+			.catch(() => {});
+	}
+
+	/** Le bouton du panneau de détail : il passe en perte les dettes COCHÉES. Rien pour qui n'est pas la direction. */
+	perte_dette_bouton_html(nombre) {
+		if (!this.perte_dette.peut) return '';
+		return `<button class="rp-btn-mini rp-perte-dette" ${nombre ? '' : 'disabled'}
+			title="${this.esc(__('Direction seulement : les dettes cochées ne sont plus attendues du client'))}">💸 ${__('Passer en perte')}</button>`;
+	}
+
+	/** Les dettes déjà passées en perte par la direction, dans le panneau du client, avec de quoi revenir en arrière. */
+	perte_dette_detail_html(customer) {
+		const c = (this.clients || []).find((x) => x.customer === customer);
+		const pieces = ((c && c.perte && c.perte.pieces) || []).filter((x) => x.decision);
+		if (!pieces.length) return '';
+		const lignes = pieces.map((x) => `<div style="margin-top:3px">
+			<b>${this.fmt(x.montant)}</b> · ${this.esc(x.reference_no || x.piece)} · ${this.esc(x.date)}
+			· <b>${x.impact ? __('compte dans son profil de paiement') : __('ne compte pas dans son profil de paiement')}</b>
+			${x.motif ? '· ' + this.esc(x.motif) : ''}
+			${this.perte_dette.peut ? `<button class="rp-btn-mini rp-perte-defaire" data-decision="${this.esc(x.decision)}" data-montant="${this.fmt(x.montant)}">↩ ${__('Remettre en dette')}</button>` : ''}
+		</div>`).join('');
+		return `<p class="rp-dette-livree-detail"><b>💸 ${__('Dette passée en perte de non paiement')}</b>${lignes}</p>`;
+	}
+
+	/** La fenêtre de la direction : ce qui part en perte, le choix « compte / ne compte pas », le motif. */
+	ouvrir_perte_dette(customer) {
+		const pieces = Array.from(this.debt_sel[customer] || []);
+		if (!pieces.length) { frappe.msgprint(__('Cochez d’abord les dettes à passer en perte.')); return; }
+		frappe.call({ method: 'customization_app.perte_dette.apercu', args: { client: customer, pieces }, freeze: true }).then((r) => {
+			const a = r.message || {};
+			const ligne = (x) => `<tr><td>${this.esc(x.date)}</td><td>${this.esc((x.sur || []).map((s) => s.name).join(', ') || x.piece)}</td>
+				<td style="text-align:right"><b>${this.fmt(x.montant)}</b></td></tr>`;
+			const ecartees = (a.ecartees || []).length
+				? `<div style="margin-top:8px;color:#92400e"><b>${__('Laissées de côté')}</b> :<br>${a.ecartees.map((x) => `${this.esc(x.piece)} — ${this.esc(x.raison || '')}`).join('<br>')}</div>` : '';
+			if (!(a.dettes || []).length) {
+				frappe.msgprint({ title: __('Rien à passer en perte'), indicator: 'orange', message: ecartees || __('Aucune dette de commande dans la sélection.') });
+				return;
+			}
+			const d = new frappe.ui.Dialog({
+				title: __('Passer en perte de non paiement'),
+				fields: [
+					{ fieldtype: 'HTML', options: `<div style="font-size:13px"><b>${this.esc(a.nom_client)}</b>
+						<table class="table table-condensed" style="margin:6px 0"><tbody>${a.dettes.map(ligne).join('')}</tbody></table>
+						<div style="font-size:15px">${__('Total passé en perte')} : <b>${this.tnd(a.total)}</b></div>
+						<div style="color:#64748b;margin-top:4px">${__('Le client ne doit plus cette somme. Elle passe dans le compte « Perte de non paiement », à la date d’aujourd’hui.')}</div>
+						${ecartees}</div>` },
+					{ fieldname: 'impact', fieldtype: 'Select', label: __('Son profil de paiement'), reqd: 1,
+						options: ['', __('Ne compte pas : on ne lui reproche rien'), __('Compte : il n’a pas payé')] },
+					{ fieldname: 'motif', fieldtype: 'Small Text', label: __('Motif'), reqd: 1 },
+				],
+				primary_action_label: __('Passer en perte'),
+				primary_action: (v) => {
+					const impact = v.impact === __('Compte : il n’a pas payé') ? 1 : 0;
+					d.disable_primary_action();
+					frappe.call({
+						method: 'customization_app.perte_dette.passer_en_perte', freeze: true,
+						args: { client: customer, pieces: a.dettes.map((x) => x.piece), impact, motif: v.motif },
+					}).then((rr) => {
+						d.hide();
+						const m = rr.message || {};
+						frappe.show_alert({ message: __('{0} passés en perte', [this.tnd(m.total || 0)]), indicator: 'green' }, 7);
+						this.apres_perte_dette(customer);
+					}).catch(() => d.enable_primary_action());
+				},
+			});
+			d.show();
+		});
+	}
+
+	remettre_perte_en_dette(customer, decision, montant) {
+		frappe.confirm(__('Remettre cette perte de {0} en dette du client ?', [montant]), () => {
+			frappe.call({ method: 'customization_app.perte_dette.remettre_en_dette', args: { decision }, freeze: true }).then(() => {
+				frappe.show_alert({ message: __('Perte remise en dette'), indicator: 'green' }, 7);
+				this.apres_perte_dette(customer);
+			});
+		});
+	}
+
+	/** Après un passage en perte (ou son retour) : la liste, le détail du client et sa sélection repartent de zéro. */
+	apres_perte_dette(customer) {
+		delete this.details[customer];
+		delete this.debt_sel[customer];
+		this.load(true);
 	}
 
 	// 🧾 Factures demandées (facture_demandee) : qui attend une facture, et où elle en est. Une panne ici ne doit jamais
@@ -779,7 +877,7 @@ class RelancePaiements {
 	perte_html(c) {
 		const p = c.perte;
 		if (!p) return '';
-		const detail = (p.pieces || []).map((x) => `${x.piece}${x.reference_no ? ' (' + x.reference_no + ')' : ''} du ${x.date} : ${this.fmt(x.montant)} — ${x.je}`).join(' ; ');
+		const detail = (p.pieces || []).map((x) => `${x.piece}${x.reference_no ? ' (' + x.reference_no + ')' : ''} du ${x.date} : ${this.fmt(x.montant)} — ${x.je || __('dette passée en perte par la direction')}`).join(' ; ');
 		return `<div><span class="rp-perte" title="${this.esc(__('Impayé passé en perte, plus dû en comptabilité') + ' : ' + detail)}">💸 ${__('Passé en perte')} ${this.fmt(p.montant)}</span></div>`;
 	}
 
@@ -1147,6 +1245,15 @@ class RelancePaiements {
 			this.open_relance_dialog([cust], { [cust]: sel });
 		});
 
+		this.$tbody.on('click.rp', '.rp-perte-dette', (e) => {
+			this.ouvrir_perte_dette($(e.target).closest('tr.rp-detail-row').attr('data-cust'));
+		});
+
+		this.$tbody.on('click.rp', '.rp-perte-defaire', (e) => {
+			const $b = $(e.currentTarget);
+			this.remettre_perte_en_dette($b.closest('tr.rp-detail-row').attr('data-cust'), $b.attr('data-decision'), $b.attr('data-montant'));
+		});
+
 		this.$tbody.on('click.rp', '[data-act="ouvrir"]', (e) => {
 			e.preventDefault();
 			const $a = $(e.currentTarget);
@@ -1268,7 +1375,8 @@ class RelancePaiements {
 		const paiement = this.badges[customer]?.paiement;
 		const motif = paiement?.badge === 'À rapprocher' && paiement.detail
 			? `<p class="rp-dette-livree-detail"><b>${__('Échéances de paiement à vérifier')}</b><br>${this.esc(paiement.detail)}</p>` : '';
-		const ventilation = factures + motif + this.dette_livree_detail_html(this.clients.find((c) => c.customer === customer));
+		const ventilation = factures + motif + this.dette_livree_detail_html(this.clients.find((c) => c.customer === customer))
+			+ this.perte_dette_detail_html(customer);
 		if (!rows) return ventilation + `<div class="rp-empty">${__('Chargement…')}</div>`;
 		if (!rows.length) return ventilation + `<div class="rp-empty">${__('Aucune écriture.')}</div>`;
 
@@ -1328,6 +1436,7 @@ class RelancePaiements {
 				<span class="rp-panneau-total">${sel.size}/${dettes.length} ${__('dette(s)')}
 					· <b>${this.tnd(total)}</b></span>
 				<span style="flex:1"></span>
+				${this.perte_dette_bouton_html(sel.size)}
 				<button class="rp-btn-mini rp-relance-dettes" ${sel.size ? '' : 'disabled'}>
 					📣 ${__('Relancer la sélection')}</button>
 			</div>
