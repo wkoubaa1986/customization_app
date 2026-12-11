@@ -541,20 +541,34 @@ class RelancePaiements {
 			}).catch(() => {});
 	}
 
+	// Deux réponses dans la pastille : la facture est-elle FAITE (son numéro), et est-elle ENVOYÉE. Ce qu'il reste à
+	// faire est écrit dessous (pas seulement en infobulle : au téléphone il n'y en a pas).
 	facture_demandee_html(c) {
 		const lignes = this.factures[c.customer] || [];
 		if (!lignes.length) return '';
-		const styles = {
-			'Facture envoyée': ['✅', '#dcfce7', '#166534'], 'À facturer': ['🕒', '#dbeafe', '#1e40af'],
-			'E-mail demandé par SMS': ['📲', '#ffedd5', '#9a3412'], 'Matricule fiscal manquant': ['⛔', '#fee2e2', '#991b1b'],
-			'Coordonnées manquantes': ['⛔', '#fee2e2', '#991b1b'], 'Échec': ['⛔', '#fee2e2', '#991b1b'],
-		};
+		const jour = (d) => d ? frappe.datetime.str_to_user(String(d).slice(0, 10)) : '';
 		return lignes.map((l) => {
-			const [signe, fond, encre] = styles[l.etat] || ['🧾', '#f1f5f9', '#334155'];
-			const quand = l.etat === 'Facture envoyée' && l.envoyee_le ? ` ${__('le')} ${frappe.datetime.str_to_user(String(l.envoyee_le).slice(0, 10))}` : '';
-			const titre = [l.commande, l.facture, l.envoyee_a, l.a_faire].filter(Boolean).join(' · ');
+			let signe, fond, encre, suite;
+			const vert = ['✅', '#dcfce7', '#166534'], bleu = ['🕒', '#dbeafe', '#1e40af'], orange = ['📲', '#ffedd5', '#9a3412'], rouge = ['⛔', '#fee2e2', '#991b1b'];
+			if (l.etat === 'Facture envoyée') {
+				[signe, fond, encre] = vert;
+				suite = (String(l.envoyee_a || '').startsWith('remise') ? __('remise au client') : __('envoyée')) + (l.envoyee_le ? ` ${__('le')} ${jour(l.envoyee_le)}` : '');
+			} else if (l.etat === 'E-mail demandé par SMS') {
+				[signe, fond, encre] = orange; suite = __('pas envoyée : e-mail demandé au client par SMS');
+			} else if (l.etat === 'Coordonnées manquantes') {
+				[signe, fond, encre] = rouge; suite = __('pas envoyée : pas d’e-mail');
+			} else if (l.etat === 'Matricule fiscal manquant') {
+				[signe, fond, encre] = rouge; suite = __('pas faite : matricule fiscal manquant');
+			} else if (l.etat === 'Échec') {
+				[signe, fond, encre] = rouge; suite = l.faite ? __('pas envoyée : à regarder') : __('pas faite : à regarder');
+			} else {
+				[signe, fond, encre] = bleu; suite = l.faite ? __('pas encore envoyée') : __('pas encore faite : elle part au passage du matin');
+			}
+			const tete = l.faite ? `${__('Facture n°')} ${this.esc(l.numero)} ${__('faite')}${l.facture_le ? ` ${__('le')} ${jour(l.facture_le)}` : ''}` : __('Facture demandée');
+			const titre = [l.commande, l.facture, l.envoyee_a].filter(Boolean).join(' · ');
+			const a_faire = l.a_faire && l.etat !== 'À facturer' ? `<div style="font-size:11px;color:#64748b;white-space:normal;max-width:420px">→ ${this.esc(l.a_faire)}</div>` : '';
 			return `<div><a href="/app/facture-demandee/${encodeURIComponent(l.commande)}" target="_blank" rel="noopener" title="${this.esc(titre)}"
-				style="display:inline-block;margin-top:3px;padding:1px 8px;border-radius:10px;font-size:11.5px;font-weight:600;text-decoration:none;background:${fond};color:${encre}">🧾 ${__('Facture demandée')} · ${signe} ${this.esc(__(l.etat))}${quand}</a></div>`;
+				style="display:inline-block;margin-top:3px;padding:1px 8px;border-radius:10px;font-size:11.5px;font-weight:600;text-decoration:none;white-space:normal;background:${fond};color:${encre}">🧾 ${tete} · ${signe} ${this.esc(suite)}</a>${a_faire}</div>`;
 		}).join('');
 	}
 

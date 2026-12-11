@@ -634,9 +634,20 @@ def par_client(clients=None):
     from customization_app import rapport_prime
 
     dettes = rapport_prime._dettes_ouvertes()
+    # La facture est-elle FAITE ? Son numéro imprimé et sa date, pour que le suivi le dise sans ouvrir la ligne.
+    for r in rows:
+        if not r.facture:                      # facturée à la main avant le passage : elle est faite, pas encore envoyée
+            r.facture = facture_de(r.commande)[0]
+    faites = {f.name: f for f in frappe.get_all(
+        "Sales Invoice", filters={"name": ["in", [r.facture for r in rows if r.facture] or [""]], "docstatus": 1},
+        fields=["name", "custom_numero_facture", "posting_date"], limit_page_length=0)}
     sortie = {}
     for r in rows:
         r["reste"] = flt((dettes.get(r.commande) or {}).get("montant"))
+        f = faites.get(r.facture) if r.facture else None
+        r["faite"] = bool(f)
+        r["numero"] = ((f.custom_numero_facture or f.name) if f else "") or ""
+        r["facture_le"] = f.posting_date if f else None
         if r.etat == ENVOYEE and r["reste"] <= 0.009:
             continue
         sortie.setdefault(r.client, []).append(r)

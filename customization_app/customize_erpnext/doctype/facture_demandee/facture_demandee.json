@@ -12,7 +12,7 @@
  "states": [],
  "name": "Facture Demandee",
  "creation": "2026-12-11 14:00:00.000000",
- "modified": "2026-12-11 14:45:00.000000",
+ "modified": "2026-12-11 15:00:00.000000",
  "allow_rename": 0,
  "autoname": "field:commande",
  "naming_rule": "By fieldname",
@@ -180,7 +180,8 @@
    "fieldtype": "Link",
    "label": "Facture",
    "options": "Sales Invoice",
-   "read_only": 1
+   "read_only": 1,
+   "in_list_view": 1
   },
   {
    "fieldname": "envoyee_le",
