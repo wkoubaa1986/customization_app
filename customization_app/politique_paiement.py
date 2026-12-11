@@ -110,8 +110,8 @@ def est_papier(mode: str | None) -> bool:
 def regle_vente(config, client, groupe, depart, figee):
     if figee is None:
         return regle_du_client(config, client, groupe, depart)
-    if figee.get("groupe_avant_grille"):
-        # L'ancien formulaire de relance permet de renégocier une dette existante.
+    if figee.get("groupe_avant_grille") or figee.get("parametrage_initial"):
+        # Le délai de relance peut être renégocié sur les ventes reprises dans la grille.
         accord = (config.get("accords") or {}).get(client)
         if accord and not accord.get("profil_paiement"):
             actuelle = regle_du_client(config, client, groupe, depart)

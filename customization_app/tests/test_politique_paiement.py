@@ -127,6 +127,23 @@ class TestReglesPures(unittest.TestCase):
         self.assertEqual(PP.juger(QUINCAILLERIE, "2026-09-11", dette=dette, aujourdhui="2026-10-15")["etat"], PP.HORS)
         self.assertEqual(PP.juger(r, "2026-09-11", dette=dette, aujourdhui="2026-10-15")["etat"], PP.DELAI)
 
+    def test_delai_de_relance_sur_une_vente_reprise(self):
+        delai = {"jours_dette": 45, "jours_echeance": 60, "valable_jusqu_au": "2026-12-10"}
+        regles = {"accords": {"Client": delai}}
+        nouveau_profil = {"accords": {"Client": {"profil_paiement": "livraison_30"}}}
+        for marque in ("groupe_avant_grille", "parametrage_initial"):
+            with self.subTest(marque=marque):
+                figee = {marque: True, "profil_paiement": "livraison_7"}
+                self.assertEqual(PP.regle_vente(regles, "Client", "Technicien", "2026-12-10", figee),
+                                 dict(delai, accord=True))
+                self.assertEqual(PP.regle_vente(regles, "Client", "Technicien", "2026-12-11", figee), figee)
+                self.assertEqual(PP.regle_vente(nouveau_profil, "Client", "Technicien", "2026-12-10", figee), figee)
+                self.assertEqual(PP.regle_vente({}, "Client", "Technicien", "2026-12-10", figee), figee)
+
+        for figee in ({"accord_commande": True}, {"aramex": True}, {"profil_paiement": "livraison_7"}):
+            with self.subTest(figee=figee):
+                self.assertEqual(PP.regle_vente(regles, "Client", "Technicien", "2026-12-10", figee), figee)
+
     def test_est_papier(self):
         for mode in ("Chèque", "Traite bancaire LC", "cheque", "Traite"):
             self.assertTrue(PP.est_papier(mode), mode)
@@ -243,7 +260,10 @@ class TestSurLeSite(unittest.TestCase):
             if not regle and not ventilation.get("livree_non_datee"):
                 self.assertIsNone(s)
             else:
-                self.assertIn(s["etat"], (PP.DELAI, PP.HORS, "a_rapprocher", "a_verifier", "non_livree", "sous_seuil"))
+                self.assertIn(s["etat"], (PP.DELAI, PP.HORS, "a_rapprocher", "a_verifier", "non_livree",
+                                          "sous_seuil", "suivi_facture"))
+                if s["etat"] == "suivi_facture":
+                    self.assertEqual((s["type_profil"], s["montant_hors"]), ("facture", 0))
                 self.assertLessEqual(s["montant_hors"], sum(l["montant"] for l in ventilation["livraisons"]) + .001)
             for lot in ventilation["livraisons"]:
                 self.assertEqual(str(frappe.db.get_value("Delivery Note", lot["bl"], "posting_date")), str(lot["jour"]))
