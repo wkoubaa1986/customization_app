@@ -259,3 +259,5 @@ customization_app.patches.badge_paiement_anomalie
 customization_app.patches.facture_demandee_reprise
 # Grosses commandes → leur créateur : seuil à 500 DT (il valait 0 en prod, règle arrêtée) (11/12/2026).
 customization_app.patches.relance_seuil_createur_500
+# Enda Tamwil et The delights of sea : profil « 30 jours après facture » (11/12/2026).
+customization_app.patches.profil_facture_30_enda_delights
