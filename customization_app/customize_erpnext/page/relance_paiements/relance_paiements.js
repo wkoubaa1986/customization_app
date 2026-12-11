@@ -41,6 +41,7 @@ class RelancePaiements {
 		this.badges = {};
 		this.surveiller = [];
 		this.factures = {};	// 🧾 factures demandées par client (facture_demandee, 11/12/2026)
+		this.retenues = {};	// 🧾 dettes qui sont une retenue à la source attendue (relance_retenue, 11/12/2026)
 		this.surveiller_ouvert = false;
 		// 👤 Qui relance la dette de qui (Config Prime, onglet « Suivi des paiements ») : le résumé par
 		// personne, et le filtre posé en cliquant sur une de ses cartes (null = tout le monde).
@@ -533,6 +534,7 @@ class RelancePaiements {
 				this.apply_filters();
 				this.load_badges(lecture);
 				this.load_factures(lecture);
+				this.load_retenues(lecture);
 			},
 		});
 	}
@@ -546,6 +548,41 @@ class RelancePaiements {
 				this.factures = r.message || {};
 				if (Object.keys(this.factures).length) this.apply_filters();
 			}).catch(() => {});
+	}
+
+	// 🧾 Retenue à la source attendue (relance_retenue) : la dette qui vaut 1 % de sa commande / facture. Elle garde son
+	// type ; la pastille dit seulement de demander le certificat, pas l'argent. Une panne ici ne change rien à la page.
+	load_retenues(lecture) {
+		this.retenues = {};
+		frappe.call({ method: 'customization_app.relance_retenue.par_client', args: { clients: this.clients.map((c) => c.customer) } })
+			.then((r) => {
+				if (lecture !== this.lecture) return;
+				this.retenues = r.message || {};
+				if (Object.keys(this.retenues).length) { this.render_responsables(); this.apply_filters(); }
+			}).catch(() => {});
+	}
+
+	/** 🧾 Les clients dont une dette est une retenue à la source attendue : {clients, montant}. */
+	retenues_resume() {
+		const l = (this.clients || []).filter((c) => (this.retenues[c.customer] || []).length);
+		return { clients: l.length, montant: l.reduce((t, c) => t + this.retenues[c.customer].reduce((s, p) => s + (p.montant || 0), 0), 0) };
+	}
+
+	retenue_attendue_html(c) {
+		const pieces = this.retenues[c.customer] || [];
+		if (!pieces.length) return '';
+		return pieces.map((p) => {
+			const recu = !!p.certificat_recu;
+			const [fond, encre] = recu ? ['#dcfce7', '#166534'] : ['#fef3c7', '#92400e'];
+			const tete = `${__('Retenue à la source attendue')} · ${this.fmt(p.montant)}`;
+			const suite = recu
+				? __('Certificat reçu : cette dette s’efface toute seule au prochain passage.')
+				: __('Le client a payé le reste : lui demander son certificat de retenue, pas l’argent. Dès que le certificat arrive, cette dette s’efface toute seule.');
+			const titre = `${p.piece} · ${this.fmt(p.ttc)} TTC · ${this.fmt(p.montant)} = ${(100 * p.montant / p.ttc).toFixed(2).replace('.', ',')} %`;
+			return `<div><span title="${this.esc(titre)}"
+				style="display:inline-block;margin-top:3px;padding:1px 8px;border-radius:10px;font-size:11.5px;font-weight:600;white-space:normal;background:${fond};color:${encre}">🧾 ${tete}${recu ? ' · ✅' : ''}</span>
+				<div style="font-size:11px;color:#64748b;white-space:normal;max-width:420px">→ ${this.esc(suite)}</div></div>`;
+		}).join('');
 	}
 
 	// Deux réponses dans la pastille : la facture est-elle FAITE (son numéro), et est-elle ENVOYÉE. Ce qu'il reste à
@@ -650,6 +687,7 @@ class RelancePaiements {
 	est_a(c, qui) {
 		if (qui === '__pas_livre__') return (c.pas_livre || 0) > 0.009;
 		if (qui === '__perte__') return !!c.perte;
+		if (qui === '__retenue__') return (this.retenues[c.customer] || []).length > 0;
 		const parts = c.parts || [{ employee: c.responsable }];
 		return parts.some((p) => String(p.employee || '') === qui);
 	}
@@ -680,7 +718,8 @@ class RelancePaiements {
 			this.resp_field.df.options = [{ value: '', label: __('Tout le monde') }].concat(liste.map((r) => (
 				{ value: r.employee || '__personne__', label: `${r.employee_name} (${r.clients})` })).concat(
 				this.pas_livre_resume().clients ? [{ value: '__pas_livre__', label: `📦 ${__('Pas livré')} (${this.pas_livre_resume().clients})` }] : [],
-				this.pertes_resume().clients ? [{ value: '__perte__', label: `💸 ${__('Passé en perte')} (${this.pertes_resume().clients})` }] : []));
+				this.pertes_resume().clients ? [{ value: '__perte__', label: `💸 ${__('Passé en perte')} (${this.pertes_resume().clients})` }] : [],
+				this.retenues_resume().clients ? [{ value: '__retenue__', label: `🧾 ${__('Retenue à la source attendue')} (${this.retenues_resume().clients})` }] : []));
 			this.resp_field.refresh();
 			if ((this.resp_field.get_value() || '') !== voulu) this.resp_field.$input.val(voulu);
 		}
@@ -708,9 +747,13 @@ class RelancePaiements {
 				<div class="nom">💸 ${__('Passé en perte')}</div><div class="val">${this.tnd(pe.montant)}</div>
 				<div class="sous">${pe.clients} client${pe.clients > 1 ? 's' : ''} · ${this.filtre_resp === '__perte__' ? __('cliquer pour les cacher') : __('cachés de la liste : cliquer pour les montrer')}</div></div>`
 			: '';
-		const ras = this.suivi.ras
-			? `<div class="rp-resp ras"><div class="nom">🧾 ${__('Retenues à la source')}</div>
-				<div class="sous">${__('Certificats réclamés par')} <b>${this.esc(this.suivi.ras.employee_name)}</b></div>
+		const rt = this.retenues_resume();
+		const attendues = rt.clients
+			? `<div class="val">${this.tnd(rt.montant)}</div><div class="sous">${rt.clients} client${rt.clients > 1 ? 's' : ''} · ${__('dette de 1 % : certificat attendu')} · ${this.filtre_resp === '__retenue__' ? __('cliquer pour tout revoir') : __('cliquer pour les voir')}</div>`
+			: '';
+		const ras = this.suivi.ras || rt.clients
+			? `<div class="rp-resp ras${this.filtre_resp === '__retenue__' ? ' actif' : ''}"${rt.clients ? ' data-resp="__retenue__"' : ''}><div class="nom">🧾 ${__('Retenues à la source')}</div>${attendues}
+				${this.suivi.ras ? `<div class="sous">${__('Certificats réclamés par')} <b>${this.esc(this.suivi.ras.employee_name)}</b></div>` : ''}
 				<div class="sous"><a href="/app/retenue-source-vente">${__('Voir les certificats manquants')}</a></div></div>`
 			: '';
 		const seuil = Number(this.suivi.seuil_createur) || 0;
@@ -801,7 +844,7 @@ class RelancePaiements {
 
 	// Politique de paiement (Config Prime) : ce client a une vente qui a dépassé le délai de son groupe.
 	hors_regle_html(c) {
-		return this.hors_regle_seul_html(c) + this.accord_html(c) + this.facture_demandee_html(c) + (this.perte_seule(c) ? '' : this.dette_livree_resume_html(c));
+		return this.hors_regle_seul_html(c) + this.accord_html(c) + this.facture_demandee_html(c) + this.retenue_attendue_html(c) + (this.perte_seule(c) ? '' : this.dette_livree_resume_html(c));
 	}
 
 	// Le solde comptable reste la base des relances ; seuls les montants rattachés à un BL ont un âge de livraison.
