@@ -763,6 +763,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("reunion_barre.js"),
                   # Évaluation du trimestre à remplir (autonomie, note de la direction) : barre jaune à J-10 (09/12/2026).
                   _js("evaluation_trimestre_barre.js"),
+                  # Alerte du lundi : clients à relancer cette semaine, pour les responsables autres que Salma (11/12/2026).
+                  _js("relance_lundi_barre.js"),
                   _js("liste_prix_documents_list.js"),  # liste des listes de prix : bouton vers l'assistant
                   # 📨 SMS / e-mail au client depuis la fiche tâche, avec modèles prédéfinis
                   # (technicien + téléphone injectés automatiquement, commande liée si présente).

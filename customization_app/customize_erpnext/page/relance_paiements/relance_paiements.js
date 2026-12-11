@@ -9,6 +9,13 @@ frappe.pages['relance-paiements'].on_page_load = function (wrapper) {
 };
 frappe.pages['relance-paiements'].on_page_show = function (wrapper) {
 	const vue = wrapper.relance_paiements;
+	// La barre du lundi (relance_lundi_barre.js) ouvre la page sur « Relancé par » = l'employé connecté.
+	const voulu = frappe.route_options?.relance_par;
+	if (vue && voulu) {
+		vue.filtre_resp = String(voulu);
+		frappe.route_options = null;
+		if (!vue.deja_affichee && vue.clients.length) { vue.render_responsables(); vue.apply_filters(); }
+	}
 	if (vue?.deja_affichee) vue.load(true);
 	if (vue) vue.deja_affichee = true;
 };
