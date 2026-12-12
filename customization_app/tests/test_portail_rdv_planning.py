@@ -423,7 +423,8 @@ class _Banc:
                 ws = _dt.datetime.combine(jour, _dt.time.fromisoformat(hd))
                 we = _dt.datetime.combine(jour, _dt.time.fromisoformat(hf))
                 marge = _dt.timedelta(minutes=PL.BATTEMENT)
-                if t["debut"] < we + marge and t["fin"] > ws - marge:
+                fin_travail = we + _dt.timedelta(minutes=PL.DEPASSEMENT_FIN[demi])   # le matin : + 15 min
+                if t["debut"] < fin_travail + marge and t["fin"] > ws - marge:
                     e[demi].append((t["debut"], t["fin"]))
                     if t["secteur"] and t["debut"] < we and t["fin"] > ws:
                         e["secteurs"][demi].add(t["secteur"])
@@ -535,7 +536,8 @@ class TestInvariantsUnDeuxTroisTechniciens(unittest.TestCase):
             for demi, (hd, hf) in FENETRES.items():
                 ws = _dt.datetime.combine(jour, _dt.time.fromisoformat(hd))
                 we = _dt.datetime.combine(jour, _dt.time.fromisoformat(hf))
-                if ws <= t["debut"] and t["fin"] <= we:
+                # Arrivée DANS la plage annoncée ; fin au plus tard à la fin de travail (le matin : + 15 min).
+                if ws <= t["debut"] < we and t["fin"] <= we + _dt.timedelta(minutes=PL.DEPASSEMENT_FIN[demi]):
                     dans = True
                     demis[(t["employe"], jour, demi)].add(t["secteur"])
             self.assertTrue(dans, "hors des fenêtres : %s" % t)
@@ -768,3 +770,55 @@ class TestPromesseEtDuree(unittest.TestCase):
             self.assertEqual(debut, _dt.datetime(2027, 1, 5, 13, 30))
             pris = [(debut, debut + _dt.timedelta(minutes=240))]
             self.assertIsNone(PL._premier_creneau(pris, jour, "apres_midi", 30))
+
+
+class TestDepassementDuMatin(unittest.TestCase):
+    """Wassim, 12/12/2026 : « accepte ça pour la matinée sans le montrer dans l'application ». Le matin, la dernière
+    intervention peut finir 15 min après la plage (1 installation + 2 entretiens entre 10 h et 13 h) ; l'après-midi
+    reste strict ; le client lit toujours la plage annoncée."""
+
+    JOUR = _dt.date(2027, 1, 5)
+    PLAGES = {"matin": ("10:00:00", "13:00:00"), "apres_midi": ("14:00:00", "18:00:00")}
+
+    def _empiler(self, demi, durees):
+        pris, heures = [], []
+        for duree in durees:
+            h = PL._premier_creneau(pris, self.JOUR, demi, duree)
+            if h is None:
+                return None
+            heures.append(h.strftime("%H:%M"))
+            pris.append((h, h + _dt.timedelta(minutes=duree)))
+        return heures
+
+    def test_une_installation_et_deux_entretiens_le_matin(self):
+        with mock.patch.object(PL, "fenetres", lambda: self.PLAGES):
+            self.assertEqual(self._empiler("matin", [75, 30, 30]), ["10:00", "11:45", "12:45"])   # fin 13:15
+            self.assertEqual(self._empiler("matin", [30, 75, 30]), ["10:00", "11:00", "12:45"])
+            self.assertIsNone(self._empiler("matin", [30, 30, 30, 30]))       # un 4e entretien finirait à 13:30
+            self.assertIsNone(self._empiler("matin", [75, 75, 30]))
+
+    def test_l_apres_midi_reste_strict(self):
+        with mock.patch.object(PL, "fenetres", lambda: self.PLAGES):
+            self.assertIsNone(self._empiler("apres_midi", [75, 30, 30, 30]))  # finirait à 18:15
+            self.assertEqual(self._empiler("apres_midi", [75, 75, 30]), ["14:00", "15:45", "17:30"])
+
+    def test_le_client_ne_voit_que_la_plage(self):
+        with mock.patch.object(PL, "fenetres", lambda: self.PLAGES):
+            self.assertEqual(PL.fenetres_libellees(), {"matin": "10:00 – 13:00", "apres_midi": "14:00 – 18:00"})
+            self.assertEqual(PL.fenetres_travail(), {"matin": ("10:00:00", "13:15:00"),
+                                                     "apres_midi": ("14:00:00", "18:00:00")})
+
+    def test_plages_jointives_le_depassement_ne_donne_pas_son_secteur_a_l_apres_midi(self):
+        import frappe
+        from customization_app import renfort
+        d = lambda hm: _dt.datetime.combine(self.JOUR, _dt.time(*hm))
+        ligne = {"name": "T1", "employe": "Badis", "starts_on": d((12, 45)), "ends_on": d((13, 15)),
+                 "type_i": "Entretien", "secteur": "Secteur 5", "jour_entier": 0, "adresse": "A", "gouvernorat": None}
+        plages = {"matin": ("10:00:00", "13:00:00"), "apres_midi": ("13:00:00", "18:00:00")}
+        with mock.patch.object(PL, "fenetres", lambda: plages), mock.patch.object(renfort, "actif", lambda: False), \
+                mock.patch.object(frappe, "db", mock.Mock(sql=lambda *a, **k: [frappe._dict(ligne)])):
+            entree = PL._taches_periode(["Badis"], self.JOUR, self.JOUR)[("Badis", self.JOUR)]
+            self.assertEqual(entree["secteurs"], {"matin": {"Secteur 5"}, "apres_midi": set()})
+            # Le technicien finit à 13:15 : son après-midi s'ouvre après le battement, à 13:45.
+            debut = PL._premier_creneau(entree["apres_midi"], self.JOUR, "apres_midi", 30)
+        self.assertEqual(debut, d((13, 45)))

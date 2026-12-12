@@ -83,6 +83,22 @@ def fenetres():
     return out
 
 
+# Le MATIN, la dernière intervention peut finir un peu après la fin de la plage (Wassim, 12/12/2026 : « accepte ça pour
+# la matinée sans le montrer dans l'application ») : une installation + deux entretiens entre 10 h et 13 h finissent à
+# 13 h 15. Le technicien arrive toujours DANS la plage ; le client lit « 10:00 – 13:00 », jamais l'heure de fin de
+# travail. L'après-midi reste strict. Lu par la recherche de créneaux ET par l'optimisation des tournées.
+DEPASSEMENT_FIN = {"matin": 15, "apres_midi": 0}
+
+
+def fenetres_travail():
+    """Les fenêtres de TRAVAIL : celles du client (fenetres()), fin prolongée de DEPASSEMENT_FIN. Jamais affichées."""
+    out = {}
+    for demi, (debut, fin) in fenetres().items():
+        minutes = int(fin[:2]) * 60 + int(fin[3:5]) + DEPASSEMENT_FIN.get(demi, 0)
+        out[demi] = (debut, "%02d:%02d:00" % (min(minutes, 23 * 60 + 59) // 60, min(minutes, 23 * 60 + 59) % 60))
+    return out
+
+
 def plus_longue_fenetre():
     """La plus longue demi-journée, en minutes (240 par défaut : l'après-midi). Une intervention plus longue ne se
     réserve pas en ligne : elle ne tient dans aucune."""
@@ -343,12 +359,17 @@ def _taches_periode(employes, debut, fin, exclure=None):
         # Codex, 12/12/2026). Elle entre donc dans la recherche de trous dès qu'elle est à moins d'un battement
         # d'une fenêtre — sans y compter son secteur : le technicien n'y est pas pendant cette demi-journée.
         marge = datetime.timedelta(minutes=BATTEMENT)
+        travail = fenetres_travail()
+        fin_matin_travail = get_datetime("%s %s" % (jour, travail["matin"][1]))
         for demi, (h_debut, h_fin) in fenetres().items():
             ws = get_datetime("%s %s" % (jour, h_debut))
             we = get_datetime("%s %s" % (jour, h_fin))
-            if l.starts_on < we + marge and fin_reelle > ws - marge:
+            if l.starts_on < get_datetime("%s %s" % (jour, travail[demi][1])) + marge and fin_reelle > ws - marge:
                 entree[demi].append((l.starts_on, fin_reelle))
-                if l.secteur and l.starts_on < we and fin_reelle > ws:
+                # Le dépassement permis du matin (13:00 → 13:15) n'impose pas son secteur à un après-midi qui
+                # commencerait à 13:00 : le technicien y finit sa matinée, il n'y travaille pas.
+                deborde = demi == "apres_midi" and l.starts_on < ws and fin_reelle <= fin_matin_travail
+                if l.secteur and l.starts_on < we and fin_reelle > ws and not deborde:
                     entree["secteurs"][demi].add(l.secteur)
     return out
 
@@ -431,7 +452,8 @@ def _premier_creneau(intervalles, jour, demi, duree):
     -> datetime de début, ou None. Les heures RÉELLES des tâches font foi —
     l'empilement estimé posait des RDV en fin de fenêtre alors que le début
     était libre."""
-    debut_f, fin_f = fenetres()[demi]
+    # Fin de TRAVAIL (le matin : 15 min après la fin annoncée au client, DEPASSEMENT_FIN).
+    debut_f, fin_f = fenetres_travail()[demi]
     ws = get_datetime("%s %s" % (jour, debut_f))
     we = get_datetime("%s %s" % (jour, fin_f))
     pas = datetime.timedelta(minutes=duree)

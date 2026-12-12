@@ -196,7 +196,8 @@ class TestCalendriersPortail(unittest.TestCase):
 
         with patch.object(frappe, "has_permission") as autoriser, patch.object(T, "_employes_rdv", return_value={"A"}), \
                 patch.object(T.PL, "fenetres", return_value={"matin": ("09:45", "12:45"), "apres_midi": ("13:55", "17:45")}):
-            self.assertEqual(horaires_portail(), {"debut": "09:15", "premiere": "09:45", "pause": ["12:45", "13:55"],
+            # La pause commence à la fin de TRAVAIL du matin : 12:45 + 15 min (PL.DEPASSEMENT_FIN, Wassim 12/12/2026).
+            self.assertEqual(horaires_portail(), {"debut": "09:15", "premiere": "09:45", "pause": ["13:00", "13:55"],
                                                 "fin_visites": "17:45", "employes": ["A"]})
             autoriser.assert_called_once_with(T.CONFIG, "read", throw=True)
 
@@ -461,7 +462,7 @@ class TestPlagesPortail(_Journee):
         self.assertIn("18:15", lignes[b]["alerte_horaire"])
         self.assertEqual((lignes[hors]["debut"], lignes[hors]["fin"]), ("08:00", "18:00"))
         p = self._proposer([a, b, hors])
-        self.assertEqual((p["premiere"], p["pause"], p["fin_visites"]), ("09:30", ["12:30", "13:30"], "18:15"))
+        self.assertEqual((p["premiere"], p["pause"], p["fin_visites"]), ("09:30", ["12:45", "13:30"], "18:15"))   # matin + 15 min
         self.assertEqual([e["journee"] for e in p["employes"]], [["09:00", "18:20"], ["09:30", "18:00"]])
         self.assertTrue(any("18:00" in m and "18:15" in m for m in p["avertissements"]))
         self.assertEqual(self.cfg["horaires"][b], (570, 1080))
@@ -475,7 +476,7 @@ class TestPlagesPortail(_Journee):
         self._tache("SOIR", c, "17:30", EST, fin="18:00")
         p = self._proposer([a, b, c], 45)
         self._invariants(p, list(self.taches))
-        self.assertEqual((p["premiere"], p["pause"], p["fin_visites"]), ("10:00", ["13:00", "14:00"], "18:00"))
+        self.assertEqual((p["premiere"], p["pause"], p["fin_visites"]), ("10:00", ["13:15", "14:00"], "18:00"))   # matin + 15 min
         tot, midi, soir = self._arrets(p)
         self.assertEqual((tot["debut"], midi["debut"], midi["service"]), ("10:00", "14:00", 75))
         self.assertEqual(soir["fenetre"][1], _mn("17:30"))
@@ -504,15 +505,16 @@ class TestPlagesPortail(_Journee):
         self.assertEqual(p["non_places"], [])
         visites = {a["tache"]: a for a in self._arrets(p)}
         self.assertEqual((visites[libre]["debut"], visites[libre]["fin"]), ("12:40", "13:10"))
-        self.assertLessEqual(visites[promis]["fin"], "13:00")
-        self.assertEqual(visites[promis]["fenetre"], (600, 750))
+        # Promesse « Matin » : fin de TRAVAIL à 13:15 (PL.DEPASSEMENT_FIN), jamais au-delà.
+        self.assertLessEqual(visites[promis]["fin"], "13:15")
+        self.assertEqual(visites[promis]["fenetre"], (600, 765))
         r = T.appliquer(self.JOUR, self._plan(p), fenetre=5, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
         self.assertIn(libre, r["modifiees"])
 
     def test_epingle_hors_plages_reste_chez_son_employe(self):
         a, b = self.emps[:2]
         self.techniciens = {a, b}
-        fixe = self._tache("FIXE", a, "12:15", heure_fixe=1, fin="12:45")
+        fixe = self._tache("FIXE", a, "12:30", heure_fixe=1, fin="13:00")      # au-delà de 12:30 + 15 min
         visite = self._tache("VISITE", b, "16:00")
         ligne = next(e for e in T.employes_du_jour(self.JOUR) if e["employe"] == a)
         self.assertEqual(ligne["mobiles"], 0)
@@ -552,7 +554,7 @@ class TestPlagesPortail(_Journee):
         second = self._tache("B", b, "16:00", fin="16:30")
         p = self._proposer([a, b])
         self._poser(patch.object(T.PL, "fenetres", return_value=self.PLAGES))
-        for heure in ("09:55", "12:35", "13:30", "17:30:01"):
+        for heure in ("09:55", "12:50", "13:30", "17:30:01"):      # 12:50–13:20 dépasse la fin de travail 13:15
             plan = [dict(tache=premier, starts_on=self.JOUR + " 10:00"),
                     dict(tache=second, starts_on=self.JOUR + " " + heure)]
             with self.subTest(heure=heure), self.assertRaisesRegex(frappe.ValidationError, "plages du portail RDV"):
@@ -671,7 +673,7 @@ class TestProtectionJournee(_Journee):
         else:
             self._poser(patch.object(T, "_promesse", return_value=(555, 735)))
         version = self._version()
-        for heure in ("09:10", "11:50"):
+        for heure in ("09:10", "12:05"):        # 12:05–12:35 dépasse la fin de travail 12:15 + 15 min
             with self.assertRaisesRegex(frappe.ValidationError, "demi-journée promise"):
                 T.appliquer(self.JOUR, [self._ligne(nom, heure)], fenetre=0, **version)
         T.appliquer(self.JOUR, [self._ligne(nom, "11:45")], fenetre=0, **version)

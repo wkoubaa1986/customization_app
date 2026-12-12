@@ -879,7 +879,8 @@ def _promesse(t):
     demi = DEMI_PAR_PROMESSE.get(valeur)
     if not demi:
         return (1440, 0)
-    debut, fin = PL.fenetres()[demi]
+    # Fin de TRAVAIL : le matin, 15 min après la fin annoncée au client (PL.DEPASSEMENT_FIN, Wassim 12/12/2026).
+    debut, fin = PL.fenetres_travail()[demi]
     return _minutes(debut, 0), _minutes(fin, 0)
 
 
@@ -1055,7 +1056,7 @@ def _employes_rdv() -> set:
 
 def _horaires_rdv():
     """Horaires de l’optimisation uniquement. Les autres lecteurs de config() gardent leurs réglages."""
-    plages = PL.fenetres()
+    plages = PL.fenetres_travail()           # le matin peut finir 15 min après la plage annoncée (PL.DEPASSEMENT_FIN)
     matin, midi = (_minutes(h, 0) for h in plages["matin"])
     reprise, soir = (_minutes(h, 0) for h in plages["apres_midi"])
     # Deux plages jointives donnent une journée continue. Une pseudo-pause
