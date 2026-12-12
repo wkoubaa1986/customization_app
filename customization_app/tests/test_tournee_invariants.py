@@ -35,6 +35,14 @@ class TestPauseEtTacheLongue(unittest.TestCase):
     def test_fenetre_toute_entiere_dans_la_pause(self):
         self.assertTrue(T.pause_ferme_tout((12 * 60 + 40, 13 * 60), 30, self.PAUSE))
 
+    def test_occupation_en_cours_au_depart_ne_bloque_pas_les_autres_vehicules(self):
+        # La visite de 09:00 à 10:15 reste sur le calendrier. Le premier véhicule
+        # est donc pris dès son départ à 09:30, le second peut rouler tout de suite.
+        sol = T.resoudre([[0] * 3 for _ in range(3)], [{"service": 30, "vehicule": v} for v in (0, 1)],
+                         2, 570, 1080, limite_s=0.1, occupations={0: [(480, 530), (540, 615)]})
+        self.assertEqual(sol["non_places"], [])
+        self.assertEqual(sol["routes"], [[(1, 615)], [(2, 570)]])
+
     def test_la_tache_longue_reste_de_cote_et_les_autres_sont_placees(self):
         # Avant : le domaine vide de la tâche longue rendait TOUT le problème insoluble — plus rien ne bougeait.
         mn = [[0, 10, 10, 10], [10, 0, 5, 5], [10, 5, 0, 5], [10, 5, 5, 0]]
@@ -182,6 +190,16 @@ class TestRenfortHorsCalcul(unittest.TestCase):
 
 
 class TestCalendriersPortail(unittest.TestCase):
+    def test_apercu_des_plages_du_portail_en_lecture_seule(self):
+        import frappe
+        from customization_app.customize_erpnext.doctype.config_optimisation_tournees.config_optimisation_tournees import horaires_portail
+
+        with patch.object(frappe, "has_permission") as autoriser, patch.object(T, "_employes_rdv", return_value={"A"}), \
+                patch.object(T.PL, "fenetres", return_value={"matin": ("09:45", "12:45"), "apres_midi": ("13:55", "17:45")}):
+            self.assertEqual(horaires_portail(), {"debut": "09:15", "premiere": "09:45", "pause": ["12:45", "13:55"],
+                                                "fin_visites": "17:45", "employes": ["A"]})
+            autoriser.assert_called_once_with(T.CONFIG, "read", throw=True)
+
     def _lire(self, disponibles, partenaires=(), **reglage):
         import frappe
 
@@ -245,6 +263,7 @@ class _Journee(unittest.TestCase):
         self._poser(patch.object(T, "employes_techniciens", side_effect=lambda employes: {e for e in employes if e in self.techniciens}))
         self.rdv = set(self.emps)
         self._poser(patch.object(T, "_employes_rdv", side_effect=lambda: set(self.rdv)))
+        self._poser(patch.object(T.PL, "fenetres", return_value={"matin": ("09:30", "12:30"), "apres_midi": ("13:30", "18:15")}))
         self.minute = None                # journée à venir, sauf scénario contraire
         self._poser(patch.object(T, "minute_courante", side_effect=lambda jour, maintenant=None: self.minute))
         self.client = frappe.db.get_value("Customer", {"disabled": 0}, "name")
@@ -427,6 +446,120 @@ class TestPerimetrePortail(_Journee):
                         calcule_le=str(instant), version_journee=version)
 
 
+class TestPlagesPortail(_Journee):
+    PLAGES = {"matin": ("10:00", "13:00"), "apres_midi": ("14:00", "18:00")}
+
+    def test_plages_initiales_horaire_propre_et_hors_portail(self):
+        a, b, hors = self.emps[:3]
+        self.rdv.remove(hors)
+        self.cfg["horaires"][b] = (570, 1080)
+        for e in (a, b, hors):
+            self._tache(e, e, "11:00", T.DEPOT_DEFAUT)
+        lignes = {e["employe"]: e for e in T.employes_du_jour(self.JOUR)}
+        self.assertEqual((lignes[a]["debut"], lignes[a]["fin"], lignes[a]["fin_visites"]), ("09:00", "", "18:15"))
+        self.assertEqual((lignes[b]["debut"], lignes[b]["fin"]), ("09:30", "18:00"))
+        self.assertIn("18:15", lignes[b]["alerte_horaire"])
+        self.assertEqual((lignes[hors]["debut"], lignes[hors]["fin"]), ("08:00", "18:00"))
+        p = self._proposer([a, b, hors])
+        self.assertEqual((p["premiere"], p["pause"], p["fin_visites"]), ("09:30", ["12:30", "13:30"], "18:15"))
+        self.assertEqual([e["journee"] for e in p["employes"]], [["09:00", "18:20"], ["09:30", "18:00"]])
+        self.assertTrue(any("18:00" in m and "18:15" in m for m in p["avertissements"]))
+        self.assertEqual(self.cfg["horaires"][b], (570, 1080))
+        self.assertEqual([a["debut"] for a in self._arrets(p)], ["09:30", "09:40"])
+
+    def test_plages_envisagees_pause_fin_et_retour_calcule(self):
+        self._poser(patch.object(T.PL, "fenetres", return_value=self.PLAGES))
+        a, b, c = self.emps[:3]
+        self._tache("TOT", a, "09:30", T.DEPOT_DEFAUT)
+        self._tache("MIDI", b, "13:15", EST, "Réparation", fin="14:30", dans_local="Non")
+        self._tache("SOIR", c, "17:30", EST, fin="18:00")
+        p = self._proposer([a, b, c], 45)
+        self._invariants(p, list(self.taches))
+        self.assertEqual((p["premiere"], p["pause"], p["fin_visites"]), ("10:00", ["13:00", "14:00"], "18:00"))
+        tot, midi, soir = self._arrets(p)
+        self.assertEqual((tot["debut"], midi["debut"], midi["service"]), ("10:00", "14:00", 75))
+        self.assertEqual(soir["fenetre"][1], _mn("17:30"))
+        self.assertEqual(p["non_places"], [])
+        for e in p["employes"]:
+            h = e["horaires"]
+            fin = T._hm(_mn("18:00") + 5 + h["retour_trajet"])
+            self.assertEqual(e["journee"], ["09:30", fin])
+            self.assertEqual(h["fin_journee"], fin)
+            self.assertFalse(h["depasse"])
+        self.assertGreater(p["journee"][1], "18:05")
+
+    def test_plages_jointives_du_dev_seule_la_promesse_interdit_de_franchir_13h(self):
+        import frappe
+        self._poser(patch.object(T.PL, "fenetres", return_value={"matin": ("10:00", "13:00"), "apres_midi": ("13:00", "18:00")}))
+        a, b = self.emps[:2]
+        libre = self._tache("LIBRE", a, "12:45", fin="13:15")
+        promis = self._tache("MATIN", b, "12:30", fin="13:00")
+        if frappe.db.has_column(T.TACHE, T.PROMESSE):
+            frappe.db.set_value(T.TACHE, promis, T.PROMESSE, "Matin")
+        else:
+            self._poser(patch.object(T, "_promesse", side_effect=lambda t: (600, 780) if t.name == promis else None))
+        p = self._proposer([a, b], 5)
+        self._invariants(p, [libre, promis])
+        self.assertIsNone(p["pause"])
+        self.assertEqual(p["non_places"], [])
+        visites = {a["tache"]: a for a in self._arrets(p)}
+        self.assertEqual((visites[libre]["debut"], visites[libre]["fin"]), ("12:40", "13:10"))
+        self.assertLessEqual(visites[promis]["fin"], "13:00")
+        self.assertEqual(visites[promis]["fenetre"], (600, 750))
+        r = T.appliquer(self.JOUR, self._plan(p), fenetre=5, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+        self.assertIn(libre, r["modifiees"])
+
+    def test_epingle_hors_plages_reste_chez_son_employe(self):
+        a, b = self.emps[:2]
+        self.techniciens = {a, b}
+        fixe = self._tache("FIXE", a, "12:15", heure_fixe=1, fin="12:45")
+        visite = self._tache("VISITE", b, "16:00")
+        ligne = next(e for e in T.employes_du_jour(self.JOUR) if e["employe"] == a)
+        self.assertEqual(ligne["mobiles"], 0)
+        self.assertIn("hors des plages", ligne["liste"][0]["motif"])
+        p = self._proposer([a, b])
+        self._invariants(p, [fixe, visite])
+        self.assertEqual([x["tache"] for x in self._plan(p)], [visite])
+
+    def test_une_installation_inatteignable_sur_neuf_seule_non_placee(self):
+        a, b, c = self.emps[:3]
+        self.techniciens = {a, b}
+        self.cfg["departs"][c] = OUEST
+        loin = self._tache("LOIN", c, "09:00", (35.8, 10.1), "Installation", fin="10:15")
+        for e, lieu in ((a, EST), (b, OUEST)):
+            for h in ("10:00", "11:15", "14:15", "16:00"):
+                self._tache(e + h, e, h, lieu)
+        for propre in (True, False):
+            with self.subTest(horaire_memorise=propre):
+                choix = {"employe": c, "depart": "domicile"}
+                if propre:
+                    self.cfg["horaires"][c] = (570, 1080)
+                else:
+                    self.cfg["horaires"].clear()
+                    choix["debut"] = "09:30"
+                p = T.proposer(self.JOUR, fenetre=120, employes=[{"employe": a}, {"employe": b}, choix])
+                self._invariants(p, list(self.taches))
+                self.assertEqual([a["tache"] for a in p["non_places"]], [loin])
+                visite, = [a for a in self._arrets(p) if a["tache"] == loin]
+                self.assertEqual((visite["debut"], visite["employe"], visite["non_place"]), ("09:00", c, True))
+                self.assertGreater(visite["retard"], 0)
+                self.assertGreater(len(self._plan(p)), 0)
+
+    def test_portail_modifie_avant_application_sans_promesse_ni_ecriture_partielle(self):
+        import frappe
+        a, b = self.emps[:2]
+        premier = self._tache("A", a, "11:00", fin="11:30")
+        second = self._tache("B", b, "16:00", fin="16:30")
+        p = self._proposer([a, b])
+        self._poser(patch.object(T.PL, "fenetres", return_value=self.PLAGES))
+        for heure in ("09:55", "12:35", "13:30", "17:30:01"):
+            plan = [dict(tache=premier, starts_on=self.JOUR + " 10:00"),
+                    dict(tache=second, starts_on=self.JOUR + " " + heure)]
+            with self.subTest(heure=heure), self.assertRaisesRegex(frappe.ValidationError, "plages du portail RDV"):
+                T.appliquer(self.JOUR, plan, fenetre=0, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+            self.assertEqual(str(frappe.db.get_value(T.TACHE, premier, "starts_on"))[11:16], "11:00")
+
+
 class TestProtectionJournee(_Journee):
     def setUp(self):
         super().setUp()
@@ -531,7 +664,7 @@ class TestProtectionJournee(_Journee):
     def test_duree_machine_transfert_et_fin_de_promesse_reglable(self):
         import frappe
         from customization_app import portail_rdv_planning as PL
-        self._poser(patch.object(PL, "fenetres", return_value={"matin": ("09:15:00", "12:15:00")}))
+        self._poser(patch.object(PL, "fenetres", return_value=dict(PL.FENETRES_DEFAUT, matin=("09:15:00", "12:15:00"))))
         nom = self._tache("A", self.b, "09:30", type_="Installation", fin="10:00")
         if frappe.db.has_column(T.TACHE, T.PROMESSE):
             frappe.db.set_value(T.TACHE, nom, T.PROMESSE, "Matin")
@@ -609,7 +742,8 @@ class TestProtectionJournee(_Journee):
 
     def test_budget_partage_avec_les_pointes_garde_la_meilleure_solution(self):
         nom = self._tache("A", self.a, "11:00", fin="11:30")
-        self.cfg.update(budget_calcul_secondes=2.5, pointes=[(0, 1440, 10)])
+        # Le départ permet d’atteindre la solution simulée de 09:30, trafic compris.
+        self.cfg.update(budget_calcul_secondes=2.5, pointes=[(0, 1440, 10)], horaires={self.a: (480, 1080)})
         limites = []
         with patch.object(T, "monotonic", return_value=0) as horloge:
             def essai(*args, **kwargs):

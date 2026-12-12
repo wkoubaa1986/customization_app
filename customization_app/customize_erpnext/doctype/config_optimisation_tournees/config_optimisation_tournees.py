@@ -5,9 +5,20 @@ from frappe import _
 from frappe.model.document import Document
 
 
+@frappe.whitelist()
+def horaires_portail():
+    """Aperçu du calcul. Aucune copie des heures du portail dans le Single."""
+    from customization_app.tournee_optimisation import CONFIG, _employes_rdv, _hm, _horaires_rdv
+
+    frappe.has_permission(CONFIG, "read", throw=True)
+    h = _horaires_rdv()
+    return {"debut": _hm(h["debut"]), "premiere": _hm(h["premiere"]), "fin_visites": _hm(h["fin_visites"]),
+            "pause": [_hm(m) for m in h["pause"]] if h["pause"] else None, "employes": sorted(_employes_rdv())}
+
+
 class ConfigOptimisationTournees(Document):
     def validate(self):
-        from customization_app.tournee_optimisation import resoudre_lien
+        from customization_app.tournee_optimisation import _minutes, resoudre_lien
         from customization_app.geocodage_adresses import url_nominatim
 
         try:
@@ -26,5 +37,5 @@ class ConfigOptimisationTournees(Document):
                 if not c:
                     frappe.throw(_("Point de départ de {0} : le lien ne donne pas de coordonnées.").format(r.employe))
                 r.latitude, r.longitude = c
-        if self.heure_debut and self.heure_fin and str(self.heure_debut) >= str(self.heure_fin):
+        if self.heure_debut and self.heure_fin and _minutes(self.heure_debut, 0) >= _minutes(self.heure_fin, 0):
             frappe.throw(_("La fin de journée doit suivre son début."))

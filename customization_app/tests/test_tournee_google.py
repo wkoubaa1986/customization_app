@@ -78,6 +78,21 @@ class TestRecaler(unittest.TestCase):
                       marge=10, rangement=5, debut_jour=480, fin_jour=1080, premiere=540, pause=(780, 840))
         self.assertEqual((r["arrets"][1]["debut"], r["arrets"][1]["hors_fenetre"]), (840, True))
 
+    def test_premiere_tache_inatteignable_affiche_le_retard_et_le_propage(self):
+        r = G.recaler(DEPOT, [etape(1, 540, mobile=False), etape(2, 600)], vingt_minutes, marge=10, rangement=5,
+                      debut_jour=570, fin_jour=1080, depart_impose=True)
+        self.assertEqual(r["depart"], 570)
+        self.assertEqual([(a["debut"], a["retard"]) for a in r["arrets"]], [(540, 60), (665, 0)])
+
+    def test_le_stock_au_magasin_peut_preceder_le_depart(self):
+        stock = dict(etape(0, 420, service=120, mobile=False, sans_lieu=True), pos=DEPOT["pos"])
+        for debut, depart in ((510, 540), (570, 570)):
+            r = G.recaler(DEPOT, [stock, etape(1, 600)], vingt_minutes, marge=10, rangement=5,
+                          debut_jour=debut, fin_jour=1080, depart_impose=True)
+            self.assertEqual(r["depart"], depart)
+            self.assertEqual(r["arrets"][0]["debut"], 420)
+            self.assertEqual(r["arrets"][1]["debut"], depart + 30)
+
     def test_journee_depassee(self):
         r = G.recaler(DEPOT, [etape(1, 1020, service=60)], vingt_minutes, marge=10, rangement=5, debut_jour=480, fin_jour=1080)
         self.assertTrue(r["depasse"])                     # 17:00–18:00 + 5 + 20 → retour 18:25 > 18:00
@@ -148,6 +163,20 @@ class TestGoogle(unittest.TestCase):
 
     def _cfg(self):
         return {"marge": 10, "rangement": 5, "premiere": 540, "pause": None, "pointes": []}
+
+    def test_fin_de_journee_suit_le_dernier_trajet_apres_repli(self):
+        emps = self._proposition()
+        e, = emps
+        e.update(retour_calcule=True, journee=["09:00", "18:15"])
+        mn = [[0, 15, 15], [12, 0, 15], [31, 15, 0]]
+        cfg = dict(self._cfg(), fin_visites=1095)
+        with patch.object(G, "cle", return_value=None):
+            for attendu in ("18:51", "18:32"):
+                G.recaler_proposition(emps, "2027-03-17", cfg, mn, mn, mn)
+                self.assertEqual(e["journee"][1], attendu)
+                self.assertEqual(e["horaires"]["fin_journee"], attendu)
+                self.assertFalse(e["horaires"]["depasse"])
+                e["apres"]["arrets"].pop()
 
     def test_proposition_recalee_avec_google(self):
         import frappe

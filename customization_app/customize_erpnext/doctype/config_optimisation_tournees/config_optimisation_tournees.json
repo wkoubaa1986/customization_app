@@ -16,6 +16,7 @@
   "col_magasin",
   "magasin_soir",
   "sec_journee",
+  "horaires_portail",
   "heure_debut",
   "heure_premiere",
   "heure_fin",
@@ -119,14 +120,24 @@
    "label": "Journée"
   },
   {
+   "fieldname": "horaires_portail",
+   "fieldtype": "HTML",
+   "read_only": 1,
+   "options": "<p>Les horaires des visites se règlent dans <a href=\"/app/config-portail-rdv\">Config Portail RDV</a>.</p>"
+  },
+  {
    "fieldname": "heure_debut",
    "fieldtype": "Time",
+   "hidden": 1,
+   "read_only": 1,
    "label": "Début de journée",
    "default": "08:00:00"
   },
   {
    "fieldname": "heure_premiere",
    "fieldtype": "Time",
+   "hidden": 1,
+   "read_only": 1,
    "label": "Première intervention au plus tôt",
    "default": "09:00:00",
    "description": "Aucune visite proposée avant cette heure (le départ du Magasin peut être plus tôt). Une tâche épinglée garde son heure."
@@ -134,26 +145,32 @@
   {
    "fieldname": "heure_fin",
    "fieldtype": "Time",
+   "hidden": 1,
+   "read_only": 1,
    "label": "Fin de journée",
    "default": "17:00:00"
   },
   {
    "fieldname": "pause_debut",
    "fieldtype": "Time",
+   "hidden": 1,
+   "read_only": 1,
    "label": "Pause déjeuner — début",
    "description": "Aucune intervention pendant la pause (vide = pas de pause)."
   },
   {
    "fieldname": "pause_fin",
    "fieldtype": "Time",
+   "hidden": 1,
+   "read_only": 1,
    "label": "Pause déjeuner — fin"
   },
   {
    "fieldname": "horaires",
    "fieldtype": "Table",
-   "label": "Horaires par employé (sinon : les heures ci-dessus)",
+   "label": "Horaires particuliers par employé",
    "options": "Config Optimisation Tournees Horaire",
-   "description": "Début et fin de journée propres à un employé ; modifiables aussi à chaque calcul dans la fenêtre."
+   "description": "Ces heures de départ et de retour remplacent les valeurs automatiques pour cet employé. Les visites restent dans les plages du portail RDV."
   },
   {
    "fieldname": "col_journee",
@@ -193,7 +210,7 @@
    "label": "Dépassement autorisé de la fin de journée (min)",
    "default": "60",
    "non_negative": 1,
-   "description": "Quand toutes les tâches ne tiennent pas dans la journée, l’optimiseur peut finir jusqu’à ce nombre de minutes plus tard plutôt que de laisser des tâches « gardées telles quelles ». Chaque minute en plus est pénalisée : il ne s’en sert que si c’est nécessaire. 0 = fin de journée stricte. Une fin saisie dans la fenêtre d’optimisation reste stricte. Modifiable à chaque calcul."
+   "description": "Concerne le retour des employés avec un horaire particulier. Un dépassement supplémentaire est signalé en rouge. Une fin saisie pour un seul calcul reste stricte. Les plages de visite ne sont jamais prolongées."
   },
   {
    "fieldname": "sec_regles",
@@ -388,7 +405,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-12 16:34:00.000000",
+ "modified": "2026-12-12 18:21:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Optimisation Tournees",

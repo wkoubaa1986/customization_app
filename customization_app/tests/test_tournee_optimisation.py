@@ -248,6 +248,13 @@ class TestSolveur(unittest.TestCase):
         fins = [max(t + 30 for _n, t in r) for r in sol["routes"]]
         self.assertGreater(fins[0] - fins[1], 180)
 
+    def test_depart_domicile_sans_passage_obligatoire_par_un_magasin_inatteignable(self):
+        mn = [[0, 500, 500], [500, 0, 10], [500, 10, 0]]
+        sol = T.resoudre(mn, [{"service": 30, "fenetre": (600, 750), "vehicule": 0}],
+                         1, 570, 1080, depots=[1], limite_s=0.1)
+        self.assertEqual(sol["routes"], [[(2, 600)]])
+        self.assertEqual(sol["non_places"], [])
+
     def test_horaires_par_vehicule(self):
         # véhicule 1 commence à 10:00 : son arrêt (le seul proche de lui) ne peut pas être avant 10:10 + marge.
         pts = [(36.87, 10.19), (36.87, 10.06), (36.87, 10.30), (36.87, 10.08)]
@@ -309,6 +316,7 @@ class TestJournee(unittest.TestCase):
         # Deux techniciens simulés ; aucun rôle réel n'est modifié.
         from unittest.mock import patch
         self.enterContext(patch.object(T, "_employes_rdv", return_value={self.e1, self.e2}))
+        self.enterContext(patch.object(T.PL, "fenetres", return_value={"matin": ("09:00", "12:30"), "apres_midi": ("13:30", "18:15")}))
         roles = patch.object(T, "employes_techniciens", return_value={self.e1, self.e2})
         roles.start(); self.addCleanup(roles.stop)
         client = frappe.db.get_value("Customer", {"disabled": 0}, "name")
@@ -465,9 +473,9 @@ class TestJournee(unittest.TestCase):
         test_journee_surchargee_sans_chevauchement)."""
         import frappe
         cfg = T.config()
-        # Un seul employé, deux entretiens à 09:00 et 11:00, et 4 h 10 de stationnement par arrêt : les deux ne tiennent
-        # pas dans la journée (08:00–17:00) ; sans dépassement permis, l'une restait « sans place », figée.
-        T.config = lambda: dict(cfg, marge=250)
+        # Les deux visites tiennent dans les plages du portail, mais pas le retour
+        # avant la fin propre de 17:00. Le dernier recours peut décaler ce retour.
+        T.config = lambda: dict(cfg, marge=210, horaires={self.e1: (480, 1020)})
         p = T.proposer(self.JOUR, fenetre=0, employes=[{"employe": self.e1, "depart": "magasin"}], depassement=0)
         self.assertEqual(p["non_places"], [], p["avertissements"])
         self.assertTrue(any("trop chargée" in w for w in p["avertissements"]), p["avertissements"])
@@ -477,7 +485,8 @@ class TestJournee(unittest.TestCase):
         self.assertTrue(all(a["mobile"] and not a["non_place"] for a in arrets), arrets)
         # Les deux se suivent sans chevauchement, 2 h de marge respectées, et la journée déborde (affiché en rouge).
         a1, a2 = sorted(arrets, key=lambda a: a["debut"])
-        self.assertGreaterEqual(T._minutes(a2["debut"], 0), T._minutes(a1["fin"], 0) + 250)
+        self.assertGreaterEqual(T._minutes(a2["debut"], 0), T._minutes(a1["fin"], 0) + 210)
+        self.assertLessEqual(a2["fin"], "18:15")
         self.assertTrue(e["horaires"]["depasse"], e["horaires"])
         self.assertEqual(e["depassement_autorise"], 0)                       # l'écran garde le dépassement DEMANDÉ
         self.assertEqual(p["depassement"], 0)

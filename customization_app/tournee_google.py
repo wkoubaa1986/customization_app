@@ -118,7 +118,7 @@ def _au_pas(m: int) -> int:
 
 
 def recaler(depot: dict, arrets: list, mesure, marge: int, rangement: int, debut_jour: int, fin_jour: int,
-            premiere: int = 0, pause: tuple | None = None) -> dict:
+            premiere: int = 0, pause: tuple | None = None, depart_impose: bool = False) -> dict:
     """Les heures d'une tournée dans l'ordre donné, trajet par trajet. PURE (`mesure` injectée).
 
     `depot` / chaque arrêt : {"pos": (lat, lng), "noeud": n} ; un arrêt porte aussi `debut` (heure prévue, minutes),
@@ -136,7 +136,10 @@ def recaler(depot: dict, arrets: list, mesure, marge: int, rangement: int, debut
         if libre is None:
             # 1er arrêt : on part du Magasin juste à temps (mesuré à l'heure de départ probable).
             m = mesure(pos, a, max(debut_jour, a["debut"] - arrivee_marge - 30))
-            depart_jour = max(debut_jour, a["debut"] - arrivee_marge - m["minutes"]) if libre_heure else a["debut"] - arrivee_marge - m["minutes"]
+            depart_jour = a["debut"] - arrivee_marge - m["minutes"]
+            if libre_heure or (depart_impose and (not a.get("sans_lieu") or m["minutes"])):
+                # Une première visite inatteignable garde son heure et montre le retard.
+                depart_jour = max(debut_jour, depart_jour)
             arrivee = depart_jour + m["minutes"] + arrivee_marge
         else:
             m = mesure(pos, a, libre)
@@ -154,6 +157,11 @@ def recaler(depot: dict, arrets: list, mesure, marge: int, rangement: int, debut
         # Garder l'heure promise d'un arrêt fixe n'efface pas le retard réel.
         # Sa durée doit encore être effectuée après l'arrivée effective.
         libre = max(fin, arrivee + a["service"]) + (0 if a.get("sans_lieu") else cint(rangement))
+        if depart_impose:
+            libre = max(libre, debut_jour)
+            if len(out) == 1 and a.get("sans_lieu") and not m["minutes"]:
+                # L’heure de la préparation sur place n’est pas celle du départ.
+                depart_jour = libre
         pos = a
     if libre is None:
         return {"arrets": [], "depart": None, "retour": None, "trajets": 0, "km": 0, "retards": 0, "depasse": False}
@@ -210,7 +218,7 @@ def recaler_proposition(employes: list, jour, cfg: dict, mn_brut: list, mn: list
                    "mobile": a["mobile"], "heure_fixe": a.get("heure_fixe"), "fenetre": a.get("fenetre"),
                    "sans_lieu": a["position"] == "dépôt"} for a in arrets]
         r = recaler(depot, etapes, mesure, cfg["marge"], cfg["rangement"], e["journee_min"][0], e["journee_min"][1],
-                    cfg["premiere"], cfg["pause"])
+                    cfg["premiere"], cfg["pause"], depart_impose="fin_visites" in cfg)
         for a, x in zip(arrets, r["arrets"]):
             a.update({"debut": _hm(x["debut"]), "fin": _hm(x["fin"]), "starts_on": "%s %s:00" % (base, _hm(x["debut"])),
                       "ends_on": "%s %s:00" % (base, _hm(x["fin"])), "trajet": x["trajet"], "trajet_km": x["km"],
@@ -218,6 +226,13 @@ def recaler_proposition(employes: list, jour, cfg: dict, mn_brut: list, mn: list
                       "decale": a["mobile"] and x["debut"] != a["original_min"], "ecart_min": x["debut"] - a["original_min"]})
         if r["arrets"]:
             e["apres"]["fin"] = _hm(max(x["fin"] for x in r["arrets"]))
+        if e.get("retour_calcule"):
+            # Refaire ce calcul aussi après un repli qui change le dernier client.
+            rangement = cfg["rangement"] if etapes and not etapes[-1]["sans_lieu"] else 0
+            fin = cfg["fin_visites"] + rangement + (r.get("retour_trajet") or 0)
+            e["journee_min"][1] = fin
+            e["journee"][1] = _hm(fin)
+            r["depasse"] = r["retour"] is not None and r["retour"] > fin
         e["horaires"] = {"depart": _hm(r["depart"]) if r["depart"] is not None else None,
                          "retour": _hm(r["retour"]) if r["retour"] is not None else None,
                          "trajets": r["trajets"], "km": r["km"], "retards": r["retards"], "depasse": r["depasse"],

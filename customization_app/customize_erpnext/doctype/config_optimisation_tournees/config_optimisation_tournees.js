@@ -1,6 +1,7 @@
 // Réglage de l'optimisation des tournées : état du géocodage des adresses et bouton pour le lancer.
 frappe.ui.form.on("Config Optimisation Tournees", {
   refresh(frm) {
+    charger_horaires_portail(frm);
     frm.add_custom_button("🧪 Comparer les géocodeurs", () => ouvrir_essais_geocodage(frm));
     frm.add_custom_button("📍 Géocoder les adresses", () => {
       frappe.confirm(
@@ -21,6 +22,56 @@ frappe.ui.form.on("Config Optimisation Tournees", {
       );
     });
   },
+});
+
+async function charger_horaires_portail(frm) {
+  const champ = frm.fields_dict.horaires_portail;
+  if (!champ) return;
+  frm.horaires_rdv = null;
+  champ.$wrapper.html(champ.df.options);
+  try {
+    const r = await frappe.call({
+      method: "customization_app.customize_erpnext.doctype.config_optimisation_tournees.config_optimisation_tournees.horaires_portail",
+    });
+    frm.horaires_rdv = r.message;
+    afficher_horaires_portail(frm);
+  } catch {
+    champ.$wrapper.append('<p class="text-danger">Impossible de lire les horaires du portail RDV.</p>');
+  }
+}
+
+function afficher_horaires_portail(frm) {
+  const h = frm.horaires_rdv;
+  if (!h) return;
+  const esc = frappe.utils.escape_html;
+  const heure = v => v && v.split(":").slice(0, 2).join(":").padStart(5, "0");
+  const exclus = new Set((frm.doc.employes_exclus || []).map(r => r.employe));
+  const alertes = [];
+  for (const r of frm.doc.horaires || []) {
+    if (!h.employes.includes(r.employe) || exclus.has(r.employe)) continue;
+    const debut = heure(r.heure_debut), fin = heure(r.heure_fin);
+    if (debut && debut > h.premiere) alertes.push(`${esc(r.employe)} part à ${esc(debut)}, après le début des visites à ${esc(h.premiere)}.`);
+    if (fin && fin < h.fin_visites) alertes.push(`${esc(r.employe)} finit à ${esc(fin)}, avant la fin des visites à ${esc(h.fin_visites)}.`);
+  }
+  const champ = frm.fields_dict.horaires_portail;
+  champ.$wrapper.html(`${champ.df.options}
+    <p>Départ par défaut à <b>${esc(h.debut)}</b> · Première visite dès <b>${esc(h.premiere)}</b><br>
+    ${h.pause ? `Pause de <b>${esc(h.pause[0])}</b> à <b>${esc(h.pause[1])}</b>` : "Plages continues, sans pause fixe. Chaque demi-journée promise reste respectée."}<br>
+    Dernière visite terminée au plus tard à <b>${esc(h.fin_visites)}</b><br>
+    Fin de journée à <b>${esc(h.fin_visites)}</b> plus le rangement et le trajet de retour calculé.</p>
+    ${alertes.length ? `<div class="alert alert-warning" role="alert"><b>Horaires particuliers à vérifier</b><br>${alertes.join("<br>")}</div>` : ""}`);
+}
+
+frappe.ui.form.on("Config Optimisation Tournees Horaire", {
+  employe: afficher_horaires_portail,
+  heure_debut: afficher_horaires_portail,
+  heure_fin: afficher_horaires_portail,
+  horaires_remove: afficher_horaires_portail,
+});
+frappe.ui.form.on("Config Optimisation Tournees Exclu", {
+  employe: afficher_horaires_portail,
+  employes_exclus_add: afficher_horaires_portail,
+  employes_exclus_remove: afficher_horaires_portail,
 });
 
 async function ouvrir_essais_geocodage(frm) {
