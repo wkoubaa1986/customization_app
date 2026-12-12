@@ -24,6 +24,7 @@ import pytz
 import requests
 from frappe import _
 from frappe.utils import cint, flt, get_datetime, getdate, now_datetime
+from urllib3.util import Timeout
 
 from customization_app.tournee_optimisation import CONFIG, _hm
 
@@ -79,18 +80,21 @@ def appels_du_jour() -> int:
     return _compte_du_jour()
 
 
-def mesurer(o, d, depart_iso: str, cle_api: str) -> dict:
+def mesurer(o, d, depart_iso: str, cle_api: str, budget=None) -> dict:
     """Un trajet mesuré par Google : {minutes (trafic), minutes_libre (sans trafic), km, cache}. Cache 24 h."""
     k = "%strajet:%.5f,%.5f:%.5f,%.5f:%s" % (PREFIXE, o[0], o[1], d[0], d[1], depart_iso)
     # expires=True : sans lui, frappe.cache garde la 1re valeur lue (même vide) pour toute la requête.
     deja = frappe.cache().get_value(k, expires=True)
     if deja:
         return dict(deja, cache=True)
+    if budget and budget.epuise:
+        raise TimeoutError("Temps de calcul écoulé")
     _compter()
     corps = {"origin": {"location": {"latLng": {"latitude": o[0], "longitude": o[1]}}},
              "destination": {"location": {"latLng": {"latitude": d[0], "longitude": d[1]}}},
              "travelMode": "DRIVE", "routingPreference": "TRAFFIC_AWARE_OPTIMAL", "departureTime": depart_iso}
-    r = requests.post(URL, json=corps, timeout=12, headers={"X-Goog-Api-Key": cle_api, "X-Goog-FieldMask": CHAMPS})
+    r = requests.post(URL, json=corps, timeout=Timeout(total=budget.reste(12)) if budget else 12,
+                      headers={"X-Goog-Api-Key": cle_api, "X-Goog-FieldMask": CHAMPS})
     if r.status_code != 200:
         try:
             msg = r.json().get("error", {}).get("message") or r.text[:300]
@@ -161,7 +165,8 @@ def recaler(depot: dict, arrets: list, mesure, marge: int, rangement: int, debut
             "retards": sum(1 for x in out if x["retard"] or x["hors_fenetre"]), "depasse": retour > fin_jour}
 
 
-def recaler_proposition(employes: list, jour, cfg: dict, mn_brut: list, mn: list, km: list) -> dict:
+def recaler_proposition(employes: list, jour, cfg: dict, mn_brut: list, mn: list, km: list,
+                        budget=None, source_matrice="osrm") -> dict:
     """Recale, en place, les heures proposées de chaque employé (voir le module). Google si possible, sinon OSRM
     corrigé (+ heures de pointe) trajet par trajet ; apprend au passage le rapport Google / OSRM. -> le bilan."""
     from customization_app.tournee_optimisation import facteur_pointe
@@ -169,7 +174,7 @@ def recaler_proposition(employes: list, jour, cfg: dict, mn_brut: list, mn: list
     cle_api = cle()
     fuseau = frappe.utils.get_system_timezone()
     maintenant = now_datetime()
-    etat = {"google": 0, "osrm": 0, "nouveaux": 0, "limite": False, "erreur": None, "libre": 0.0, "osrm_brut": 0.0,
+    etat = {"google": 0, "repli": 0, "nouveaux": 0, "limite": False, "erreur": None, "libre": 0.0, "osrm_brut": 0.0,
             "mesures": {}}          # (nœud origine, nœud destination) → minutes Google avec trafic, pour re-planifier
 
     def mesure(o, d, depart):
@@ -177,9 +182,10 @@ def recaler_proposition(employes: list, jour, cfg: dict, mn_brut: list, mn: list
         if abs(la - lb) < 1e-6 and abs(lo - ld) < 1e-6:
             return {"minutes": 0, "km": 0.0, "source": "sur place"}
         depart_dt = get_datetime("%s %s:00" % (getdate(jour), _hm(max(0, min(depart, 24 * 60 - 1)))))
-        if cle_api and not frappe.flags.get("tournee_sans_reseau") and not etat["limite"] and not etat["erreur"] and depart_dt > maintenant:
+        if (cle_api and not frappe.flags.get("tournee_sans_reseau") and not etat["limite"] and not etat["erreur"]
+                and depart_dt > maintenant and not (budget and budget.epuise)):
             try:
-                g = mesurer((la, lo), (lb, ld), heure_utc(jour, depart - depart % PAS, fuseau), cle_api)
+                g = mesurer((la, lo), (lb, ld), heure_utc(jour, depart - depart % PAS, fuseau), cle_api, budget=budget)
             except LimiteAtteinte:
                 etat["limite"] = True
             except Exception as e:                       # clé refusée, réseau… : la suite se fait sans Google
@@ -187,14 +193,14 @@ def recaler_proposition(employes: list, jour, cfg: dict, mn_brut: list, mn: list
             else:
                 etat["google"] += 1
                 etat["nouveaux"] += 0 if g["cache"] else 1
-                if mn_brut[o["noeud"]][d["noeud"]]:
+                if source_matrice == "osrm" and mn_brut[o["noeud"]][d["noeud"]]:
                     etat["libre"] += g["minutes_libre"]
                     etat["osrm_brut"] += mn_brut[o["noeud"]][d["noeud"]]
                 etat["mesures"][(o["noeud"], d["noeud"])] = g["minutes"]
                 return {"minutes": g["minutes"], "km": g["km"], "source": "google"}
-        etat["osrm"] += 1
+        etat["repli"] += 1
         return {"minutes": int(round(mn[o["noeud"]][d["noeud"]] * facteur_pointe(depart, cfg["pointes"]))),
-                "km": round(km[o["noeud"]][d["noeud"]], 1), "source": "osrm"}
+                "km": round(km[o["noeud"]][d["noeud"]], 1), "source": source_matrice}
 
     base = getdate(jour).strftime("%Y-%m-%d")
     for e in employes:
@@ -219,14 +225,18 @@ def recaler_proposition(employes: list, jour, cfg: dict, mn_brut: list, mn: list
                          "fin_journee": _hm(e["journee_min"][1])}
     coef = apprendre_coef(etat["libre"], etat["osrm_brut"])
     raison = None
-    if etat["osrm"] and not etat["google"]:
+    if etat["repli"] and budget and budget.epuise:
+        raison = "temps de calcul écoulé"
+    elif etat["repli"] and not etat["google"]:
         raison = ("clé Google non réglée" if not cle_api else "sans réseau" if frappe.flags.get("tournee_sans_reseau")
                   else "plafond du jour atteint" if etat["limite"]
                   else "Google indisponible : %s" % etat["erreur"] if etat["erreur"] else "jour passé : Google n’estime que l’avenir")
-    elif etat["osrm"] and (etat["limite"] or etat["erreur"]):
+    elif etat["repli"] and (etat["limite"] or etat["erreur"]):
         raison = "plafond du jour atteint en cours de calcul" if etat["limite"] else "Google indisponible : %s" % etat["erreur"]
-    return {"source": "google" if etat["google"] and not etat["osrm"] else "osrm" if not etat["google"] else "mixte",
-            "trajets_google": etat["google"], "trajets_osrm": etat["osrm"], "raison": raison, "nouveaux_appels": etat["nouveaux"],
+    return {"source": "google" if etat["google"] and not etat["repli"] else source_matrice if not etat["google"] else "mixte",
+            "trajets_google": etat["google"], "trajets_osrm": etat["repli"] if source_matrice == "osrm" else 0,
+            "trajets_estimes": etat["repli"] if source_matrice != "osrm" else 0,
+            "raison": raison, "nouveaux_appels": etat["nouveaux"],
             "appels_du_jour": appels_du_jour(), "plafond": plafond(), "coef": coef,
             # Les trajets mesurés par Google (clés = tuples : à retirer avant de rendre la réponse en JSON).
             "mesures": etat["mesures"]}

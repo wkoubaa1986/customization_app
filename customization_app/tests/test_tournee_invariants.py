@@ -71,6 +71,22 @@ def _emp(code, *arrets):
 
 
 class TestPlanRelu(unittest.TestCase):
+    def test_le_trafic_ne_peut_pas_repousser_la_fin_hors_promesse_meme_en_heures_libres(self):
+        arret = _arret("A", "12:10", deplace=True, decale=True, original=600)
+        arret["promesse"] = (570, 750)
+        employes = [_emp("E1"), _emp("E2", arret)]
+
+        def recaler(es):
+            self.assertEqual(es[1]["apres"]["arrets"], [])
+            a, = es[0]["apres"]["arrets"]
+            a["debut"] = T._hm(a["debut_min"])
+            return {"source": "osrm"}
+
+        retablis, bilan = T.retablir_limite_horaire(employes, 0, recaler)
+        self.assertEqual([r["tache"] for r in retablis], ["A"])
+        self.assertEqual(bilan, {"source": "osrm"})
+        self.assertEqual((arret["debut"], arret["employe"], arret["mobile"]), ("10:00", "E1", False))
+
     def test_deux_taches_qui_se_suivent_ne_se_chevauchent_pas(self):
         e = _emp("E1", _arret("A", "09:00", decale=True, original=600), _arret("B", "09:30"))
         self.assertEqual(T.chevauchements_proposes([e]), [])
@@ -131,9 +147,9 @@ class TestPlanAvantEcriture(unittest.TestCase):
         occ = [_occ("A", "E1", "11:00", "11:30", bouge=True, avant=("E1", "09:00", "09:30")), _occ("C", "E2", "11:00", "11:30")]
         self.assertEqual(T.chevauchements_du_plan(occ), [])
 
-    def test_ce_qui_se_chevauchait_deja_n_est_pas_reproche_au_plan(self):
+    def test_une_tache_deplacee_ne_peut_pas_aggraver_un_chevauchement(self):
         occ = [_occ("A", "E1", "09:05", "09:35", bouge=True, avant=("E1", "09:00", "09:30")), _occ("C", "E1", "09:15", "09:45")]
-        self.assertEqual(T.chevauchements_du_plan(occ), [])
+        self.assertEqual(T.chevauchements_du_plan(occ), [(occ[0], occ[1])])
 
     def test_rien_ne_bouge_rien_n_est_reproche(self):
         occ = [_occ("A", "E1", "09:00", "09:30"), _occ("C", "E1", "09:15", "09:45")]
@@ -298,6 +314,164 @@ class _Journee(unittest.TestCase):
                 self._tache("%d%d" % (i, k), e, heure, lieu, type_, int(heure_fixe), int(employe_fixe))
 
 
+class TestProtectionJournee(_Journee):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b = self.emps[:2]
+        self.techniciens = {self.a, self.b}
+
+    def _version(self):
+        import frappe
+        instant = frappe.utils.now_datetime()
+        return dict(calcule_le=str(instant), version_journee=T._version_journee(T.getdate(self.JOUR), instant))
+
+    def _ligne(self, nom, heure="11:30"):
+        # L'heure de fin de l'écran n'a aucune autorité, y compris si elle est trop courte.
+        return {"tache": nom, "employe": self.a, "starts_on": self.JOUR + " " + heure + ":00",
+                "ends_on": self.JOUR + " " + heure + ":01"}
+
+    def test_promesse_apres_midi_avec_ou_sans_limite(self):
+        import frappe
+        from customization_app import portail_rdv_planning as PL
+        nom = self._tache("A", self.a, "13:30", fin="14:00")
+        # Avant la migration, simuler uniquement la lecture du champ.
+        if frappe.db.has_column(T.TACHE, T.PROMESSE):
+            frappe.db.set_value(T.TACHE, nom, T.PROMESSE, "Après-midi")
+        else:
+            promesse = T._promesse
+            self._poser(patch.object(T, "_promesse", side_effect=lambda t: promesse({T.PROMESSE: "Après-midi"})))
+        self._poser(patch.object(PL, "fenetres", return_value=PL.FENETRES_DEFAUT))
+        for limite in (120, 0):
+            with self.subTest(limite=limite):
+                p = self._proposer([self.a], limite)
+                self._invariants(p, [nom])
+                arret, = self._arrets(p)
+                self.assertGreaterEqual(arret["debut"], "13:30")
+                self.assertLessEqual(arret["fin"], "17:30")
+                with self.assertRaisesRegex(frappe.ValidationError, "demi-journée promise"):
+                    T.appliquer(self.JOUR, [self._ligne(nom)], fenetre=limite,
+                                calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+
+    def test_duree_machine_transfert_et_fin_de_promesse_reglable(self):
+        import frappe
+        from customization_app import portail_rdv_planning as PL
+        self._poser(patch.object(PL, "fenetres", return_value={"matin": ("09:15:00", "12:15:00")}))
+        nom = self._tache("A", self.b, "09:30", type_="Installation", fin="10:00")
+        if frappe.db.has_column(T.TACHE, T.PROMESSE):
+            frappe.db.set_value(T.TACHE, nom, T.PROMESSE, "Matin")
+        else:
+            self._poser(patch.object(T, "_promesse", return_value=(555, 735)))
+        version = self._version()
+        for heure in ("09:10", "11:50"):
+            with self.assertRaisesRegex(frappe.ValidationError, "demi-journée promise"):
+                T.appliquer(self.JOUR, [self._ligne(nom, heure)], fenetre=0, **version)
+        T.appliquer(self.JOUR, [self._ligne(nom, "11:45")], fenetre=0, **version)
+        doc = frappe.get_doc(T.TACHE, nom)
+        self.assertEqual((doc.custom_choix_du_staff, str(doc.ends_on)[11:16]), (self.a, "12:15"))
+        self.assertEqual(doc.ends_on - doc.starts_on, datetime.timedelta(minutes=30))
+        if frappe.db.has_column(T.TACHE, T.PROMESSE):
+            self.assertEqual(doc.get(T.PROMESSE), "Matin")
+
+    def test_entretien_machine_de_trente_minutes_deplace(self):
+        import frappe
+        nom = self._tache("A", self.a, "15:00", type_="Entretien", fin="15:30")
+        frappe.db.set_value(T.TACHE, nom, "duree_auto", 30)
+        p = self._proposer([self.a], 120)
+        self._invariants(p, [nom])
+        ligne, = self._plan(p)
+        self.assertEqual(T.get_datetime(ligne["ends_on"]) - T.get_datetime(ligne["starts_on"]),
+                         datetime.timedelta(minutes=30))
+        T.appliquer(self.JOUR, [ligne], fenetre=120, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+        doc = frappe.get_doc(T.TACHE, nom)
+        self.assertNotEqual(str(doc.starts_on)[11:16], "15:00")
+        self.assertEqual(doc.ends_on - doc.starts_on, datetime.timedelta(minutes=30))
+
+    def test_duree_courte_et_longue_conservee_a_la_seconde(self):
+        import frappe
+        for duree in (30, 600):
+            doc = frappe._dict(name="A", status="Open", custom_choix_du_staff="E", custom_type_dintervention="Entretien",
+                               starts_on=T.get_datetime(self.JOUR + " 08:15:30"), duree_auto=duree)
+            delta = datetime.timedelta(minutes=duree, seconds=17)
+            doc.ends_on = doc.starts_on + delta
+            self.assertEqual(T._duree(doc), duree + 1)
+            ligne = T._ligne_application(doc, self._ligne("A", "09:00"), T.getdate(self.JOUR), 0, None)
+            self.assertEqual(ligne["ends_on"] - ligne["starts_on"], delta)
+
+    def test_fin_envoyee_trop_courte_ne_masque_pas_un_conflit(self):
+        import frappe
+        nom = self._tache("A", self.a, "09:00", fin="09:30")
+        self._tache("B", self.a, "11:45")
+        with self.assertRaisesRegex(frappe.ValidationError, "chevaucher"):
+            T.appliquer(self.JOUR, [self._ligne(nom)], **self._version())
+
+    def test_hors_plan_creation_modification_annulation_et_changement_de_jour(self):
+        import frappe
+        nom = self._tache("A", self.a, "09:00")
+        p = self._proposer([self.a])
+        version = dict(calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+        autre = self._tache("B", self.b, "14:00")
+        for champ, valeur in ((None, None), ("subject", "autre titre"), ("status", "Cancelled"),
+                              ("starts_on", "2027-03-18 10:00:00")):
+            with self.subTest(champ=champ):
+                if champ:
+                    frappe.db.set_value(T.TACHE, autre, champ, valeur, update_modified=champ != "starts_on")
+                with self.assertRaisesRegex(frappe.ValidationError, "La journée a changé depuis le calcul : recalculez"):
+                    T.appliquer(self.JOUR, [self._ligne(nom)], **version)
+                self.assertEqual(str(frappe.db.get_value(T.TACHE, nom, "starts_on"))[11:16], "09:00")
+                version = self._version()
+
+    def test_ancien_ecran_sans_version_et_plan_du_jour_perime(self):
+        import frappe
+        nom = self._tache("A", self.a, "10:00")
+        with self.assertRaisesRegex(frappe.ValidationError, "La journée a changé"):
+            T.appliquer(self.JOUR, [self._ligne(nom)])
+        version = self._version()
+        for maintenant, debut in ((9 * 60, "09:25"), (10 * 60 + 5, "11:30"), (24 * 60, "11:30")):
+            self.minute = maintenant
+            with self.assertRaisesRegex(frappe.ValidationError, "préavis"):
+                T.appliquer(self.JOUR, [self._ligne(nom, debut)], **version)
+
+    def test_budget_partage_avec_les_pointes_garde_la_meilleure_solution(self):
+        nom = self._tache("A", self.a, "11:00", fin="11:30")
+        self.cfg.update(budget_calcul_secondes=2.5, pointes=[(0, 1440, 10)])
+        limites = []
+        with patch.object(T, "monotonic", return_value=0) as horloge:
+            def essai(*args, **kwargs):
+                limites.append(kwargs["limite_s"])
+                horloge.return_value += kwargs["limite_s"]
+                if len(limites) == 1:
+                    return {"routes": [[(1, 570)]], "non_places": [], "cout": 50}
+                return {"routes": [[]], "non_places": [1], "cout": 0}
+            with patch.object(T, "resoudre", side_effect=essai):
+                p = self._proposer([self.a])
+        self.assertEqual(limites, [2, 0.5])
+        self.assertTrue(p["budget_epuise"])
+        self.assertEqual(p["non_places"], [])
+        self.assertEqual(self._arrets(p)[0]["debut"], "09:30")
+        self._invariants(p, [nom])
+
+    def test_budget_epuise_avant_la_premiere_passe(self):
+        nom = self._tache("A", self.a, "11:00")
+        budget = T.BudgetCalcul(0, 60)
+        with patch.object(T, "monotonic", return_value=60), patch.object(T, "resoudre") as solveur, \
+                patch.object(T, "BudgetCalcul", return_value=budget):
+            p = self._proposer([self.a])
+        solveur.assert_not_called()
+        self.assertTrue(p["budget_epuise"])
+        self.assertEqual(self._plan(p), [])
+        self.assertEqual([x["tache"] for x in p["non_places"]], [nom])
+
+    def test_sans_position_un_technicien_coche_ne_redevient_pas_libre(self):
+        sans_lieu = self._tache("A", self.a, "09:00")
+        visite = self._tache("B", self.b, "09:00")
+        lire = T.coordonnees_tache
+        with patch.object(T, "controle_localisation_actif", return_value=True), \
+                patch.object(T, "coordonnees_tache", side_effect=lambda t, c: None if t.name == sans_lieu else lire(t, c)):
+            p = self._proposer([self.a, self.b])
+        self.assertEqual([x["employe"] for x in p["employes"]], [self.b])
+        self._invariants(p, [visite])
+
+
 class TestUnDeuxTroisTechniciens(_Journee):
     def _essai(self, nb, fenetre, graine):
         techs = self.emps[:nb]
@@ -336,7 +510,7 @@ class TestUnDeuxTroisTechniciens(_Journee):
         plan = self._plan(p)
         if not plan:
             self.skipTest("rien à écrire dans ce tirage")
-        r = T.appliquer(self.JOUR, plan, fenetre=0)
+        r = T.appliquer(self.JOUR, plan, fenetre=0, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
         self.assertEqual(sorted(r["modifiees"]), sorted(x["tache"] for x in plan))
         self.assertEqual(T.chevauchements_du_plan(T.occupations_apres_plan(self.JOUR, [])), [])
         # Écrites, les tâches sont bien là où la proposition les montrait.
@@ -380,10 +554,13 @@ class TestAbsent(_Journee):
     def test_un_plan_qui_lui_confie_une_tache_est_refuse(self):
         import frappe
         tache = self.du_present[0]
+        instant = frappe.utils.now_datetime()
+        version = T._version_journee(T.getdate(self.JOUR), instant)
         debut = "%s %s:00" % (self.JOUR, self.taches[tache]["heure"])
         with patch.object(T, "verifier_redistribution"):
             with self.assertRaises(frappe.ValidationError) as ctx:
-                T.appliquer(self.JOUR, [{"tache": tache, "employe": self.c, "starts_on": debut, "ends_on": debut}], fenetre=0)
+                T.appliquer(self.JOUR, [{"tache": tache, "employe": self.c, "starts_on": debut, "ends_on": debut}],
+                            fenetre=0, calcule_le=str(instant), version_journee=version)
         self.assertIn("absent", str(ctx.exception))
         self.assertEqual(frappe.db.get_value(T.TACHE, tache, "custom_choix_du_staff"), self.taches[tache]["employe"])
 

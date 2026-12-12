@@ -26,6 +26,21 @@ class TestLiens(unittest.TestCase):
 
 
 class TestHorsRoute(unittest.TestCase):
+    def test_osrm_est_limite_au_temps_restant(self):
+        import frappe
+        from unittest.mock import patch
+        points = [(36.80, 10.18), (36.89, 10.25)]
+        budget = T.BudgetCalcul(0, 60)
+        with patch.object(frappe, "flags", frappe._dict()), patch.object(T.requests, "get") as get, \
+                patch.object(T, "monotonic", return_value=59.75) as horloge:
+            get.return_value.json.return_value = {"code": "Ok", "durations": [[0, 60], [60, 0]],
+                                                  "distances": [[0, 500], [500, 0]]}
+            self.assertEqual(T.matrice(points, T.OSRM_DEFAUT, budget=budget)[2], "osrm")
+            self.assertEqual(get.call_args.kwargs["timeout"].total, 0.25)
+            horloge.return_value = 60
+            self.assertEqual(T.matrice(points, T.OSRM_DEFAUT, budget=budget)[2], "vol d’oiseau")
+            self.assertEqual(get.call_count, 1)
+
     """18/10/2026 : un point géocodé dans le lac (Fondation Kamel LAZA, 314 m de la route) → OSRM contourne, 45 min au lieu de 17."""
 
     def test_point_loin_de_la_route(self):
@@ -90,14 +105,16 @@ class TestPlusCode(unittest.TestCase):
 
 
 class TestDurees(unittest.TestCase):
-    def test_standard_du_type_sauf_planifie_plus_long(self):
+    def test_le_creneau_prime_sur_le_type_et_le_champ_temps(self):
         d = T.duree_retenue
         self.assertEqual(d("Entretien", 30, "15 min"), 30)       # « 15 min » ne raccourcit pas un entretien
-        self.assertEqual(d("Entretien", 15, "15 min"), 30)
+        self.assertEqual(d("Entretien", 15, "15 min"), 15)
+        self.assertEqual(d("Installation", 30, "1 heure, 15 min"), 30)
         self.assertEqual(d("Entretien", 60, "30 min"), 60)       # planifié nettement plus long : retenu
         self.assertEqual(d("Installation", None, "1 heure, 30 min"), 90)
         self.assertEqual(d("Installation", None, "30 min"), 75)
-        self.assertEqual(d("Réparation", 600, None), 75)         # créneau aberrant ignoré ; réparation 1 h 15 (02/10)
+        self.assertEqual(d("Réparation", 600, None), 600)
+        self.assertEqual(d("Réparation", -5, None), 75)
         self.assertEqual(d("Inconnu", None, None), 60)
 
 
@@ -355,7 +372,7 @@ class TestJournee(unittest.TestCase):
         avant = frappe.db.get_value(T.TACHE, c["tache"], ["starts_on", "custom_choix_du_staff"])
         with patch.object(T, "employes_techniciens", return_value={self.e1}):
             with self.assertRaises(frappe.ValidationError):
-                T.appliquer(self.JOUR, plan, fenetre=0)
+                T.appliquer(self.JOUR, plan, fenetre=0, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
         self.assertEqual(frappe.db.get_value(T.TACHE, c["tache"], ["starts_on", "custom_choix_du_staff"]), avant)
 
     def test_proposition_puis_application(self):
@@ -397,7 +414,7 @@ class TestJournee(unittest.TestCase):
             plan = [{"tache": a["tache"], "employe": a["employe"], "starts_on": a["starts_on"], "ends_on": a["ends_on"],
                      "prevenir": 1 if a["tache"] in notifs else 0}
                     for e in p["employes"] for a in e["apres"]["arrets"] if a["deplace"] or a["decale"]]
-            r = T.appliquer(self.JOUR, plan, prevenir=1)
+            r = T.appliquer(self.JOUR, plan, prevenir=1, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
         finally:
             frappe.enqueue = enqueue
         self.assertEqual(r["prevenus"], len(notifs))
@@ -490,24 +507,26 @@ class TestJournee(unittest.TestCase):
         cfg = T.config()
         T.config = lambda: dict(cfg, fenetre=120)
         avant = {c: frappe.db.get_value(T.TACHE, n, "starts_on") for c, n in self.taches.items()}
+        instant = frappe.utils.now_datetime()
+        version = dict(calcule_le=str(instant), version_journee=T._version_journee(T.getdate(self.JOUR), instant))
         plan = [{"tache": self.taches["A"], "employe": self.e1, "starts_on": self.JOUR + " 10:00:00", "ends_on": self.JOUR + " 10:30:00"},
                 {"tache": self.taches["C"], "employe": self.e1, "starts_on": self.JOUR + " 15:00:00", "ends_on": self.JOUR + " 15:30:00"}]
         # Un ancien écran ne fournit pas fenetre : le réglage du serveur protège aussi ce cas.
         with self.assertRaises(frappe.ValidationError):
-            T.appliquer(self.JOUR, plan)
+            T.appliquer(self.JOUR, plan, **version)
         self.assertEqual({c: frappe.db.get_value(T.TACHE, n, "starts_on") for c, n in self.taches.items()}, avant)
         # Une fenêtre plus courte choisie dans le dialogue est contrôlée elle aussi.
         plan[0]["starts_on"] = self.JOUR + " 10:30:00"
         with self.assertRaises(frappe.ValidationError):
-            T.appliquer(self.JOUR, plan[:1], fenetre=60)
+            T.appliquer(self.JOUR, plan[:1], fenetre=60, **version)
         self.assertEqual(frappe.db.get_value(T.TACHE, self.taches["A"], "starts_on"), avant["A"])
         # Exactement +2 h reste autorisé… mais pas SUR une autre tâche : C est à 11:00 chez le même employé (12/12/2026).
         plan[0].update(starts_on=self.JOUR + " 11:00:00", ends_on=self.JOUR + " 11:30:00")
         with self.assertRaises(frappe.ValidationError):
-            T.appliquer(self.JOUR, plan[:1], fenetre=120)
+            T.appliquer(self.JOUR, plan[:1], fenetre=120, **version)
         self.assertEqual(frappe.db.get_value(T.TACHE, self.taches["A"], "starts_on"), avant["A"])
         plan[1].update(starts_on=self.JOUR + " 12:00:00", ends_on=self.JOUR + " 12:30:00")
-        r = T.appliquer(self.JOUR, plan, fenetre=120)
+        r = T.appliquer(self.JOUR, plan, fenetre=120, **version)
         self.assertEqual(sorted(r["modifiees"]), sorted([self.taches["A"], self.taches["C"]]))
 
     def _epingler(self, code, heure=0, employe=0):
@@ -543,7 +562,8 @@ class TestJournee(unittest.TestCase):
         c = self._arrets(p)[self.taches["C"]]
         self.assertEqual(c["employe"], self.e2)
         self._epingler("C", employe=1)                                          # épinglée entre le calcul et « Appliquer »
-        T.appliquer(self.JOUR, [{"tache": c["tache"], "employe": c["employe"], "starts_on": c["starts_on"], "ends_on": c["ends_on"]}])
+        with self.assertRaisesRegex(frappe.ValidationError, "La journée a changé"):
+            T.appliquer(self.JOUR, [c], calcule_le=p["calcule_le"], version_journee=p["version_journee"])
         self.assertEqual(frappe.db.get_value("Tache de travail", self.taches["C"], "custom_choix_du_staff"), self.e1)
 
     def test_le_calcul_heures_de_pointe_repart_de_l_etat_initial(self):

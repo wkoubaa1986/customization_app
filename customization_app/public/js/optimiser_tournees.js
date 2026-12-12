@@ -161,9 +161,10 @@
   function blocRecalage(p) {
     const r = p.recalage || {};
     const appels = `${r.nouveaux_appels || 0} nouvel(s) appel(s) Google · ${r.appels_du_jour || 0}/${r.plafond || 0} aujourd’hui`;
-    if (r.source === "google") return `<span style="font-size:12px;color:#15803d">🚗 <b>Heures calculées avec Google</b> (trafic habituel à l’heure de chaque trajet) · ${r.trajets_google} trajets · ${appels} · ordre choisi sur OSRM × ${p.coef}</span>`;
-    if (r.source === "mixte") return `<span style="font-size:12px;color:#b45309">🚗 Heures calculées avec Google pour ${r.trajets_google} trajet(s), OSRM corrigé (≈) pour ${r.trajets_osrm} : ${esc(r.raison || "")} · ${appels}</span>`;
-    return `<span style="font-size:12px;color:#b45309">≈ <b>Heures calculées sans Google</b> (${esc(r.raison || "")}) : OSRM × ${p.coef} et heures de pointe.</span>`;
+    const base = p.source === "osrm" ? `OSRM × ${p.coef}` : "estimation à vol d’oiseau";
+    if (r.source === "google") return `<span style="font-size:12px;color:#15803d">🚗 <b>Heures calculées avec Google</b> (trafic habituel à l’heure de chaque trajet) · ${r.trajets_google} trajets · ${appels} · ordre choisi sur ${base}</span>`;
+    if (r.source === "mixte") return `<span style="font-size:12px;color:#b45309">🚗 Google pour ${r.trajets_google} trajet(s) · ${base} pour ${r.trajets_osrm || r.trajets_estimes} · ${esc(r.raison || "")} · ${appels}</span>`;
+    return `<span style="font-size:12px;color:#b45309">≈ <b>Heures calculées sans Google</b> (${esc(r.raison || "")}) · ${base} et heures de pointe.</span>`;
   }
 
   function rendre(p) {
@@ -282,7 +283,7 @@
       fields: [
         { fieldtype: "Date", fieldname: "date", label: "Jour", default: dateAffichee(), reqd: 1 },
         { fieldtype: "Check", fieldname: "proche", label: "Limiter le déplacement des rendez-vous", default: 1,
-          description: "Chaque rendez-vous peut avancer ou reculer de la durée ci-dessous au maximum. Cette limite reste stricte après le calcul des trajets." },
+          description: "Chaque rendez-vous peut avancer ou reculer de la durée ci-dessous au maximum. Même sans limite, il reste dans la demi-journée promise au client." },
         { fieldtype: "Int", fieldname: "fenetre", label: "Déplacement maximal (± minutes)", default: 60 },
         { fieldtype: "Int", fieldname: "depassement", label: "Dépassement autorisé de la fin de journée (min)", default: 60,
           description: "Si tout ne tient pas, la journée peut finir jusqu’à autant plus tard (seulement si nécessaire). 0 = fin stricte ; une fin saisie pour un employé reste stricte." },
@@ -346,7 +347,8 @@
             const nb = prevenir ? notifs.size : 0;
             frappe.confirm(`Appliquer la proposition : <b>${proposition.deplacees}</b> tâche(s) changent d’employé, <b>${proposition.decalees}</b> changent d’heure ?<br>Un commentaire sera posé sur chaque tâche modifiée.${nb ? `<br><b>📨 ${nb} client(s)</b> recevront le message de changement d’horaire.` : ""}`, async () => {
               if (demande !== revision || proposition !== reponse) { frappe.msgprint("La proposition a changé. Relancez le calcul."); return; }
-              const r = (await frappe.call({ method: API + "appliquer", args: { date: proposition.date, plan, prevenir, fenetre: proposition.fenetre }, freeze: true, freeze_message: "Application…" })).message;
+              const { date, fenetre, calcule_le, version_journee } = proposition;
+              const r = (await frappe.call({ method: API + "appliquer", args: { date, plan, prevenir, fenetre, calcule_le, version_journee }, freeze: true, freeze_message: "Application…" })).message;
               d.hide();
               frappe.show_alert({ message: `🗺️ ${r.modifiees.length} tâche(s) mise(s) à jour${r.prevenus ? ` · 📨 ${r.prevenus} client(s) prévenus en arrière-plan` : ""}`, indicator: "green" }, 6);
               if (window.cur_list && cur_list.refresh) cur_list.refresh();

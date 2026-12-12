@@ -19,6 +19,30 @@ def vingt_minutes(o, d, depart):
 
 
 class TestRecaler(unittest.TestCase):
+    def test_budget_partage_avec_google_et_repli_sans_appel_supplementaire(self):
+        import frappe
+        from customization_app import tournee_optimisation as T
+
+        emps = TestGoogle()._proposition()
+        mn = [[0, 15, 15], [15, 0, 15], [15, 15, 0]]
+        budget = T.BudgetCalcul(0, 60)
+        with patch.object(T, "monotonic", side_effect=[59.5, 59.5, 59.5, 60, 60, 60]), \
+                patch.object(G, "cle", return_value="TEST"), patch.object(G, "_compter"), \
+                patch.object(G, "plafond", return_value=10), patch.object(G, "appels_du_jour", return_value=1), \
+                patch.object(G, "apprendre_coef", return_value=1) as apprendre, \
+                patch.object(frappe, "cache") as cache, patch.object(frappe, "flags", frappe._dict()), \
+                patch.object(frappe.utils, "get_system_timezone", return_value="Africa/Tunis"), \
+                patch.object(G, "now_datetime", return_value=G.datetime.datetime(2026, 12, 1)), \
+                patch.object(G.requests, "post", return_value=TestGoogle._reponse()) as post:
+            cache.return_value.get_value.return_value = None
+            r = G.recaler_proposition(emps, "2026-12-15", TestGoogle()._cfg(), mn, mn, mn,
+                                      budget=budget, source_matrice="vol d’oiseau")
+        self.assertEqual(post.call_count, 1)
+        self.assertEqual(post.call_args.kwargs["timeout"].total, 0.5)
+        self.assertEqual((r["source"], r["trajets_google"], r["trajets_estimes"], r["trajets_osrm"]), ("mixte", 1, 2, 0))
+        self.assertEqual(emps[0]["horaires"]["retour_source"], "vol d’oiseau")
+        apprendre.assert_called_once_with(0, 0)
+
     def test_depart_marges_rangement_retour(self):
         # 1re tâche prévue à 09:30 : départ 09:30 − 10 (stationnement) − 20 (trajet) = 09:00.
         # Fin 10:00 → +5 rangement → 10:05 + 20 + 10 = 10:35 ; fixe à 10:30 : 5 min de retard.
