@@ -132,6 +132,14 @@ class TestAppareilsParTelephone(unittest.TestCase):
         with mock.patch.object(P, "_machine_rdv", lambda client, t, commande=None: (None, [])):
             self.assertEqual(PA._appareils_du_client("C", None, self.CONFIG), [])
 
+    def test_bon_de_reduction_meme_texte_que_le_bandeau(self):
+        phrase = "Vous avez un bon : 10 DT de réduction sur la main d’œuvre de votre prochain entretien, jusqu’au 31/01/2027."
+        with mock.patch.object(P, "_bon_du_client", lambda client, magasin=False: {"code": "B-1", "phrase": phrase}):
+            self.assertEqual(PA._bon_client("C"), phrase)
+        with mock.patch.object(P, "_bon_du_client", lambda client, magasin=False: None):
+            self.assertIsNone(PA._bon_client("C"))
+        self.assertIn("son_bon_de_reduction", PA.CONSIGNE)
+
     def test_consigne_le_dit_au_modele(self):
         self.assertIn("ses_appareils", PA.CONSIGNE)
         self.assertIn("installation_par_telephone", PA.CONSIGNE)

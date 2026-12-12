@@ -141,6 +141,11 @@ ligne : ne pré-remplis rien ("action": null), ne renvoie pas vers la grille,
 dis-lui que ce rendez-vous s'organise par téléphone, avec le numéro donné. Pour
 une durée, prends celle de « ses_appareils » quand elle existe.
 
+BON DE RÉDUCTION : si « son_bon_de_reduction » est rempli, rappelle-le (avec sa
+date limite) dès qu'il est question du prix d'un entretien ou de réserver un
+entretien : il se déduit tout seul le jour de l'entretien, rien à présenter.
+Ne calcule pas le prix après réduction et ne promets rien d'autre que ce texte.
+
 REMPLACER UNE LIVRAISON PAR UNE INSTALLATION : si le client veut que nos
 techniciens installent au lieu de se faire livrer, et que sa commande figure
 dans « commandes_convertibles_en_installation », réponds avec
@@ -286,6 +291,12 @@ def _installation_par_telephone(client, commande, planning, config):
     return _par_telephone(planning, duree, categories, config)
 
 
+def _bon_client(client):
+    from customization_app import portail_rdv as p
+
+    return (p._bon_du_client(client) or {}).get("phrase") or None
+
+
 def _contexte(session):
     """Les FAITS que le modèle a le droit d'utiliser. Rien d'autre."""
     from customization_app import portail_rdv_planning as planning
@@ -387,6 +398,10 @@ def _contexte(session):
         # Son appareil pour un entretien ou une réparation : durée réelle, et réservable en ligne ou non.
         "ses_appareils": _appareils_du_client(session["client"], planning, config),
         "telephone_magasin": _telephone_rdv(config) or None,
+        # 🎁 Son bon de réduction (12/12/2026) : le MÊME texte que le bandeau vert sous « Bonjour »
+        # (bons_reduction.bon_du_portail ; un bon en attente de paiement n'y est pas). Sans lui, l'assistant annonçait
+        # le prix plein sans en parler.
+        "son_bon_de_reduction": _bon_client(session["client"]),
         "rendez_vous_a_venir": [
             {"type": r["type"], "quand": r["date"], "modifiable": r["modifiable"]}
             for r in _rendez_vous_du_client(session["client"]) if r["a_venir"]],
