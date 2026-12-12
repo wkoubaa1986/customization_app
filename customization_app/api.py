@@ -13,7 +13,7 @@ from frappe.utils import flt
 # Tache de travail — couleur (SOURCE DE VÉRITÉ UNIQUE)
 # Tout calcul de couleur passe par compute_tache_color(). Le serveur tranche
 # (before_save) ; le JS ne fait que l'aperçu. Ordre de priorité :
-#   statut (Completed/Cancelled) > partenaire > staff > défaut
+#   statut (Completed/Cancelled) > partenaire > prospection > staff > défaut
 # ---------------------------------------------------------------------------
 PARTNER_USER = "economiqaquasolutions23@gmail.com"
 
@@ -200,7 +200,7 @@ def partner_finalize_order(task):
 
 ICONES_INTERVENTION = {
     "Entretien": "🔧 ", "Installation": "🔨 ", "Réparation": "🧰 ", "Livraison": "🚐 ", "Visite": "🚗 ",
-    "Autre": "☕ ", "Tournée commerciale": "🧭 ",
+    "Autre": "☕ ", "Tournée commerciale": "🧭 ", "Prospection": "📞 ",
 }
 
 
@@ -211,7 +211,7 @@ def composer_titre(doc) -> str:
     genre = doc.get("custom_type_dintervention") or ""
     icone = ICONES_INTERVENTION.get(genre, "☕ ")
     client = doc.get("custom_client") or ""
-    if not client and genre == "Tournée commerciale":
+    if not client and genre in ("Tournée commerciale", "Prospection"):
         sujet = (doc.get("subject") or "").split("—", 1)[-1].strip()
         titre = "%s%s%s\n%s" % (icone, genre, ": " + sujet if sujet else "", doc.get("custom_employé") or "")
     else:
@@ -227,7 +227,7 @@ def composer_titre(doc) -> str:
 def compute_tache_color(doc):
     """Couleur unique d'une Tache de travail.
     Priorité : statut (Completed/Cancelled) > tâche créée par le partenaire (cyan)
-    > couleur par employé > défaut.
+    > prospection au téléphone > couleur par employé > défaut.
 
     ⚠️ LE CYAN MARQUE QUI A PRIS LE RENDEZ-VOUS, PAS QUI A CRÉÉ LE CLIENT.
     La règle précédente regardait l'`owner` du CLIENT : dès qu'un client avait été
@@ -240,6 +240,8 @@ def compute_tache_color(doc):
         return STATUS_COLORS[status]
     if doc.get("owner") == PARTNER_USER:
         return PARTNER_COLOR
+    if doc.get("custom_type_dintervention") == "Prospection":
+        return "#036E80"
     employe = doc.get("custom_choix_du_staff")
     # Couleur de la FICHE (choisie à l'arrivée d'un technicien, 10/11/2026) avant le barème ; pour un
     # sous-traitant sans couleur, celle de la palette (sous_traitant.py) — jamais le gris partagé.
@@ -764,9 +766,12 @@ def _get_or_translate_task_ar(task_name, client, adresse, sujet):
     new_hash = _compute_ar_hash(client, adresse, "", sujet)
     stored = frappe.db.get_value(
         "Tache de travail", task_name,
-        ["ar_hash", "ar_client", "ar_adresse", "ar_sujet"], as_dict=True
+        ["ar_hash", "ar_client", "ar_adresse", "ar_sujet", "custom_type_dintervention"], as_dict=True
     ) or {}
 
+    # Même règle qu’à l’enregistrement de la tâche pour la synchronisation du matin.
+    if stored.pop("custom_type_dintervention", None) == "Prospection":
+        return {}, new_hash
     if stored.get("ar_hash") == new_hash and stored.get("ar_client"):
         return stored, new_hash
 
@@ -1332,6 +1337,7 @@ DUREE_INTERVENTION = {
     "Livraison": 30,
     "Visite": 120,
     "Autre": 120,
+    "Prospection": 60,
 }
 DUREE_DEFAUT = 120
 
@@ -1403,14 +1409,14 @@ def before_save_tache_de_travail(doc, method=None):
     from customization_app.tache_employe import aligner_nom_employe
     aligner_nom_employe(doc)
 
-    # Couleur : seule autorité. Priorité statut > partenaire > staff > défaut.
+    # Couleur : seule autorité. Priorité statut > partenaire > prospection > staff > défaut.
     doc.color = compute_tache_color(doc)
 
     # Titre du calendrier : composé par le formulaire (Client Script « Calender View Tache de travail »), donc VIDE
     # pour toute tâche créée par le serveur — tournée commerciale du tableau Clients B2B, tâche de relance de Ma
     # Tournée, API… Le calendrier affiche `titre`, pas `subject` : ces tâches y apparaissaient comme un bloc sans
     # texte (constaté par l'utilisateur le 04/11/2026). Même règle que le formulaire, jamais par-dessus un titre posé.
-    if not (doc.get("titre") or "").strip():
+    if doc.get("custom_type_dintervention") == "Prospection" or not (doc.get("titre") or "").strip():
         doc.titre = composer_titre(doc)
 
     # Détail adresse : garde-fou de dernier recours. Le champ est un Data (140),
@@ -1447,6 +1453,9 @@ def before_save_tache_de_travail(doc, method=None):
     if phone:
         doc.tel = phone
 
+    # Une liste d’appels au magasin ne part pas au service de traduction.
+    if doc.get("custom_type_dintervention") == "Prospection":
+        return
     EMPLOYEE = "HR-EMP-00009"
     if doc.custom_choix_du_staff != EMPLOYEE:
         return

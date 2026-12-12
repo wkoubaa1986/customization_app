@@ -192,12 +192,14 @@ CHAMP_PLAFOND = "max_interventions"
 # Formation et construction d'une machine (12/12/2026) : le technicien qui la donne, la suit ou y est en renfort pour
 # apprendre n'est pas chez un client — et pendant ce temps il n'est pas « libre » pour les rendez-vous (`_sortants`).
 TYPES_APPRENTISSAGE = ("Formation", "Construction")
+# La prospection occupe son créneau au magasin sans déclencher le remplacement propre aux ateliers.
+TYPES_FIXES_MAGASIN = TYPES_APPRENTISSAGE + ("Prospection",)
 
 
 def est_visite(adresse, secteur, type_intervention):
-    """Une intervention chez un client, pour les réservations et les transferts de tournée. Une formation ou une
-    construction n'en est jamais une, même avec une adresse."""
-    if type_intervention in TYPES_APPRENTISSAGE:
+    """Une intervention chez un client, pour les réservations et les transferts de tournée. Un bloc fixe au
+    magasin n’en est jamais une, même avec une adresse."""
+    if type_intervention in TYPES_FIXES_MAGASIN:
         return False
     return bool(adresse or secteur) or type_intervention in DUREES
 

@@ -155,6 +155,9 @@ class RepartitionCommerciale {
       this.actions();
     });
     $panel.on("click", ".rep-affecter", () => this.dialogue());
+    $panel.on("click", ".rep-prospection", () => {
+      if (this.selection.size) window.aw_prospection.preparer([...this.selection]);
+    });
     $panel.on("click", ".rep-tournee", () => {
       if (this.selection.size) page.planifier([...this.selection], this.donnees, () => {
         this.charger();
@@ -261,7 +264,7 @@ class RepartitionCommerciale {
     const cibles = this.lignes_a_cocher(), coches = cibles.filter(l => this.selection.has(l.client)).length;
     this.$panel.find(".rep-tous-libelle").text(total > 500 ? "Cocher cette page" : "Cocher les résultats");
     this.$panel.find(".rep-tous").prop("disabled", !total).prop("checked", coches > 0 && coches === cibles.length).prop("indeterminate", coches > 0 && coches < cibles.length);
-    this.$panel.find(".rep-tournee").prop("disabled", !nombre || this.enregistrement === true);
+    this.$panel.find(".rep-tournee, .rep-prospection").prop("disabled", !nombre || this.enregistrement === true);
     const interdit = this.visibles.some(l => this.selection.has(l.client) && !l.modifiable);
     this.$panel.find(".rep-affecter").prop("disabled", !nombre || nombre > 500 || interdit || !this.donnees?.commerciaux.length || this.enregistrement === true)
       .attr("title", nombre > 500 ? "Sélectionnez au plus 500 clients par affectation." : interdit ? "Vous ne pouvez pas modifier toutes les fiches sélectionnées." : "");

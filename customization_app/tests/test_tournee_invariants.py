@@ -761,6 +761,25 @@ class TestAtelier(_Journee):
         self.assertEqual(self._plan(p), [])
         self.assertTrue(any("Formation" in m and "chevauchent déjà" in m for m in p["avertissements"]))
 
+    def test_prospection_reserve_le_creneau_sans_visite_ni_remplacant(self):
+        import frappe
+        self.cfg["types"].append("Prospection")
+        # Simuler aussi un ancien bloc qui aurait gardé un secteur par erreur.
+        nom = self._tache("PROSP", self.a, "10:00", type_="Autre", lieu=None, fin="11:15", secteur="Secteur 1")
+        frappe.db.set_value(T.TACHE, nom, "custom_type_dintervention", "Prospection", update_modified=False)
+        jour = T.getdate(self.JOUR)
+        occupation = T.PL._taches_periode([self.a], jour, jour)[self.a, jour]
+        self.assertEqual([(a.strftime("%H:%M"), b.strftime("%H:%M")) for a, b in occupation["matin"]],
+                         [("10:00", "11:15")])
+        self.assertFalse(occupation.get("visites") or occupation["pris"] or occupation["sorti"])
+        self._tache("PM", self.a, "15:00")
+        p = self._proposer([self.a, self.b])
+        self._invariants(p, self.taches)
+        bloc, = [a for a in self._arrets(p) if a["tache"] == nom]
+        self.assertEqual((bloc["fixe"], bloc["employe"], bloc["debut"]), (True, self.a, "10:00"))
+        with self.assertRaisesRegex(frappe.ValidationError, "garder"):
+            self._appliquer(p, [dict(tache=nom, employe=self.b, starts_on=self.JOUR + " 16:00:00")])
+
     def test_atelier_sans_renfort_meme_avec_position_et_type_regle_mobile(self):
         import frappe
         self.cfg["types"].extend(T.PL.TYPES_APPRENTISSAGE)

@@ -21,7 +21,7 @@ frappe.provide("frappe.views");
     const ICONES = {
         "Entretien": "🔧", "Réparation": "🧰", "Installation": "🔨",
         "Livraison": "🚚", "Visite": "👋", "Autre": "☕",
-        "Formation": "🎓", "Construction": "🔧",
+        "Formation": "🎓", "Construction": "🔧", "Prospection": "📞",
     };
 
     /**
@@ -210,6 +210,10 @@ frappe.provide("frappe.views");
             // Itinéraire de la journée planifiée (optimiser_tournees.js, chargé sur tout le Desk).
             w.on("click", "[data-itineraire]", () => window.tournees_itineraire
                 && window.tournees_itineraire(this.jour, (this.data || {}).employe || this.employe).catch(() => {}));
+            w.on("click", "[data-prospection]", (e) => {
+                this.dialog.hide();
+                window.aw_prospection.ouvrir(e.currentTarget.dataset.prospection);
+            });
             w.on("click", "[data-appel]", (e) => this._appeler(e.currentTarget));
             w.on("click", "[data-aramex]", (e) => this._aramex(e.currentTarget));
             w.on("click", "[data-generer]", (e) => this._generer(e.currentTarget));
@@ -452,7 +456,7 @@ frappe.provide("frappe.views");
               </div>
               <div class="mj-corps">
                 ${window.historique_pieces_html && l.client_id ? window.historique_pieces_html(l.client_id) : ""}
-                ${l.type === "Formation" ? "" : this._tel(l, esc)}${this._adresse(l, esc)}${this._articles(l, esc)}
+                ${["Formation", "Prospection"].includes(l.type) ? "" : this._tel(l, esc)}${this._adresse(l, esc)}${this._articles(l, esc)}
                 ${l.note ? `<div class="mj-l"><span class="k">${__("Note")}</span>
                     <span>${esc(l.note)}</span></div>` : ""}
                 ${reprise ? `<div class="mj-l"><span class="k">${__("Atelier")}</span><span>
@@ -618,7 +622,7 @@ frappe.provide("frappe.views");
 
         /** Ce qu'il reste à faire — dit AVANT que « Terminer » n'échoue. */
         _cloture(l, esc) {
-            if (l.statut !== "Open" || l.verification) return "";
+            if (l.statut !== "Open" || l.verification || l.type === "Prospection") return "";
             // Formation : c’est le formateur qui clôt (points abordés) ; le technicien formé note ce qu’il a appris.
             if (l.type === "Formation" && l.apprentissage) return "";
             const e = l.exigences || {};
@@ -738,6 +742,11 @@ frappe.provide("frappe.views");
                 : `<a class="btn btn-sm btn-default" target="_blank"
                  href="/app/tache-de-travail/${encodeURIComponent(l.tache)}"
                 >${__("Ouvrir la fiche")}</a>`;
+            if (l.type === "Prospection") {
+                return `<div class="mj-actions">
+                  <button type="button" class="btn btn-primary" data-prospection="${esc(l.tache)}">📞 Ouvrir la liste d’appels</button>
+                </div>`;
+            }
             // Vérification de stock : pas de clôture à la main — le geste se fait dans Stock › Vérification.
             if (l.verification) {
                 return `<div class="mj-actions">
@@ -1093,6 +1102,9 @@ frappe.provide("frappe.views");
         try {
             this._mj_bouton = true;
             this.page.add_inner_button(__(LIBELLE), window.maJournee_ouvrir);
+            if (window.aw_prospection?.responsable()) {
+                this.page.add_inner_button("📞 Prospection", () => window.aw_prospection.preparer());
+            }
         } catch (e) {
             this._mj_bouton = false;
             console.error("Bouton Ma journée :", e);
@@ -1134,6 +1146,14 @@ frappe.provide("frappe.views");
         const ancre = bl || aujourdhui;
         if (ancre && ancre.parentNode) ancre.parentNode.insertBefore(btn, ancre.nextSibling);
         else barre.appendChild(btn);
+        if (window.aw_prospection?.responsable()) {
+            const prospection = document.createElement("button");
+            prospection.type = "button";
+            prospection.className = "btn btn-default btn-sm";
+            prospection.textContent = "📞 Prospection";
+            prospection.onclick = () => window.aw_prospection.preparer();
+            btn.after(prospection);
+        }
     }
 
     const _cal = frappe.views.CalendarView && frappe.views.CalendarView.prototype;

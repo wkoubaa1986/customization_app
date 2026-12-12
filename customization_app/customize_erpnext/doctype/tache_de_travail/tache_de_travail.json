@@ -81,7 +81,7 @@
    "in_list_view": 1,
    "in_standard_filter": 1,
    "label": "Type d'Intervention",
-   "options": "Entretien\nInstallation\nRéparation\nLivraison\nConstruction\nFormation\nVisite\nAutre\nTournée commerciale\nCongé\nJour de récupération",
+   "options": "Entretien\nInstallation\nRéparation\nLivraison\nConstruction\nFormation\nVisite\nAutre\nTournée commerciale\nProspection\nCongé\nJour de récupération",
    "reqd": 1
   },
   {
@@ -310,7 +310,7 @@
    "fieldname": "google_map",
    "fieldtype": "Data",
    "label": "Lien Google Map",
-   "mandatory_depends_on": "eval:(doc.status == \"Completed\" & (doc.custom_type_dintervention !=\"Livraison\" & doc.custom_type_dintervention !=\"Autre\" & doc.custom_type_dintervention !=\"Formation\" & doc.custom_type_dintervention !=\"Construction\"))",
+   "mandatory_depends_on": "eval:(doc.status == \"Completed\" & (doc.custom_type_dintervention !=\"Livraison\" & doc.custom_type_dintervention !=\"Autre\" & doc.custom_type_dintervention !=\"Formation\" & doc.custom_type_dintervention !=\"Construction\" & doc.custom_type_dintervention !=\"Prospection\"))",
    "read_only_depends_on": "eval:(doc.status != \"Completed\")"
   },
   {
@@ -332,7 +332,7 @@
    "fieldname": "temps",
    "fieldtype": "Select",
    "label": "Temps d'intervention",
-   "mandatory_depends_on": "eval:(doc.status == \"Completed\" & doc.custom_type_dintervention !=\"Autre\" & doc.custom_type_dintervention !=\"Formation\" & doc.custom_type_dintervention !=\"Construction\" )",
+   "mandatory_depends_on": "eval:(doc.status == \"Completed\" & doc.custom_type_dintervention !=\"Autre\" & doc.custom_type_dintervention !=\"Formation\" & doc.custom_type_dintervention !=\"Construction\" & doc.custom_type_dintervention !=\"Prospection\" )",
    "options": "15 min\n30 min\n45 min\n1 heure\n1 heure, 15 min\n1 heure, 30 min\n1 heure, 45 min\n>=2 heures"
   },
   {
@@ -386,11 +386,11 @@
    "options": "\nClient non joignable\nClient a oublié son rendez vous\nRetard Aqua World\nL'intervention est chère\nMachine reprise à l'atelier\nAutre"
   },
   {
-   "depends_on": "eval:((doc.status == \"Completed\" & (doc.custom_type_dintervention ==\"Entretien\" | doc.custom_type_dintervention ==\"Réparation\" |  doc.custom_type_dintervention == \"Installation\" |  doc.custom_type_dintervention == \"Visite\" |  doc.custom_type_dintervention == \"Autre\" |  doc.custom_type_dintervention == \"Formation\")) | (doc.status == \"Cancelled\" & doc.raison_annulation == \"Autre\" ))",
+   "depends_on": "eval:((doc.status == \"Completed\" & (doc.custom_type_dintervention ==\"Entretien\" | doc.custom_type_dintervention ==\"Réparation\" |  doc.custom_type_dintervention == \"Installation\" |  doc.custom_type_dintervention == \"Visite\" |  doc.custom_type_dintervention == \"Autre\" |  doc.custom_type_dintervention == \"Formation\" | doc.custom_type_dintervention == \"Prospection\")) | (doc.status == \"Cancelled\" & doc.raison_annulation == \"Autre\" ))",
    "fieldname": "rapport_visite",
    "fieldtype": "Small Text",
    "label": "Rapport Intervention",
-   "mandatory_depends_on": "eval:((doc.status == \"Completed\" & (doc.custom_type_dintervention ==\"Entretien\" | doc.custom_type_dintervention ==\"Réparation\" |  doc.custom_type_dintervention == \"Installation\" |  doc.custom_type_dintervention == \"Visite\" |  doc.custom_type_dintervention == \"Autre\" |  doc.custom_type_dintervention == \"Formation\")) | (doc.status == \"Cancelled\" & doc.raison_annulation == \"Autre\" ))"
+   "mandatory_depends_on": "eval:((doc.status == \"Completed\" & (doc.custom_type_dintervention ==\"Entretien\" | doc.custom_type_dintervention ==\"Réparation\" |  doc.custom_type_dintervention == \"Installation\" |  doc.custom_type_dintervention == \"Visite\" |  doc.custom_type_dintervention == \"Autre\" |  doc.custom_type_dintervention == \"Formation\" | doc.custom_type_dintervention == \"Prospection\")) | (doc.status == \"Cancelled\" & doc.raison_annulation == \"Autre\" ))"
   },
   {
    "fieldname": "activite",
@@ -513,7 +513,7 @@
    "link_fieldname": "tache_de_travail"
   }
  ],
- "modified": "2026-12-12 22:40:00.000000",
+ "modified": "2026-12-12 22:45:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Tache de travail",

@@ -305,7 +305,8 @@ doc_events = {
         "validate": "customization_app.zones_magasin.item_validate",
     },
     "Tache de travail": {
-        "before_save": ["customization_app.api.before_save_tache_de_travail",
+        "before_save": ["customization_app.prospection.verifier_tache",
+                        "customization_app.api.before_save_tache_de_travail",
                         # La tâche d'une vérification de stock ne se clôture pas à la main : elle passe au vert
                         # quand l'employé et le responsable ont accepté les mêmes quantités (23/11/2026).
                         "customization_app.stock_entrepots.tache_avant_enregistrement",
@@ -794,6 +795,7 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("badges_client.js"),
                   # 📇 Carte d'appel commune (style, numéros) : liste d'appel d'entretien et rapport de rattrapage.
                   _js("carte_appel.js"),
+                  _js("prospection.js"),
                   _js("clients_b2b_onglet.js")]  # l'onglet « Clients B2B » ouvre le tableau de bord
 # Hide filter message shown in the awesomplete dropdown
 app_include_css = ["/assets/customization_app/css/hide_filter_message.css",

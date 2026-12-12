@@ -100,7 +100,7 @@ def config() -> dict:
     depassement = cint(v("depassement_minutes")) if enregistre and frappe.db.sql(
         "select 1 from tabSingles where doctype = %s and field = 'depassement_minutes' limit 1", CONFIG) else DEPASSEMENT_DEFAUT
     types = [t.strip() for t in (v("types_mobiles") or "").splitlines() if t.strip()] or list(TYPES_MOBILES_DEFAUT)
-    types = [t for t in types if t not in PL.TYPES_APPRENTISSAGE]
+    types = [t for t in types if t not in PL.TYPES_FIXES_MAGASIN]
     lat, lng = flt(v("depot_latitude")), flt(v("depot_longitude"))
     exclus = set(frappe.get_all("Config Optimisation Tournees Exclu", filters={"parent": CONFIG, "parenttype": CONFIG}, pluck="employe")) \
         if frappe.db.exists("DocType", "Config Optimisation Tournees Exclu") else set()
@@ -547,7 +547,7 @@ def coordonnees_tache(t, centres: dict):
 
 def intervention_terrain(t, cfg):
     type_ = t.get("custom_type_dintervention")
-    return (type_ in cfg["types"] and type_ not in PL.TYPES_APPRENTISSAGE
+    return (type_ in cfg["types"] and type_ not in PL.TYPES_FIXES_MAGASIN
             and not (type_ == "Réparation" and t.get("dans_local") == "Oui"))
 
 
@@ -1429,7 +1429,7 @@ def _taches_par_employe(jour, cfg, autorises, remplacants=()) -> dict:
         heure_fixe, employe_fixe = cint(t.get(HEURE_FIXE)), cint(t.get(EMPLOYE_FIXE))
         if chef not in autorises:
             motif = "exclu par le réglage" if chef in cfg["exclus"] else "hors app RDV"
-        elif t.custom_type_dintervention in PL.TYPES_APPRENTISSAGE:
+        elif t.custom_type_dintervention in PL.TYPES_FIXES_MAGASIN:
             motif = "📌 créneau réservé"
         elif chef in remplacants:
             motif = "📌 tâche du remplaçant conservée"
@@ -2347,7 +2347,7 @@ def _ligne_application(doc, ligne, jour, limite, maintenant):
     debut = ancien if cint(doc.get(HEURE_FIXE)) else get_datetime(ligne["starts_on"])
     if debut == ancien and employe == doc.custom_choix_du_staff:
         return None
-    if doc.get("custom_type_dintervention") in PL.TYPES_APPRENTISSAGE:
+    if doc.get("custom_type_dintervention") in PL.TYPES_FIXES_MAGASIN:
         frappe.throw(_("{0} doit garder son heure et son employé ({1}).").format(doc.name, doc.custom_type_dintervention))
     verifier_limite_application(doc, ligne, jour, limite)
     if maintenant is not None:

@@ -1,0 +1,155 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-12 22:45:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "tache",
+  "ordre",
+  "client",
+  "lead",
+  "nom",
+  "societe",
+  "ville",
+  "activite",
+  "telephones",
+  "contacts",
+  "appele_le",
+  "appele_par",
+  "joignable",
+  "interet",
+  "ca_renseigne",
+  "ca_possible",
+  "produits",
+  "note",
+  "date_rappel"
+ ],
+ "fields": [
+  {
+   "fieldname": "tache",
+   "fieldtype": "Link",
+   "label": "Tâche",
+   "options": "Tache de travail",
+   "reqd": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "ordre",
+   "fieldtype": "Int",
+   "label": "Ordre",
+   "reqd": 1
+  },
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "label": "Client",
+   "options": "Customer",
+   "search_index": 1
+  },
+  {
+   "fieldname": "lead",
+   "fieldtype": "Link",
+   "label": "Prospect",
+   "options": "Lead",
+   "search_index": 1
+  },
+  {
+   "fieldname": "nom",
+   "fieldtype": "Data",
+   "label": "Nom"
+  },
+  {
+   "fieldname": "societe",
+   "fieldtype": "Data",
+   "label": "Société"
+  },
+  {
+   "fieldname": "ville",
+   "fieldtype": "Data",
+   "label": "Ville"
+  },
+  {
+   "fieldname": "activite",
+   "fieldtype": "Data",
+   "label": "Activité"
+  },
+  {
+   "fieldname": "telephones",
+   "fieldtype": "Small Text",
+   "label": "Téléphones",
+   "reqd": 1
+  },
+  {
+   "fieldname": "contacts",
+   "fieldtype": "Small Text",
+   "label": "Contacts"
+  },
+  {
+   "fieldname": "appele_le",
+   "fieldtype": "Datetime",
+   "label": "Appelé le",
+   "search_index": 1
+  },
+  {
+   "fieldname": "appele_par",
+   "fieldtype": "Link",
+   "label": "Appelé par",
+   "options": "Employee"
+  },
+  {
+   "fieldname": "joignable",
+   "fieldtype": "Select",
+   "label": "Joignable",
+   "options": "\nOui\nNe répond pas\nFaux numéro"
+  },
+  {
+   "fieldname": "interet",
+   "fieldtype": "Select",
+   "label": "Intérêt",
+   "options": "\nPas intéressé\nÀ rappeler\nIntéressé\nTrès intéressé"
+  },
+  {
+   "fieldname": "ca_renseigne",
+   "fieldtype": "Check",
+   "label": "Estimation renseignée"
+  },
+  {
+   "fieldname": "ca_possible",
+   "fieldtype": "Currency",
+   "label": "CA annuel possible (DT)",
+   "precision": "3"
+  },
+  {
+   "fieldname": "produits",
+   "fieldtype": "Small Text",
+   "label": "Familles de produits"
+  },
+  {
+   "fieldname": "note",
+   "fieldtype": "Small Text",
+   "label": "Note"
+  },
+  {
+   "fieldname": "date_rappel",
+   "fieldtype": "Date",
+   "label": "À rappeler le"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-12 22:45:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Appel Prospection",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

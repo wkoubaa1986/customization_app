@@ -1,0 +1,38 @@
+<style>
+.aw-prosp [hidden]{display:none!important}
+.aw-prosp{max-width:900px;margin:0 auto;padding:16px 10px 40px;overflow-wrap:anywhere}
+.aw-prosp h3{margin:0 0 8px;font-size:19px}
+.aw-prosp h4{margin:0 0 10px;font-size:16px}
+.aw-prosp small{display:block;color:var(--text-muted);font-size:13px}
+.aw-prosp .pr-panel{background:var(--card-bg);border:1px solid var(--border-color);border-radius:12px;padding:14px;margin:12px 0}
+.aw-prosp .pr-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.aw-prosp .pr-bar.between{justify-content:space-between}
+.aw-prosp .pr-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:10px;margin-bottom:12px}
+.aw-prosp label{margin:0;min-width:0;display:block;font-weight:500}
+.aw-prosp .form-control{min-width:0;margin-top:4px;font-size:14px}
+.aw-prosp .btn,.aw-prosp .form-control,.aw-prosp .lae-choix-btn{min-height:40px}
+.aw-prosp .pr-list{max-height:340px;overflow:auto;margin:10px 0}
+.aw-prosp .pr-row{display:flex;align-items:center;width:100%;margin:0;padding:9px 5px;gap:10px;cursor:pointer;border:none;border-bottom:1px solid var(--border-color);background:none;text-align:left;color:inherit}
+.aw-prosp .pr-row:hover,.aw-prosp .pr-row.active{background:var(--control-bg)}
+.aw-prosp input[type=checkbox]{width:19px;height:19px;flex:none}
+.aw-prosp .pr-manuel{border-top:1px solid var(--border-color);padding:10px 0;align-items:end}
+.aw-prosp .pr-error{color:var(--red-600)}
+.aw-prosp .pr-meter{height:6px;border-radius:4px;overflow:hidden;background:var(--control-bg);margin:12px 0}
+.aw-prosp .pr-meter div{background:#087c72;height:100%}
+.aw-prosp .lae-card{--lae-left:#087c72;--lae-bg:#eff9f7;--lae-text:#11574e;--lae-on:#08665d}
+.aw-prosp .lae-card .form-control{background:white;color:#1f2937;border:1px solid #cbd5e1}
+.aw-prosp .lae-card .lae-lab{color:#415069;font-size:11px}
+.aw-prosp .lae-tels{margin:12px 0}
+.aw-prosp .pr-note{white-space:pre-line}
+.aw-prosp .pr-submit{position:sticky;bottom:0;padding:10px;background:var(--card-bg);border-top:1px solid var(--border-color)}
+@media(max-width:600px){
+ .aw-prosp{padding:10px 0 30px}
+ .aw-prosp .pr-panel{padding:10px}
+ .aw-prosp .pr-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .aw-prosp .btn,.aw-prosp .form-control,.aw-prosp .lae-choix-btn{min-height:44px}
+ .aw-prosp .form-control{font-size:16px}
+ .aw-prosp .pr-grid label:first-child,.aw-prosp .pr-grid .pr-wide{grid-column:1/-1}
+ .aw-prosp .pr-submit .btn-primary{width:100%}
+}
+</style>
+<div class="aw-prosp"></div>
