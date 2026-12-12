@@ -303,9 +303,10 @@ class TestLienAvecConfirmation(unittest.TestCase):
 
     def test_sms_avec_lien_deux_segments_au_plus(self):
         from customization_app.modeles_sms import analyser
-        texte = ("Aqua World : votre rendez-vous %s du %s (%s) est enregistré. Nous vous confirmerons l'heure exacte."
-                 % ("Installation", "15/12/2026", "après-midi")) + P.TEXTE_LIEN_POSITION % self.URL
+        texte = ("Aqua World : votre rendez-vous %s du %s (%s) est enregistré. Nous vous confirmerons l'heure exacte "
+                 "la veille." % ("Installation", "15/12/2026", "après-midi")) + P.TEXTE_LIEN_POSITION % self.URL
         a = analyser(texte)
+        self.assertIn("la veille.\nPour que le technicien", texte)          # le lien sur sa propre ligne
         self.assertLessEqual(a["segments"], 2, a)
         self.assertFalse(a.get("unicode"), a)                              # alphabet GSM : pas de SMS facturé triple
 

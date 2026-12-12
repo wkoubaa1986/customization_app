@@ -624,7 +624,8 @@ def _prevenir(session, sms, sujet, corps_html):
 # l'app le lui dit, et le SMS de confirmation porte le lien personnel /position de la collecte J−2 (collecte_position).
 # Le client qui réserve lui-même a déjà le bandeau sous l'adresse : rien de plus pour lui.
 # Mêmes mots que la page /position (« Où se trouve l’entrée ? ») et que l’employé au téléphone.
-TEXTE_LIEN_POSITION = " Pour que le technicien vous trouve du premier coup, indiquez l'entrée de chez vous ici : %s"
+# Sur sa propre ligne (Wassim, 12/12) : le saut de ligne est un caractère GSM, il compte pour 1 comme une espace.
+TEXTE_LIEN_POSITION = "\nPour que le technicien vous trouve du premier coup, indiquez l'entrée de chez vous ici : %s"
 
 
 def _position_par_sms(client, telephone):
@@ -1425,7 +1426,7 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
     _prevenir(
         session,
         "Aqua World : votre rendez-vous %s est déplacé au %s (%s). "
-        "Nous vous confirmerons l'heure exacte." % (
+        "Nous vous confirmerons l'heure exacte la veille." % (
             type_i, jour.strftime("%d/%m/%Y"), libelle_demi),
         "Votre rendez-vous %s est déplacé" % type_i,
         _corps_email("Votre rendez-vous a été déplacé 🔁", [
@@ -1862,7 +1863,8 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
         session,
         (("Aqua World : votre rendez-vous %s du %s %s est enregistré." if heure_fixe else
           "Aqua World : votre rendez-vous %s du %s (%s) est enregistré. "
-          "Nous vous confirmerons l'heure exacte.") % (
+          # « la veille » (Wassim, 12/12) : c'est le rappel du soir (rappel_rdv) qui donne l'heure.
+          "Nous vous confirmerons l'heure exacte la veille.") % (
             type_intervention, jour.strftime("%d/%m/%Y"), quand))
         + (TEXTE_LIEN_POSITION % lien_position[1] if lien_position else ""),
         "Votre rendez-vous %s du %s" % (type_intervention, jour.strftime("%d/%m/%Y")),
