@@ -352,6 +352,69 @@ class TestProtectionJournee(_Journee):
                     T.appliquer(self.JOUR, [self._ligne(nom)], fenetre=limite,
                                 calcule_le=p["calcule_le"], version_journee=p["version_journee"])
 
+    def test_promesse_deja_depassee_ne_bloque_pas_les_autres_deplacements(self):
+        import frappe
+        tard = self._tache("TARD", self.a, "17:30", fin="18:30")
+        tot = self._tache("TOT", self.b, "13:15", fin="13:45")
+        libre = self._tache("LIBRE", self.a, "15:30", fin="16:00", employe_fixe=1)
+        fenetres = dict(T.PL.FENETRES_DEFAUT, apres_midi=("13:30:00", "18:15:00"))
+        self._poser(patch.object(T.PL, "fenetres", return_value=fenetres))
+        if frappe.db.has_column(T.TACHE, T.PROMESSE):
+            for nom in (tard, tot):
+                frappe.db.set_value(T.TACHE, nom, T.PROMESSE, "Après-midi")
+        else:
+            self._poser(patch.object(T, "_promesse", side_effect=lambda t: (810, 1095) if t.name in (tard, tot) else None))
+
+        ecran = {e["employe"]: e for e in T.employes_du_jour(self.JOUR)}
+        self.assertEqual((ecran[self.a]["mobiles"], ecran[self.b]["mobiles"]), (1, 0))
+        self.assertIn("promise déjà dépassée", ecran[self.b]["liste"][0]["motif"])
+
+        # Le solveur ne doit pas tenter de corriger les deux visites, même en heures libres.
+        sans_limite = self._proposer([self.a, self.b])
+        self._invariants(sans_limite, [tard, tot, libre])
+        self.assertEqual([x["tache"] for x in self._plan(sans_limite)], [libre])
+
+        # Avec ± 10 min, aucune des deux ne pourrait rentrer dans la promesse.
+        p = self._proposer([self.a, self.b], 10)
+        self._invariants(p, [tard, tot, libre])
+        arrets = {a["tache"]: a for a in self._arrets(p)}
+        for nom, emp, debut, fin in ((tard, self.a, "17:30", "18:30"), (tot, self.b, "13:15", "13:45")):
+            a = arrets[nom]
+            self.assertEqual((a["employe"], a["debut"], a["fin"]), (emp, debut, fin))
+            self.assertTrue(a["fixe"])
+            self.assertFalse(a["mobile"])
+            self.assertTrue(any((a["client"] or nom) in m and "dépasse déjà" in m for m in p["avertissements"]))
+        self.assertEqual([x["tache"] for x in self._plan(p)], [libre])
+        self.assertTrue(arrets[libre]["decale"])
+        self.assertEqual(len([m for m in p["avertissements"] if "dépasse déjà" in m]), 2)
+        # Même si l'écran renvoie toutes les lignes, seule la visite décalée est écrite.
+        r = T.appliquer(self.JOUR, list(arrets.values()), fenetre=10,
+                        calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+        self.assertEqual(r["modifiees"], [libre])
+
+    def test_promesse_deja_depassee_interdit_de_forcer_le_deplacement(self):
+        import frappe
+        nom = self._tache("TARD", self.a, "17:30", fin="18:30")
+        doc = frappe.get_doc(T.TACHE, nom)
+        with patch.object(T, "_promesse", return_value=(810, 1095)):
+            for ligne in (self._ligne(nom, "16:30"), dict(self._ligne(nom, "17:30"), employe=self.b)):
+                with self.assertRaisesRegex(frappe.ValidationError, "demi-journée promise"):
+                    T._ligne_application(doc, ligne, T.getdate(self.JOUR), 0, None)
+
+    def test_fenetre_vide_apres_arrondi_figee_avant_le_solveur(self):
+        # 10:02 ± 1 minute ne contient aucun multiple de cinq minutes.
+        nom = self._tache("A", self.a, "10:02", fin="10:32")
+        with patch.object(T, "resoudre", wraps=T.resoudre) as solveur:
+            p = self._proposer([self.a, self.b], 1)
+        self.assertTrue(solveur.called)
+        for appel in solveur.call_args_list:
+            noeud, = appel.args[1]
+            self.assertEqual(noeud["fenetre"], (_mn("10:02"), _mn("10:02")))
+            self.assertEqual(p["employes"][noeud["vehicule"]]["employe"], self.a)
+        self._invariants(p, [nom])
+        self.assertTrue(self._arrets(p)[0]["fixe"])
+        self.assertEqual(self._plan(p), [])
+
     def test_duree_machine_transfert_et_fin_de_promesse_reglable(self):
         import frappe
         from customization_app import portail_rdv_planning as PL

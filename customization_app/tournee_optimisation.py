@@ -838,7 +838,7 @@ def arrets_renfort(arrets: list, equipes: dict, points: list, presents=None, hor
 
 
 def _champs_epingles() -> list[str]:
-    return [c for c in (HEURE_FIXE, EMPLOYE_FIXE) if frappe.db.has_column(TACHE, c)]
+    return [c for c in (HEURE_FIXE, EMPLOYE_FIXE, PROMESSE) if frappe.db.has_column(TACHE, c)]
 
 
 def duree_retenue(type_: str | None, planifie: int | None, temps: str | None) -> int:
@@ -879,6 +879,15 @@ def _hors_promesse(bornes, debut, fin):
         return False
     minuit = debut.replace(hour=0, minute=0, second=0, microsecond=0)
     return debut < minuit + timedelta(minutes=bornes[0]) or fin > minuit + timedelta(minutes=bornes[1])
+
+
+def _promesse_actuelle(t):
+    """Bornes et dépassement du créneau enregistré, avant tout arrondi du solveur."""
+    bornes = _promesse(t)
+    if not bornes:
+        return None, False
+    debut = get_datetime(t.starts_on)
+    return bornes, _hors_promesse(bornes, debut, debut + _duree_exacte(t))
 
 
 def _version_journee(jour, calcule_le, verrouiller=False):
@@ -1128,13 +1137,12 @@ def employes_du_jour(date):
     _superviseur()
     jour = getdate(date)
     cfg = config()
-    rows = frappe.db.sql("""select custom_choix_du_staff employe, count(*) n,
-                                   sum(custom_type_dintervention in %(types)s and status = 'Open') mobiles
+    rows = frappe.db.sql("""select custom_choix_du_staff employe, count(*) n
                             from `tabTache de travail`
                             where starts_on between %(d)s and %(f)s and status != 'Cancelled'
                               and ifnull(custom_choix_du_staff, '') != '' and custom_type_dintervention not in %(hors)s
                             group by custom_choix_du_staff""",
-                         {"d": "%s 00:00:00" % jour, "f": "%s 23:59:59" % jour, "types": tuple(cfg["types"]), "hors": TYPES_HORS_JOURNEE}, as_dict=True)
+                         {"d": "%s 00:00:00" % jour, "f": "%s 23:59:59" % jour, "hors": TYPES_HORS_JOURNEE}, as_dict=True)
     noms = {e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", [r.employe for r in rows] or [""]]}, fields=["name", "employee_name"])}
     detail = _taches_par_employe(jour, cfg)
     techniciens = employes_techniciens([r.employe for r in rows])
@@ -1144,13 +1152,13 @@ def employes_du_jour(date):
     sans = [e for e in tous_les_techniciens() if e not in avec and e not in cfg["exclus"]]
     noms.update({e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", sans or [""]]}, fields=["name", "employee_name"])})
     absents_jour = absents_du_jour(jour, avec | set(sans))
-    lignes = [(r.employe, cint(r.n), cint(r.mobiles)) for r in rows] + [(e, 0, 0) for e in sans if e not in absents_jour]
-    out = [{"employe": e, "nom": noms.get(e, e), "taches": n, "mobiles": mobiles,
+    lignes = [(r.employe, cint(r.n)) for r in rows] + [(e, 0) for e in sans if e not in absents_jour]
+    out = [{"employe": e, "nom": noms.get(e, e), "taches": n, "mobiles": sum(t["mobile"] for t in detail.get(e, [])),
             "technicien": e in techniciens or not n,
             "exclu": e in cfg["exclus"], "absent": e in absents_jour, "sans_tache": not n, "domicile": e in cfg["departs"],
             "debut": _hm(cfg["horaires"].get(e, (cfg["debut"], cfg["fin"]))[0]),
             "fin": _hm(cfg["horaires"].get(e, (cfg["debut"], cfg["fin"]))[1]),
-            "horaire_propre": e in cfg["horaires"], "liste": detail.get(e, [])} for e, n, mobiles in lignes]
+            "horaire_propre": e in cfg["horaires"], "liste": detail.get(e, [])} for e, n in lignes]
     out.sort(key=lambda e: (e["exclu"] or e["absent"], e["sans_tache"], e["nom"]))
     return out
 
@@ -1162,7 +1170,7 @@ def _taches_par_employe(jour, cfg) -> dict:
                                            "status": ["!=", "Cancelled"], "custom_choix_du_staff": ["is", "set"]},
                             fields=["name", "custom_choix_du_staff", "custom_type_dintervention", "starts_on", "ends_on",
                                     "status", "custom_client", "nom_client", "select_address", "google_map", "secteur",
-                                    "details_adresse", "dans_local",
+                                    "details_adresse", "dans_local", "temps",
                                     *_champs_epingles()],
                             order_by="starts_on asc", limit_page_length=0)
     centres = _centres_secteurs()
@@ -1174,6 +1182,7 @@ def _taches_par_employe(jour, cfg) -> dict:
         if t.custom_type_dintervention in TYPES_HORS_JOURNEE:
             continue
         d, f = get_datetime(t.starts_on), get_datetime(t.ends_on) if t.ends_on else None
+        _, promesse_depassee = _promesse_actuelle(t)
         pos = coordonnees_tache(t, centres)
         heure_fixe, employe_fixe = cint(t.get(HEURE_FIXE)), cint(t.get(EMPLOYE_FIXE))
         if heure_fixe and employe_fixe:
@@ -1188,6 +1197,8 @@ def _taches_par_employe(jour, cfg) -> dict:
             motif = "sans position"
         elif equipes.get(t.name):
             motif = "🤝 avec renfort"
+        elif promesse_depassee:
+            motif = "demi-journée promise déjà dépassée"
         else:
             motif = ""
         adresse = re.sub(r"^Secteur\s*:\s*[^,]*,\s*", "", t.details_adresse or "")     # le secteur est affiché à part
@@ -1267,12 +1278,11 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     brut = frappe.parse_json(employes) if isinstance(employes, str) else (employes or [])
     choix = {c["employe"]: (c.get("depart") or "magasin") for c in brut if c.get("employe")}
     horaires_choisis = {c["employe"]: (_minutes(c.get("debut"), 0) or None, _minutes(c.get("fin"), 0) or None) for c in brut if c.get("employe")}
-    promesse = [PROMESSE] if frappe.db.has_column(TACHE, PROMESSE) else []
     taches = frappe.get_all(TACHE, filters={"starts_on": ["between", ["%s 00:00:00" % jour, "%s 23:59:59" % jour]],
                                            "status": ["!=", "Cancelled"], "custom_choix_du_staff": ["is", "set"]},
                             fields=["name", "custom_choix_du_staff", "custom_type_dintervention", "starts_on", "ends_on", "temps",
                                     "status", "custom_client", "nom_client", "select_address", "google_map", "secteur",
-                                    "details_adresse", "dans_local", "titre", *promesse,
+                                    "details_adresse", "dans_local", "titre",
                                     *_champs_epingles()],
                             order_by="starts_on asc", limit_page_length=0)
     par_nom = {t.name: t for t in taches}
@@ -1335,10 +1345,15 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     def _arret(t, pos, mobile, noeud):
         debut = get_datetime(t.starts_on)
         dmin = debut.hour * 60 + debut.minute
+        promesse, depassee = _promesse_actuelle(t)
+        if depassee:
+            mobile = False
+            avert.append(_("{0} dépasse déjà sa demi-journée promise : laissée à son heure, chez le même technicien.").format(
+                t.nom_client or t.custom_client or t.name))
         return {"noeud": noeud, "tache": t.name, "client": t.nom_client or t.custom_client or "", "type": t.custom_type_dintervention,
                 "employe": t.custom_choix_du_staff, "debut": dmin,
                 "debut_exact": dmin + (debut.second + debut.microsecond / 1e6) / 60,
-                "service": _duree(t), "mobile": mobile, "statut": t.status, "promesse": _promesse(t),
+                "service": _duree(t), "mobile": mobile, "statut": t.status, "promesse": promesse,
                 "heure_fixe": bool(cint(t.get(HEURE_FIXE))), "employe_fixe": bool(cint(t.get(EMPLOYE_FIXE))),
                 "position": pos[2], "lat": pos[0], "lng": pos[1], "adresse": t.details_adresse or "", "secteur": t.secteur or ""}
 
@@ -1464,10 +1479,14 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     if fenetre < 0:
         frappe.throw(_("Le déplacement maximal ne peut pas être négatif."))
 
+    def _noeud_fixe(a):
+        a["mobile"] = False
+        return {"service": a["service"], "fenetre": (a["debut"], a["debut"]), "vehicule": employes.index(a["employe"]),
+                "fixe_pause": True, "sans_marge": a["position"] == "dépôt"}
+
     def _noeud(a):
         if not a["mobile"]:
-            return {"service": a["service"], "fenetre": (a["debut"], a["debut"]), "vehicule": employes.index(a["employe"]), "fixe_pause": True,
-                    "sans_marge": a["position"] == "dépôt"}
+            return _noeud_fixe(a)
         vehicule = employes.index(a["employe"]) if a["employe_fixe"] or a["employe"] not in techniciens else None
         if a["heure_fixe"]:
             # « Heure fixe » : l'heure promise ; redistribution entre techniciens seulement.
@@ -1485,6 +1504,8 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             bas = max(bas, a["promesse"][0])
             haut = min(haut, a["promesse"][1] - a["service"])
         fen = (math.ceil(bas / PAS_MIN) * PAS_MIN, math.floor(haut / PAS_MIN) * PAS_MIN)
+        if fen[0] > fen[1]:
+            return _noeud_fixe(a)
         a["fenetre"] = fen
         return {"service": a["service"], "fenetre": fen, "vehicule": vehicule, "vehicules": vehicules_techniciens}
 
@@ -1783,7 +1804,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                      else datetime.combine(jour, datetime.min.time()) + timedelta(minutes=_minutes(a["debut"], 0)))
             fin = debut + _duree_exacte(t)
             a.update(starts_on=str(debut), ends_on=str(fin))
-            if debut.date() != jour or _hors_promesse(a["promesse"], debut, fin):
+            if (a["decale"] or a["deplace"]) and (debut.date() != jour or _hors_promesse(a["promesse"], debut, fin)):
                 motifs.append(_("{0} sortirait du jour ou de la demi-journée promise").format(a["client"] or a["tache"]))
     for c in restants:
         motifs.append(_("{0} : {1} ({2}–{3}) et {4} ({5}–{6}) se chevaucheraient").format(
@@ -1989,7 +2010,6 @@ def _ligne_application(doc, ligne, jour, limite, maintenant):
     if not cint(doc.get(EMPLOYE_FIXE)):
         employe = ligne.get("employe") or employe
     debut = ancien if cint(doc.get(HEURE_FIXE)) else get_datetime(ligne["starts_on"])
-    fin = debut + _duree_exacte(doc)
     if debut == ancien and employe == doc.custom_choix_du_staff:
         return None
     verifier_limite_application(doc, ligne, jour, limite)
@@ -1997,7 +2017,11 @@ def _ligne_application(doc, ligne, jour, limite, maintenant):
         plancher = datetime.combine(jour, datetime.min.time()) + timedelta(minutes=maintenant + PREAVIS_MIN)
         if min(ancien, debut) < plancher:
             frappe.throw(_("{0} : le préavis de {1} minutes n’est plus respecté. Recalculez la journée.").format(doc.name, PREAVIS_MIN))
-    if _hors_promesse(_promesse(doc), debut, fin):
+    promesse, depassee = _promesse_actuelle(doc)
+    if depassee:
+        frappe.throw(_("{0} dépasse déjà sa demi-journée promise et doit garder son heure et son technicien.").format(doc.name))
+    fin = debut + _duree_exacte(doc)
+    if _hors_promesse(promesse, debut, fin):
         frappe.throw(_("{0} : le rendez-vous doit rester dans la demi-journée promise. Recalculez la journée.").format(doc.name))
     return dict(ligne, employe=employe, starts_on=debut, ends_on=fin)
 
