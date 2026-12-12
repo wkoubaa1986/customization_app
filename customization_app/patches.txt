@@ -275,3 +275,5 @@ customization_app.patches.portail_rdv_machines_en_ligne
 customization_app.patches.etiquette_prospect
 # Optimisation des tournées : résumé du soir par e-mail (19 h 15), rien n'est appliqué — allumé explicitement.
 customization_app.patches.resume_soir_optimisation
+# Visites (entretien / installation / réparation hors atelier) de Sadok confiées à Badis à partir du 14/12/2026 (Wassim).
+customization_app.patches.visites_sadok_vers_badis
