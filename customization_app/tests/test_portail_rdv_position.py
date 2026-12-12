@@ -270,3 +270,119 @@ class TestPortee(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestLienAvecConfirmation(unittest.TestCase):
+    """Rendez-vous pris par le MAGASIN pour une adresse sans position exacte (12/12/2026) : l'employé en est averti, et
+    le SMS de confirmation porte le lien personnel /position de la collecte J−2 — même demande, même clé client + jour :
+    J−2 n'en renvoie pas un second."""
+
+    URL = "https://aquaworldservicing.opssync.pro/position#" + "A" * 22      # longueur réelle d'un lien de prod
+
+    def test_client_qui_reserve_lui_meme_pas_de_lien(self):
+        from customization_app import collecte_position as C
+        with mock.patch.object(C, "preparer_avec_confirmation") as preparer:
+            self.assertIsNone(P._lien_position_confirmation({"agent": None, "telephone": "22123456"}, "T-1"))
+        preparer.assert_not_called()
+
+    def test_magasin_demande_enregistree_avant_le_sms(self):
+        from customization_app import collecte_position as C
+        with mock.patch.object(C, "preparer_avec_confirmation", return_value=("DPC-1", self.URL)) as preparer, \
+                mock.patch.object(P.frappe.db, "commit") as commit:
+            lien = P._lien_position_confirmation({"agent": "Salma", "telephone": "+216 22 123 456"}, "T-1")
+        self.assertEqual(lien, ("DPC-1", self.URL))
+        preparer.assert_called_once_with("T-1", "22123456")
+        commit.assert_called_once()
+
+    def test_erreur_jamais_bloquante(self):
+        from customization_app import collecte_position as C
+        with mock.patch.object(C, "preparer_avec_confirmation", side_effect=RuntimeError("x")), \
+                mock.patch.object(P.frappe.db, "rollback"), mock.patch.object(P.frappe, "log_error") as log:
+            self.assertIsNone(P._lien_position_confirmation({"agent": "Salma", "telephone": "22123456"}, "T-1"))
+        log.assert_called_once()
+
+    def test_sms_avec_lien_deux_segments_au_plus(self):
+        from customization_app.modeles_sms import analyser
+        texte = ("Aqua World : votre rendez-vous %s du %s (%s) est enregistré. Nous vous confirmerons l'heure exacte."
+                 % ("Installation", "15/12/2026", "après-midi")) + P.TEXTE_LIEN_POSITION % self.URL
+        a = analyser(texte)
+        self.assertLessEqual(a["segments"], 2, a)
+        self.assertFalse(a.get("unicode"), a)                              # alphabet GSM : pas de SMS facturé triple
+
+    def test_prevenir_dit_si_le_sms_est_parti(self):
+        with mock.patch.object(P, "_envoyer_email"):
+            with mock.patch.object(P, "_envoyer_sms"):
+                self.assertTrue(P._prevenir({"telephone": "22123456", "client": "C"}, "t", "s", "c"))
+                self.assertFalse(P._prevenir({"telephone": "", "client": "C"}, "t", "s", "c"))
+            with mock.patch.object(P, "_envoyer_sms", side_effect=RuntimeError("passerelle")), \
+                    mock.patch.object(P.frappe, "log_error"):
+                self.assertFalse(P._prevenir({"telephone": "22123456", "client": "C"}, "t", "s", "c"))
+
+    def test_lien_par_sms_seulement_au_mobile_unique(self):
+        from customization_app import collecte_position as C
+        with mock.patch.object(C.frappe.db, "get_single_value", return_value=1), \
+                mock.patch.object(C, "_mobile", return_value="22123456"):
+            self.assertTrue(C.lien_par_sms_possible("C", "22123456"))
+            self.assertFalse(C.lien_par_sms_possible("C", "55123456"))   # le SMS partirait vers un autre numéro
+            self.assertFalse(C.lien_par_sms_possible("C", None))
+        with mock.patch.object(C.frappe.db, "get_single_value", return_value=0), \
+                mock.patch.object(C, "_mobile", return_value="22123456"):
+            self.assertFalse(C.lien_par_sms_possible("C", "22123456"))    # collecte éteinte
+        with mock.patch.object(C.frappe.db, "get_single_value", return_value=1), \
+                mock.patch.object(C, "_mobile", return_value=None):
+            self.assertFalse(C.lien_par_sms_possible("C", "22123456"))    # plusieurs mobiles au dossier
+
+    def _preparer(self, deja=(), conflits=frozenset(), candidat=True):
+        from customization_app import collecte_position as C
+        c = dict(tache="T-1", client="C", numero="22123456", jour=frappe.utils.getdate("2026-12-20"), cle="CLE-1")
+        with mock.patch.object(C.frappe, "get_doc", return_value=frappe._dict(custom_client="C")), \
+                mock.patch.object(C, "lien_par_sms_possible", return_value=True), \
+                mock.patch.object(C.tournee, "_centres_secteurs", return_value={}), \
+                mock.patch.object(C, "_candidat", return_value=c if candidat else None), \
+                mock.patch.object(C.frappe, "get_all", return_value=list(deja)), \
+                mock.patch.object(C, "_visites", return_value=[]), \
+                mock.patch.object(C, "_conflits", return_value=set(conflits)), \
+                mock.patch.object(C, "_dev", return_value=True), \
+                mock.patch.object(C.frappe.utils, "get_url", return_value="http://mysite.localhost:8000/"), \
+                mock.patch.object(C, "_preparer", return_value=("DPC-1", "c" * 22)) as preparer:
+            return C.preparer_avec_confirmation("T-1", "22123456"), preparer
+
+    def test_preparer_rend_le_lien_de_la_collecte(self):
+        lien, preparer = self._preparer()
+        self.assertEqual(lien, ("DPC-1", "http://mysite.localhost:8000/position#" + "c" * 22))
+        preparer.assert_called_once()
+
+    def test_deja_demande_ou_lieu_ambigu_ou_rien_a_demander(self):
+        for kw in ({"deja": ["CLE-1"]}, {"conflits": {"C"}}, {"candidat": False}):
+            lien, preparer = self._preparer(**kw)
+            self.assertIsNone(lien, kw)
+            preparer.assert_not_called()
+
+    def test_j_moins_2_ne_renvoie_pas(self):
+        """La demande prise à la réservation porte la clé client + jour : la sélection de J−2 la voit déjà demandée."""
+        from customization_app import collecte_position as C
+        c = dict(cle="CLE-1", numero="22123456", client="C")
+        C._filtrer([c], {"CLE-1"}, set())
+        self.assertEqual(c["motif"], "Déjà demandé")
+
+    def test_etat_de_la_demande_apres_le_sms(self):
+        from customization_app import collecte_position as C
+        with mock.patch.object(C.frappe.db, "set_value") as poser:
+            with mock.patch.object(C, "_dev", return_value=True):
+                C.confirmation_envoyee("DPC-1", True)
+            self.assertEqual(poser.call_args[0][2], {"etat_sms": "Simulation"})
+            with mock.patch.object(C, "_dev", return_value=False):
+                C.confirmation_envoyee("DPC-1", True)
+                self.assertEqual(poser.call_args[0][2]["etat_sms"], "Envoyé")
+                C.confirmation_envoyee("DPC-1", False)
+                self.assertEqual(poser.call_args[0][2], {"etat_sms": "À contrôler"})
+
+    def test_ecran_du_magasin(self):
+        import os
+        import customization_app
+        html = open(os.path.join(os.path.dirname(customization_app.__file__), "www", "rdv.html")).read()
+        bloc = html[html.index("function rendre_position()"):html.index("function position_erreur(")]
+        self.assertIn("if (jeton_agent)", bloc)
+        self.assertIn('$("pos-gps").style.display = "none"', bloc)        # jamais la position du magasin
+        self.assertIn("seance.position_par_sms ? POS_TEXTE_MAGASIN_SMS : POS_TEXTE_MAGASIN_SANS_SMS", bloc)
+        self.assertIn("res.lien_position", html)

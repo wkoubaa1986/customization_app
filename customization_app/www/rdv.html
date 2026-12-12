@@ -383,8 +383,8 @@
       <div id="position-exacte" style="display:none;margin-top:8px;padding:10px 12px;border-radius:10px;
            background:#fef9c3;color:#713f12;font-size:13px;line-height:1.45">
         <div id="pos-demande">
-          <b>📍 Merci de nous communiquer la position Google Maps exacte de cette adresse</b> — le technicien
-          vous trouvera du premier coup. <span style="opacity:.8">(Facultatif : vous pouvez réserver sans.)</span>
+          <span id="pos-texte"><b>📍 Merci de nous communiquer la position Google Maps exacte de cette adresse</b> — le
+          technicien vous trouvera du premier coup. <span style="opacity:.8">(Facultatif : vous pouvez réserver sans.)</span></span>
           <div style="display:flex;gap:6px;margin-top:8px">
             <input type="url" id="pos-lien" placeholder="Collez ici le lien Google Maps"
               style="flex:1;min-width:0;margin:0" autocomplete="off">
@@ -1461,11 +1461,23 @@
   function adresse_courante() {
     return ((seance && seance.adresses) || []).find((x) => x.adresse === adresse_choisie);
   }
+  // Magasin (12/12/2026) : l'employé n'est PAS chez le client — pas de bouton GPS (il enverrait la position du
+  // magasin) ; on lui dit plutôt que la confirmation emporte le lien /position, ou, à défaut, quoi demander au client.
+  const POS_TEXTE_MAGASIN_SMS = "<b>📍 Pas de position Google Maps exacte pour cette adresse.</b> Rien à faire de votre "
+    + "côté : le SMS de confirmation du rendez-vous contiendra un lien pour que le client envoie sa position en un geste. "
+    + "<span style=\"opacity:.8\">S’il vous envoie déjà un lien Google Maps, collez-le ci-dessous.</span>";
+  const POS_TEXTE_MAGASIN_SANS_SMS = "<b>📍 Pas de position Google Maps exacte pour cette adresse.</b> Le client ne peut "
+    + "pas recevoir le lien par SMS (aucun mobile, ou plusieurs numéros au dossier) : demandez-lui le lien Google Maps de "
+    + "son domicile et collez-le ci-dessous. <span style=\"opacity:.8\">(Facultatif : la réservation reste possible.)</span>";
   function rendre_position() {
     const zone = $("position-exacte"), a = adresse_courante();
     const merci = a && position_merci[a.adresse];
     if (!a || (a.position_exacte !== false && !merci)) { zone.style.display = "none"; return; }
     zone.style.display = "block";
+    if (jeton_agent) {
+      $("pos-texte").innerHTML = seance.position_par_sms ? POS_TEXTE_MAGASIN_SMS : POS_TEXTE_MAGASIN_SANS_SMS;
+      $("pos-gps").style.display = "none";
+    }
     $("pos-demande").style.display = merci ? "none" : "block";
     zone.style.background = merci === "ok" ? "#dcfce7" : merci ? "#e0f2fe" : "#fef9c3";
     zone.style.color = merci === "ok" ? "#166534" : merci ? "#075985" : "#713f12";
@@ -2113,7 +2125,8 @@
               ? `🕘 Heure annoncée : <b>vers ${echapper(res.heure)}</b> (heure fixe)`
               : `🕘 Heure posée par l’app : ${echapper(res.heure)} — ajustable, à confirmer la veille`);
         $("fin-texte").innerHTML = seance.telephone
-          ? "Le client reçoit un SMS de confirmation" + (res.heure_fixe ? ", avec l’heure." : ".")
+          ? "Le client reçoit un SMS de confirmation" + (res.heure_fixe ? ", avec l’heure" : "")
+            + (res.lien_position ? ", et le lien pour envoyer la position exacte de son adresse 📍." : ".")
           : "Pas de téléphone au dossier : le client ne reçoit pas de SMS.";
       }
       montrer("etape-fin");

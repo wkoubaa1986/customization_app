@@ -410,3 +410,48 @@ def confirmer(code=None, latitude=None, longitude=None, methode=None, precision=
         precision_m=float(precision) if methode == "gps" else 0, recu_le=now_datetime(),
         etat_position="À vérifier" if motif else "Confirmée", motif=motif))
     return {"ok": True, "a_verifier": bool(motif)}
+
+
+# ── Lien joint à la confirmation d'un rendez-vous pris par le magasin (12/12/2026) ─────────────────────────────────
+# Demande de Wassim : quand un employé réserve dans /rdv pour un client dont l'adresse n'a pas de position exacte, le
+# SMS de confirmation porte déjà ce lien : inutile d'attendre J−2. Mêmes garde-fous que la collecte. La demande prise
+# ici porte la même clé (client + jour) : le passage de J−2 la voit « Déjà demandé » et n'envoie pas de second SMS.
+
+def lien_par_sms_possible(client, numero):
+    """Collecte active, et UN seul mobile au dossier du client : celui qui reçoit la confirmation."""
+    return bool(numero and cint(frappe.db.get_single_value(CONFIG, "collecte_position_active"))
+                and _mobile(client) == numero)
+
+
+def preparer_avec_confirmation(tache, numero):
+    """-> (demande, url) à joindre au SMS de confirmation, ou None : rien à demander, ou pas sans risque."""
+    t = frappe.get_doc(TACHE, tache)
+    if not lien_par_sms_possible(t.custom_client, numero):
+        return None
+    c = _candidat(t, tournee._centres_secteurs())
+    if not c:
+        return None
+    deja = set(frappe.get_all(DEMANDE, filters={"visite": c["jour"]}, pluck="cle_demande", limit_page_length=0))
+    _filtrer([c], deja, _conflits(_visites(c["jour"])))
+    if c["motif"] or c["numero"] != numero:
+        return None
+    base = frappe.utils.get_url().rstrip("/")
+    if not _dev() and (urlsplit(base).scheme != "https" or urlsplit(base).hostname != frappe.local.site):
+        frappe.log_error("Origine HTTPS de l’ERP à vérifier.", "Collecte de position à vérifier")
+        return None
+    invitation = _preparer(c)
+    if not invitation:
+        return None
+    nom, code = invitation
+    return nom, f"{base}/position#{code}"
+
+
+def confirmation_envoyee(demande, envoye):
+    """Sur le DEV, aucun SMS ne part : la demande reste une simulation, seul état que /position y accepte."""
+    if _dev():
+        etat = {"etat_sms": "Simulation"}
+    elif envoye:
+        etat = {"etat_sms": "Envoyé", "envoye_le": now_datetime()}
+    else:
+        etat = {"etat_sms": "À contrôler"}
+    frappe.db.set_value(DEMANDE, demande, etat)

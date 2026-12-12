@@ -608,12 +608,58 @@ def _envoyer_email(client, sujet, corps_html):
 
 
 def _prevenir(session, sms, sujet, corps_html):
-    """Confirme au client par SMS ET par e-mail — jamais au détriment de l'acte."""
+    """Confirme au client par SMS ET par e-mail — jamais au détriment de l'acte. -> le SMS est-il parti sans erreur ?"""
+    envoye = False
     try:
         _envoyer_sms(session.get("telephone"), sms)
+        envoye = bool(session.get("telephone"))
     except Exception:
         frappe.log_error(frappe.get_traceback(), "portail_rdv SMS")
     _envoyer_email(session.get("client"), sujet, corps_html)
+    return envoye
+
+
+# ── Position demandée dans le SMS de confirmation, quand le MAGASIN réserve (12/12/2026) ─────────────────────────────
+# Demande de Wassim : un employé prend le rendez-vous au téléphone, l'adresse n'a pas de position Google Maps exacte →
+# l'app le lui dit, et le SMS de confirmation porte le lien personnel /position de la collecte J−2 (collecte_position).
+# Le client qui réserve lui-même a déjà le bandeau sous l'adresse : rien de plus pour lui.
+TEXTE_LIEN_POSITION = " Pour que le technicien vous trouve, indiquez votre position ici : %s"
+
+
+def _position_par_sms(client, telephone):
+    """Le lien partira-t-il avec la confirmation ? (collecte active, un seul mobile au dossier = celui de la séance)"""
+    try:
+        from customization_app import collecte_position as collecte
+        return collecte.lien_par_sms_possible(client, _normaliser(telephone))
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "portail_rdv lien position")
+        return False
+
+
+def _lien_position_confirmation(session, tache):
+    """-> (demande, url) quand le magasin réserve pour une adresse sans position exacte ; None sinon. Jamais bloquant."""
+    if not session.get("agent"):
+        return None
+    try:
+        from customization_app import collecte_position as collecte
+        lien = collecte.preparer_avec_confirmation(tache, _normaliser(session.get("telephone")))
+        frappe.db.commit()          # la demande existe AVANT le SMS : jamais de lien envoyé sans sa demande
+        return lien
+    except Exception:
+        frappe.db.rollback()
+        frappe.log_error(frappe.get_traceback(), "portail_rdv lien position")
+        return None
+
+
+def _lien_position_envoye(lien, envoye):
+    if not lien:
+        return
+    try:
+        from customization_app import collecte_position as collecte
+        collecte.confirmation_envoyee(lien[0], envoye)
+        frappe.db.commit()
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "portail_rdv lien position")
 
 
 def _corps_email(titre, lignes):
@@ -887,6 +933,8 @@ def _ouvrir_session(numero, entree, agent=None, origine=None, commande_seule=Non
         "tarifs": _tarifs(),
         # 🎁 Son bon de réduction en cours (06/12/2026) : rappelé sous le « Bonjour », au client comme au magasin.
         "bon": _bon_du_client(entree["client"], bool(agent)),
+        # Magasin : une adresse sans position exacte recevra-t-elle le lien /position avec la confirmation ?
+        "position_par_sms": bool(agent) and _position_par_sms(entree["client"], numero),
         # Bulle d'aide : proposée seulement si le magasin l'a activée.
         "assistant": bool(cint((frappe.db.get_singles_dict(DOCTYPE_CONFIG)
                                 or {}).get("assistant_actif"))),
@@ -1808,12 +1856,14 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
     # « VERS », jamais « à » (décision du 19/11/2026) : même fixe, une heure garde sa part d'aléa sur la route,
     # et le rappel de la veille dit lui aussi « vers … horaire indicatif ».
     quand = "vers %s" % starts_on.strftime("%H:%M") if heure_fixe else libelle_demi
-    _prevenir(
+    lien_position = _lien_position_confirmation(session, tache.name)
+    envoye = _prevenir(
         session,
-        ("Aqua World : votre rendez-vous %s du %s %s est enregistré." if heure_fixe else
-         "Aqua World : votre rendez-vous %s du %s (%s) est enregistré. "
-         "Nous vous confirmerons l'heure exacte.") % (
-            type_intervention, jour.strftime("%d/%m/%Y"), quand),
+        (("Aqua World : votre rendez-vous %s du %s %s est enregistré." if heure_fixe else
+          "Aqua World : votre rendez-vous %s du %s (%s) est enregistré. "
+          "Nous vous confirmerons l'heure exacte.") % (
+            type_intervention, jour.strftime("%d/%m/%Y"), quand))
+        + (TEXTE_LIEN_POSITION % lien_position[1] if lien_position else ""),
         "Votre rendez-vous %s du %s" % (type_intervention, jour.strftime("%d/%m/%Y")),
         _corps_email("Votre rendez-vous est enregistré ✅", [
             "Intervention : <b>%s</b>" % frappe.utils.escape_html(type_intervention),
@@ -1822,13 +1872,15 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                 doc_adresse.address_line1, doc_adresse.city]))),
         ] + ([] if heure_fixe else ["Nous vous confirmerons l'heure exacte la veille."])))
 
+    _lien_position_envoye(lien_position, envoye)
     _rdv_au_site(session)
     retour = {"tache": tache.name, "date": str(jour), "demi_journee": libelle_demi,
               "type": type_intervention, "origine": _lier_origine(session, tache.name)}
     if session.get("agent"):
         # Le magasin voit ce que l'app a décidé : qui, à quelle heure, et ce qui est épinglé.
         retour.update({"employe": nom_employe, "heure": starts_on.strftime("%H:%M"),
-                       "heure_fixe": bool(heure_fixe), "employe_fixe": bool(employe_fixe)})
+                       "heure_fixe": bool(heure_fixe), "employe_fixe": bool(employe_fixe),
+                       "lien_position": bool(lien_position)})
     return retour
 
 
