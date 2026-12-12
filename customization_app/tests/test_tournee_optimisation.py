@@ -143,6 +143,19 @@ class TestPointes(unittest.TestCase):
 
 
 class TestSolveur(unittest.TestCase):
+    def test_plafond_sur_les_visites_recues_seulement(self):
+        # Le véhicule 0 est le seul disponible. Une visite à lui, une réunion et une
+        # visite d'un collègue doivent tenir, la deuxième visite reçue est interdite.
+        arrets = [{"service": 30, "vehicule": 0, "origine_visite": 0}, {"service": 30, "vehicule": 0},
+                  {"service": 30, "origine_visite": 1}, {"service": 30, "origine_visite": 1}]
+        for places in (0, 1, 2):
+            with self.subTest(places=places):
+                sol = T.resoudre([[0] * 6 for _ in range(6)], arrets, 2, 540, 1080, depots=[1, 0],
+                                 fins=[1080, 540], places_interventions={0: places}, limite_s=0.1)
+                self.assertEqual(sol["routes"][1], [])
+                self.assertEqual(len(sol["non_places"]), 2 - places)
+                self.assertTrue(set(sol["non_places"]) <= {4, 5})
+
     def test_depart_particulier(self):
         # véhicule 1 part de l'ouest (nœud 1) : il prend naturellement l'arrêt ouest, l'autre l'arrêt est.
         pts = [(36.87, 10.19), (36.87, 10.06), (36.87, 10.30), (36.87, 10.08)]
@@ -316,6 +329,7 @@ class TestJournee(unittest.TestCase):
         # Deux techniciens simulés ; aucun rôle réel n'est modifié.
         from unittest.mock import patch
         self.enterContext(patch.object(T, "_employes_rdv", return_value={self.e1, self.e2}))
+        self.enterContext(patch.object(T.PL, "plafonds_interventions", return_value={}))
         self.enterContext(patch.object(T.PL, "fenetres", return_value={"matin": ("09:00", "12:30"), "apres_midi": ("13:30", "18:15")}))
         roles = patch.object(T, "employes_techniciens", return_value={self.e1, self.e2})
         roles.start(); self.addCleanup(roles.stop)

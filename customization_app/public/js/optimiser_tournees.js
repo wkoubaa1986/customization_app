@@ -13,6 +13,19 @@
   const esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
   const ROLES = ["System Manager", "Responsable magasin", "Appels"];   // même liste que tournee_optimisation.ROLES
   const API = "customization_app.tournee_optimisation.";
+  const auPlafond = e => e.plafond_interventions > 0 && e.visites >= e.plafond_interventions;
+  function compteurInterventions(e) {
+    if (!e.plafond_interventions) return "";
+    const n = e.visites_apres ?? e.visites;
+    const avant = n === e.visites ? "" : `${esc(e.visites)} → `;
+    return `<span data-opt-plafond class="${n >= e.plafond_interventions ? "text-warning" : "text-muted"}"
+      style="font-size:12px;white-space:nowrap" title="Plafond quotidien du portail RDV, visites fixes et renforts compris">${avant}<b>${esc(n)} / ${esc(e.plafond_interventions)} ${e.plafond_interventions === 1 && n <= 1 ? "intervention" : "interventions"}</b></span>`;
+  }
+  function modeTechnicien(e) {
+    if (!e.technicien || e.absent) return "Parcours individuel";
+    if (!auPlafond(e)) return "Technicien · redistribution possible";
+    return e.visites > e.plafond_interventions ? "Plafond dépassé · tâches conservées" : "Plafond atteint · aucune visite supplémentaire";
+  }
   const positionEstimee = source => ["secteur", "grossière", "Google Maps estimé", "texte estimé"].includes(source);
   // Rendez-vous de l'app RDV dont l'heure n'est pas encore annoncée : toute leur demi-journée (12/12/2026).
   const libresDemiJournee = p => (p.employes || []).reduce((n, e) => n + e.apres.arrets.filter(a => a.demi_journee_libre).length, 0);
@@ -196,6 +209,7 @@
     const cartes = p.employes.map((e, i) => { const it = itineraires(e.depart_point || p.depot, e.apres.arrets), coul = COULEURS[i % COULEURS.length]; return `<div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px">
           <b>👤 ${esc(e.nom)}</b> <span class="text-muted" data-opt-mode style="font-size:11.5px">${e.technicien ? (e.equilibrage_charge ? "Technicien · équilibrage de charge" : "Technicien") : "Parcours individuel · tâches conservées"}</span>
+          ${compteurInterventions(e)}
           <span class="text-muted" style="font-size:11.5px">départ ${esc(e.depart)} · journée ${esc((e.journee || [])[0] || "")}–${esc((e.journee || [])[1] || "")}</span>
           <span style="font-size:12.5px">${e.avant.km} km · ${e.avant.minutes} min → <b>${e.apres.km} km · ${e.apres.minutes} min</b>
             ${it.liens.map((l, n) => ` · <a href="${l.url}" target="_blank" rel="noopener" title="Dans Google Maps, les clients apparaissent dans l’ordre des numéros de la page">🗺️ itinéraire${it.liens.length > 1 ? ` ${n + 1}/${it.liens.length} (clients ${l.de} à ${l.a})` : ""}</a>`).join("")}</span>
@@ -407,8 +421,9 @@
         ${liste.map((e) => `<div data-emp="${esc(e.employe)}" style="display:flex;align-items:center;gap:10px;padding:4px 0;border-bottom:1px solid #f1f5f9">
           ${horsCalcul(e) ? `<label class="text-muted" style="margin:0;display:flex;align-items:center;gap:6px"><input type="checkbox" disabled> <b>${esc(e.nom)}</b>
             <span>${e.taches} tâche(s)${e.hors_rdv ? " · hors app RDV" : ""}${e.exclu ? " · exclu par le réglage" : ""}</span></label>` : `
-          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.absent || e.sans_tache ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? "aucune tâche à son nom — cochez pour lui en confier" : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même, il garde ses tâches et n’en reçoit aucune" : ""}</span></label>
-          <span class="text-muted" style="font-size:11.5px">${e.technicien && !e.absent ? "Technicien · redistribution possible" : "Parcours individuel"}</span>
+          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.absent || e.sans_tache ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? (auPlafond(e) ? "aucune tâche à son nom" : "aucune tâche à son nom — cochez pour lui en confier") : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même, il garde ses tâches et n’en reçoit aucune" : ""}</span></label>
+          ${compteurInterventions(e)}
+          <span class="text-muted" style="font-size:11.5px">${modeTechnicien(e)}</span>
           <select class="form-control input-xs" style="width:auto;height:26px;padding:0 6px;font-size:12px">
             <option value="magasin">🏬 Départ et retour : Magasin</option>
             <option value="domicile" ${e.domicile ? "" : "disabled"}>🏠 Départ et retour : domicile${e.domicile ? "" : " (non réglé)"}</option>

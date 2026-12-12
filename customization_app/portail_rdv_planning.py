@@ -189,6 +189,11 @@ def _liste_employes(config):
 CHAMP_PLAFOND = "max_interventions"
 
 
+def est_visite(adresse, secteur, type_intervention):
+    """Une intervention chez un client, pour les réservations et les transferts de tournée."""
+    return bool(adresse or secteur) or type_intervention in DUREES
+
+
 def plafonds_interventions():
     """{employé: plafond} des techniciens qui en ont un. Lu UNE fois par requête. Vide tant que la colonne n'existe
     pas (avant le migrate)."""
@@ -369,7 +374,7 @@ def _taches_periode(employes, debut, fin, exclure=None):
                                       "sorti": False, "absent": False})
         # SORTI = il va chez un client (une adresse, un secteur, ou un type d'intervention). Une réunion, une
         # vérification de stock, une récupération n'en font pas une des N personnes sorties du jour (12/12/2026).
-        sorti = bool(l.adresse or l.secteur) or l.type_i in DUREES
+        sorti = est_visite(l.adresse, l.secteur, l.type_i)
         if sorti:
             entree["sorti"] = True
             entree["visites"] = cint(entree.get("visites")) + 1     # pour le plafond par technicien

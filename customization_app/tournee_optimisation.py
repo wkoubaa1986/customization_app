@@ -23,6 +23,8 @@ import json
 import math
 import re
 import statistics
+from collections import Counter
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from time import monotonic
 
@@ -686,12 +688,13 @@ def resoudre(minutes: list, arrets: list, nb_vehicules: int, debut: int, fin: in
              marge: int = 0, pause: tuple | None = None, occupations: dict | None = None,
              debuts: list | None = None, fins: list | None = None, rangement: int = 0,
              depassements: list | None = None, vehicules_equilibres: list | None = None,
-             charges_fixes: list | None = None) -> dict:
+             charges_fixes: list | None = None, places_interventions: dict | None = None) -> dict:
     """Tournées à fenêtres de temps (OR-Tools). `minutes` couvre tous les nœuds : les dépôts (nœud 0 = Magasin,
     puis les points de départ particuliers) et les arrêts, qui occupent les DERNIERS nœuds. `arrets[i]` :
     {service: min, fenetre: (a, b) | None, vehicule: idx | None}. `depots[v]` = nœud de départ ET de retour du
     véhicule v (0 par défaut). Les temps sont en minutes depuis minuit. `depassements[v]` : minutes que le véhicule v peut
     finir après sa fin de journée, chacune coûtant COUT_DEPASSEMENT (0 = fin stricte).
+    `places_interventions[v]` limite les visites que v peut RECEVOIR d'un autre véhicule (`origine_visite`).
     → {"routes": [[(noeud, arrivee), …] par véhicule], "non_places": [noeuds], "cout": minutes de route}."""
     from ortools.constraint_solver import pywrapcp, routing_enums_pb2
 
@@ -730,6 +733,17 @@ def resoudre(minutes: list, arrets: list, nb_vehicules: int, debut: int, fin: in
                   max((a["fenetre"][1] + cint(a.get("service")) for a in arrets if a.get("fenetre")), default=fin)) + 1
     routing.AddDimension(cb, horizon, horizon, False, "Temps")
     temps = routing.GetDimensionOrDie("Temps")
+    if places_interventions:
+        # Le décompte du portail réserve déjà les visites d'origine, y compris les renforts et
+        # les arrêts sortis du solveur. Une cession ne libère pas de place : un repli pour
+        # chevauchement ou horaire peut toujours rendre cette visite à son technicien.
+        origines = [None] * nb_depots + [a.get("origine_visite") for a in arrets]
+        demandes, capacites = [], []
+        for v in range(nb_vehicules):
+            demandes.append(routing.RegisterUnaryTransitVector(
+                [int(origine is not None and origine != v) for origine in origines]))
+            capacites.append(places_interventions.get(v, len(arrets)))
+        routing.AddDimensionWithVehicleTransitAndCapacity(demandes, 0, capacites, True, "VisitesRecues")
     # Charge active : intervention + route + stationnement + rangement, sans
     # attente ni pause. Les autres employés ont un coût d'équilibrage nul.
     groupes = set(range(nb_vehicules) if vehicules_equilibres is None else vehicules_equilibres)
@@ -1040,7 +1054,7 @@ def retablir_chevauchements(employes: list, recalculer, tours: int = 6):
 def _employes_rdv() -> set:
     """Calendriers du magasin, y compris les suivants de la liste et l'employé du dimanche.
 
-    Comme pour une affectation par le magasin, le plafond de réservation ne s'applique pas.
+    La limite du nombre de techniciens mobilisables à la réservation ne réduit pas cette liste.
     Le portail utilise l'employé par défaut seulement si la liste est vide.
     """
     portail = "Config Portail RDV"
@@ -1088,10 +1102,54 @@ def _hors_journee_sans_lieu(horaires, debut, duree):
     return debut + duree <= horaires["debut"] - 60 or debut > horaires["fin_visites"] + 60
 
 
-def absents_du_jour(jour, employes) -> set:
-    """Qui ne travaille pas ce jour-là — LA règle du portail de rendez-vous (`portail_rdv_planning.absents`) : congé
-    approuvé, ou tâche « toute la journée » sans client (récupération, congé posé au calendrier)."""
-    return {e for e, _jour in PL.absents(sorted({e for e in employes if e}), jour, jour)}
+@dataclass(frozen=True)
+class _Plafond:
+    visites: int
+    maximum: int
+
+    @property
+    def places(self):
+        return max(0, self.maximum - self.visites)
+
+    @property
+    def depasse(self):
+        return self.visites > self.maximum
+
+    def pour_ecran(self):
+        return {"visites": self.visites, "plafond_interventions": self.maximum}
+
+
+def _contraintes_du_jour(jour, employes):
+    """Une seule lecture du calendrier RDV pour les absences et les visites, même hors tournée."""
+    liste = sorted({e for e in employes if e})
+    if not liste:
+        return set(), {}
+    taches = PL._taches_periode(liste, jour, jour)
+    absents = {e for e, _jour in PL.absents(liste, jour, jour, taches=taches)}
+    plafonds = PL.plafonds_interventions()
+    limites = {e: _Plafond(cint(taches.get((e, jour), {}).get("visites")), plafonds[e])
+               for e in liste if plafonds.get(e, 0) > 0}
+    return absents, limites
+
+
+def _visite_rdv(t):
+    return PL.est_visite(t.get("select_address"), t.get("secteur"), t.get("custom_type_dintervention"))
+
+
+def _bilan_transferts(limites, transferts):
+    """Relit les changements effectifs (tâche d'origine, destination) avant affichage ou écriture."""
+    recues, cedees, refus = Counter(), Counter(), set()
+    for t, cible in transferts:
+        origine = t.custom_choix_du_staff
+        for e in (origine, cible):
+            if e in limites and limites[e].depasse:
+                refus.add(e)    # déjà au-dessus : aucun échange, même à compte constant
+        if _visite_rdv(t):
+            recues[cible] += 1
+            cedees[origine] += 1
+            if cible in limites and recues[cible] > limites[cible].places:
+                refus.add(cible)
+    return recues, cedees, refus
 
 
 def minute_courante(jour, maintenant=None):
@@ -1230,7 +1288,7 @@ def employes_du_jour(date):
     techniciens = employes_techniciens(autorises)
     # Seul un technicien du portail peut recevoir une première tâche. Il est proposé décoché.
     avec = {r.employe for r in rows}
-    absents_jour = absents_du_jour(jour, autorises)
+    absents_jour, limites = _contraintes_du_jour(jour, autorises)
     sans = techniciens - avec - absents_jour
     noms = {e.name: e.employee_name for e in frappe.get_all(
         "Employee", filters={"name": ["in", sorted(avec | sans) or [""]]}, fields=["name", "employee_name"])}
@@ -1248,6 +1306,7 @@ def employes_du_jour(date):
     out = [{"employe": e, "nom": noms.get(e, e), "taches": n, "mobiles": sum(t["mobile"] for t in detail.get(e, [])),
             "technicien": e in techniciens, "hors_rdv": e not in rdv,
             "exclu": e in cfg["exclus"], "absent": e in absents_jour, "sans_tache": not n, "domicile": e in cfg["departs"],
+            **(limites[e].pour_ecran() if e in limites else {}),
             **heures(e), "horaire_propre": e in cfg["horaires"], "liste": detail.get(e, [])} for e, n in lignes]
     out.sort(key=lambda e: (e["hors_rdv"] or e["exclu"], e["absent"], e["sans_tache"], e["nom"]))
     return out
@@ -1398,7 +1457,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     # tâche ne leur est jamais confiée (12/12/2026 : celles d'un collègue leur étaient données). Hors du calcul par
     # défaut ; coché exprès à l'écran (il travaille quand même : la récupération notée n'est pas toujours la bonne),
     # l'absent garde SES tâches, remises dans le bon ordre, et rien d'autre — ni reçu, ni donné.
-    absents_jour = absents_du_jour(jour, autorises)
+    absents_jour, limites = _contraintes_du_jour(jour, autorises)
     absents_coches = absents_jour & set(choix)
     if absents_jour:
         retenus = retenus - (absents_jour - absents_coches)
@@ -1514,6 +1573,11 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                 "message": avert[0] if avert and (conservees or absents_jour) else _("Aucune tournée à optimiser pour les employés du portail RDV retenus ce jour-là.")}
     noms = {e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", sorted(set(employes) | {a["renfort_de"] for a in arrets if a.get("renfort_de")})]}, fields=["name", "employee_name"])}
     techniciens = employes_techniciens(employes) - absents_jour          # un absent ne reçoit ni ne donne rien
+    # Au-dessus du plafond, les heures restent optimisables mais l'employé garde toutes ses tâches.
+    # Au plafond, il peut encore céder une visite, sans en recevoir en échange.
+    depasses = {e for e in techniciens if e in limites and limites[e].depasse}
+    techniciens -= depasses
+    places_interventions = {v: limites[e].places for v, e in enumerate(employes) if e in techniciens and e in limites}
     vehicules_techniciens = [v for v, e in enumerate(employes) if e in techniciens]
     for a, b in chevauchements(arrets):
         avert.append(_("{0} : {1} ({2}) et {3} ({4}) se chevauchent déjà dans le planning actuel").format(
@@ -1595,12 +1659,14 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     def _noeud(a):
         if not a["mobile"]:
             return _noeud_fixe(a)
-        vehicule = employes.index(a["employe"]) if a["employe_fixe"] or a["employe"] not in techniciens else None
+        origine = employes.index(a["employe"])
+        vehicule = origine if a["employe_fixe"] or a["employe"] not in techniciens else None
+        origine_visite = origine if _visite_rdv(par_nom[a["tache"]]) else None
         if a["heure_fixe"]:
             # « Heure fixe » : l'heure promise ; redistribution entre techniciens seulement.
             a["fenetre"] = (a["debut"], a["debut"])
             return {"service": a["service"], "fenetre": a["fenetre"], "vehicule": vehicule,
-                    "vehicules": vehicules_techniciens, "fixe_pause": True}
+                    "vehicules": vehicules_techniciens, "origine_visite": origine_visite, "fixe_pause": True}
         # La fenêtre demandée est une limite stricte. Arrondir ses bornes vers
         # l'intérieur évite que l'arrondi final à 5 min dépasse la borne supérieure.
         bas = max(cfg["premiere"], plancher or 0)                # le jour même : jamais avant maintenant + préavis
@@ -1615,7 +1681,8 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
         if fen[0] > fen[1]:
             return _noeud_fixe(a)
         a["fenetre"] = fen
-        return {"service": a["service"], "fenetre": fen, "vehicule": vehicule, "vehicules": vehicules_techniciens}
+        return {"service": a["service"], "fenetre": fen, "vehicule": vehicule,
+                "vehicules": vehicules_techniciens, "origine_visite": origine_visite}
 
     par_noeud = {a["noeud"]: a for a in arrets}
     # L'état de départ de chaque calcul. Les passes figent les tâches qu'elles n'arrivent pas à placer (mobile=False).
@@ -1640,7 +1707,8 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
         return resoudre(matrice_temps, visites, len(employes), debut_j, max(plafonds), cfg["equilibre"],
                         premiere=cfg["premiere"], depots=depots, marge=cfg["marge"], pause=cfg["pause"],
                         debuts=debuts, fins=plafonds, rangement=cfg["rangement"], depassements=deps,
-                        limite_s=restant, vehicules_equilibres=vehicules_techniciens, **options)
+                        limite_s=restant, vehicules_equilibres=vehicules_techniciens,
+                        places_interventions=places_interventions, **options)
 
     def _retenir(sol, matrice_temps, bloques=()):
         # Une passe suivante peut manquer de temps ou figer davantage de tâches. Conserver aussi
@@ -1903,7 +1971,27 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     dans_le_passe = [a for e in out for a in e["apres"]["arrets"] if plancher is not None and (a["deplace"] or a["decale"])
                      and _minutes(a["debut"], 0) < plancher]
     motifs = []
+    # Le bilan doit refléter les transferts qui subsistent APRÈS les replis. Les visites
+    # hors solveur restent comptées dans le calendrier initial, y compris les renforts.
+    transferts = ((par_nom[a["tache"]], e["employe"]) for e in out for a in e["apres"]["arrets"] if a["deplace"])
+    recues, cedees, refus = _bilan_transferts(limites, transferts)
+    transferables = Counter(a["employe"] for a in arrets if a["employe"] in techniciens and not a["employe_fixe"]
+                            and mobiles_depart[a["noeud"]] and a.get("fenetre") and _visite_rdv(par_nom[a["tache"]]))
+    nb_transferables = sum(transferables.values())
     for e in out:
+        emp = e["employe"]
+        if emp in limites:
+            limite = limites[emp]
+            e.update(**limite.pour_ecran(), visites_apres=limite.visites + recues[emp] - cedees[emp])
+            if emp in refus:
+                motifs.append(_("{0} : transfert incompatible avec le plafond journalier de {1}").format(e["nom"], limite.maximum))
+            elif emp in depasses:
+                avert_calcul.append(_("{0} dépasse déjà son plafond ({1} / {2} interventions). Ses tâches sont conservées sans transfert.").format(
+                    e["nom"], limite.visites, limite.maximum))
+            elif (emp in techniciens and recues[emp] == limite.places
+                  and nb_transferables - transferables[emp] > recues[emp]):
+                avert_calcul.append(_("{0} : le plafond journalier de {1} empêche tout autre transfert de visite vers ce technicien.").format(
+                    e["nom"], limite.maximum))
         for a in e["apres"]["arrets"]:
             t = par_nom[a["tache"]]
             debut = (get_datetime(t.starts_on) if not a["decale"]
@@ -2179,9 +2267,18 @@ def appliquer(date, plan, prevenir=0, fenetre=None, calcule_le=None, version_jou
         doc = documents[ligne["tache"]]
         verifier_redistribution(doc, ligne, techniciens)
     # Jamais chez un absent, jamais sur une autre tâche (12/12/2026).
-    for e in sorted(absents_du_jour(jour, participants)):
+    # Les plafonds ne font pas partie de la version des tâches. Relire le réglage
+    # même si proposition et application s'enchaînent dans la même requête.
+    if participants:
+        frappe.local.rdv_plafonds = None
+    absents, limites = _contraintes_du_jour(jour, participants)
+    for e in sorted(absents):
         frappe.throw(_("{0} est absent ce jour-là. Aucun transfert n’est possible. Relancez le calcul.").format(
             frappe.db.get_value("Employee", e, "employee_name") or e))
+    _recues, _cedees, refus = _bilan_transferts(limites, ((documents[p["tache"]], p["employe"]) for p in transferts))
+    for e in sorted(refus):
+        frappe.throw(_("{0} : le plafond d’interventions du portail RDV empêche ce transfert ({1} / {2} avant application). Recalculez la journée.").format(
+            frappe.db.get_value("Employee", e, "employee_name") or e, limites[e].visites, limites[e].maximum))
     horaires = _horaires_rdv()
     for ligne in plan:
         if _hors_plages(horaires, ligne["starts_on"], ligne["ends_on"]):

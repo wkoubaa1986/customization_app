@@ -143,6 +143,23 @@ def _occ(tache, employe, debut, fin, bouge=False, avant=None):
 
 
 class TestPlanAvantEcriture(unittest.TestCase):
+    def test_plafond_adresse_secteur_type_et_tache_sans_visite(self):
+        import frappe
+        limites = {"B": T._Plafond(visites=1, maximum=4)}
+        lignes = [(frappe._dict(custom_choix_du_staff="A", **champs), "B") for champs in (
+            {"select_address": "Adresse"}, {"secteur": "Secteur 1"}, {"custom_type_dintervention": "Entretien"},
+            {"custom_type_dintervention": "Autre", "google_map": "lien seul"})]
+        recues, cedees, refus = T._bilan_transferts(limites, lignes)
+        self.assertEqual((recues, cedees, refus), ({"B": 3}, {"A": 3}, set()))
+
+    def test_une_cession_ne_rouvre_pas_le_plafond_pour_un_echange(self):
+        import frappe
+        limites = {"B": T._Plafond(visites=2, maximum=2)}
+        a, b = [frappe._dict(custom_choix_du_staff=e, custom_type_dintervention="Installation") for e in ("A", "B")]
+        self.assertFalse(T._bilan_transferts(limites, [(b, "A")])[2])
+        for echange in ([(b, "A"), (a, "B")], [(a, "B"), (b, "A")]):
+            self.assertEqual(T._bilan_transferts(limites, echange)[2], {"B"})
+
     def test_une_tache_posee_sur_une_autre(self):
         occ = [_occ("A", "E1", "11:00", "11:30", bouge=True, avant=("E1", "09:00", "09:30")), _occ("C", "E1", "11:00", "11:30")]
         self.assertEqual([(a["tache"], b["tache"]) for a, b in T.chevauchements_du_plan(occ)], [("A", "C")])
@@ -264,6 +281,8 @@ class _Journee(unittest.TestCase):
         self._poser(patch.object(T, "employes_techniciens", side_effect=lambda employes: {e for e in employes if e in self.techniciens}))
         self.rdv = set(self.emps)
         self._poser(patch.object(T, "_employes_rdv", side_effect=lambda: set(self.rdv)))
+        self.plafonds = {}
+        self._poser(patch.object(T.PL, "plafonds_interventions", side_effect=lambda: dict(self.plafonds)))
         self._poser(patch.object(T.PL, "fenetres", return_value={"matin": ("09:30", "12:30"), "apres_midi": ("13:30", "18:15")}))
         self.minute = None                # journée à venir, sauf scénario contraire
         self._poser(patch.object(T, "minute_courante", side_effect=lambda jour, maintenant=None: self.minute))
@@ -445,6 +464,79 @@ class TestPerimetrePortail(_Journee):
         with self.assertRaisesRegex(frappe.ValidationError, "tâche d’équipe"):
             T.appliquer(self.JOUR, [dict(tache=nom, starts_on=self.JOUR + " 11:00:00")], fenetre=0,
                         calcule_le=str(instant), version_journee=version)
+
+
+class TestPlafondsInterventions(_Journee):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.chef, self.exclu = self.emps
+        self.techniciens = set(self.emps)
+        self.rdv.remove(self.chef)
+        self.cfg["exclus"].add(self.exclu)
+        # A part seulement à 13 h 30. B peut prendre ses deux visites du matin,
+        # sauf si le plafond s'y oppose. Son renfort compte même si le chef est hors portail.
+        self.cfg["horaires"][self.a] = (810, 1095)
+        self.matin = [self._tache(code, self.a, heure, heure_fixe=1)
+                      for code, heure in (("A1", "10:00"), ("A2", "11:00"))]
+        self.fixe = self._tache("B", self.b, "14:00", heure_fixe=1, employe_fixe=1)
+        self._tache("EQ", self.chef, "16:00", renfort=[{"employe": self.b}])
+        self.stock = self._tache("STOCK", self.b, "17:00", lieu=None, type_="Autre", fin="17:30")
+        self._tache("X", self.exclu, "10:00")
+        self.plafonds.update({self.chef: 1, self.exclu: 1})
+
+    def _calcul(self):
+        p = self._proposer([self.a, self.b])
+        self._invariants(p, self.matin + [self.fixe, self.stock])
+        return p, next(e for e in p["employes"] if e["employe"] == self.b)
+
+    def test_compte_du_portail_renfort_et_fixe_sans_stock_ni_annulation(self):
+        import frappe
+        annulee = self._tache("ANN", self.b, "15:00")
+        frappe.db.set_value(T.TACHE, annulee, "status", "Cancelled", update_modified=False)
+        self.plafonds[self.b] = 2
+        lignes = {e["employe"]: e for e in T.employes_du_jour(self.JOUR)}
+        self.assertEqual((lignes[self.b]["visites"], lignes[self.b]["plafond_interventions"]), (2, 2))
+        for e in (self.a, self.chef, self.exclu):
+            self.assertNotIn("plafond_interventions", lignes[e])
+        p, b = self._calcul()
+        self.assertEqual((b["visites"], b["visites_apres"], p["deplacees"]), (2, 2, 0))
+        self.assertTrue(any("plafond" in m and "transfert" in m for m in p["avertissements"]))
+
+    def test_une_seule_place_sur_toutes_les_passes_et_application(self):
+        self.plafonds[self.b] = 3
+        p, b = self._calcul()
+        self.assertEqual((b["visites"], b["visites_apres"], p["deplacees"]), (2, 3, 1))
+        self.assertEqual(sum(a["deplace"] for a in b["apres"]["arrets"]), 1)
+        r = T.appliquer(self.JOUR, self._plan(p), fenetre=0, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+        self.assertEqual(len(r["modifiees"]), 1)
+        self.assertEqual(next(e for e in T.employes_du_jour(self.JOUR) if e["employe"] == self.b)["visites"], 3)
+
+    def test_deja_au_dessus_ne_cede_rien_et_ne_recoit_rien(self):
+        self.plafonds[self.a] = 1
+        # B cherche aussi à céder une visite, en conflit avec son épingle de 14 h.
+        self._tache("B2", self.b, "14:00", heure_fixe=1)
+        p = self._proposer([self.a, self.b])
+        b = next(e for e in p["employes"] if e["employe"] == self.b)
+        self.assertTrue(p["applicable"], p["non_applicable"])
+        a = next(e for e in p["employes"] if e["employe"] == self.a)
+        self.assertEqual((a["visites_apres"], p["deplacees"]), (2, 0))
+        self.assertSetEqual({x["tache"] for x in a["apres"]["arrets"]}, set(self.matin))
+        self.assertIn("dépasse déjà son plafond", " ".join(p["avertissements"]))
+        self.assertNotIn("plafond_interventions", b)
+
+    def test_plafond_abaisse_apres_proposition_refus_avant_toute_ecriture(self):
+        import frappe
+        p, b = self._calcul()
+        self.assertNotIn("plafond_interventions", b)
+        self.assertEqual(p["deplacees"], 2)
+        self.assertFalse(any("plafond" in m for m in p["avertissements"]))
+        # La première ligne tient, la deuxième non. Aucune écriture, même partielle.
+        for employe, plafond in ((self.b, 3), (self.b, 1), (self.a, 1)):
+            self.plafonds = {employe: plafond}
+            with self.subTest(employe=employe), self.assertRaisesRegex(frappe.ValidationError, "plafond"):
+                T.appliquer(self.JOUR, self._plan(p), fenetre=0, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+            for nom in self.matin:
+                self.assertEqual(frappe.db.get_value(T.TACHE, nom, "custom_choix_du_staff"), self.a)
 
 
 class TestPlagesPortail(_Journee):
