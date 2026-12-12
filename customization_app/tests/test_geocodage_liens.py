@@ -47,6 +47,25 @@ class TestIdentifiants(unittest.TestCase):
 
 
 class TestRelectureCollecte(unittest.TestCase):
+    def test_epingle_partagee_titre_arrondi_et_coordonnees_completes(self):
+        cible = ("https://www.google.com/maps/place/36.823460,10.194560/"
+                 "data=!4m6!3m5!1s0!7e2!8m2!3d36.8234596!4d10.1945595?entry=gps")
+        point = (36.8234596, 10.1945595)
+        self.assertEqual(L.repere_explicite(cible), point)
+        self.assertEqual(L._cible_directe(cible), {"point": list(point)})
+        self.assertEqual(L.resoudre_lien(cible, reseau=False)["point"], list(point))
+        with patch.object(L.requests, "head", return_value=MagicMock(status_code=302, headers={"location":cible})):
+            self.assertEqual(L.relire_repere("https://maps.app.goo.gl/Essai123", reseau=True), point)
+
+    def test_titre_incompatible_camera_et_faux_identifiant_restent_refuses(self):
+        base = "https://www.google.com/maps/place/36.823460,10.194560/data=!1s0!7e2!8m2!3d36.8234596!4d10.1945596"
+        for lien in (base.replace("36.823460", "36.823461"), base.replace("10.194560", "10.194561"),
+                     base + "!3d36.82001!4d10.19339", "https://www.google.com/maps/@36.823460,10.194560,17z/data=!1s0!7e2"):
+            self.assertIsNone(L.repere_explicite(lien))
+            self.assertIsNone(L._cible_directe(lien))
+        for lien in (base.replace("!1s0!", "!1sX!"), base + "!1s0!", base + "?query_place_id=X"):
+            self.assertIsNone(L._cible_directe(lien))
+
     def test_plus_code_explicite_dans_le_lieu(self):
         self.assertEqual(L.relire_repere("https://www.google.com/maps/place/V59C%2B242+Tunis/"),
                          (36.867512, 10.170266))

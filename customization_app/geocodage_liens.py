@@ -9,6 +9,7 @@ import base64
 import hashlib
 import re
 import struct
+from decimal import Decimal
 from urllib.parse import parse_qs, unquote, urljoin, urlsplit
 
 import frappe
@@ -79,7 +80,15 @@ def repere_explicite(url):
     lat, lng = r"(-?\d{1,2}\.\d{4,})", r"(-?\d{1,3}\.\d{4,})"
     paire = lat + r"\s*,\s*" + lng
     points = re.findall(r"!3d" + lat + "!4d" + lng + r"(?=!|/|$)", chemin)
-    points += re.findall(r"/maps/(?:place|search)/" + paire + r"(?=/|$)", chemin)
+    titres = re.findall(r"/maps/(?:place|search)/" + paire + r"(?=/|$)", chemin)
+    # Un repère partagé par Maps peut répéter dans le titre les deux coordonnées
+    # arrondies à six décimales. Seule cette répétition s'efface, jamais un second repère.
+    if len(points) == len(titres) == 1 and all(
+        len(titre.split(".")[1]) == 6 and abs(Decimal(titre) - Decimal(valeur)) <= Decimal("0.0000005")
+        for titre, valeur in zip(titres[0], points[0])
+    ):
+        titres = []
+    points += titres
     recherches = params.get("q", []) + params.get("query", [])
     for valeur in recherches:
         m = re.fullmatch(r"(?:loc:)?\s*" + paire, valeur.strip())
@@ -144,9 +153,16 @@ def _cible_directe(url):
         return None
     pid = identifiant_lieu(url)
     params = parse_qs(urlsplit(url).query)
-    contient_id = (params.get("query_place_id") or params.get("place_id") or "!1s" in unquote(urlsplit(url).path)
-                   or any(q.startswith("place_id:") for q in params.get("q", []) + params.get("query", [])))
-    if contient_id and not pid:
+    chemin = unquote(urlsplit(url).path)
+    id_requete = (params.get("query_place_id") or params.get("place_id")
+                  or any(q.startswith("place_id:") for q in params.get("q", []) + params.get("query", [])))
+    if ("!1s" in chemin or id_requete) and not pid:
+        # Le marqueur !1s0 d'une épingle déposée n'est pas un identifiant de lieu.
+        # Ne jamais se rabattre sur la caméra ni ignorer un vrai identifiant ambigu.
+        if (not id_requete and chemin.count("!1s") == 1 and "!1s0!" in chemin
+                and "!3d" in chemin and "!4d" in chemin):
+            point = repere_explicite(url)
+            return {"point": list(point)} if point else None
         return None
     # @lat,lng définit la caméra. Avec un identifiant de lieu, ne pas prendre
     # le centre de l'écran pour le point désigné. !3d/!4d reste le point explicite.
