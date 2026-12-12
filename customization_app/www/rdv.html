@@ -110,6 +110,18 @@
   .rdv-magasin .m-titre { font-size: 12.5px; font-weight: 700; color: #92400e; margin-top: 8px; }
   .rdv-magasin .m-aide { font-size: 11.5px; color: #92400e; margin-top: 5px; line-height: 1.4; }
   .rdv-magasin select { background: #fff; }
+  /* Heure fixe (magasin) : le bouton, puis la grille heure par heure avec les techniciens qui peuvent la prendre. */
+  .rdv-magasin .m-bascule { margin-top: 10px; width: 100%; padding: 9px 10px; font-size: 13px; font-weight: 700;
+      border: 1.5px solid #f59e0b; border-radius: 9px; background: #fff; color: #92400e; cursor: pointer; }
+  .rdv-magasin .m-bascule.actif { background: #f59e0b; color: #fff; }
+  .rdv-jour.heures { align-items: flex-start; }
+  .rdv-jour.heures .j-date { flex: 0 0 62px; padding-top: 5px; }
+  .rdv-jour.heures .h-lignes { flex: 1; min-width: 0; }
+  .rdv-jour.heures .h-demi { padding: 3px 0 5px; }
+  .rdv-jour.heures .h-nom { display: block; font-size: 12px; font-weight: 600; color: #334155; margin-bottom: 4px; }
+  .rdv-jour.heures .h-qui { font-size: 11px; font-weight: 500; color: #64748b; }
+  .rdv-jour.heures .h-puces { display: flex; flex-wrap: wrap; gap: 5px; }
+  .rdv-jour.heures .h-puces button { padding: 5px 9px; }
   /* Historique du client : pour l'utilisateur seulement, dans la colonne de gauche. */
   .rdv-historique { margin-top: 14px; border: 1px solid #e2e8f0; border-radius: 10px; background: #f8fafc;
                     font-size: 12.5px; color: #334155; }
@@ -456,13 +468,16 @@
         <div class="m-titre">🏪 Technicien</div>
         <select id="mag-employe"><option value="">Choisi par l’app (recommandé)</option></select>
         <div class="m-aide" id="mag-employe-aide"></div>
+        <!-- Le client demande une heure précise : la grille passe des demi-journées aux heures libres. -->
+        <button type="button" class="m-bascule" id="btn-heure-fixe">🕘 Le client demande une heure fixe</button>
+        <div class="m-aide" id="heure-fixe-aide"></div>
       </div>
       <label>Créneaux disponibles</label>
       <div id="rdv-grille"><div class="rdv-vide">Choisissez votre adresse et le type de rendez-vous.</div></div>
-      <!-- MAGASIN SEULEMENT : fixer une heure dans la demi-journée choisie. -->
+      <!-- MAGASIN SEULEMENT : l'heure fixe choisie dans la grille, et le technicien qui la prend. -->
       <div id="magasin-heure" class="rdv-magasin" style="display:none">
-        <div class="m-titre">🏪 Heure du rendez-vous</div>
-        <select id="mag-heure"><option value="">Demi-journée seulement — l’heure sera confirmée la veille</option></select>
+        <div class="m-titre" id="mag-heure-titre">🏪 Heure fixe</div>
+        <select id="mag-heure"></select>
         <div class="m-aide" id="mag-heure-aide"></div>
       </div>
       <label>Personne à contacter à l'arrivée</label>
@@ -519,6 +534,8 @@
   }
   // Options du magasin : technicien imposé et heure promise (vides = l'app décide, comme pour un client).
   let employe_fixe = "", heure_fixe = "";
+  // Heure fixe : grille détaillée ouverte ? technicien choisi POUR cette heure ; {« date|demi|heure » : techniciens}.
+  let mode_heure = false, employe_heure = "", heures_detail = {};
 
   const $ = (id) => document.getElementById(id);
   const montrer = (etape) => {
@@ -633,7 +650,7 @@
       document.querySelector(".rdv-page").classList.add("magasin");
       $("rdv-salut").textContent = "Rendez-vous pour";
       $("rdv-coucou").textContent = "";
-      employe_fixe = ""; heure_fixe = "";
+      employe_fixe = ""; heure_fixe = ""; employe_heure = ""; mode_heure = false;
       charger_historique();
     }
     rendre_bandeau_agent();
@@ -1751,36 +1768,95 @@
   });
 
   function masquer_heures() {
-    heure_fixe = "";
+    heure_fixe = ""; employe_heure = "";
     $("magasin-heure").style.display = "none";
   }
 
-  // `garder` : l'heure à re-sélectionner si elle existe encore (relecture périodique de la grille).
-  async function charger_heures(garder) {
-    if (!jeton_agent || !creneau_choisi) { masquer_heures(); return; }
-    const voulu = creneau_choisi.date + "|" + creneau_choisi.demi;
+  // Le bouton « heure fixe » : visible dès qu'une grille est affichée au magasin.
+  function rendre_bouton_heure(visible) {
+    const btn = $("btn-heure-fixe"), aide = $("heure-fixe-aide");
+    btn.style.display = aide.style.display = visible ? "" : "none";
+    btn.classList.toggle("actif", mode_heure);
+    btn.textContent = mode_heure ? "↩ Revenir aux demi-journées (heure confirmée la veille)"
+                                 : "🕘 Le client demande une heure fixe";
+    aide.textContent = mode_heure
+      ? "Touchez l’heure demandée. Seules les heures qui ne font perdre aucun créneau sont proposées, avec les "
+        + "techniciens qui peuvent les prendre : les absents (congé, récupération), les journées pleines et ceux que "
+        + "le réglage ne fait pas sortir sont écartés."
+      : "Sans heure fixe, le client choisit une demi-journée et l’heure lui est confirmée la veille.";
+  }
+  $("btn-heure-fixe").addEventListener("click", () => { mode_heure = !mode_heure; charger_grille(); });
+
+  // La grille HEURE PAR HEURE (magasin, heure fixe) à la place des demi-journées. `entete` : les bandeaux de la grille.
+  async function rendre_heures_detail(mien, entete) {
+    const zone = $("rdv-grille");
+    const res = await appeler("heures_jours", {
+      jeton, adresse: adresse_choisie, type_intervention: type_choisi,
+      commande: TYPES_COMMANDE.includes(type_choisi) ? commande_choisie || null : null,
+      employe: employe_fixe || null,
+    }, null);
+    if (mien !== jeton_grille || !mode_heure) return;
+    heures_detail = {};
+    const demi_html = (j, demi, titre) => {
+      const liste = j[demi] || [];
+      if (!liste.length) return "";
+      const qui = [];
+      liste.forEach((h) => h.employes.forEach((e) => { if (!qui.includes(e.nom)) qui.push(e.nom); }));
+      return `<div class="h-demi"><span class="h-nom">${titre} <span class="h-qui">· ${qui.map(echapper).join(", ")}</span></span>
+        <span class="h-puces">${liste.map((h) => {
+          heures_detail[j.date + "|" + demi + "|" + h.heure] = h.employes;
+          return `<button type="button" data-heure="${j.date}|${demi}|${h.heure}"
+                    title="${echapper(h.employes.map((e) => e.nom).join(", "))}">${h.heure}</button>`;
+        }).join("")}</span></div>`;
+    };
+    const jours = res.jours || [];
+    zone.innerHTML = jours.length
+      ? entete + jours.map((j) => {
+          const d = new Date(j.date + "T00:00:00");
+          return `<div class="rdv-jour heures">
+            <span class="j-date">${d.getDate()}/${String(d.getMonth() + 1).padStart(2, "0")}
+              <span class="j-sem">${JOURS_FR[d.getDay()]}</span></span>
+            <div class="h-lignes">${demi_html(j, "matin", "☀️ Matin")}${demi_html(j, "apres_midi", "🌙 Après-midi")}</div>
+          </div>`;
+        }).join("")
+      : entete + `<div class="rdv-vide">Aucune heure libre sur les 3 prochaines semaines${
+          employe_fixe ? " pour ce technicien" : ""}.</div>`;
+    zone.querySelectorAll("[data-heure]").forEach((b) => b.addEventListener("click", () => {
+      choisir_heure(b, "");
+      // Le choix du technicien est sous la grille : l'amener à l'écran sans faire perdre l'heure touchée.
+      $("magasin-heure").scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }));
+    appliquer_voir_plus(zone, 6);
+  }
+
+  // Une heure touchée : elle devient l'heure fixe ; le technicien se choisit parmi ceux qui peuvent la prendre.
+  function choisir_heure(bouton, garder_employe) {
+    const zone = $("rdv-grille");
+    zone.querySelectorAll("[data-heure]").forEach((x) => x.classList.remove("actif"));
+    bouton.classList.add("actif");
+    const cle = bouton.getAttribute("data-heure");
+    const [date, demi, heure] = cle.split("|");
+    const qui = heures_detail[cle] || [];
+    creneau_choisi = { date, demi };
+    heure_fixe = heure;
+    employe_heure = qui.some((e) => e.employe === garder_employe) ? garder_employe : "";
+    const d = new Date(date + "T00:00:00");
+    $("mag-heure-titre").textContent = `🏪 Heure fixe : ${JOURS_FR[d.getDay()]} ${jolie_date(date)}, vers ${heure}`;
     const sel = $("mag-heure"), aide = $("mag-heure-aide");
-    heure_fixe = "";
-    try {
-      const res = await appeler("heures", {
-        jeton, adresse: adresse_choisie, type_intervention: type_choisi,
-        commande: TYPES_COMMANDE.includes(type_choisi) ? commande_choisie || null : null,
-        date: creneau_choisi.date, demi_journee: creneau_choisi.demi, employe: employe_fixe || null,
-      }, null);
-      if (!creneau_choisi || creneau_choisi.date + "|" + creneau_choisi.demi !== voulu) return;
-      const liste = res.heures || [];
-      sel.innerHTML = `<option value="">Demi-journée seulement — l’heure sera confirmée la veille</option>`
-        + liste.map((h) => `<option value="${h.heure}">${h.heure} — ${echapper(h.employe)}</option>`).join("");
-      if (garder && liste.some((h) => h.heure === garder)) { sel.value = garder; heure_fixe = garder; }
-      const maj = () => {
-        aide.textContent = heure_fixe
-          ? "Heure fixe : annoncée au client dans son SMS (« vers » cette heure), l’optimisation des tournées ne la déplacera pas."
-          : "Seules les heures qui ne font perdre aucun créneau sont proposées. Sans heure choisie, l’app pose la première et elle reste ajustable.";
-      };
-      sel.onchange = () => { heure_fixe = sel.value; maj(); };
-      maj();
-      $("magasin-heure").style.display = "block";
-    } catch (e) { masquer_heures(); }
+    sel.innerHTML = employe_fixe
+      ? `<option value="">${echapper((qui[0] || {}).nom || "")} (employé fixe)</option>`
+      : `<option value="">Technicien choisi par l’app : ${echapper((qui[0] || {}).nom || "")}</option>`
+        + qui.map((e) => `<option value="${echapper(e.employe)}">Imposer ${echapper(e.nom)} (employé fixe)</option>`).join("");
+    sel.value = employe_heure;
+    const maj = () => {
+      aide.textContent = "Heure fixe : annoncée au client dans son SMS (« vers » cette heure), l’optimisation des "
+        + "tournées ne la déplacera pas."
+        + (employe_heure || employe_fixe ? " Employé fixe : elle ne changera pas non plus de technicien."
+           : qui.length > 1 ? " " + qui.length + " techniciens peuvent la prendre : n’en imposez un que si le client le demande." : "");
+    };
+    sel.onchange = () => { employe_heure = sel.value; maj(); };
+    maj();
+    $("magasin-heure").style.display = "block";
   }
 
   async function charger_grille() {
@@ -1805,6 +1881,7 @@
         // Intervention plus longue qu’une demi-journée, ou appareil qui ne se réserve pas en ligne : on le dit.
         // Le choix du technicien reste au magasin : un technicien imposé passe outre le réglage des appareils.
         rendre_choix_employe(res.employes);
+        rendre_bouton_heure(false);
         zone.innerHTML = `<div class="rdv-vide">${echapper(res.refus)} —
              {% if tel_commercial %}appelez-nous au <a href="tel:{{ tel_commercial | replace(' ', '') }}"
                style="font-weight:600">{{ tel_commercial }}</a>{% else %}appelez-nous{% endif %}
@@ -1866,10 +1943,15 @@
           b.classList.add("actif");
           const [date, demi] = b.getAttribute("data-cren").split("|");
           creneau_choisi = { date, demi };
-          charger_heures("");
         }));
       // Le magasin compare des dates au téléphone : il en voit deux fois plus d'emblée.
       appliquer_voir_plus(zone, jeton_agent ? 8 : 4);
+      // Magasin : le bouton « heure fixe », et sa grille heure par heure quand il est enfoncé (jamais hors zone :
+      // c'est la journée entière du technicien).
+      const heure_possible = !!jeton_agent && !res.hors_zone;
+      if (!heure_possible) mode_heure = false;
+      rendre_bouton_heure(heure_possible);
+      if (mode_heure) await rendre_heures_detail(mien, bandeau_ouverture + prefixe);
     } catch (e) {
       if (mien === jeton_grille) zone.innerHTML = `<div class="rdv-vide">${echapper(e.message)}</div>`;
     }
@@ -1886,14 +1968,21 @@
     if ($("etape-rdv") && !$("etape-rdv").classList.contains("courante")) return;
     const garde = creneau_choisi;   // ne pas perdre la sélection en cours
     const garde_heure = heure_fixe;
+    const garde_employe = employe_heure;
     charger_grille().then(() => {
       if (!garde) return;
+      if (mode_heure) {
+        const puce = garde_heure && $("rdv-grille").querySelector(
+          `[data-heure="${garde.date}|${garde.demi}|${garde_heure}"]`);
+        if (puce) choisir_heure(puce, garde_employe);
+        else if (garde_heure) info("L’heure que vous aviez choisie vient d’être prise — choisissez-en une autre.");
+        return;
+      }
       const bouton = $("rdv-grille").querySelector(
         `[data-cren="${garde.date}|${garde.demi}"]`);
       if (bouton && !bouton.disabled) {
         bouton.classList.add("actif");
         creneau_choisi = garde;
-        charger_heures(garde_heure);
       } else {
         info("Le créneau que vous aviez choisi vient d'être pris — choisissez-en un autre.");
       }
@@ -2115,7 +2204,7 @@
         contact_nom: $("rdv-contact-nom").value,
         contact_tel: $("rdv-contact-tel").value,
         confirmer_second: seconds_confirmes[adresse_choisie + "|" + type_choisi] ? 1 : 0,
-        employe: jeton_agent ? employe_fixe || null : null,
+        employe: jeton_agent ? employe_fixe || employe_heure || null : null,
         heure: jeton_agent ? heure_fixe || null : null,
       }, $("btn-reserver"));
       $("fin-quoi").textContent = "Rendez-vous " + res.type + " enregistré";

@@ -774,7 +774,8 @@ def _a_de_la_place(entree, jour, demi=None, duree=None):
     return _premier_creneau(entree.get(demi) or [], jour, demi, cint(duree) or min(DUREES.values())) is not None
 
 
-def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None, employe=None, demi=None, duree=None):
+def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None, employe=None, demi=None, duree=None,
+                  reglage=None):
     """Les techniciens qui prennent les rendez-vous en ligne ce jour-là : les N premiers PRÉSENTS de la liste — un
     absent (congé / récupération approuvé, ou posé en tâche) est remplacé par le suivant.
 
@@ -789,10 +790,11 @@ def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None
         if est_ferie(jour):
             return []
     if employe:
-        # TECHNICIEN IMPOSÉ PAR LE MAGASIN (« Employé fixe », 19/11/2026). C'est une décision humaine : ni l'ordre de
-        # la liste ni le plafond de personnes ne s'appliquent — on a choisi QUI. Ce qui reste vrai, c'est ce qu'il ne
-        # peut pas faire : travailler un dimanche fermé, pendant un congé, ou une journée déjà pleine. Les règles de
-        # secteur et de place se vérifient ensuite comme pour tout le monde (`_demi_faisable`).
+        # TECHNICIEN IMPOSÉ PAR LE MAGASIN (« Employé fixe », 19/11/2026). C'est une décision humaine : l'ordre de la
+        # liste ne s'applique pas — on a choisi QUI. Ce qui reste vrai, c'est ce qu'il ne peut pas faire : travailler
+        # un dimanche fermé, pendant un congé, une journée déjà pleine (ou à son plafond d'interventions), ou un jour
+        # où le réglage ne le fait pas sortir (plus bas). Les règles de secteur et de place se vérifient ensuite comme
+        # pour tout le monde (`_demi_faisable`).
         if jour.weekday() == 6:
             dimanche = contexte["dimanche"] if contexte else (
                 cint(config.get("autoriser_dimanche")) and config.get("employe_dimanche") == employe)
@@ -800,6 +802,15 @@ def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None
                 return []
         if (employe, jour) in conges or _employe_bloque_jour(taches.get((employe, jour)), jour):
             return []
+        # « Selon le paramétrage, montre que les techniciens qui peuvent être sélectionnés » (Wassim, 12/12/2026) : le
+        # technicien imposé doit être un de ceux que le réglage fait sortir ce jour-là. Avec « Les premiers de la liste
+        # seulement », ce sont les N premiers PRÉSENTS (`reglage` = la liste du réglage, avec les tâches et congés de
+        # tous) ; avec « Passer au suivant de la liste », le réglage autorise déjà toute la liste. Avant ce jour, un
+        # technicien imposé passait devant le plafond — choix du 19/11/2026 jamais confirmé.
+        if reglage and not contexte and jour.weekday() != 6 and not _deborder(config):
+            presents = [e for e in reglage if (e, jour) not in conges and not _est_absent(taches.get((e, jour)))]
+            if employe not in presents[:_nb_actifs(config, reglage)]:
+                return []
         return [employe]
     if contexte:
         if jour.weekday() == 6 and not contexte["dimanche"]:
@@ -884,7 +895,8 @@ def disponibilites(config, secteur, type_intervention, horizon=HORIZON_PLANNING,
         return []
 
     # `employe` : technicien imposé par le magasin — la grille est alors LA SIENNE, et seulement la sienne.
-    liste = [employe] if employe else (contexte["employes"] if contexte else _liste_employes(config))
+    reglage = list(contexte["employes"]) if contexte else _liste_employes(config)
+    liste = [employe] if employe else reglage
     if not liste:
         return []
     debut = premier_jour(config, contexte, type_intervention)
@@ -894,7 +906,8 @@ def disponibilites(config, secteur, type_intervention, horizon=HORIZON_PLANNING,
         return []
     dimanche_inclus = [] if contexte else ([config.get("employe_dimanche")]
                                            if config.get("employe_dimanche") else [])
-    tout_le_monde = list(dict.fromkeys(liste + dimanche_inclus))
+    # Toute la liste du réglage, même pour un technicien imposé : savoir qui est présent décide s'il sort ce jour-là.
+    tout_le_monde = list(dict.fromkeys(liste + reglage + dimanche_inclus))
     taches = _fermer_complets(_taches_periode(tout_le_monde, debut, fin, exclure=exclure), plafonds_interventions())
     conges = _jours_conges(tout_le_monde, debut, fin)
     lointains = _jours_secteurs_lointains(debut, fin)
@@ -912,7 +925,9 @@ def disponibilites(config, secteur, type_intervention, horizon=HORIZON_PLANNING,
             ouvert = {demi: any(_demi_faisable(taches.get((qui, jour)), jour, demi, secteur, duree, config, gouv)
                                 is not None
                                 for qui in _pool_du_jour(config, liste, taches, jour, conges, contexte, employe,
-                                                         demi=demi, duree=duree))
+                                                         demi=demi, duree=duree,
+                                                         # Un rendez-vous existant qu'on DÉPLACE garde son technicien.
+                                                         reglage=None if exclure else reglage))
                       for demi in DEMIS}
             matin, apres_midi = ouvert["matin"], ouvert["apres_midi"]
         jours.append({"date": str(jour), "matin": matin, "apres_midi": apres_midi})
@@ -960,26 +975,36 @@ def ordre_affectation(pool, taches, jour, demi, secteur, permis, repartir=False)
 def _candidats(config, jour, demi, secteur, contexte, employe, exclure, duree=None):
     """Qui peut prendre ce rendez-vous, dans l'ordre où l'app les essaie, et leurs tâches du jour.
     -> (employés, tâches). Lève si le secteur a déjà sa journée de la semaine ailleurs."""
-    liste = [employe] if employe else (contexte["employes"] if contexte else _liste_employes(config))
-    tout_le_monde = liste + ([] if contexte or employe else ([config.get("employe_dimanche")]
-                                                             if config.get("employe_dimanche") else []))
+    reglage = list(contexte["employes"]) if contexte else _liste_employes(config)
+    liste = [employe] if employe else reglage
+    tout_le_monde = list(dict.fromkeys(liste + reglage + ([] if contexte or employe else (
+        [config.get("employe_dimanche")] if config.get("employe_dimanche") else []))))
     taches = _fermer_complets(_taches_periode(tout_le_monde, jour, jour, exclure=exclure), plafonds_interventions())
     conges = _jours_conges(tout_le_monde, jour, jour)
     lointains = {} if contexte else _jours_secteurs_lointains(jour, jour)
     if not contexte and not _quota_lointain_ok(lointains, jour, secteur):
         frappe.throw(_("Ce secteur a déjà sa journée cette semaine-là — "
                        "choisissez un autre créneau proposé."))
-    pool = _pool_du_jour(config, liste, taches, jour, conges, contexte, employe, demi=demi, duree=duree)
+    # Un rendez-vous existant qu'on DÉPLACE (`exclure`) garde son technicien imposé, même hors des N du réglage.
+    return _ordre_du_creneau(config, liste, None if exclure else reglage, taches, conges, jour, demi, secteur,
+                             contexte, employe, duree), taches
+
+
+def _ordre_du_creneau(config, liste, reglage, taches, conges, jour, demi, secteur, contexte, employe, duree):
+    """Les techniciens qui peuvent prendre cette demi-journée, dans l'ordre où l'app les essaie — sur des tâches et
+    des congés DÉJÀ lus (une réservation, ou toute la grille des heures)."""
+    pool = _pool_du_jour(config, liste, taches, jour, conges, contexte, employe, demi=demi, duree=duree,
+                         reglage=reglage)
     if employe:
-        return pool, taches
+        return pool
     if contexte:
         # Zone partenaire : un seul gouvernorat par journée, pas de secteurs — la charge seule départage.
         if _repartir(config):
             # Le tri est STABLE : à charge égale, l'ordre de la liste reprend la main.
             pool = sorted(pool, key=lambda e: _charge_demi(taches.get((e, jour)), demi))
-        return pool, taches
+        return pool
     permis = _compagnons(config or {}, secteur) | voisins_ouverts(config or {}, jour, secteur)
-    return ordre_affectation(pool, taches, jour, demi, secteur, permis, _repartir(config)), taches
+    return ordre_affectation(pool, taches, jour, demi, secteur, permis, _repartir(config))
 
 
 def heures_possibles(entree, jour, demi, secteur, duree, config=None, gouvernorat=None):
@@ -1021,6 +1046,71 @@ def heures_du_creneau(config, jour, demi, secteur, type_intervention, exclure=No
                                   gouvernorat if contexte else None):
             out.setdefault(h, qui)
     return sorted(out.items())
+
+
+def heures_des_jours(config, secteur, type_intervention, horizon=HORIZON_PLANNING, exclure=None, contexte=None,
+                     gouvernorat=None, employe=None, duree=None):
+    """MAGASIN, « Heure fixe » (Wassim, 12/12/2026 : « donne un bouton heure fixe et donne les créneaux disponibles en
+    plus de détails […] montre que les techniciens qui peuvent être sélectionnés »). Toute la grille, heure par heure :
+    -> [{"date", "matin": [(datetime, [employés])], "apres_midi": [...]}].
+
+    Les MÊMES règles que la grille des demi-journées et que la réservation (`heures_possibles`, pool du jour) : absents
+    (congé, récupération), journées pleines, plafond d'interventions, secteurs, réglage des techniciens. Les employés
+    d'une heure sont dans l'ordre où l'app les essaierait : le premier est celui qu'elle prendrait seule."""
+    if not DUREES.get(type_intervention):
+        return []
+    duree = cint(duree) or DUREES.get(type_intervention)
+    if not contexte and (not secteur or secteur == HORS_SECTEUR):
+        return []
+    reglage = list(contexte["employes"]) if contexte else _liste_employes(config)
+    liste = [employe] if employe else reglage
+    if not liste:
+        return []
+    debut = premier_jour(config, contexte, type_intervention)
+    fin = add_days(getdate(), horizon)
+    if debut > fin:
+        return []
+    dimanche_inclus = [] if contexte else ([config.get("employe_dimanche")] if config.get("employe_dimanche") else [])
+    tout_le_monde = list(dict.fromkeys(liste + reglage + dimanche_inclus))
+    taches = _fermer_complets(_taches_periode(tout_le_monde, debut, fin, exclure=exclure), plafonds_interventions())
+    conges = _jours_conges(tout_le_monde, debut, fin)
+    lointains = {} if contexte else _jours_secteurs_lointains(debut, fin)
+    gouv = gouvernorat if contexte else None
+    jours, jour = [], debut
+    while jour <= fin:
+        ligne = {"date": str(jour), "matin": [], "apres_midi": []}
+        if contexte or _quota_lointain_ok(lointains, jour, secteur):
+            for demi in DEMIS:
+                heures = {}
+                for qui in _ordre_du_creneau(config, liste, None if exclure else reglage, taches, conges, jour, demi,
+                                             secteur, contexte, employe, duree):
+                    for h in heures_possibles(taches.get((qui, jour)), jour, demi, secteur, duree, config, gouv):
+                        heures.setdefault(h, []).append(qui)
+                ligne[demi] = sorted(heures.items())
+        jours.append(ligne)
+        jour = add_days(jour, 1)
+    return jours
+
+
+def employes_mobilisables(config, contexte=None, type_intervention=None, horizon=HORIZON_PLANNING):
+    """Les techniciens que le magasin peut imposer SELON LE RÉGLAGE (12/12/2026), dans l'ordre de la liste.
+    « Passer au suivant de la liste » ou zone partenaire : toute la liste. « Les premiers de la liste seulement » :
+    ceux qui sont parmi les N premiers PRÉSENTS au moins un jour de la grille (un absent est remplacé par le suivant),
+    plus l'employé du dimanche si le dimanche est ouvert."""
+    liste = employes_fixables(config, contexte)
+    if contexte or _deborder(config) or _nb_actifs(config, liste) >= len(liste):
+        return liste
+    debut, fin = premier_jour(config, None, type_intervention), add_days(getdate(), horizon)
+    taches = _taches_periode(liste, debut, fin) if debut <= fin else {}
+    conges = _jours_conges(liste, debut, fin) if debut <= fin else set()
+    nb, retenus, jour = _nb_actifs(config, liste), set(), debut
+    while jour <= fin and len(retenus) < len(liste):
+        if jour.weekday() != 6:
+            retenus.update([e for e in liste if (e, jour) not in conges and not _est_absent(taches.get((e, jour)))][:nb])
+        jour = add_days(jour, 1)
+    if cint(config.get("autoriser_dimanche")) and config.get("employe_dimanche") in liste:
+        retenus.add(config.get("employe_dimanche"))
+    return [e for e in liste if e in retenus] or liste[:nb]
 
 
 def placer(config, jour, demi, secteur, type_intervention, exclure=None,

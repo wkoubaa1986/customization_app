@@ -910,3 +910,94 @@ class TestPlafondParTechnicien(unittest.TestCase):
             sans_t2 = PL._taches_periode(["Badis"], self.JOUR, self.JOUR, exclure="T2")[("Badis", self.JOUR)]
         self.assertEqual(entree["visites"], 2)                   # la vérification de stock ne compte pas
         self.assertEqual(sans_t2["visites"], 1)                  # la tâche qu'on déplace ne compte pas contre elle-même
+
+
+class TestHeureFixeEtTechniciensDuReglage(unittest.TestCase):
+    """Wassim, 12/12/2026 : « donne un bouton heure fixe et donne les créneaux disponibles en plus de détails […] selon
+    le paramétrage portail RDV, montre que les techniciens qui peuvent être sélectionnés »."""
+
+    JOUR = _dt.date(2027, 1, 5)                  # un mardi
+
+    def _banc(self, nb=2, plafond=PL.MODE_PREMIERS, plafonds=None, conges=()):
+        banc = _Banc(nb, plafond=plafond, conges=conges)
+        banc.plafonds = plafonds or {}
+        return banc
+
+    def _heures(self, banc, employe=None, horizon=0):
+        with mock.patch.object(PL, "premier_jour", lambda *a: self.JOUR), \
+                mock.patch.object(PL, "getdate", lambda *a: a[0] if a else self.JOUR), \
+                mock.patch.object(PL, "voisins_ouverts", lambda *a: set()):
+            jours = PL.heures_des_jours(banc.config, "Secteur 2", "Entretien", horizon=horizon, employe=employe)
+        return [{demi: [(h.strftime("%H:%M"), qui) for h, qui in j[demi]] for demi in PL.DEMIS} for j in jours]
+
+    def _imposer(self, banc, employe, jour=None):
+        import frappe
+        try:
+            return PL.placer(banc.config, jour or self.JOUR, "matin", "Secteur 2", "Entretien", employe=employe)[0]
+        except frappe.ValidationError:
+            frappe.local.message_log = []
+            return None
+
+    def test_chaque_heure_avec_les_techniciens_du_reglage(self):
+        with self._banc() as banc:
+            jour, = self._heures(banc)
+        self.assertEqual(jour["matin"], [(h, ["Badis", "Amine"]) for h in ("09:30", "10:30", "11:30")])
+        self.assertEqual([h for h, _q in jour["apres_midi"]], ["13:30", "14:30", "15:30", "16:30", "17:30"])
+        self.assertTrue(all(qui == ["Badis", "Amine"] for _h, qui in jour["apres_midi"]))     # jamais Sadok ni Jamel
+
+    def test_les_heures_suivent_les_taches_de_chacun(self):
+        with self._banc() as banc:
+            self.assertTrue(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))       # Badis 09:30–10:00
+            jour, = self._heures(banc)
+        self.assertEqual(jour["matin"], [("09:30", ["Amine"]), ("10:30", ["Badis", "Amine"]), ("11:30", ["Badis", "Amine"])])
+
+    def test_absent_complet_ou_a_son_plafond_il_n_est_pas_propose(self):
+        with self._banc(conges={("Badis", self.JOUR)}) as banc:                            # congé : le suivant sort
+            jour, = self._heures(banc)
+            self.assertEqual(jour["matin"][0], ("09:30", ["Amine", "Sadok"]))
+        with self._banc(plafonds={"Badis": 1}) as banc:                                     # plafond atteint
+            self.assertTrue(banc.placer(self.JOUR, "apres_midi", "Secteur 2", "Entretien"))
+            jour, = self._heures(banc)
+            self.assertTrue(all(qui == ["Amine"] for _h, qui in jour["matin"] + jour["apres_midi"]))
+        with self._banc(nb=1) as banc:                                                      # journée pleine
+            for demi, n in (("matin", 3), ("apres_midi", 5)):
+                for _ in range(n):
+                    self.assertTrue(banc.placer(self.JOUR, demi, "Secteur 2", "Entretien"))
+            jour, = self._heures(banc)
+            self.assertEqual((jour["matin"], jour["apres_midi"]), ([], []))
+
+    def test_la_grille_d_un_technicien_impose(self):
+        with self._banc() as banc:
+            jour, = self._heures(banc, employe="Amine")
+            self.assertEqual(jour["matin"][0], ("09:30", ["Amine"]))
+            self.assertEqual(self._heures(banc, employe="Sadok"), [{"matin": [], "apres_midi": []}])
+
+    def test_un_technicien_impose_doit_sortir_selon_le_reglage(self):
+        with self._banc() as banc:                                   # 2 mobilisables, les premiers seulement
+            self.assertEqual(self._imposer(banc, "Amine"), "Amine")
+            self.assertIsNone(self._imposer(banc, "Sadok"))
+        with self._banc(conges={("Badis", self.JOUR)}) as banc:      # Badis absent : Amine et Sadok sortent
+            self.assertEqual(self._imposer(banc, "Sadok"), "Sadok")
+            self.assertIsNone(self._imposer(banc, "Jamel"))
+        with self._banc(plafond=PL.MODE_SUIVANTS) as banc:           # « passer au suivant » : toute la liste
+            self.assertEqual(self._imposer(banc, "Jamel"), "Jamel")
+
+    def test_un_rendez_vous_deplace_garde_son_technicien_impose(self):
+        with self._banc() as banc:
+            qui, _debut, _duree = PL.placer(banc.config, self.JOUR, "matin", "Secteur 2", "Entretien",
+                                            employe="Sadok", exclure="Tache-1")
+        self.assertEqual(qui, "Sadok")
+
+    def test_techniciens_proposes_au_magasin(self):
+        def liste(banc):
+            with mock.patch.object(PL, "premier_jour", lambda *a: self.JOUR), \
+                    mock.patch.object(PL, "getdate", lambda *a: a[0] if a else self.JOUR):
+                return PL.employes_mobilisables(banc.config, horizon=6)
+        with self._banc() as banc:
+            self.assertEqual(liste(banc), ["Badis", "Amine"])
+        with self._banc(conges={("Badis", self.JOUR + _dt.timedelta(days=2))}) as banc:
+            self.assertEqual(liste(banc), ["Badis", "Amine", "Sadok"])        # il remplace Badis un jour
+        with self._banc(plafond=PL.MODE_SUIVANTS) as banc:
+            self.assertEqual(liste(banc), ["Badis", "Amine", "Sadok", "Jamel"])
+        with self._banc(nb=0) as banc:                                        # pas de plafond de personnes
+            self.assertEqual(liste(banc), ["Badis", "Amine", "Sadok", "Jamel"])

@@ -1122,11 +1122,12 @@ def _options_magasin(session, config, contexte, employe=None, heure=None):
     return employe, heure
 
 
-def _employes_fixables(config, contexte):
-    """[{employe, nom}] — les techniciens du réglage encore ACTIFS, dans l'ordre du réglage."""
+def _employes_fixables(config, contexte, type_intervention=None):
+    """[{employe, nom}] — les techniciens que le RÉGLAGE fait sortir (12/12/2026 : « selon le paramétrage, montre que
+    les techniciens qui peuvent être sélectionnés »), encore ACTIFS, dans l'ordre du réglage."""
     from customization_app import portail_rdv_planning as planning
 
-    ids = planning.employes_fixables(config, contexte)
+    ids = planning.employes_mobilisables(config, contexte, type_intervention)
     if not ids:
         return []
     noms = dict(frappe.get_all("Employee", filters={"name": ["in", ids], "status": "Active"},
@@ -1309,7 +1310,7 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
     # Un rendez-vous « Employé fixe » se déplace chez le MÊME technicien, que ce soit le client ou le magasin qui
     # le déplace ; une nouvelle réservation ne reçoit un technicien imposé que du magasin.
     employe = _employe_fixe_de(doc) if doc else _options_magasin(session, config, contexte, employe)[0]
-    magasin = {"employes": _employes_fixables(config, contexte), "employe": employe or ""} \
+    magasin = {"employes": _employes_fixables(config, contexte, type_intervention), "employe": employe or ""} \
         if session.get("agent") and not hors else {}
     # La durée de la MACHINE prime (12/12/2026) ; plus longue qu'une demi-journée, ou machine décochée dans « Machines
     # réservables en ligne », l'écran le dit au lieu de montrer une grille vide — ou pire, de réserver 75 min pour une
@@ -1365,6 +1366,39 @@ def heures(jeton, adresse, type_intervention, date, demi_journee, employe=None, 
     noms = dict(frappe.get_all("Employee", filters={"name": ["in", list({e for _h, e in possibles}) or [""]]},
                                fields=["name", "employee_name"], as_list=True))
     return {"heures": [{"heure": h.strftime("%H:%M"), "employe": noms.get(e) or e} for h, e in possibles]}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def heures_jours(jeton, adresse, type_intervention, employe=None, commande=None):
+    """MAGASIN SEULEMENT — bouton « Heure fixe » (12/12/2026) : toute la grille heure par heure, chaque heure avec les
+    techniciens qui peuvent la prendre (le premier est celui que l'app prendrait). Mêmes règles que la grille et que
+    la réservation : rien n'est proposé ici que `reserver` refuserait."""
+    from customization_app import portail_rdv_planning as planning
+
+    config = _config()
+    session = _session(jeton, adresse=adresse, commande=commande, type_intervention=type_intervention)
+    if not session.get("agent") or frappe.session.user in (None, "", "Guest"):
+        frappe.throw(_("Le choix de l'heure est réservé au magasin."), frappe.PermissionError)
+    doc_adresse = _adresse_du_client(session["client"], adresse)
+    secteur = doc_adresse.get("custom_secteur")
+    gouvernorat = doc_adresse.get("custom_state_s") or doc_adresse.get("state")
+    contexte = planning.contexte_partenaire(config, gouvernorat)
+    if (not secteur or secteur == planning.HORS_SECTEUR) and not contexte:
+        return {"jours": []}
+    employe = _options_magasin(session, config, contexte, employe)[0]
+    duree, categories = _machine_rdv(session["client"], type_intervention, _commande_du_client(session, commande))
+    if _refus_en_ligne(planning, duree, categories, employe):
+        return {"jours": []}
+    jours = planning.heures_des_jours(config, secteur, type_intervention, contexte=contexte, gouvernorat=gouvernorat,
+                                      employe=employe, duree=duree)
+    ids = {e for j in jours for demi in planning.DEMIS for _h, qui in j[demi] for e in qui}
+    noms = dict(frappe.get_all("Employee", filters={"name": ["in", list(ids) or [""]]},
+                               fields=["name", "employee_name"], as_list=True))
+    return {"horaires": planning.fenetres_libellees(), "jours": [
+        {"date": j["date"], **{demi: [{"heure": h.strftime("%H:%M"),
+                                       "employes": [{"employe": e, "nom": noms.get(e) or e} for e in qui]}
+                                      for h, qui in j[demi]] for demi in planning.DEMIS}}
+        for j in jours if j["matin"] or j["apres_midi"]]}
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
