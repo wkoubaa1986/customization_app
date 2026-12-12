@@ -1,8 +1,7 @@
 """Optimisation des tournées d'une journée (calendrier des tâches, demande du 02/10/2026).
 
-Pour un jour donné, les tâches de terrain des employés QUI TRAVAILLENT CE JOUR-LÀ sont redistribuées et
-réordonnées entre eux pour que chacun roule moins : départ et retour au Magasin, journée bornée par le réglage,
-durée de chaque intervention respectée.
+Pour un jour donné, les tournées des employés du portail RDV sont réordonnées pour que chacun roule moins.
+Seuls les techniciens peuvent échanger des tâches. Les autres calendriers restent inchangés.
 
 - Déplaçables : les types du réglage (Entretien, Réparation, Installation, Visite, Livraison), sauf une
   réparation dans les locaux d'Aquaworld (`dans_local`) et sauf une tâche épinglée (`custom_tournee_fixe`).
@@ -999,12 +998,21 @@ def retablir_chevauchements(employes: list, recalculer, tours: int = 6):
     return list(retablis.values()), dernier, chevauchements_proposes(employes)
 
 
-def tous_les_techniciens() -> list:
-    """Les employés actifs dont le compte porte le rôle « Technicien » — ceux entre qui une tâche peut changer de main."""
-    return frappe.db.sql_list("""select distinct e.name
-        from tabEmployee e join tabUser u on u.name=e.user_id and u.enabled=1
-        join `tabHas Role` r on r.parent=u.name and r.parenttype='User' and r.role='Technicien'
-        where e.status='Active' order by e.employee_name""")
+def _employes_rdv() -> set:
+    """Calendriers du magasin, y compris les suivants de la liste et l'employé du dimanche.
+
+    Comme pour une affectation par le magasin, le plafond de réservation ne s'applique pas.
+    Le portail utilise l'employé par défaut seulement si la liste est vide.
+    """
+    portail = "Config Portail RDV"
+    reglage = frappe.db.get_singles_dict(portail) or {}
+    employes = set(PL.employes_fixables(reglage))
+    if reglage.get("employe_dimanche"):
+        employes.add(reglage["employe_dimanche"])
+    # Un partenaire garde sa zone, même s'il figure aussi dans la liste du magasin.
+    partenaires = frappe.get_all("Portail RDV Partenaire", filters={"parent": portail, "parenttype": portail},
+                                 pluck="employe")
+    return employes.difference(partenaires)
 
 
 def absents_du_jour(jour, employes) -> set:
@@ -1132,8 +1140,7 @@ def reglages_calcul():
 
 @frappe.whitelist()
 def employes_du_jour(date):
-    """Les employés qui ont des tâches ce jour-là (hors exclus du réglage), pour choisir qui entre dans
-    l'optimisation et d'où chacun part : Magasin, ou son domicile s'il est réglé."""
+    """Les calendriers du jour. Ceux hors portail ou exclus restent visibles en lecture seule."""
     _superviseur()
     jour = getdate(date)
     cfg = config()
@@ -1143,27 +1150,28 @@ def employes_du_jour(date):
                               and ifnull(custom_choix_du_staff, '') != '' and custom_type_dintervention not in %(hors)s
                             group by custom_choix_du_staff""",
                          {"d": "%s 00:00:00" % jour, "f": "%s 23:59:59" % jour, "hors": TYPES_HORS_JOURNEE}, as_dict=True)
-    noms = {e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", [r.employe for r in rows] or [""]]}, fields=["name", "employee_name"])}
-    detail = _taches_par_employe(jour, cfg)
-    techniciens = employes_techniciens([r.employe for r in rows])
-    # Un technicien SANS tâche ce jour-là était invisible : impossible de lui confier celles d'un collègue surchargé
-    # (12/12/2026). Il est proposé, décoché ; un absent (congé, récupération) est montré, décoché, et le reste.
+    rdv = _employes_rdv()
+    autorises = rdv - cfg["exclus"]
+    detail = _taches_par_employe(jour, cfg, autorises)
+    techniciens = employes_techniciens(autorises)
+    # Seul un technicien du portail peut recevoir une première tâche. Il est proposé décoché.
     avec = {r.employe for r in rows}
-    sans = [e for e in tous_les_techniciens() if e not in avec and e not in cfg["exclus"]]
-    noms.update({e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", sans or [""]]}, fields=["name", "employee_name"])})
-    absents_jour = absents_du_jour(jour, avec | set(sans))
-    lignes = [(r.employe, cint(r.n)) for r in rows] + [(e, 0) for e in sans if e not in absents_jour]
+    absents_jour = absents_du_jour(jour, autorises)
+    sans = techniciens - avec - absents_jour
+    noms = {e.name: e.employee_name for e in frappe.get_all(
+        "Employee", filters={"name": ["in", sorted(avec | sans) or [""]]}, fields=["name", "employee_name"])}
+    lignes = [(r.employe, cint(r.n)) for r in rows] + [(e, 0) for e in sans]
     out = [{"employe": e, "nom": noms.get(e, e), "taches": n, "mobiles": sum(t["mobile"] for t in detail.get(e, [])),
-            "technicien": e in techniciens or not n,
+            "technicien": e in techniciens, "hors_rdv": e not in rdv,
             "exclu": e in cfg["exclus"], "absent": e in absents_jour, "sans_tache": not n, "domicile": e in cfg["departs"],
             "debut": _hm(cfg["horaires"].get(e, (cfg["debut"], cfg["fin"]))[0]),
             "fin": _hm(cfg["horaires"].get(e, (cfg["debut"], cfg["fin"]))[1]),
             "horaire_propre": e in cfg["horaires"], "liste": detail.get(e, [])} for e, n in lignes]
-    out.sort(key=lambda e: (e["exclu"] or e["absent"], e["sans_tache"], e["nom"]))
+    out.sort(key=lambda e: (e["hors_rdv"] or e["exclu"], e["absent"], e["sans_tache"], e["nom"]))
     return out
 
 
-def _taches_par_employe(jour, cfg) -> dict:
+def _taches_par_employe(jour, cfg, autorises) -> dict:
     """Les tâches du jour de chaque employé pour la fenêtre : heure, type, client, adresse, et si elle peut
     bouger (sinon pourquoi : épinglée, pas ouverte, type hors tournée, réparation au local, sans position)."""
     taches = frappe.get_all(TACHE, filters={"starts_on": ["between", ["%s 00:00:00" % jour, "%s 23:59:59" % jour]],
@@ -1183,9 +1191,15 @@ def _taches_par_employe(jour, cfg) -> dict:
             continue
         d, f = get_datetime(t.starts_on), get_datetime(t.ends_on) if t.ends_on else None
         _, promesse_depassee = _promesse_actuelle(t)
-        pos = coordonnees_tache(t, centres)
+        # Pas de recherche de position pour une tournée hors calcul. Un renfort du
+        # magasin peut toutefois avoir besoin du lieu de cette intervention.
+        chef = t.custom_choix_du_staff
+        concerne = chef in autorises or not autorises.isdisjoint(equipes.get(t.name, ()))
+        pos = coordonnees_tache(t, centres) if concerne else None
         heure_fixe, employe_fixe = cint(t.get(HEURE_FIXE)), cint(t.get(EMPLOYE_FIXE))
-        if heure_fixe and employe_fixe:
+        if chef not in autorises:
+            motif = "exclu par le réglage" if chef in cfg["exclus"] else "hors app RDV"
+        elif heure_fixe and employe_fixe:
             motif = "📌 heure et employé fixes"
         elif t.status != "Open":
             motif = "statut « %s »" % t.status
@@ -1274,10 +1288,14 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     version = _version_journee(jour, calcule_le)
     cfg = config()
     budget = BudgetCalcul(debut_calcul, cfg.get("budget_calcul_secondes", BUDGET_DEFAUT))
-    # Choix de l'écran : qui entre dans l'optimisation, et d'où il part (« magasin » / « domicile »).
+    # Une sélection de l'écran ne peut que restreindre les calendriers du portail.
+    autorises = _employes_rdv() - cfg["exclus"]
     brut = frappe.parse_json(employes) if isinstance(employes, str) else (employes or [])
-    choix = {c["employe"]: (c.get("depart") or "magasin") for c in brut if c.get("employe")}
-    horaires_choisis = {c["employe"]: (_minutes(c.get("debut"), 0) or None, _minutes(c.get("fin"), 0) or None) for c in brut if c.get("employe")}
+    selection = [c for c in brut if c.get("employe") in autorises]
+    choix = {c["employe"]: (c.get("depart") or "magasin") for c in selection}
+    horaires_choisis = {c["employe"]: (_minutes(c.get("debut"), 0) or None, _minutes(c.get("fin"), 0) or None) for c in selection}
+    # Si toute la sélection est devenue inéligible, ne surtout pas relancer sur tout le monde.
+    retenus = set(choix) if brut else autorises
     taches = frappe.get_all(TACHE, filters={"starts_on": ["between", ["%s 00:00:00" % jour, "%s 23:59:59" % jour]],
                                            "status": ["!=", "Cancelled"], "custom_choix_du_staff": ["is", "set"]},
                             fields=["name", "custom_choix_du_staff", "custom_type_dintervention", "starts_on", "ends_on", "temps",
@@ -1287,10 +1305,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                             order_by="starts_on asc", limit_page_length=0)
     par_nom = {t.name: t for t in taches}
     if choix:
-        # Inutile de relire la liste de l'écran et de géocoder une deuxième fois toute la journée.
-        decoches = {t.custom_choix_du_staff for t in taches} - set(choix)
-        cfg = dict(cfg, exclus=set(cfg["exclus"]) | decoches,
-                   departs={e: p for e, p in cfg["departs"].items() if choix.get(e) == "domicile"})
+        cfg = dict(cfg, departs={e: p for e, p in cfg["departs"].items() if choix.get(e) == "domicile"})
     centres = _centres_secteurs()
     base = jour.strftime("%Y-%m-%d")
     points, arrets, avert = [cfg["depot"]], [], []
@@ -1298,10 +1313,10 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     # tâche ne leur est jamais confiée (12/12/2026 : celles d'un collègue leur étaient données). Hors du calcul par
     # défaut ; coché exprès à l'écran (il travaille quand même : la récupération notée n'est pas toujours la bonne),
     # l'absent garde SES tâches, remises dans le bon ordre, et rien d'autre — ni reçu, ni donné.
-    absents_jour = absents_du_jour(jour, {t.custom_choix_du_staff for t in taches} | set(choix))
+    absents_jour = absents_du_jour(jour, autorises)
     absents_coches = absents_jour & set(choix)
     if absents_jour:
-        cfg = dict(cfg, exclus=set(cfg["exclus"]) | (absents_jour - absents_coches))
+        retenus = retenus - (absents_jour - absents_coches)
         for e in sorted(absents_jour):
             n = sum(1 for t in taches if t.custom_choix_du_staff == e and t.status == "Open"
                     and t.custom_type_dintervention not in TYPES_HORS_JOURNEE)
@@ -1311,10 +1326,10 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             elif n:
                 avert.append(_("{0} est absent ce jour-là (congé ou récupération) : ses {1} tâche(s) ouverte(s) restent à son nom, à confier à quelqu’un d’autre à la main.").format(nom, n))
     # Techniciens cochés qui n'ont AUCUNE tâche ce jour-là : ils entrent dans le calcul pour en recevoir.
-    libres = {e for e in employes_techniciens(list(choix)) if e not in cfg["exclus"] and e not in absents_jour} if choix else set()
+    libres = (employes_techniciens(choix) & retenus) - absents_jour if choix else set()
     controle_position = controle_localisation_actif()
     candidates = [t for t in taches if t.custom_type_dintervention not in TYPES_HORS_JOURNEE
-                  and t.custom_choix_du_staff not in cfg["exclus"]]
+                  and t.custom_choix_du_staff in retenus]
     from customization_app import renfort as RF
     equipes = RF.renforts_des_taches([t.name for t in taches if t.custom_type_dintervention not in TYPES_HORS_JOURNEE])
     # Les recherches de coordonnées en ligne sont faites au chargement de l'écran ou par le préchauffage.
@@ -1323,8 +1338,8 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     frappe.flags.tournee_sans_reseau = True
     try:
         positions = {t.name: coordonnees_tache(t, centres) for t in candidates}
-        for nom in equipes:
-            if nom not in positions:
+        for nom, renforts in equipes.items():
+            if nom not in positions and not retenus.isdisjoint(renforts):
                 positions[nom] = coordonnees_tache(par_nom[nom], centres)
     finally:
         frappe.flags.tournee_sans_reseau = ancien_sans_reseau
@@ -1360,10 +1375,10 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     for t in taches:
         if t.custom_type_dintervention in TYPES_HORS_JOURNEE:
             continue
-        if t.custom_choix_du_staff in cfg["exclus"] or t.custom_choix_du_staff in sans_position:
-            # Le chef d'équipe n'est pas dans le calcul (décoché, exclu, absent, sans position) : sa tâche ne bouge pas,
+        if t.custom_choix_du_staff not in retenus or t.custom_choix_du_staff in sans_position:
+            # Le chef d'équipe n'est pas dans le calcul (hors RDV, décoché, exclu, absent, sans position) : sa tâche ne bouge pas,
             # mais son renfort y est à cette heure-là — il lui faut son arrêt fixe.
-            if equipes.get(t.name):
+            if not retenus.isdisjoint(equipes.get(t.name, ())):
                 pos = positions.get(t.name) or (cfg["depot"][0], cfg["depot"][1], "dépôt")
                 hors_calcul.append(_arret(t, pos, False, None))
             continue
@@ -1405,7 +1420,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     if not employes:
         return {"date": str(jour), "employes": [], "deplacees": 0, "decalees": 0, "conservees_sans_position": conservees,
                 "applicable": False, "calcule_le": str(calcule_le), "version_journee": version, "budget_epuise": budget.epuise,
-                "message": avert[0] if avert and (conservees or absents_jour) else _("Aucun employé n’a de tâche de terrain ce jour-là.")}
+                "message": avert[0] if avert and (conservees or absents_jour) else _("Aucune tournée à optimiser pour les employés du portail RDV retenus ce jour-là.")}
     noms = {e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", sorted(set(employes) | {a["renfort_de"] for a in arrets if a.get("renfort_de")})]}, fields=["name", "employee_name"])}
     techniciens = employes_techniciens(employes) - absents_jour          # un absent ne reçoit ni ne donne rien
     vehicules_techniciens = [v for v, e in enumerate(employes) if e in techniciens]
@@ -2048,6 +2063,16 @@ def appliquer(date, plan, prevenir=0, fenetre=None, calcule_le=None, version_jou
     maintenant = minute_courante(jour)
     lignes = [_ligne_application(documents[p["tache"]], p, jour, limite_horaire, maintenant) for p in plan]
     plan = [p for p in lignes if p is not None]
+    # La liste et les exclusions peuvent changer sans modifier la version des tâches.
+    # Contrôler aussi les simples décalages et les renforts avant la première écriture.
+    from customization_app import renfort as RF
+    autorises = _employes_rdv() - cfg_application["exclus"]
+    for ligne in plan:
+        doc = documents[ligne["tache"]]
+        if doc.custom_choix_du_staff not in autorises or ligne["employe"] not in autorises:
+            frappe.throw(_("{0} concerne un employé hors app RDV ou exclu de l’optimisation. Recalculez la journée.").format(doc.name))
+        if RF.renforts(doc):
+            frappe.throw(_("{0} est une tâche d’équipe et doit garder son heure et son employé.").format(doc.name))
     transferts = [p for p in plan if p["employe"] != documents[p["tache"]].custom_choix_du_staff]
     participants = {e for p in transferts for e in (p["employe"], documents[p["tache"]].custom_choix_du_staff)}
     techniciens = employes_techniciens(participants)

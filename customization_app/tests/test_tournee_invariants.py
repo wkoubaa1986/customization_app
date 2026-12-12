@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime
 import random
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from customization_app import tournee_optimisation as T
 
@@ -181,6 +181,34 @@ class TestRenfortHorsCalcul(unittest.TestCase):
         self.assertEqual(T.arrets_renfort([self._a("EQUIPE", "JAMEL")], {"EQUIPE": ["SADOK"]}, [(36.8, 10.18)]), [])
 
 
+class TestCalendriersPortail(unittest.TestCase):
+    def _lire(self, disponibles, partenaires=(), **reglage):
+        import frappe
+
+        def table(doctype, filters, **kwargs):
+            self.assertEqual(filters["parent"], "Config Portail RDV")
+            if doctype == "Portail RDV Employe":
+                return [frappe._dict(employe=e) for e in disponibles]
+            self.assertEqual(doctype, "Portail RDV Partenaire")
+            return list(partenaires)
+
+        with patch.object(frappe, "db", Mock()) as db, patch.object(frappe, "get_all", side_effect=table):
+            db.get_singles_dict.return_value = reglage
+            resultat = T._employes_rdv()
+            db.get_singles_dict.assert_called_once_with("Config Portail RDV")
+            return resultat
+
+    def test_toute_la_liste_plus_dimanche_sans_plafond_ni_partenaire(self):
+        liste = self._lire(["A", "B", "C", "D", "B"], partenaires=["P", "D"], nb_employes=2,
+                           employe_dimanche="E", employe_defaut="F")
+        self.assertEqual(liste, {"A", "B", "C", "E"})
+
+    def test_liste_vide_meme_repli_que_le_portail(self):
+        self.assertEqual(self._lire([], employe_defaut="A", employe_dimanche="B"), {"A", "B"})
+        self.assertEqual(self._lire([], employe_dimanche="B"), {"B"})
+        self.assertEqual(self._lire([]), set())
+
+
 # ───────────────────────────── journées fabriquées ─────────────────────────────
 
 EST, OUEST, NORD = (36.870, 10.300), (36.865, 10.075), (36.905, 10.190)
@@ -215,7 +243,8 @@ class _Journee(unittest.TestCase):
         # Les techniciens du scénario ; aucun rôle réel n'est modifié.
         self.techniciens = set()
         self._poser(patch.object(T, "employes_techniciens", side_effect=lambda employes: {e for e in employes if e in self.techniciens}))
-        self._poser(patch.object(T, "tous_les_techniciens", side_effect=lambda: sorted(self.techniciens)))
+        self.rdv = set(self.emps)
+        self._poser(patch.object(T, "_employes_rdv", side_effect=lambda: set(self.rdv)))
         self.minute = None                # journée à venir, sauf scénario contraire
         self._poser(patch.object(T, "minute_courante", side_effect=lambda jour, maintenant=None: self.minute))
         self.client = frappe.db.get_value("Customer", {"disabled": 0}, "name")
@@ -312,6 +341,90 @@ class _Journee(unittest.TestCase):
                 heure_fixe, employe_fixe = tirage < 0.30, 0.20 < tirage < 0.45
                 type_ = "Installation" if k in (1, 3) and alea.random() < 0.4 else alea.choice(("Entretien", "Entretien", "Livraison"))
                 self._tache("%d%d" % (i, k), e, heure, lieu, type_, int(heure_fixe), int(employe_fixe))
+
+
+class TestPerimetrePortail(_Journee):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.hors, self.exclu = self.emps
+        self.rdv.remove(self.hors)
+        self.cfg["exclus"].add(self.exclu)
+        self.techniciens = set(self.emps)
+
+    def test_seuls_les_techniciens_du_portail_non_exclus_sont_proposes_sans_tache(self):
+        self.techniciens.remove(self.a)
+        ligne, = T.employes_du_jour(self.JOUR)
+        self.assertEqual((ligne["employe"], ligne["sans_tache"]), (self.b, True))
+
+    def test_ecran_et_calcul_avec_ou_sans_selection(self):
+        self.techniciens.remove(self.a)  # parcours individuel autorisé
+        visite = self._tache("A", self.a, "15:00")
+        self._tache("H", self.hors, "11:00")
+        self._tache("X", self.exclu, "09:00")
+        with patch.object(T, "coordonnees_tache", wraps=T.coordonnees_tache) as lire:
+            lignes = {e["employe"]: e for e in T.employes_du_jour(self.JOUR)}
+            self.assertTrue(lignes[self.hors]["hors_rdv"])
+            self.assertFalse(lignes[self.exclu]["hors_rdv"])
+            self.assertTrue(lignes[self.exclu]["exclu"])
+            self.assertFalse(lignes[self.a]["technicien"])
+            self.assertTrue(lignes[self.b]["sans_tache"])
+            for e in (self.hors, self.exclu):
+                self.assertEqual(lignes[e]["mobiles"], 0)
+                self.assertFalse(lignes[e]["liste"][0]["mobile"])
+            for p in (T.proposer(self.JOUR), self._proposer([self.a, self.hors, self.exclu])):
+                self.assertEqual([e["employe"] for e in p["employes"]], [self.a])
+                self._invariants(p, [visite])
+            self.assertEqual({appel.args[0].name for appel in lire.call_args_list}, {visite})
+
+    def test_une_selection_devenue_hors_portail_ne_reactive_personne(self):
+        self._tache("A", self.a, "09:00")
+        with patch.object(T, "matrice") as matrice:
+            p = self._proposer([self.hors, self.exclu])
+            self.rdv.clear()
+            sans_portail = T.proposer(self.JOUR)
+        matrice.assert_not_called()
+        for r in (p, sans_portail):
+            self.assertEqual(r["employes"], [])
+            self.assertFalse(r["applicable"])
+            self.assertIn("portail RDV", r["message"])
+
+    def test_chef_hors_portail_creneau_du_renfort_bloque_meme_sans_tache_propre(self):
+        equipe = self._tache("EQ", self.hors, "10:00", fin="12:00")
+        visite = self._tache("A", self.a, "10:15")
+        with patch("customization_app.renfort.renforts_des_taches", return_value={equipe: [self.b, self.exclu]}):
+            p = self._proposer(self.emps)
+        self._invariants(p, [visite])
+        self.assertEqual({e["employe"] for e in p["employes"]}, {self.a, self.b})
+        renfort, = [a for a in self._arrets(p) if a.get("renfort_de")]
+        self.assertEqual((renfort["employe"], renfort["debut"], renfort["fin"], renfort["fixe"]),
+                         (self.b, "10:00", "12:00", True))
+
+    def test_application_refuse_origine_cible_ou_decalage_hors_perimetre_sans_ecriture(self):
+        import frappe
+        premier = self._tache("A", self.a, "09:00")
+        second = self._tache("B", self.b, "15:00")
+        p = self._proposer([self.a, self.b])
+        version = dict(calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+        valide = dict(tache=premier, employe=self.a, starts_on=self.JOUR + " 10:00:00")
+        # Changement du réglage pendant que le plan est ouvert, sans modifier la journée.
+        self.rdv.remove(self.b)
+        for nom, cible in ((second, self.b), (second, self.a), (premier, self.b), (premier, self.exclu)):
+            plan = [dict(tache=nom, employe=cible, starts_on=self.JOUR + " 14:30:00")]
+            if nom == second:
+                plan.insert(0, valide)
+            with self.subTest(nom=nom, cible=cible), self.assertRaisesRegex(frappe.ValidationError, "hors app RDV"):
+                T.appliquer(self.JOUR, plan, fenetre=0, **version)
+        self.assertEqual(str(frappe.db.get_value(T.TACHE, premier, "starts_on"))[11:16], "09:00")
+        self.assertEqual(str(frappe.db.get_value(T.TACHE, second, "starts_on"))[11:16], "15:00")
+
+    def test_un_plan_force_ne_decale_pas_un_renfort_hors_portail(self):
+        import frappe
+        nom = self._tache("EQ", self.a, "10:00", renfort=[{"employe": self.hors}])
+        instant = frappe.utils.now_datetime()
+        version = T._version_journee(T.getdate(self.JOUR), instant)
+        with self.assertRaisesRegex(frappe.ValidationError, "tâche d’équipe"):
+            T.appliquer(self.JOUR, [dict(tache=nom, starts_on=self.JOUR + " 11:00:00")], fenetre=0,
+                        calcule_le=str(instant), version_journee=version)
 
 
 class TestProtectionJournee(_Journee):

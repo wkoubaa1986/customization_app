@@ -31,6 +31,7 @@
   "sec_regles",
   "types_mobiles",
   "col_regles",
+  "source_employes_rdv",
   "employes_exclus",
   "pointes",
   "sec_prevenir",
@@ -211,9 +212,15 @@
    "fieldtype": "Column Break"
   },
   {
+   "fieldname": "source_employes_rdv",
+   "fieldtype": "HTML",
+   "options": "<p>L’optimisation reprend toute la liste « Employés disponibles » de <a href=\"/app/config-portail-rdv\">Config Portail RDV</a> (ou l’employé par défaut si elle est vide) et l’employé du dimanche. Les partenaires et les employés exclus ci-dessous gardent leur calendrier.</p>",
+   "read_only": 1
+  },
+  {
    "fieldname": "employes_exclus",
    "fieldtype": "Table MultiSelect",
-   "label": "Employés jamais réaffectés",
+   "label": "Employés exclus de l’optimisation",
    "options": "Config Optimisation Tournees Exclu"
   },
   {
@@ -381,7 +388,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-22 14:00:00.000000",
+ "modified": "2026-12-12 16:34:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Optimisation Tournees",

@@ -1,8 +1,8 @@
 /**
  * « 🗺️ Optimiser la journée » — calendrier des tâches (demande du 02/10/2026).
  *
- * Pour le jour affiché, redistribue et réordonne les tâches de terrain entre les employés qui travaillent
- * ce jour-là, pour réduire les trajets. Les transferts et l’équilibrage de charge sont réservés aux techniciens.
+ * Pour le jour affiché, réordonne les tournées des employés du portail RDV.
+ * Les transferts et l’équilibrage de charge sont réservés aux techniciens.
  * La proposition se lit d'abord — par employé, avant / après, tâches déplacées ou décalées, itinéraire
  * Google Maps — et ne s'écrit qu'au bouton « Appliquer ».
  *
@@ -269,7 +269,9 @@
     let proposition = null;
     let revision = 0, calculEnCours = false, chargementEnCours = true, chargementId = 0, ferme = false, parametresTouches = false;
     const masquerApplication = () => d.get_secondary_btn().addClass("hide").prop("disabled", true).off("click");
-    const actualiserBouton = () => d.get_primary_btn().prop("disabled", calculEnCours || chargementEnCours || !d.get_value("date"))
+    const horsCalcul = e => e.hors_rdv || e.exclu;
+    const actualiserBouton = () => d.get_primary_btn().prop("disabled", calculEnCours || chargementEnCours || !d.get_value("date")
+      || !d.fields_dict.employes.$wrapper.find("input[type=checkbox]:enabled").length)
       .text(calculEnCours ? "Calcul en cours…" : chargementEnCours ? "Chargement…" : !d.get_value("date") ? "Choisir une date" : "Calculer");
     const invalider = (message = "Paramètres modifiés. Cliquez sur Calculer pour actualiser la proposition.") => {
       revision += 1;
@@ -289,7 +291,7 @@
           description: "Si tout ne tient pas, la journée peut finir jusqu’à autant plus tard (seulement si nécessaire). 0 = fin stricte ; une fin saisie pour un employé reste stricte." },
         { fieldtype: "Column Break" },
         { fieldtype: "HTML", fieldname: "aide", options: `<div style="margin-top:26px;display:flex;gap:12px;align-items:flex-start">
-          <div class="text-muted" style="font-size:12px;flex:1">Les employés qui ont des tâches ce jour-là participent ; un technicien sans tâche est proposé décoché (cochez-le pour lui en confier), un employé noté absent aussi (il ne reçoit jamais rien). La redistribution se fait uniquement entre employés ayant le rôle Technicien ; les autres gardent leurs tâches. L’équilibrage porte sur les interventions, trajets, stationnement et rangement, hors attente et pause. « Heure fixe » garde l’heure ; « Employé fixe » garde l’employé. Le planning change uniquement après « Appliquer ».</div>
+          <div class="text-muted" style="font-size:12px;flex:1">Seuls les calendriers du portail RDV participent, sauf les partenaires et les employés exclus. Les créneaux en équipe restent réservés, même si le chef est hors calcul. Seuls les techniciens présents peuvent échanger des tâches. L’équilibrage tient compte des interventions, des trajets, du stationnement et du rangement. Les heures et employés fixes sont respectés. Le planning change uniquement après « Appliquer ».</div>
           <a class="btn btn-default btn-xs" href="/app/config-optimisation-tournees" target="_blank" title="Magasin, heures, pause, stationnement, heures de pointe, types, exclus, domiciles" style="white-space:nowrap">⚙️ Réglages</a></div>` },
         { fieldtype: "Section Break", label: "Employés du jour" },
         { fieldtype: "HTML", fieldname: "employes" },
@@ -307,7 +309,7 @@
           const $e = $(el);
           // Les heures ne sont envoyées que si vous les avez touchées : saisies, elles sont VOULUES (la journée
           // s'arrête là, le reste va ailleurs) ; sinon la journée s'étend au travail déjà planifié.
-          if ($e.find("input[type=checkbox]").is(":checked")) choix.push({ employe: $e.attr("data-emp"), depart: $e.find("select").val(),
+          if ($e.find("input[type=checkbox]").is(":enabled:checked")) choix.push({ employe: $e.attr("data-emp"), depart: $e.find("select").val(),
             debut: $e.find("input[data-debut]").attr("data-modifie") ? $e.find("input[data-debut]").val() || null : null,
             fin: $e.find("input[data-fin]").attr("data-modifie") ? $e.find("input[data-fin]").val() || null : null });
         });
@@ -397,20 +399,24 @@
       try {
       const liste = (await frappe.call({ method: API + "employes_du_jour", args: { date } })).message || [];
       if (ferme || demande !== chargementId || d.get_value("date") !== date) return;
-      d.fields_dict.employes.$wrapper.html(liste.length ? `<div class="text-muted" style="font-size:12px;margin-bottom:4px">Cochez qui entre dans l’optimisation et d’où chacun part et revient. Un employé décoché garde ses tâches telles quelles.</div>
+      const disponible = liste.some(e => !horsCalcul(e));
+      if (!disponible) invalider("Aucune tournée à optimiser pour les employés du portail RDV ce jour-là.");
+      d.fields_dict.employes.$wrapper.html(liste.length ? `<div class="text-muted" style="font-size:12px;margin-bottom:4px">${disponible ? "Cochez les employés à inclure et choisissez leur point de départ. Un employé décoché garde toutes ses tâches aux mêmes heures." : "Tous les calendriers du jour sont hors calcul."}</div>
         ${liste.map((e) => `<div data-emp="${esc(e.employe)}" style="display:flex;align-items:center;gap:10px;padding:4px 0;border-bottom:1px solid #f1f5f9">
-          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.exclu || e.absent || e.sans_tache ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? "aucune tâche ce jour-là — cochez pour lui en confier" : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.exclu ? " · exclu par le réglage" : ""}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même : il garde ses tâches, n’en reçoit aucune" : ""}</span></label>
-          <span class="text-muted" style="font-size:11.5px">${e.technicien ? "Technicien · redistribution possible" : "Parcours individuel"}</span>
+          ${horsCalcul(e) ? `<label class="text-muted" style="margin:0;display:flex;align-items:center;gap:6px"><input type="checkbox" disabled> <b>${esc(e.nom)}</b>
+            <span>${e.taches} tâche(s)${e.hors_rdv ? " · hors app RDV" : ""}${e.exclu ? " · exclu par le réglage" : ""}</span></label>` : `
+          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.absent || e.sans_tache ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? "aucune tâche à son nom — cochez pour lui en confier" : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même, il garde ses tâches et n’en reçoit aucune" : ""}</span></label>
+          <span class="text-muted" style="font-size:11.5px">${e.technicien && !e.absent ? "Technicien · redistribution possible" : "Parcours individuel"}</span>
           <select class="form-control input-xs" style="width:auto;height:26px;padding:0 6px;font-size:12px">
             <option value="magasin">🏬 Départ et retour : Magasin</option>
             <option value="domicile" ${e.domicile ? "" : "disabled"}>🏠 Départ et retour : domicile${e.domicile ? "" : " (non réglé)"}</option>
           </select>
           <span style="font-size:11.5px;white-space:nowrap" title="Heures de ce calcul. Si vous les modifiez, la journée s’arrête à l’heure saisie et une tâche peut changer d’employé uniquement entre techniciens ; sinon elle s’étend au travail déjà planifié.">🕘 <input type="time" data-debut value="${esc(e.debut)}" style="height:26px;font-size:12px;width:92px"> → <input type="time" data-fin value="${esc(e.fin)}" style="height:26px;font-size:12px;width:92px"></span>
           <a href="#" data-memoriser="${esc(e.employe)}" data-nom="${esc(e.nom)}" title="Enregistrer ces heures comme horaires habituels de cet employé" style="font-size:11.5px;white-space:nowrap">${e.horaire_propre ? "💾 horaires mémorisés" : "💾 mémoriser"}</a>
-          <a href="#" data-regler="${esc(e.employe)}" data-nom="${esc(e.nom)}" style="font-size:11.5px;white-space:nowrap">${e.domicile ? "📍 changer le domicile" : "📍 régler le domicile"}</a>
+          <a href="#" data-regler="${esc(e.employe)}" data-nom="${esc(e.nom)}" style="font-size:11.5px;white-space:nowrap">${e.domicile ? "📍 changer le domicile" : "📍 régler le domicile"}</a>`}
           <a href="#" data-plier style="font-size:11.5px;white-space:nowrap;margin-left:auto" title="Voir les tâches de la journée">▸ tâches</a></div>
           <div data-taches style="display:none;padding:2px 0 6px 28px;border-bottom:1px solid #f1f5f9">${ligneTaches(e.liste || [])}</div>`).join("")}
-        <div class="text-muted" style="font-size:11.5px;margin-top:4px">🕘 Début et fin de journée de chacun pour ce calcul (« 💾 mémoriser » les garde pour les jours suivants). Le domicile se règle une fois (lien Google Maps). <a href="/app/config-optimisation-tournees" target="_blank">⚙️ Tous les réglages</a>.</div>` : `<div class="text-muted" style="font-size:12px">Aucun employé n’a de tâche ce jour-là.</div>`);
+        ${disponible ? `<div class="text-muted" style="font-size:11.5px;margin-top:4px">🕘 Les horaires saisis valent pour ce calcul. Cliquez sur « 💾 mémoriser » pour les garder les jours suivants. Le domicile se règle une fois avec un lien Google Maps. <a href="/app/config-optimisation-tournees" target="_blank">⚙️ Tous les réglages</a>.</div>` : ""}` : `<div class="text-muted" style="font-size:12px">Aucun employé n’a de tâche ce jour-là.</div>`);
       d.fields_dict.employes.$wrapper.find("[data-plier]").on("click", (ev) => {
         ev.preventDefault();
         const $a = $(ev.currentTarget), $bloc = $a.closest("[data-emp]").next("[data-taches]");
@@ -571,7 +577,7 @@
     const btn = document.createElement("button");
     btn.id = "btn-optimiser-tournees";
     btn.innerHTML = "🗺️ Optimiser";
-    btn.title = "Redistribuer et réordonner les tâches du jour entre les employés présents pour rouler moins";
+    btn.title = "Optimiser les tournées des employés du portail RDV pour réduire les trajets";
     btn.style.cssText = "background:#059669;color:#fff;border:none;border-radius:6px;padding:6px 14px;font-weight:700;font-size:13px;cursor:pointer;margin-left:10px;box-shadow:0 1px 3px rgba(0,0,0,.2)";
     btn.onclick = ouvrir;
     const ancre = document.getElementById("btn-ma-journee") || document.getElementById("btn-generer-bl") || document.querySelector(".fc-today-button");

@@ -308,6 +308,7 @@ class TestJournee(unittest.TestCase):
         # Les scénarios historiques comparent les trajets sans équilibrage de charge.
         # Deux techniciens simulés ; aucun rôle réel n'est modifié.
         from unittest.mock import patch
+        self.enterContext(patch.object(T, "_employes_rdv", return_value={self.e1, self.e2}))
         roles = patch.object(T, "employes_techniciens", return_value={self.e1, self.e2})
         roles.start(); self.addCleanup(roles.stop)
         client = frappe.db.get_value("Customer", {"disabled": 0}, "name")

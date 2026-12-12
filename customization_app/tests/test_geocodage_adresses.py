@@ -256,6 +256,7 @@ class TestIntegrationTournee(_SansReseau):
         super().setUp()
         self.instant = datetime.datetime(2026, 11, 19, 12)
         for p in (patch.object(frappe.utils, "now_datetime", return_value=self.instant),
+                  patch.object(T, "_employes_rdv", return_value={"EMP-TEST"}),
                   patch.object(T, "_superviseur"), patch.object(T, "absents_du_jour", return_value=set()),
                   patch.object(T, "controle_localisation_actif", return_value=True),
                   patch.object(T, "_centres_secteurs", return_value={}),
