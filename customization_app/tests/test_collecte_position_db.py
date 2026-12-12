@@ -1,7 +1,7 @@
 """Parcours sur le DEV, sans SMS ni géocodage externe. Toutes les lignes sont annulées."""
 import unittest
 from datetime import timedelta
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import frappe
 from frappe.utils import now_datetime
@@ -96,6 +96,84 @@ class TestInvitation(unittest.TestCase):
         frappe.get_doc(dict(doctype=C.TACHE, name=self.nom + "-B", status="Open", custom_client=self.nom,
             custom_type_dintervention="Autre", starts_on=f"{self.jour} 14:00:00")).db_insert()
         self.assertIn("erreur", C.etat(self.code))
+
+    def candidat_avec_lien(self, adresse=True):
+        frappe.db.rollback(save_point="avant_invitation")
+        self.court = "https://maps.app.goo.gl/Essai123"
+        frappe.db.set_value(C.TACHE, self.nom, dict(google_map=self.court, select_address=self.nom if adresse else None))
+        if adresse:
+            frappe.db.set_value("Address", self.nom, "custom_lien_google_map", self.court)
+        lignes, erreurs = C._selection(self.jour)
+        self.assertNotIn(self.nom, erreurs)
+        c, = [c for c in lignes if c["tache"] == self.nom]
+        self.assertFalse(c["motif"])
+        self.assertEqual(c["lien"], self.court)
+        return c
+
+    def test_repere_precis_relit_et_evite_la_demande(self):
+        c = self.candidat_avec_lien()
+        cible = "https://www.google.com/maps/place/x/data=!3d36.82127!4d10.19265"
+        with patch.object(C.liens.requests, "head", return_value=MagicMock(status_code=302, headers={"location":cible})):
+            p = C._relire(c, self.centres, reseau=True)
+        self.assertEqual(p, (36.82127, 10.19265))
+        self.assertTrue(C._reprendre_repere(c, p))
+        a = frappe.get_doc("Address", self.nom)
+        self.assertEqual(C.geo.position_memorisee(a), p)
+        self.assertEqual(a.custom_geocode_statut, "Fiable")
+        self.assertEqual(a.custom_lien_google_map, self.court)
+        self.assertFalse(a.custom_geocode_valide_par)
+        self.assertIsNone(C._preparer(c))
+        self.assertFalse(frappe.db.exists(C.DEMANDE, {"tache": self.nom}))
+        self.assertIsNone(C._candidat(frappe.get_doc(C.TACHE, self.nom), self.centres))
+
+    def test_relire_sans_adresse_ne_change_que_la_tache(self):
+        c = self.candidat_avec_lien(adresse=False)
+        self.assertTrue(C._reprendre_repere(c, (36.82127, 10.19265)))
+        self.assertIn("36.8212700,10.1926500", frappe.db.get_value(C.TACHE, self.nom, "google_map"))
+        self.assertFalse(frappe.db.get_value("Address", self.nom, "custom_latitude"))
+
+    def test_lecture_hors_secteur_ne_supprime_pas_la_demande(self):
+        c = self.candidat_avec_lien()
+        with patch.object(C.liens, "relire_repere", return_value=(35.80987, 10.69234)):
+            self.assertIsNone(C._relire(c, self.centres, reseau=True))
+        self.assertFalse(C._reprendre_repere(c, (35.80987, 10.69234)))
+        self.assertFalse(frappe.db.get_value("Address", self.nom, "custom_latitude"))
+        self.assertIsNotNone(C._preparer(c))
+
+    def test_position_client_recue_pendant_la_lecture_prioritaire(self):
+        c = self.candidat_avec_lien()
+        frappe.db.set_value("Address", self.nom, dict(custom_geocode_source="lien adresse",
+            custom_latitude=36.82345, custom_longitude=10.19876))
+        self.assertFalse(C._reprendre_repere(c, (36.82127, 10.19265)))
+        self.assertEqual(frappe.db.get_value("Address", self.nom, "custom_latitude"), 36.82345)
+        self.assertIsNone(C._preparer(c))
+
+    def test_lecture_apres_modification_ou_annulation(self):
+        c = self.candidat_avec_lien()
+        frappe.db.set_value("Address", self.nom, "custom_geocode_motif", "Adresse modifiée : position à vérifier.")
+        self.assertFalse(C._reprendre_repere(c, (36.82127, 10.19265)))
+        frappe.db.set_value("Address", self.nom, "custom_geocode_motif", "")
+        frappe.db.set_value(C.TACHE, self.nom, "status", "Cancelled")
+        self.assertFalse(C._reprendre_repere(c, (36.82127, 10.19265)))
+        self.assertFalse(frappe.db.exists(C.DEMANDE, {"tache": self.nom}))
+
+    def test_mobile_change_pendant_la_lecture_aucune_ecriture(self):
+        c = self.candidat_avec_lien()
+        frappe.db.set_value("Customer", self.nom, "custom_liste_telephone", "20000001")
+        self.assertFalse(C._reprendre_repere(c, (36.82127, 10.19265)))
+        self.assertIsNone(C._preparer(c))
+        self.assertFalse(frappe.db.get_value("Address", self.nom, "custom_latitude"))
+
+    def test_apercu_sans_reseau_sans_ecriture_ni_lien_prive(self):
+        self.candidat_avec_lien()
+        with patch.object(C.liens.requests, "head") as head:
+            r = C.apercu(2)
+            head.assert_not_called()
+        ligne, = [x for x in r["lignes"] if x["tache"] == self.nom]
+        self.assertTrue(ligne["a_relire"])
+        self.assertNotIn(self.court, str(r))
+        self.assertFalse(frappe.db.exists(C.DEMANDE, {"tache": self.nom}))
+        self.assertFalse(frappe.db.get_value("Address", self.nom, "custom_latitude"))
 
     def test_confirmation_anonyme_une_fois_seulement(self):
         frappe.set_user("Guest")

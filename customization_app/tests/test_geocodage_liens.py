@@ -46,6 +46,50 @@ class TestIdentifiants(unittest.TestCase):
             self.assertEqual(head.call_count, 1)
 
 
+class TestRelectureCollecte(unittest.TestCase):
+    def test_plus_code_explicite_dans_le_lieu(self):
+        self.assertEqual(L.relire_repere("https://www.google.com/maps/place/V59C%2B242+Tunis/"),
+                         (36.867512, 10.170266))
+        self.assertIsNone(L.relire_repere("https://www.google.com/maps/place/9C%2B242+Tunis/"))
+
+    def test_repere_precis_seulement(self):
+        for lien in ("https://maps.google.com/?q=36.81234,10.19876",
+                     "https://www.google.com/maps/search/?api=1&query=36.81234%2C10.19876",
+                     "https://www.google.com/maps/place/36.81234,10.19876/@36.85678,10.28565,17z",
+                     "https://www.google.com/maps/place/x/@36.9999,10.9999,14z/data=!3d36.81234!4d10.19876"):
+            self.assertEqual(L.relire_repere(lien), (36.81234, 10.19876))
+
+    def test_pas_de_confusion_avec_une_vue_ou_un_lieu_ambigu(self):
+        for lien in ("https://www.google.com/maps/@36.81234,10.19876,18z",
+                     "https://maps.google.com/?ll=36.81234,10.19876",
+                     "https://www.google.com/maps/dir/A/B/data=!3d36.81234!4d10.19876",
+                     "https://maps.google.com/?q=36.81234,10.19876&q=36.91234,10.19876",
+                     "https://maps.google.com/?q=36.81,10.19", "https://maps.google.com/?q=36.810811,10.19876",
+                     "https://maps.google.com/?q=48.85123,2.35123", URL):
+            self.assertIsNone(L.relire_repere(lien))
+
+    def test_une_requete_sans_parametres_ni_api(self):
+        court = "https://maps.app.goo.gl/Essai123"
+        cible = "https://maps.google.com/?q=36.81234,10.19876"
+        with patch.object(L.requests, "head", return_value=MagicMock(status_code=302, headers={"location":cible})) as head, \
+                patch.object(L.requests, "get") as get:
+            self.assertIsNone(L.relire_repere(court))
+            head.assert_not_called()
+            self.assertEqual(L.relire_repere(court+"?partage=exemple", reseau=True), (36.81234, 10.19876))
+            self.assertEqual(head.call_count, 1)
+            self.assertEqual(head.call_args.args[0], court)
+            self.assertFalse(head.call_args.kwargs["allow_redirects"])
+            get.assert_not_called()
+
+    def test_redirection_illisible_panne_ou_hors_google(self):
+        court = "https://goo.gl/maps/Essai123"
+        for reponse in (MagicMock(status_code=404), MagicMock(status_code=302, headers={"location":"https://example.org/"}),
+                        L.requests.Timeout()):
+            with patch.object(L.requests, "head", side_effect=[reponse]) as head:
+                self.assertIsNone(L.relire_repere(court, reseau=True))
+                head.assert_called_once()
+
+
 class TestGeocodageLieu(unittest.TestCase):
     def test_identite_google_confirmee_point_du_lieu(self):
         r = L._decoder_lieu(REPONSE, PID)

@@ -12,6 +12,7 @@ from frappe.rate_limiter import rate_limit
 from frappe.utils import cint, get_datetime, getdate, now_datetime
 
 from customization_app import geocodage_adresses as geo
+from customization_app import geocodage_liens as liens
 from customization_app import rappel_rdv as rappels
 from customization_app import tournee_optimisation as tournee
 
@@ -49,12 +50,38 @@ def _contexte(t, a, numero):
     # Le numéro n'est jamais affiché au porteur du lien. Un changement de client,
     # adresse, lien Maps ou mobile rend le lien caduc, y compris si le jour reste le même.
     return _hash(t.name, t.custom_client, t.select_address or "", geo.signature(a) if a else "",
-                 t.google_map or "", t.secteur or "",
+                 t.google_map or "", _secteur(t, a) or "",
                  str(getdate(t.starts_on)), numero)
 
 
-def _mobile(client):
-    c = frappe.db.get_value("Customer", client, ["disabled", "custom_liste_telephone"], as_dict=True)
+def _secteur(t, a):
+    return t.secteur or (a and a.get("custom_secteur"))
+
+
+def _motif_point(p, secteur, centres):
+    if not centres.get(secteur) or secteur == "Hors Secteur":
+        return "Secteur sans centre connu. Vérifier avant de modifier l’adresse."
+    if not tournee.plausible(p, secteur, centres):
+        return "Point éloigné du secteur. Vérifier avant de modifier l’adresse."
+    return ""
+
+
+def _lien_a_relire(t, a):
+    """Un lien contradictoire ou antérieur à une correction ne valide pas l'adresse."""
+    adresse = (a.get("custom_lien_google_map") or "").strip() if a else ""
+    tache = (t.google_map or "").strip()
+    if a and (a.get("custom_geocode_motif") == "Adresse modifiée : position à vérifier."
+              or (a.get("custom_geocode_signature") and a.custom_geocode_signature != geo.signature(a))):
+        return None
+    if adresse and tache and adresse != tache:
+        return None
+    lien = tache or adresse
+    return lien if liens.lien_google(lien) else None
+
+
+def _mobile(client, verrou=False):
+    c = frappe.db.get_value("Customer", client, ["disabled", "custom_liste_telephone"],
+                            as_dict=True, for_update=verrou)
     numeros = rappels._numeros(c.custom_liste_telephone) if c and not c.disabled else []
     return numeros[0] if len(numeros) == 1 else None
 
@@ -108,6 +135,7 @@ def _candidat(t, centres):
     a, source = lieu
     numero = _mobile(t.custom_client)
     return dict(tache=t.name, source=source, client=t.custom_client, adresse=t.select_address, numero=numero,
+                lien=_lien_a_relire(t, a), secteur=_secteur(t, a),
                 jour=getdate(t.starts_on), expire_le=t.starts_on, contexte=_contexte(t, a, numero), cle=_cle(t))
 
 
@@ -178,22 +206,73 @@ def apercu(jours=None):
     jour = now_datetime().date() + timedelta(days=_delai(jours))
     visites = _visites(jour)
     lignes, erreurs = _selection(jour, visites)
+    # L'aperçu ne contacte jamais Google et ne corrige jamais de fiche.
+    centres = tournee._centres_secteurs()
+    for c in lignes:
+        c["a_relire"] = False
+        if c["motif"] or not c["lien"]:
+            continue
+        if _relire(c, centres):
+            c["motif"] = "Repère récupérable sans SMS"
+        elif centres.get(c["secteur"]) and c["secteur"] != "Hors Secteur":
+            c["a_relire"] = bool(liens.lien_court_sans_parametres(c["lien"]))
     return {"jour": jour.strftime("%d/%m/%Y"), "dev": _dev(), "erreurs": len(erreurs),
             "ouvertes": len(visites), "sans_position": sum(c["source"] == SANS_POSITION for c in lignes),
-            "lignes": [{k: c[k] for k in ("tache", "source", "motif")} for c in lignes]}
+            "lignes": [{k: c[k] for k in ("tache", "source", "motif", "a_relire")} for c in lignes]}
 
 
-def _preparer(c):
-    """Réserver la demande en base avant tout appel à la passerelle. Pas de code en clair en base."""
+def _relire(c, centres, reseau=False):
+    secteur = c["secteur"]
+    if not c.get("lien") or not centres.get(secteur) or secteur == "Hors Secteur":
+        return None
+    point = liens.relire_repere(c["lien"], reseau=reseau)
+    if not point:
+        return None
+    p = _point(*point, "lien", None)
+    return p if p and not _motif_point(p, secteur, centres) else None
+
+
+def _recontroler(c):
+    """Relire sous verrou après la requête Maps, avant une correction ou une invitation."""
     t = frappe.get_doc(TACHE, c["tache"], for_update=True)
     lieu = _lieu(t, tournee._centres_secteurs(), verrou=True)
     if not lieu:
         return None
     a, source = lieu
-    if (not c["numero"] or _contexte(t, a, _mobile(t.custom_client)) != c["contexte"]
+    if (not c["numero"] or _contexte(t, a, _mobile(t.custom_client, verrou=True)) != c["contexte"]
             or frappe.db.exists(DEMANDE, {"cle_demande": c["cle"]})
             or t.custom_client in _conflits(_visites(c["jour"]))):
         return None
+    return t, a, source
+
+
+def _reprendre_repere(c, point):
+    controle = _recontroler(c)
+    if not controle:
+        return False
+    t, a, _ = controle
+    lien = _lien_a_relire(t, a)
+    if not lien or lien != c["lien"] or _motif_point(point, _secteur(t, a), tournee._centres_secteurs()):
+        return False
+    if a:
+        # Conserver le lien d'origine et distinguer un repère relu d'une réponse client.
+        a.custom_lien_google_map = lien
+        frappe.db.set_value("Address", a.name, dict(custom_lien_google_map=lien, custom_latitude=point[0],
+            custom_longitude=point[1], custom_geocode_statut="Fiable", custom_geocode_source="lien adresse",
+            custom_geocode_motif="Repère du lien Maps relu avant la demande de position.",
+            custom_geocode_signature=geo.signature(a), custom_geocode_expire_le=None, custom_geocode_valide_par=None))
+    else:
+        lien = "https://maps.google.com/?q=%.7f,%.7f" % point
+    frappe.db.set_value(TACHE, t.name, "google_map", lien)
+    return True
+
+
+def _preparer(c):
+    """Réserver la demande en base avant tout appel à la passerelle. Pas de code en clair en base."""
+    controle = _recontroler(c)
+    if not controle:
+        return None
+    t, _, source = controle
     code = secrets.token_urlsafe(16)
     d = frappe.get_doc(dict(doctype=DEMANDE, tache=t.name, client=t.custom_client, adresse=t.select_address or None,
         visite=getdate(t.starts_on), origine=source, expire_le=t.starts_on, empreinte=_hash(code),
@@ -208,6 +287,15 @@ def _envoyer(c):
 
     if _dev() or c["motif"] or not cint(frappe.db.get_single_value(CONFIG, "collecte_position_active")):
         return
+    if c.get("lien"):
+        point = _relire(c, tournee._centres_secteurs(), reseau=True)
+        if point:
+            if _reprendre_repere(c, point):
+                frappe.db.commit()
+            else:
+                # La fiche a changé pendant la relecture. Ne pas solliciter l'ancien contact.
+                frappe.db.rollback()
+            return
     base = frappe.utils.get_url().rstrip("/")
     if urlsplit(base).scheme != "https" or urlsplit(base).hostname != frappe.local.site:
         raise ValueError("Origine HTTPS de l’ERP à vérifier.")
@@ -268,7 +356,7 @@ def _ouvrir(code, verrou=False):
     if not lieu:
         return None
     a, _ = lieu
-    if d.contexte != _contexte(t, a, _mobile(t.custom_client)) or t.custom_client in _conflits(_visites(d.visite)):
+    if d.contexte != _contexte(t, a, _mobile(t.custom_client, verrou)) or t.custom_client in _conflits(_visites(d.visite)):
         return None
     return d, t, a
 
@@ -307,13 +395,7 @@ def confirmer(code=None, latitude=None, longitude=None, methode=None, precision=
     if not ouvert:
         return {"erreur": INVALIDE}
     d, t, a = ouvert
-    secteur = t.secteur or (a and a.get("custom_secteur"))
-    centres = tournee._centres_secteurs()
-    motif = ""
-    if not centres.get(secteur) or secteur == "Hors Secteur":
-        motif = "Secteur sans centre connu. Vérifier avant de modifier l’adresse."
-    elif not tournee.plausible(p, secteur, centres):
-        motif = "Point éloigné du secteur. Vérifier avant de modifier l’adresse."
+    motif = _motif_point(p, _secteur(t, a), tournee._centres_secteurs())
     lien = "https://maps.google.com/?q=%.7f,%.7f" % p
     if not motif and a:
         a.custom_lien_google_map = lien

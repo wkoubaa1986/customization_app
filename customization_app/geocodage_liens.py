@@ -33,6 +33,83 @@ def lien_google(url):
         return False
 
 
+def lien_court_sans_parametres(url):
+    """Seul le code partagé de Maps peut quitter l'ERP lors de la relecture J−2."""
+    if not lien_google(url):
+        return None
+    u = urlsplit(url)
+    if u.scheme != "https":
+        return None
+    if (u.hostname == "maps.app.goo.gl" and re.fullmatch(r"/[A-Za-z0-9_-]+/?", u.path)
+            or u.hostname == "goo.gl" and re.fullmatch(r"/maps/[A-Za-z0-9_-]+/?", u.path)):
+        return f"https://{u.hostname}{u.path}"
+    return None
+
+
+def _redirection_maps(court):
+    """Une seule lecture du code. Ni page HTML, ni seconde requête sur la cible."""
+    if not court or court != lien_court_sans_parametres(court):
+        return None
+    try:
+        r = requests.head(court, allow_redirects=False, timeout=4,
+                          headers={"User-Agent": "AquaWorld-ERPNext-Maps-Link/1.0"})
+        if r.status_code not in (301, 302, 303, 307, 308) or not r.headers.get("location"):
+            return None
+        cible = urljoin(court, r.headers["location"])
+        if lien_google(cible) and urlsplit(cible).hostname == "consent.google.com":
+            cible = parse_qs(urlsplit(cible).query).get("continue", [""])[0]
+        return cible if lien_google(cible) else None
+    except (requests.RequestException, ValueError):
+        return None
+
+
+def repere_explicite(url):
+    """Réserver la mise à jour automatique aux coordonnées du repère, sans centre de vue ni itinéraire."""
+    from customization_app.geocodage_adresses import position
+    from customization_app.tournee_optimisation import RE_PLUS_CODE, decoder_plus_code, position_grossiere
+
+    if not lien_google(url):
+        return None
+    u = urlsplit(url)
+    chemin = unquote(u.path)
+    params = parse_qs(u.query)
+    if ("/maps/dir" in chemin or any(k in params for k in ("destination", "origin", "daddr", "saddr"))
+            or u.hostname in ("maps.app.goo.gl", "goo.gl", "consent.google.com")):
+        return None
+    lat, lng = r"(-?\d{1,2}\.\d{4,})", r"(-?\d{1,3}\.\d{4,})"
+    paire = lat + r"\s*,\s*" + lng
+    points = re.findall(r"!3d" + lat + "!4d" + lng + r"(?=!|/|$)", chemin)
+    points += re.findall(r"/maps/(?:place|search)/" + paire + r"(?=/|$)", chemin)
+    recherches = params.get("q", []) + params.get("query", [])
+    for valeur in recherches:
+        m = re.fullmatch(r"(?:loc:)?\s*" + paire, valeur.strip())
+        if m:
+            points.append(m.groups())
+    # Un Plus Code placé au début du lieu est un repère. Les codes trop courts
+    # (2 caractères avant le +) dépendent trop du choix de la ville de référence.
+    for libelle in [chemin.removeprefix("/maps/place/").split("/")[0], *recherches]:
+        code = RE_PLUS_CODE.match(libelle)
+        if code and code.group(1).index("+") >= 4:
+            p = decoder_plus_code(code.group(1))
+            if p:
+                points.append(p)
+    uniques = {(float(x), float(y)) for x, y in points}
+    if len(uniques) != 1 or len(recherches) > 1:
+        return None
+    p = position(*uniques.pop())
+    return p if p and not position_grossiere(p) else None
+
+
+def relire_repere(url, reseau=False):
+    """Lecture stricte, séparée du cache historique qui peut contenir le centre de la carte."""
+    court = lien_court_sans_parametres(url)
+    if court:
+        if not reseau:
+            return None
+        url = _redirection_maps(court)
+    return repere_explicite(url)
+
+
 def identifiant_lieu(url):
     """Les paires hexadécimales sont un format observé, non garanti par Google.
     Leur conversion ne devient exploitable qu'après retour du MÊME ID par l'API.

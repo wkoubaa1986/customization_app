@@ -98,6 +98,32 @@ class TestCollecte(unittest.TestCase):
             C.cron()
             selection.assert_not_called()
 
+    def test_repere_recupere_ou_fiche_modifiee_aucune_passerelle(self):
+        from customization_app.customize_erpnext.doctype.compagne_sms import compagne_sms
+
+        c = dict(ligne(), motif="", secteur="Centre", lien="https://maps.app.goo.gl/Essai123")
+        with patch.object(compagne_sms, "envoyer_sms_verifie") as envoi, patch.object(C, "_dev", return_value=False), \
+                patch.object(frappe, "db", MagicMock()) as db, patch.object(C, "_preparer") as preparer, \
+                patch.object(C.tournee, "_centres_secteurs", return_value={"Centre": (36.82, 10.19)}), \
+                patch.object(C.liens, "relire_repere", return_value=(36.82345, 10.19456)) as lire, \
+                patch.object(C, "_reprendre_repere", side_effect=[True, False]):
+            db.get_single_value.return_value = "1"
+            C._envoyer(c)
+            lire.assert_called_once_with(c["lien"], reseau=True)
+            db.commit.assert_called_once()
+            C._envoyer(c)
+            db.rollback.assert_called_once()
+            preparer.assert_not_called()
+            envoi.assert_not_called()
+
+    def test_pas_de_relecture_si_deux_liens_differents_ou_secteur_inconnu(self):
+        t = frappe._dict(google_map="https://maps.app.goo.gl/Autre")
+        a = frappe._dict(custom_lien_google_map="https://maps.app.goo.gl/Essai")
+        self.assertIsNone(C._lien_a_relire(t, a))
+        with patch.object(C.liens, "relire_repere") as lire:
+            self.assertIsNone(C._relire(dict(lien=t.google_map, secteur="Hors Secteur"), {}, reseau=True))
+            lire.assert_not_called()
+
     def test_passerelle_simulee_lien_personnel_et_pas_de_nouvel_essai(self):
         from customization_app.customize_erpnext.doctype.compagne_sms import compagne_sms
 
@@ -112,7 +138,11 @@ class TestCollecte(unittest.TestCase):
             C._envoyer(c)
             self.assertEqual(db.set_value.call_args.args[2]["etat_sms"], "Envoyé")
             envoi.side_effect = TimeoutError()
-            C._envoyer(dict(c, client="B", numero="20000001"))
+            # Un lien court sans repère exploitable conserve la demande de position.
+            with patch.object(C.tournee, "_centres_secteurs", return_value={"Centre": (36.82, 10.19)}), \
+                    patch.object(C.liens, "relire_repere", return_value=None) as lire:
+                C._envoyer(dict(c, client="B", numero="20000001", secteur="Centre", lien="https://maps.app.goo.gl/Essai123"))
+                lire.assert_called_once()
             db.set_value.assert_called_with(C.DEMANDE, "D2", "etat_sms", "À contrôler")
             self.assertEqual(envoi.call_count, 2)
             for appel, numero, lettre in zip(envoi.call_args_list, ("20000000", "20000001"), ("a", "b")):
