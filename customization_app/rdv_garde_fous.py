@@ -142,7 +142,29 @@ def controler(doc):
         return None
 
 
+def suivre_promesse(doc):
+    """La demi-journée promise suit un déplacement fait À LA MAIN (calendrier, glisser, « Gérer les interventions ») :
+    quelqu'un du bureau a changé le jour ou l'heure — en accord avec le client, c'est son métier — et la promesse
+    devient la demi-journée de la nouvelle heure. Sans cela, le champ garderait « Matin » sur une tâche passée à
+    14:00, et « Optimiser la journée » ne saurait plus où il a le droit de la mettre.
+    Ne crée jamais de promesse (une tâche qui n'en a pas n'en reçoit pas) ; le portail pose la sienne lui-même
+    (`flags.promesse_posee`). Ne lève jamais."""
+    try:
+        if doc.flags.get("promesse_posee") or doc.is_new() or not doc.get(PL.CHAMP_PROMESSE) or not doc.get("starts_on"):
+            return
+        avant = doc.get_doc_before_save()
+        if not avant or not avant.get("starts_on") or get_datetime(avant.get("starts_on")) == get_datetime(doc.get("starts_on")):
+            return
+        if cint(doc.get("toute_la_journée")):
+            doc.set(PL.CHAMP_PROMESSE, "")
+            return
+        doc.set(PL.CHAMP_PROMESSE, PL.promesse_de(doc.get("starts_on")))
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "Garde-fous rendez-vous : demi-journée promise")
+
+
 def avertir(doc, method=None):
+    suivre_promesse(doc)
     msg = controler(doc)
     if msg:
         frappe.msgprint(msg, indicator="orange", alert=True)

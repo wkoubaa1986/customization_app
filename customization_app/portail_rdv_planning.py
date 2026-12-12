@@ -15,8 +15,11 @@ RÈGLES (décisions utilisateur) :
     de la semaine porte déjà ce secteur, seules ses demi-journées restantes
     sont proposables ;
   - employés : les N PREMIERS de la liste de la config travaillent les RDV en
-    ligne ; un employé bloqué toute la journée est remplacé par le suivant de
-    la liste, et ainsi de suite ;
+    ligne (N = « Nombre d'employés mobilisables par jour ») ; un absent (congé,
+    récupération) est remplacé par le suivant de la liste. Quand l'un des N est
+    COMPLET, le réglage « Quand ces techniciens sont complets » décide
+    (12/12/2026) : « les premiers de la liste seulement » — la journée se ferme,
+    personne d'autre ne sort — ou « passer au suivant de la liste » ;
   - dimanche fermé, sauf autorisation ponctuelle en config avec un employé
     dédié ;
   - réservation à partir de DEMAIN.
@@ -78,6 +81,28 @@ def fenetres():
         out[demi] = (debut, fin) if debut < fin else FENETRES_DEFAUT[demi]
     frappe.local.rdv_fenetres = out
     return out
+
+
+def plus_longue_fenetre():
+    """La plus longue demi-journée, en minutes (240 par défaut : l'après-midi). Une intervention plus longue ne se
+    réserve pas en ligne : elle ne tient dans aucune."""
+    def minutes(h):
+        return int(h[:2]) * 60 + int(h[3:5])
+    return max(minutes(f) - minutes(d) for d, f in fenetres().values())
+
+
+# La DEMI-JOURNÉE PROMISE au client (12/12/2026) : un vrai champ de la tâche, et non plus trois mots dans son titre.
+# Le portail l'écrit à la réservation et au déplacement ; « Optimiser la journée » ne sort jamais une tâche de la
+# demi-journée promise. Vide = aucune promesse (tâche posée à la main, journée entière).
+CHAMP_PROMESSE = "demi_journee_promise"
+PROMESSES = {"matin": "Matin", "apres_midi": "Après-midi"}
+
+
+def promesse_de(starts_on):
+    """« Matin » ou « Après-midi » : la demi-journée où tombe cette heure — avant le début de l'après-midi, c'est
+    le matin."""
+    quand = get_datetime(starts_on)
+    return PROMESSES["matin" if quand.strftime("%H:%M:%S") < fenetres()["apres_midi"][0] else "apres_midi"]
 
 
 def fenetres_libellees():
@@ -293,12 +318,17 @@ def _taches_periode(employes, debut, fin, exclure=None):
             minutes=DUREES.get(l.type_i, 60)))
         # Une intervention à cheval compte dans LES DEUX demi-journées : celle
         # de 12:30 à 13:45 mange aussi le début de l'après-midi.
+        # Une intervention posée ENTRE les deux fenêtres (12:50 → 13:20) ne touche aucune des deux, mais son
+        # battement, si : sans elle dans la liste, l'après-midi s'ouvrait à 13:30, dix minutes après (relecture de
+        # Codex, 12/12/2026). Elle entre donc dans la recherche de trous dès qu'elle est à moins d'un battement
+        # d'une fenêtre — sans y compter son secteur : le technicien n'y est pas pendant cette demi-journée.
+        marge = datetime.timedelta(minutes=BATTEMENT)
         for demi, (h_debut, h_fin) in fenetres().items():
             ws = get_datetime("%s %s" % (jour, h_debut))
             we = get_datetime("%s %s" % (jour, h_fin))
-            if l.starts_on < we and fin_reelle > ws:
+            if l.starts_on < we + marge and fin_reelle > ws - marge:
                 entree[demi].append((l.starts_on, fin_reelle))
-                if l.secteur:
+                if l.secteur and l.starts_on < we and fin_reelle > ws:
                     entree["secteurs"][demi].add(l.secteur)
     return out
 
@@ -331,12 +361,6 @@ def _jours_conges(employes, debut, fin):
 def _est_absent(entree):
     """Absence posée en tâche ce jour-là (« toute la journée » sans client : récupération, congé). PURE."""
     return bool(entree and entree.get("absent"))
-
-
-def _est_sorti(entree):
-    """Compte-t-il parmi les personnes SORTIES du jour (le plafond) ? Il faut une tâche chez un client — pas une
-    réunion ni une absence. Une entrée sans la clé « sorti » (anciens appels, tests) compte comme sortie. PURE."""
-    return bool(entree) and bool(entree.get("sorti", True)) and not entree.get("absent")
 
 
 def absents(employes, debut, fin, taches=None):
@@ -646,10 +670,37 @@ def _employe_bloque_jour(entree, jour):
                for d in DEMIS)
 
 
-def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None, employe=None):
-    """Les N premiers employés NON bloqués ce jour-là — le suivant de la liste
-    remplace un employé dont la journée est pleine OU qui est en congé /
-    récupération (Leave Application approuvée).
+# « Quand ces techniciens sont complets » (Config Portail RDV, demande du 12/12/2026) — ses mots : « soit utiliser plus
+# de techniciens par rapport au nombre mobilisable par jour, soit que les techniciens premiers par rapport au nombre
+# mobilisable : si 1 et Badis est tout pris, juste Badis ; si deux, que les deux premiers ».
+MODE_PREMIERS = "Les premiers de la liste seulement"
+MODE_SUIVANTS = "Passer au suivant de la liste"
+
+
+def _deborder(config):
+    """Un technicien complet est-il remplacé par le suivant de la liste ? Un réglage vide ou inconnu = non : seuls
+    les premiers de la liste sortent."""
+    return (config or {}).get("mode_plafond") == MODE_SUIVANTS
+
+
+def _a_de_la_place(entree, jour, demi=None, duree=None):
+    """Reste-t-il à ce technicien de quoi loger `duree` minutes sur cette demi-journée (battements compris) ? La
+    place seule : les règles de secteur se vérifient ensuite (`_demi_faisable`). Sans `demi` : n'importe où dans la
+    journée, pour l'intervention la plus courte."""
+    entree = entree or {}
+    if entree.get("jour_entier"):
+        return False
+    if demi not in DEMIS:
+        return not _employe_bloque_jour(entree, jour)
+    return _premier_creneau(entree.get(demi) or [], jour, demi, cint(duree) or min(DUREES.values())) is not None
+
+
+def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None, employe=None, demi=None, duree=None):
+    """Les techniciens qui prennent les rendez-vous en ligne ce jour-là : les N premiers PRÉSENTS de la liste — un
+    absent (congé / récupération approuvé, ou posé en tâche) est remplacé par le suivant.
+
+    `demi`, `duree` : la demande en cours — ils ne servent qu'au réglage « passer au suivant », qui remplace un
+    technicien dès qu'il n'a plus la place de CETTE intervention sur CETTE demi-journée.
 
     En ZONE PARTENAIRE, pas de remplaçant : il n'y a que lui, et le dimanche
     dépend de son propre réglage."""
@@ -686,36 +737,24 @@ def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None
         return [dimanche]
     nb = _nb_actifs(config, liste)
 
-    # ⚠️ LE NOMBRE EST UN PLAFOND DE PERSONNES MOBILISÉES SUR LA JOURNÉE
-    # (décision utilisateur 02/09/2026), pas « les N premiers qui ont encore de
-    # la place ». La nuance change tout : un employé DÉJÀ ENGAGÉ ce jour-là
-    # occupe une des N places même s'il est plein. Sans cela, il était
-    # simplement sauté et le suivant de la liste le remplaçait — on finissait à
-    # quatre techniciens sortis pour un réglage à trois (constaté le 02/09, et
-    # reproduit en simulation dès 20 rendez-vous).
+    # QUI SORT (ses règles du 12/12/2026, qui remplacent le « plafond de personnes mobilisées » du 02/09/2026 — celui-là
+    # donnait une des N places à quiconque était déjà sorti ce jour-là, même le dernier de la liste envoyé à la main :
+    # à 2, Badis + Jamel devenaient « les deux » et Mohamed Amine n'était plus proposé).
     #
-    # Conséquence assumée : quand les N mobilisés sont pleins, le portail
-    # n'offre plus de créneau CE JOUR-LÀ, même si un collègue est libre. C'est
-    # le sens d'un plafond ; le client se voit proposer le jour suivant.
-    #
-    # « Mobilisé » = porte au moins une tâche CHEZ UN CLIENT ce jour-là, qu'elle
-    # vienne du portail ou du magasin : ce qui compte est qu'il soit sorti.
-    # 12/12/2026 : une réunion ou une vérification de stock ne mobilise plus (le troisième de la liste prenait la
-    # place du deuxième pour une réunion), et une absence posée en tâche libère la place comme un congé approuvé.
-    mobilises = [e for e in liste if _est_sorti(taches.get((e, jour)))]
-    pool = []
-    for employe in mobilises + [e for e in liste if e not in mobilises]:
-        if len(pool) >= nb:
-            break
-        if (employe, jour) in conges or _est_absent(taches.get((employe, jour))):
-            continue
-        # Un mobilisé PLEIN consomme sa place sans pouvoir prendre le rendez-vous.
-        plein = _employe_bloque_jour(taches.get((employe, jour)), jour)
-        if plein and employe not in mobilises:
-            continue
-        pool.append(employe)
-    return [e for e in pool
-            if not _employe_bloque_jour(taches.get((e, jour)), jour)]
+    # L'ORDRE DE LA LISTE décide, et rien d'autre : un technicien plus bas dans la liste, sorti à la main par le
+    # magasin, ne prend la place de personne et n'en reçoit aucune.
+    #   - un ABSENT (congé ou récupération approuvé, ou posé en tâche « toute la journée » sans client) n'est pas là :
+    #     le suivant de la liste prend son rang — règle du 27/08/2026, vraie dans les deux réglages ;
+    #   - « Les premiers de la liste seulement » : les N premiers présents, point. Complets, ils ferment la journée ;
+    #     le client se voit proposer un autre jour. À 1 : Badis seul. À 2 : Badis et Mohamed Amine.
+    #   - « Passer au suivant de la liste » : les N premiers présents QUI ONT LA PLACE de cette intervention sur cette
+    #     demi-journée. Un technicien complet est sauté, le suivant le remplace : il peut donc sortir plus de N
+    #     personnes dans la journée — c'est le sens de ce réglage. Seule la PLACE fait passer au suivant, jamais le
+    #     secteur : un premier de liste qui a du temps mais travaille ailleurs ne fait pas sortir un collègue.
+    presents = [e for e in liste if (e, jour) not in conges and not _est_absent(taches.get((e, jour)))]
+    if _deborder(config):
+        return [e for e in presents if _a_de_la_place(taches.get((e, jour)), jour, demi, duree)][:nb]
+    return [e for e in presents[:nb] if not _employe_bloque_jour(taches.get((e, jour)), jour)]
 
 
 MODE_REPARTITION = "Répartition sur les disponibles"
@@ -788,17 +827,15 @@ def disponibilites(config, secteur, type_intervention, horizon=HORIZON_PLANNING,
         # Le quota « une journée par semaine » ne concerne QUE les secteurs
         # lointains de Tunis : la zone partenaire a son propre employé.
         if contexte or _quota_lointain_ok(lointains, jour, secteur):
-            for qui in _pool_du_jour(config, liste, taches, jour, conges, contexte, employe):
-                entree = taches.get((qui, jour))
-                gouv = gouvernorat if contexte else None     # un gouvernorat par jour : zone partenaire seulement
-                if not matin and _demi_faisable(entree, jour, "matin", secteur,
-                                                duree, config, gouv) is not None:
-                    matin = True
-                if not apres_midi and _demi_faisable(entree, jour, "apres_midi", secteur,
-                                                     duree, config, gouv) is not None:
-                    apres_midi = True
-                if matin and apres_midi:
-                    break
+            gouv = gouvernorat if contexte else None     # un gouvernorat par jour : zone partenaire seulement
+            # Le pool se lit PAR demi-journée : avec « passer au suivant », celui qui remplace un technicien complet
+            # le matin n'est pas forcément celui de l'après-midi.
+            ouvert = {demi: any(_demi_faisable(taches.get((qui, jour)), jour, demi, secteur, duree, config, gouv)
+                                is not None
+                                for qui in _pool_du_jour(config, liste, taches, jour, conges, contexte, employe,
+                                                         demi=demi, duree=duree))
+                      for demi in DEMIS}
+            matin, apres_midi = ouvert["matin"], ouvert["apres_midi"]
         jours.append({"date": str(jour), "matin": matin, "apres_midi": apres_midi})
         jour = add_days(jour, 1)
     return jours
@@ -841,7 +878,7 @@ def ordre_affectation(pool, taches, jour, demi, secteur, permis, repartir=False)
     return sorted(pool, key=cle)
 
 
-def _candidats(config, jour, demi, secteur, contexte, employe, exclure):
+def _candidats(config, jour, demi, secteur, contexte, employe, exclure, duree=None):
     """Qui peut prendre ce rendez-vous, dans l'ordre où l'app les essaie, et leurs tâches du jour.
     -> (employés, tâches). Lève si le secteur a déjà sa journée de la semaine ailleurs."""
     liste = [employe] if employe else (contexte["employes"] if contexte else _liste_employes(config))
@@ -853,7 +890,7 @@ def _candidats(config, jour, demi, secteur, contexte, employe, exclure):
     if not contexte and not _quota_lointain_ok(lointains, jour, secteur):
         frappe.throw(_("Ce secteur a déjà sa journée cette semaine-là — "
                        "choisissez un autre créneau proposé."))
-    pool = _pool_du_jour(config, liste, taches, jour, conges, contexte, employe)
+    pool = _pool_du_jour(config, liste, taches, jour, conges, contexte, employe, demi=demi, duree=duree)
     if employe:
         return pool, taches
     if contexte:
@@ -898,7 +935,7 @@ def heures_du_creneau(config, jour, demi, secteur, type_intervention, exclure=No
         return []
     if not contexte and (not secteur or secteur == HORS_SECTEUR):
         return []
-    pool, taches = _candidats(config, jour, demi, secteur, contexte, employe, exclure)
+    pool, taches = _candidats(config, jour, demi, secteur, contexte, employe, exclure, duree)
     out = {}
     for qui in pool:
         for h in heures_possibles(taches.get((qui, jour)), jour, demi, secteur, duree, config,
@@ -924,7 +961,7 @@ def placer(config, jour, demi, secteur, type_intervention, exclure=None,
     if demi not in DEMIS:
         frappe.throw(_("Choisissez matin ou après-midi."))
 
-    pool, taches = _candidats(config, jour, demi, secteur, contexte, employe, exclure)
+    pool, taches = _candidats(config, jour, demi, secteur, contexte, employe, exclure, duree)
     gouv = gouvernorat if contexte else None
 
     # QUI PREND LE RENDEZ-VOUS : réglage « Affectation des rendez-vous » (Config Portail RDV), demande du 02/09/2026.
@@ -956,10 +993,13 @@ def placer(config, jour, demi, secteur, type_intervention, exclure=None,
 
 
 def _libres_toute_la_journee(config, liste, taches, jour, conges):
-    """Les techniciens de l'équipe (pool du jour : plafond de personnes, congés, fériés) qui n'ont RIEN ce jour-là.
-    Jamais le dimanche."""
+    """Les techniciens de l'équipe (pool du jour : les premiers de la liste, congés, fériés) qui n'ont RIEN ce
+    jour-là. Jamais le dimanche. Avec « passer au suivant », celui qui a déjà une tâche est sauté comme un complet :
+    c'est sa journée entière qu'on réserve."""
     if jour.weekday() == 6:
         return []
+    if _deborder(config):
+        return _pool_du_jour(config, [e for e in liste if not taches.get((e, jour))], {}, jour, conges)
     return [e for e in _pool_du_jour(config, liste, taches, jour, conges) if not taches.get((e, jour))]
 
 

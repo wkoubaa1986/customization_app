@@ -189,3 +189,36 @@ class TestOptimisationTournees(unittest.TestCase):
         self.assertEqual(points[3], (36.8, 10.2))
         self.assertEqual(a["employe"], "SADOK")                                 # l'arrêt du chef n'est pas touché
         self.assertEqual(arrets_renfort([a, b], {}, points), [])
+
+
+class TestDureePourRdv(unittest.TestCase):
+    """Sa consigne du 12/12/2026 : les durées par machine sont prioritaires à la prise de rendez-vous. Avant, une
+    machine de plus de 4 h retombait EN SILENCE sur la durée du type (75 min réservées pour 6 h de travail)."""
+
+    def _avec(self, r):
+        from unittest import mock
+        return mock.patch.object(DT, "calculer", lambda *a, **k: r)
+
+    def test_la_machine_prime_meme_au_dela_d_une_demi_journee(self):
+        with self._avec({"minutes": 360, "journee": False, "depasse": False, "total": 360, "detail": ""}):
+            self.assertEqual(DT.pour_rdv("C", "Réparation"), 360)
+
+    def test_une_journee_entiere_reste_une_journee(self):
+        with self._avec({"minutes": DT.JOURNEE, "journee": True, "depasse": True, "total": 600, "detail": ""}):
+            self.assertEqual(DT.pour_rdv("C", "Installation", "SO-1"), DT.JOURNEE)
+
+    def test_machine_courte(self):
+        with self._avec({"minutes": 45, "journee": False, "depasse": False, "total": 45, "detail": ""}):
+            self.assertEqual(DT.pour_rdv("C", "Entretien"), 45)
+
+    def test_sans_machine_la_duree_du_type(self):
+        with self._avec(None):
+            self.assertIsNone(DT.pour_rdv("C", "Entretien"))
+
+    def test_un_reglage_casse_ne_bloque_pas(self):
+        from unittest import mock
+
+        def casse(*a, **k):
+            raise ValueError("réglage illisible")
+        with mock.patch.object(DT, "calculer", casse):
+            self.assertIsNone(DT.pour_rdv("C", "Entretien"))

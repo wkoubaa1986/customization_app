@@ -109,3 +109,62 @@ class TestMessage(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _Doc(dict):
+    """Une tâche en mémoire : `get`, `set`, `flags`, `is_new`, `get_doc_before_save`."""
+
+    def __init__(self, avant=None, nouveau=False, **champs):
+        super().__init__(champs)
+        import frappe
+        self.flags = frappe._dict()
+        self._avant, self._nouveau = avant, nouveau
+
+    def set(self, champ, valeur):
+        self[champ] = valeur
+
+    def is_new(self):
+        return self._nouveau
+
+    def get_doc_before_save(self):
+        return self._avant
+
+
+class TestPromesseSuitLeBureau(unittest.TestCase):
+    """La demi-journée promise suit un déplacement fait à la main ; elle n'est jamais inventée (12/12/2026)."""
+
+    FENETRES = {"matin": ("09:30:00", "12:30:00"), "apres_midi": ("13:30:00", "17:30:00")}
+
+    def _suivre(self, doc):
+        from unittest import mock
+        from customization_app import portail_rdv_planning as PL
+        with mock.patch.object(PL, "fenetres", lambda: self.FENETRES):
+            G.suivre_promesse(doc)
+        return doc.get(PL.CHAMP_PROMESSE)
+
+    def test_deplacee_l_apres_midi_par_le_bureau(self):
+        avant = {"starts_on": datetime(2027, 1, 5, 10, 0)}
+        doc = _Doc(avant, starts_on=datetime(2027, 1, 5, 14, 30), demi_journee_promise="Matin")
+        self.assertEqual(self._suivre(doc), "Après-midi")
+
+    def test_heure_inchangee_rien_ne_bouge(self):
+        avant = {"starts_on": datetime(2027, 1, 5, 14, 0)}
+        doc = _Doc(avant, starts_on=datetime(2027, 1, 5, 14, 0), demi_journee_promise="Matin")
+        self.assertEqual(self._suivre(doc), "Matin")
+
+    def test_pas_de_promesse_pas_d_invention(self):
+        avant = {"starts_on": datetime(2027, 1, 5, 10, 0)}
+        doc = _Doc(avant, starts_on=datetime(2027, 1, 5, 14, 30), demi_journee_promise="")
+        self.assertEqual(self._suivre(doc), "")
+
+    def test_le_portail_a_deja_pose_la_sienne(self):
+        avant = {"starts_on": datetime(2027, 1, 5, 10, 0)}
+        doc = _Doc(avant, starts_on=datetime(2027, 1, 5, 14, 30), demi_journee_promise="Matin")
+        doc.flags.promesse_posee = True
+        self.assertEqual(self._suivre(doc), "Matin")
+
+    def test_passee_en_journee_entiere(self):
+        avant = {"starts_on": datetime(2027, 1, 5, 10, 0)}
+        doc = _Doc(avant, starts_on=datetime(2027, 1, 6, 9, 30), demi_journee_promise="Matin",
+                   **{"toute_la_journée": 1})
+        self.assertEqual(self._suivre(doc), "")

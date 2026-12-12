@@ -986,6 +986,7 @@
         const el = $("rdv-commandes-instal");
         el && el.querySelectorAll("[data-cmd-inst]").forEach((x) =>
           x.classList.toggle("choisie", x.getAttribute("data-cmd-inst") === action.commande));
+        charger_grille();          // la grille se refait avec la machine de cette commande
         fait.push("votre commande");
       }
       fait.push("le type d'intervention");
@@ -1252,6 +1253,8 @@
         commande_choisie = el.getAttribute("data-cmd-inst");
         marquer();
         rendre_avis_cout(type_choisi);
+        // La machine de CETTE commande donne la durée du rendez-vous : la grille se refait avec elle.
+        charger_grille();
       }));
     // Mode magasin ouvert DEPUIS une commande : c'est elle qu'on vient
     // planifier — la présélectionner évite de la chercher dans la liste, et
@@ -1641,6 +1644,7 @@
     try {
       const res = await appeler("heures", {
         jeton, adresse: adresse_choisie, type_intervention: type_choisi,
+        commande: TYPES_COMMANDE.includes(type_choisi) ? commande_choisie || null : null,
         date: creneau_choisi.date, demi_journee: creneau_choisi.demi, employe: employe_fixe || null,
       }, null);
       if (!creneau_choisi || creneau_choisi.date + "|" + creneau_choisi.demi !== voulu) return;
@@ -1673,9 +1677,22 @@
     try {
       const res = await appeler("disponibilites",
         { jeton, adresse: adresse_choisie, type_intervention: type_choisi,
+          commande: TYPES_COMMANDE.includes(type_choisi) ? commande_choisie || null : null,
           employe: jeton_agent ? employe_fixe || null : null }, null);
       if (mien !== jeton_grille) return;
       if (res.hors_secteur) { apres_choix_adresse(); return; }
+      if (res.trop_long) {
+        // Machine dont l’intervention dépasse une demi-journée : elle ne se réserve pas en ligne, et on le dit.
+        rendre_choix_employe([]);
+        zone.innerHTML = `<div class="rdv-vide">Cette intervention demande environ <b>${echapper(res.trop_long)}</b> :
+             plus d’une demi-journée, elle ne se réserve pas en ligne —
+             {% if tel_commercial %}appelez-nous au <a href="tel:{{ tel_commercial | replace(' ', '') }}"
+               style="font-weight:600">{{ tel_commercial }}</a>{% else %}appelez-nous{% endif %}
+             {% if whatsapp %} ou écrivez-nous sur <a href="https://wa.me/216{{ whatsapp }}"
+               target="_blank" rel="noopener" style="font-weight:600">WhatsApp</a>{% endif %},
+             nous l’organisons avec vous.</div>`;
+        return;
+      }
       rendre_choix_employe(res.employes);
       // Zone partenaire (Sousse, Monastir…) : le délai est plus long, on le dit
       // plutôt que de laisser le client chercher pourquoi les 2 premiers jours

@@ -951,27 +951,43 @@ def _duree_machine(client, type_intervention, commande=None):
     return duree_tache.pour_rdv(client, type_intervention, commande)
 
 
-def _placer(planning, *args, duree=None, **kwargs):
-    """Le placement avec la durée de la machine, sinon — si elle ne tient plus — avec celle du type : la grille montrée
-    au client a pu être calculée sans la commande (installation)."""
-    if duree:
-        try:
-            return planning.placer(*args, duree=duree, **kwargs)
-        except frappe.ValidationError:
-            pass
-    return planning.placer(*args, **kwargs)
+def _trop_long(planning, duree):
+    """L'intervention dépasse-t-elle la plus longue demi-journée ? → sa durée en clair (« 6 h »), sinon None.
+    Elle ne se réserve pas en ligne : on ne promet pas une demi-journée pour un travail qui en prend deux."""
+    if not duree or cint(duree) <= planning.plus_longue_fenetre():
+        return None
+    from customization_app.duree_tache import texte_duree
+    return texte_duree(cint(duree))
+
+
+def _refuser_trop_long(config, planning, duree):
+    long = _trop_long(planning, duree)
+    if long:
+        tel = config.get("tel_support") or config.get("tel_commercial")
+        frappe.throw(_("Cette intervention demande environ {0} : plus d'une demi-journée, elle ne se réserve pas en "
+                       "ligne. {1}").format(long, _("Appelez-nous au {0} pour l'organiser.").format(tel) if tel
+                                            else _("Appelez-nous pour l'organiser.")))
+
+
+def _commande_du_client(session, commande):
+    """La commande envoyée par l'écran, seulement si elle est bien à ce client (sinon ignorée : elle ne sert ici
+    qu'à lire la machine à installer)."""
+    if commande and frappe.db.exists("Sales Order", {"name": commande, "customer": session["client"]}):
+        return commande
+    return None
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, employe=None):
+def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, employe=None, commande=None):
     """La grille des demi-journées faisables — pour une NOUVELLE réservation
     (adresse + type), ou pour DÉPLACER un rendez-vous existant (tache : son
     type et son secteur sont repris, et il ne compte pas contre lui-même).
-    `employe` (magasin seulement) : la grille de CE technicien, imposé."""
+    `employe` (magasin seulement) : la grille de CE technicien, imposé.
+    `commande` : celle qu'on vient installer — sa machine donne la durée, la MÊME que celle que `reserver` posera."""
     from customization_app import portail_rdv_planning as planning
 
     config = _config()
-    session = _session(jeton, adresse=adresse, tache=tache, type_intervention=type_intervention)
+    session = _session(jeton, adresse=adresse, commande=commande, tache=tache, type_intervention=type_intervention)
     exclure = None
     doc = None
     if tache:
@@ -1001,8 +1017,15 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
     employe = _employe_fixe_de(doc) if doc else _options_magasin(session, config, contexte, employe)[0]
     magasin = {"employes": _employes_fixables(config, contexte), "employe": employe or ""} \
         if session.get("agent") and not hors else {}
+    # La durée de la MACHINE prime (12/12/2026) ; plus longue qu'une demi-journée, l'écran le dit au lieu de montrer
+    # une grille vide — ou pire, de réserver 75 min pour une intervention de 6 h.
+    duree = None if hors else _duree_machine(
+        doc.get("custom_client") if doc else session["client"], type_intervention,
+        doc.get("commande_client") if doc else _commande_du_client(session, commande))
+    trop_long = _trop_long(planning, duree)
     return {
         **magasin,
+        "trop_long": trop_long or "",
         "secteur": secteur or "",
         "hors_secteur": hors,
         # Zone partenaire : le délai minimum est plus long, l'écran le dit.
@@ -1014,22 +1037,21 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
         # Type pas encore ouvert : l'écran l'annonce au lieu de laisser une
         # grille vide sans explication.
         "ouvert_le": _ouverture_a_annoncer(config, contexte, type_intervention),
-        "jours": [] if hors else planning.disponibilites(
+        "jours": [] if hors or trop_long else planning.disponibilites(
             config, secteur, type_intervention, exclure=exclure, contexte=contexte, gouvernorat=gouvernorat,
-            employe=employe, duree=_duree_machine(doc.get("custom_client") if doc else session["client"], type_intervention,
-                                                  doc.get("commande_client") if doc else None)),
+            employe=employe, duree=duree),
     }
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
-def heures(jeton, adresse, type_intervention, date, demi_journee, employe=None):
+def heures(jeton, adresse, type_intervention, date, demi_journee, employe=None, commande=None):
     """MAGASIN SEULEMENT — les heures que l'on peut promettre sur une demi-journée (« Heure fixe »), chacune avec
     le technicien qui la prendrait. Mêmes règles que le créneau automatique : rien n'est proposé ici que la
     réservation refuserait."""
     from customization_app import portail_rdv_planning as planning
 
     config = _config()
-    session = _session(jeton, adresse=adresse, type_intervention=type_intervention)
+    session = _session(jeton, adresse=adresse, commande=commande, type_intervention=type_intervention)
     if not session.get("agent") or frappe.session.user in (None, "", "Guest"):
         frappe.throw(_("Le choix de l'heure est réservé au magasin."), frappe.PermissionError)
     doc_adresse = _adresse_du_client(session["client"], adresse)
@@ -1042,7 +1064,7 @@ def heures(jeton, adresse, type_intervention, date, demi_journee, employe=None):
     possibles = planning.heures_du_creneau(
         config, jour, demi_journee, doc_adresse.get("custom_secteur"), type_intervention,
         contexte=contexte, gouvernorat=gouvernorat, employe=employe,
-        duree=_duree_machine(session["client"], type_intervention))
+        duree=_duree_machine(session["client"], type_intervention, _commande_du_client(session, commande)))
     noms = dict(frappe.get_all("Employee", filters={"name": ["in", list({e for _h, e in possibles}) or [""]]},
                                fields=["name", "employee_name"], as_list=True))
     return {"heures": [{"heure": h.strftime("%H:%M"), "employe": noms.get(e) or e} for h, e in possibles]}
@@ -1077,15 +1099,16 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
                  and _hors_secteur(doc.get("secteur"), contexte) and _a_deplacement(doc.get("commande_client")))
     if hors_zone:
         demi_journee = "matin"
+    duree_machine = None if hors_zone else _duree_machine(doc.get("custom_client"), type_i, doc.get("commande_client"))
+    _refuser_trop_long(config, planning, duree_machine)
     # Sous verrou comme la réservation : deux clients peuvent viser le même
     # créneau au même instant (l'un en réservant, l'autre en déplaçant).
     with _verrou_placement():
         employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_i, exclure=doc.name) if hors_zone \
-            else _placer(
-            planning, config, jour, demi_journee, doc.get("secteur"), type_i,
+            else planning.placer(
+            config, jour, demi_journee, doc.get("secteur"), type_i,
             exclure=doc.name, contexte=contexte, gouvernorat=_gouvernorat_adresse(doc.get("select_address")),
-            employe=_employe_fixe_de(doc),
-            duree=_duree_machine(doc.get("custom_client"), type_i, doc.get("commande_client")))
+            employe=_employe_fixe_de(doc), duree=duree_machine)
         # L'heure promise ne vaut plus : le rendez-vous change de jour, l'app en pose une nouvelle — qui redevient
         # un simple ancrage. « Employé fixe », lui, est respecté ci-dessus.
         if cint(doc.get(CHAMP_HEURE_FIXE)):
@@ -1100,6 +1123,10 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
         if frappe.get_meta(DOCTYPE_TACHE).has_field("duree_auto"):
             doc.duree_auto = cint(duree)       # la durée réservée reste « posée » (08/12/2026)
         doc.temps = planning.TEMPS_LIBELLE.get(type_i) or doc.temps
+        # La nouvelle demi-journée promise (vide pour une journée entière) ; posée ici, le garde-fou ne la refait pas.
+        if frappe.get_meta(DOCTYPE_TACHE).has_field(planning.CHAMP_PROMESSE):
+            doc.set(planning.CHAMP_PROMESSE, "" if hors_zone else planning.PROMESSES[demi_journee])
+            doc.flags.promesse_posee = True
         doc.titre = "%s\n%s%s: Client: %s\n%s" % (
             doc.get("secteur") or "", icones.get(type_i, "☕ "), type_i,
             session["client"], nom_employe)
@@ -1458,13 +1485,17 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
     # calcul du créneau et l'insertion de la tâche, un autre pourrait prendre
     # la même place — deux techniciens promis à la même minute. Le verrou
     # sérialise les placements du portail ; ils durent quelques millisecondes.
+    # La durée de la machine prime sur celle du type (12/12/2026) : c'est elle que la grille a montrée, c'est elle
+    # qu'on réserve — plus de repli silencieux sur 75 min quand elle ne tient pas.
+    duree_machine = None if hors_zone else _duree_machine(session["client"], type_intervention, commande or None)
+    _refuser_trop_long(config, planning, duree_machine)
     with _verrou_placement():
-        employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_intervention) if hors_zone else _placer(
-            planning, config, jour, demi_journee,
+        employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_intervention) if hors_zone \
+            else planning.placer(
+            config, jour, demi_journee,
             doc_adresse.get("custom_secteur"), type_intervention, contexte=contexte,
             gouvernorat=doc_adresse.get("custom_state_s") or doc_adresse.get("state"),
-            employe=employe_fixe, heure=heure_fixe,
-            duree=_duree_machine(session["client"], type_intervention, commande or None))
+            employe=employe_fixe, heure=heure_fixe, duree=duree_machine)
 
         libelle_demi = _("journée réservée") if hors_zone else _("matin") if demi_journee == "matin" else _("après-midi")
         # Le TITRE du calendrier est composé côté FICHE par le Client Script
@@ -1514,6 +1545,10 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                 (" — " + str(note).strip()[:200]) if note and str(note).strip() else ""),
         })
         tache.temps = planning.TEMPS_LIBELLE.get(type_intervention)
+        # La demi-journée PROMISE au client, dans un vrai champ : « Optimiser la journée » n'en sort jamais la tâche.
+        if not hors_zone and frappe.get_meta(DOCTYPE_TACHE).has_field(planning.CHAMP_PROMESSE):
+            tache.set(planning.CHAMP_PROMESSE, planning.PROMESSES[demi_journee])
+            tache.flags.promesse_posee = True
         if hors_zone:
             # Journée du technicien : le moteur ne pose plus rien chez lui ce jour-là (comme un jour de récupération).
             tache.set("toute_la_journée", 1)

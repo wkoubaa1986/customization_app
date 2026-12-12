@@ -8,6 +8,7 @@
   "actif",
   "mode_test",
   "nb_employes",
+  "mode_plafond",
   "mode_affectation",
   "delai_jours",
   "column_break_h1",
@@ -72,7 +73,7 @@
    "label": "Employés disponibles pour les rendez-vous en ligne"
   },
   {
-   "description": "À la réservation, le portail choisit l'employé de cette liste le MOINS chargé sur la demi-journée demandée. Liste vide = tout va à l'employé par défaut.",
+   "description": "L'ORDRE de la liste compte : les premiers sortent d'abord (voir « Nombre d'employés mobilisables par jour »). Liste vide = tout va à l'employé par défaut.",
    "fieldname": "employes_disponibles",
    "fieldtype": "Table",
    "label": "Employés disponibles",
@@ -127,10 +128,18 @@
    "label": "Mode test (code affiché, pas de SMS)"
   },
   {
-   "description": "PLAFOND de personnes différentes engagées dans une même journée. Un employé qui a déjà une tâche ce jour-là occupe une place, MÊME si sa journée est pleine : on ne fait pas sortir un technicien de plus pour tenir un rendez-vous. Quand les N mobilisés sont pleins, le portail propose le jour suivant. Vide = pas de plafond, toute la liste peut être mobilisée.",
+   "description": "Combien de techniciens de la liste prennent les rendez-vous en ligne chaque jour, dans l'ORDRE de la liste : 1 = le premier seul, 2 = les deux premiers. Un technicien absent (congé, récupération) est remplacé par le suivant. Vide = toute la liste.",
    "fieldname": "nb_employes",
    "fieldtype": "Int",
    "label": "Nombre d'employés mobilisables par jour"
+  },
+  {
+   "default": "Les premiers de la liste seulement",
+   "description": "« Les premiers de la liste seulement » : personne d'autre ne sort. À 1, quand le premier est complet, la journée n'est plus proposée ; à 2, seuls les deux premiers reçoivent des rendez-vous. « Passer au suivant de la liste » : quand l'un d'eux n'a plus de place sur la demi-journée demandée, le suivant de la liste le remplace — il peut donc sortir plus de techniciens que le nombre ci-dessus.",
+   "fieldname": "mode_plafond",
+   "fieldtype": "Select",
+   "label": "Quand ces techniciens sont complets",
+   "options": "Les premiers de la liste seulement\nPasser au suivant de la liste"
   },
   {
    "default": "Priorité à l'ordre de la liste",
@@ -294,7 +303,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-10-08 12:00:00.000000",
+ "modified": "2026-12-12 12:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Portail RDV",

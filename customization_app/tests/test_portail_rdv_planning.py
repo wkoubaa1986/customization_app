@@ -97,12 +97,10 @@ class TestOrdreDeChoix(unittest.TestCase):
 
 
 class TestPlafondDuJour(unittest.TestCase):
-    """`nb_employes` est un PLAFOND de personnes mobilisées, pas « les N
-    premiers qui ont de la place » (décision utilisateur 02/09/2026).
-
-    La nuance : un employé DÉJÀ engagé ce jour-là occupe une place même s'il
-    est plein. Sans elle, il était sauté et le suivant de la liste le
-    remplaçait — quatre techniciens sortis pour un réglage à trois.
+    """`nb_employes` = les N PREMIERS de la liste. Réglage par défaut (« Les premiers de la liste seulement »,
+    12/12/2026) : un technicien complet n'est pas remplacé — c'était déjà le sens du plafond du 02/09/2026 (quatre
+    techniciens sortis pour un réglage à trois). Le réglage « Passer au suivant de la liste » : plus bas,
+    TestPremiersOuSuivants.
     """
 
     JOUR = datetime(2026, 11, 2).date()          # un lundi
@@ -324,17 +322,12 @@ class TestAbsenceEtSortie(unittest.TestCase):
                           {("Sadok", self.JOUR): reunion})
         self.assertEqual(pool, ["Badis", "Amine"])
 
-    def test_celui_qui_est_sorti_passe_devant(self):
-        """Plafond à 2 : Sadok est déjà chez un client ce jour-là — il occupe une des deux places."""
+    def test_celui_qui_est_sorti_a_la_main_ne_prend_la_place_de_personne(self):
+        """À 2 : Sadok, troisième de la liste, a été envoyé chez un client par le magasin. Les deux qui prennent les
+        rendez-vous en ligne restent les deux premiers (sa règle du 12/12/2026 : « si deux, que les deux premiers »)."""
         pool = self._pool({"nb_employes": 2, "accepter_feries": 1}, ["Badis", "Amine", "Sadok"],
                           {("Sadok", self.JOUR): _entree(matin=[_creneau(10, 30)], sect_matin={"Secteur 2"})})
-        self.assertEqual(pool, ["Sadok", "Badis"])
-
-    def test_une_entree_sans_la_cle_compte_comme_sortie(self):
-        """Compatibilité : les entrées construites avant le 12/12 n'ont pas la clé « sorti »."""
-        self.assertTrue(PL._est_sorti({"matin": [], "apres_midi": []}))
-        self.assertFalse(PL._est_sorti(None))
-        self.assertFalse(PL._est_sorti(_entree(jour_entier=True, sorti=False, absent=True)))
+        self.assertEqual(pool, ["Badis", "Amine"])
 
     def test_absents_reunit_les_deux_sources(self):
         taches = {("Badis", self.JOUR): _entree(jour_entier=True, sorti=False, absent=True),
@@ -398,8 +391,8 @@ class _Banc:
 
     EQUIPE = ["Badis", "Amine", "Sadok", "Jamel"]
 
-    def __init__(self, nb, mode="", conges=(), absences=(), reunions=()):
-        self.config = {"nb_employes": nb, "accepter_feries": 1, "mode_affectation": mode}
+    def __init__(self, nb, mode="", conges=(), absences=(), reunions=(), plafond=""):
+        self.config = {"nb_employes": nb, "accepter_feries": 1, "mode_affectation": mode, "mode_plafond": plafond}
         self.conges = set(conges)
         self.taches = []
         for employe, jour in absences:            # « Jour de récupération » : toute la journée, sans client
@@ -429,9 +422,10 @@ class _Banc:
             for demi, (hd, hf) in FENETRES.items():
                 ws = _dt.datetime.combine(jour, _dt.time.fromisoformat(hd))
                 we = _dt.datetime.combine(jour, _dt.time.fromisoformat(hf))
-                if t["debut"] < we and t["fin"] > ws:
+                marge = _dt.timedelta(minutes=PL.BATTEMENT)
+                if t["debut"] < we + marge and t["fin"] > ws - marge:
                     e[demi].append((t["debut"], t["fin"]))
-                    if t["secteur"]:
+                    if t["secteur"] and t["debut"] < we and t["fin"] > ws:
                         e["secteurs"][demi].add(t["secteur"])
         return out
 
@@ -516,7 +510,7 @@ class TestInvariantsUnDeuxTroisTechniciens(unittest.TestCase):
         reunions = [("Sadok", j(0)), ("Jamel", j(3)), ("Sadok", j(7))]
         return conges, recuperations, reunions
 
-    def _verifier(self, banc, nb):
+    def _verifier(self, banc, nb, suivants=False):
         poses = [t for t in banc.taches if t["moteur"]]
         par = collections.defaultdict(list)
         for t in banc.taches:
@@ -548,7 +542,11 @@ class TestInvariantsUnDeuxTroisTechniciens(unittest.TestCase):
             if t["secteur"] in PL.SECTEURS_LOINTAINS:
                 lointains[(jour - _dt.timedelta(days=jour.weekday()), t["secteur"])].add(jour)
         for jour, qui in sortis.items():
-            self.assertLessEqual(len(qui), nb, "plafond dépassé le %s : %s" % (jour, sorted(qui)))
+            if suivants:
+                continue                 # « passer au suivant » : il peut sortir plus de N personnes, c'est son sens
+            # « Les premiers de la liste seulement » : pas seulement N personnes au plus — les N PREMIERS présents.
+            premiers = [e for e in banc.EQUIPE if (e, jour) not in absents][:nb]
+            self.assertLessEqual(qui, set(premiers), "le %s : %s servis, attendus parmi %s" % (jour, sorted(qui), premiers))
         for cle, secteurs in demis.items():
             self.assertEqual(len(secteurs), 1, "deux secteurs sur une demi-journée : %s %s" % (cle, secteurs))
         for cle, jours in lointains.items():
@@ -565,12 +563,24 @@ class TestInvariantsUnDeuxTroisTechniciens(unittest.TestCase):
         conges, recuperations, reunions = self._absences()
         for nb in (1, 2, 3):
             for mode in ("", PL.MODE_REPARTITION):
-                for graine in (1, 2, 3):
-                    with self.subTest(techniciens=nb, mode=mode or "liste", graine=graine):
-                        with _Banc(nb, mode, conges, recuperations, reunions) as banc:
-                            banc.jouer(_demandes(60 * nb, graine))
-                            poses = self._verifier(banc, nb)
-                            self.assertGreater(len(poses), 30 * nb)
+                for plafond in (PL.MODE_PREMIERS, PL.MODE_SUIVANTS):
+                    for graine in (1, 2, 3):
+                        with self.subTest(techniciens=nb, mode=mode or "liste", plafond=plafond, graine=graine):
+                            with _Banc(nb, mode, conges, recuperations, reunions, plafond) as banc:
+                                banc.jouer(_demandes(60 * nb, graine))
+                                poses = self._verifier(banc, nb, suivants=plafond == PL.MODE_SUIVANTS)
+                                self.assertGreater(len(poses), 30 * nb)
+
+    def test_passer_au_suivant_sert_au_moins_autant(self):
+        """Même demande, les deux réglages : « passer au suivant » ne laisse jamais plus de monde sans rendez-vous."""
+        conges, recuperations, reunions = self._absences()
+        for nb in (1, 2):
+            rates = {}
+            for plafond in (PL.MODE_PREMIERS, PL.MODE_SUIVANTS):
+                with _Banc(nb, "", conges, recuperations, reunions, plafond) as banc:
+                    rates[plafond] = banc.jouer(_demandes(70 * nb, 5))
+            with self.subTest(techniciens=nb):
+                self.assertLessEqual(rates[PL.MODE_SUIVANTS], rates[PL.MODE_PREMIERS])
 
     def test_a_deux_ou_trois_presque_tout_le_monde_est_servi(self):
         """Une demande de taille raisonnable trouve sa place dans les trois semaines."""
@@ -604,3 +614,157 @@ class TestInvariantsUnDeuxTroisTechniciens(unittest.TestCase):
             banc.placer(jour, "matin", "Secteur 1", "Entretien")
             banc.placer(jour, "matin", "Secteur 4", "Entretien")
             self.assertEqual([t["employe"] for t in banc.taches if t["moteur"]], ["Badis", "Amine"])
+
+
+class TestPremiersOuSuivants(unittest.TestCase):
+    """Le réglage « Quand ces techniciens sont complets » (12/12/2026). Ses mots : « soit utiliser plus de techniciens
+    par rapport au nombre mobilisable par jour, soit que les techniciens premiers par rapport au nombre mobilisable :
+    si 1 et Badis est tout pris, juste Badis ; si deux, que les deux premiers »."""
+
+    JOUR = _dt.date(2027, 1, 5)                       # un mardi
+    LISTE = ["Badis", "Amine", "Sadok", "Jamel"]
+
+    def _config(self, nb, plafond=""):
+        return {"nb_employes": nb, "accepter_feries": 1, "mode_plafond": plafond}
+
+    def _matin_plein(self):
+        d = lambda h, m: _dt.datetime.combine(self.JOUR, _dt.time(h, m))
+        return _entree(matin=[(d(9, 30), d(10, 45)), (d(11, 15), d(12, 30))], sect_matin={"Secteur 2"})
+
+    def _pool(self, config, taches, demi=None, duree=None, conges=frozenset()):
+        with mock.patch.object(PL, "fenetres", lambda: FENETRES):
+            return PL._pool_du_jour(config, self.LISTE, taches, self.JOUR, conges, demi=demi, duree=duree)
+
+    def test_un_reglage_vide_ou_inconnu_garde_les_premiers(self):
+        self.assertFalse(PL._deborder({}))
+        self.assertFalse(PL._deborder({"mode_plafond": "autre chose"}))
+        self.assertFalse(PL._deborder({"mode_plafond": PL.MODE_PREMIERS}))
+        self.assertTrue(PL._deborder({"mode_plafond": PL.MODE_SUIVANTS}))
+
+    def test_a_un_badis_complet_personne_d_autre(self):
+        taches = {("Badis", self.JOUR): self._matin_plein()}
+        self.assertEqual(self._pool(self._config(1), taches, "matin", 30), ["Badis"])      # lui seul est essayé
+        with _Banc(1) as banc:
+            banc.placer(self.JOUR, "matin", "Secteur 2", "Installation")
+            banc.placer(self.JOUR, "matin", "Secteur 2", "Installation")
+            self.assertFalse(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))    # matin complet : refus
+            self.assertEqual({t["employe"] for t in banc.taches}, {"Badis"})
+
+    def test_a_un_badis_complet_le_suivant_prend(self):
+        taches = {("Badis", self.JOUR): self._matin_plein()}
+        suivants = self._config(1, PL.MODE_SUIVANTS)
+        self.assertEqual(self._pool(suivants, taches, "matin", 30), ["Amine"])
+        self.assertEqual(self._pool(suivants, taches, "apres_midi", 30), ["Badis"])        # l'après-midi il a la place
+        with _Banc(1, plafond=PL.MODE_SUIVANTS) as banc:
+            for _i in range(3):
+                self.assertTrue(banc.placer(self.JOUR, "matin", "Secteur 2", "Installation"))
+            self.assertEqual([t["employe"] for t in banc.taches], ["Badis", "Badis", "Amine"])
+
+    def test_a_deux_les_deux_premiers_seulement(self):
+        with _Banc(2) as banc:
+            for _i in range(12):
+                banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien")
+            self.assertEqual({t["employe"] for t in banc.taches}, {"Badis", "Amine"})
+
+    def test_la_place_fait_passer_au_suivant_pas_le_secteur(self):
+        """Badis a du temps ce matin mais travaille en secteur 5 : « passer au suivant » ne fait pas sortir Amine
+        pour un secteur 2 — seul un technicien COMPLET est remplacé."""
+        d = lambda h, m: _dt.datetime.combine(self.JOUR, _dt.time(h, m))
+        taches = {("Badis", self.JOUR): _entree(matin=[(d(9, 30), d(10, 0))], sect_matin={"Secteur 5"})}
+        self.assertEqual(self._pool(self._config(1, PL.MODE_SUIVANTS), taches, "matin", 30), ["Badis"])
+
+    def test_la_duree_demandee_compte(self):
+        """Il reste 45 min à Badis ce matin : un entretien (30 min) est pour lui, une installation (75 min) passe au
+        suivant."""
+        d = lambda h, m: _dt.datetime.combine(self.JOUR, _dt.time(h, m))
+        taches = {("Badis", self.JOUR): _entree(matin=[(d(9, 30), d(11, 15))], sect_matin={"Secteur 2"})}
+        suivants = self._config(1, PL.MODE_SUIVANTS)
+        self.assertEqual(self._pool(suivants, taches, "matin", 30), ["Badis"])
+        self.assertEqual(self._pool(suivants, taches, "matin", 75), ["Amine"])
+
+    def test_un_absent_est_remplace_dans_les_deux_reglages(self):
+        conges = {("Badis", self.JOUR)}
+        for plafond in ("", PL.MODE_SUIVANTS):
+            with self.subTest(plafond=plafond or "premiers"):
+                self.assertEqual(self._pool(self._config(1, plafond), {}, "matin", 30, conges), ["Amine"])
+                self.assertEqual(self._pool(self._config(2, plafond), {}, "matin", 30, conges), ["Amine", "Sadok"])
+
+    def test_la_grille_ouvre_le_matin_du_suivant(self):
+        """`disponibilites` lit le pool par demi-journée : Badis complet le matin, la grille reste ouverte le matin
+        avec « passer au suivant », fermée avec « les premiers seulement »."""
+        import frappe
+        for plafond, attendu in ((PL.MODE_PREMIERS, False), (PL.MODE_SUIVANTS, True)):
+            with self.subTest(plafond=plafond), _Banc(1, plafond=plafond) as banc:
+                banc.taches += [{"employe": "Badis", "debut": _dt.datetime.combine(self.JOUR, _dt.time(9, 30)),
+                                 "fin": _dt.datetime.combine(self.JOUR, _dt.time(12, 30)), "secteur": "Secteur 2",
+                                 "type": "Installation", "jour_entier": False, "moteur": False}]
+                with mock.patch.object(PL, "premier_jour", lambda *a: self.JOUR), \
+                        mock.patch.object(PL, "getdate", lambda *a: a[0] if a else self.JOUR), \
+                        mock.patch.object(PL, "voisins_ouverts", lambda *a: set()):
+                    jours = PL.disponibilites(banc.config, "Secteur 2", "Entretien", horizon=0)
+                self.assertEqual(jours[0]["matin"], attendu)
+                self.assertTrue(jours[0]["apres_midi"])
+
+
+class TestEntreLesDeuxFenetres(unittest.TestCase):
+    """Relecture de Codex (12/12/2026) : une intervention posée de 12:50 à 13:20 ne touche ni le matin ni
+    l'après-midi — elle disparaissait, et l'après-midi s'ouvrait à 13:30, dix minutes après elle."""
+
+    JOUR = _dt.date(2027, 1, 5)
+
+    def _lire(self, lignes):
+        import frappe
+        from customization_app import renfort
+        with mock.patch.object(PL, "fenetres", lambda: FENETRES), mock.patch.object(renfort, "actif", lambda: False), \
+                mock.patch.object(frappe, "db", mock.Mock(sql=lambda *a, **k: [frappe._dict(l) for l in lignes])):
+            return PL._taches_periode(["Badis"], self.JOUR, self.JOUR)
+
+    def _ligne(self, debut, fin, secteur="Secteur 2"):
+        d = lambda hm: _dt.datetime.combine(self.JOUR, _dt.time(*hm))
+        return {"name": "T1", "employe": "Badis", "starts_on": d(debut), "ends_on": d(fin), "type_i": "Entretien",
+                "secteur": secteur, "jour_entier": 0, "adresse": "A", "gouvernorat": None}
+
+    def test_le_battement_est_garde_apres_la_pause(self):
+        entree = self._lire([self._ligne((12, 50), (13, 20))])[("Badis", self.JOUR)]
+        with mock.patch.object(PL, "fenetres", lambda: FENETRES):
+            debut = PL._premier_creneau(entree["apres_midi"], self.JOUR, "apres_midi", 30)
+        self.assertEqual(debut, _dt.datetime.combine(self.JOUR, _dt.time(13, 50)))
+
+    def test_son_secteur_ne_compte_dans_aucune_demi_journee(self):
+        entree = self._lire([self._ligne((12, 50), (13, 20), "Secteur 5")])[("Badis", self.JOUR)]
+        self.assertEqual(entree["secteurs"], {"matin": set(), "apres_midi": set()})
+        self.assertTrue(entree["sorti"])
+
+    def test_une_tache_loin_des_bornes_reste_dans_sa_demi_journee(self):
+        entree = self._lire([self._ligne((10, 0), (10, 30))])[("Badis", self.JOUR)]
+        self.assertEqual(len(entree["matin"]), 1)
+        self.assertEqual(entree["apres_midi"], [])
+        self.assertEqual(entree["secteurs"]["matin"], {"Secteur 2"})
+
+
+class TestPromesseEtDuree(unittest.TestCase):
+    """La demi-journée promise est un champ, et la durée de la machine prime (12/12/2026)."""
+
+    def test_promesse_selon_l_heure(self):
+        with mock.patch.object(PL, "fenetres", lambda: FENETRES):
+            self.assertEqual(PL.promesse_de("2027-01-05 09:30:00"), "Matin")
+            self.assertEqual(PL.promesse_de("2027-01-05 12:45:00"), "Matin")
+            self.assertEqual(PL.promesse_de("2027-01-05 13:30:00"), "Après-midi")
+            self.assertEqual(PL.promesse_de(_dt.datetime(2027, 1, 5, 16, 0)), "Après-midi")
+
+    def test_plus_longue_fenetre(self):
+        with mock.patch.object(PL, "fenetres", lambda: {"matin": ("09:30:00", "12:30:00"),
+                                                         "apres_midi": ("13:30:00", "17:30:00")}):
+            self.assertEqual(PL.plus_longue_fenetre(), 240)
+
+    def test_une_machine_de_quatre_heures_ne_tient_que_l_apres_midi(self):
+        """Adoucisseur : 240 min. Le matin (180 min) n'est pas proposé, l'après-midi vide oui — et rien d'autre
+        n'y entre ensuite."""
+        jour = _dt.date(2027, 1, 5)
+        with mock.patch.object(PL, "fenetres", lambda: {"matin": ("09:30:00", "12:30:00"),
+                                                         "apres_midi": ("13:30:00", "17:30:00")}):
+            self.assertIsNone(PL._premier_creneau([], jour, "matin", 240))
+            debut = PL._premier_creneau([], jour, "apres_midi", 240)
+            self.assertEqual(debut, _dt.datetime(2027, 1, 5, 13, 30))
+            pris = [(debut, debut + _dt.timedelta(minutes=240))]
+            self.assertIsNone(PL._premier_creneau(pris, jour, "apres_midi", 30))

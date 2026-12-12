@@ -24,6 +24,7 @@
   "duree_auto",
   "subject",
   "toute_la_journée",
+  "demi_journee_promise",
   "recontacte",
   "recontacte_le",
   "recontacte_par",
@@ -167,6 +168,15 @@
    "fieldname": "toute_la_journée",
    "fieldtype": "Check",
    "label": " Toute la journée"
+  },
+  {
+   "depends_on": "eval:doc.demi_journee_promise || doc.custom_reservation_app",
+   "description": "La demi-journée annoncée au client par l'app de rendez-vous. « Optimiser la journée » ne sort jamais la tâche de cette demi-journée. Vide = aucune promesse.",
+   "fieldname": "demi_journee_promise",
+   "fieldtype": "Select",
+   "label": "Demi-journée promise au client",
+   "no_copy": 1,
+   "options": "\nMatin\nAprès-midi"
   },
   {
    "fieldname": "recontacte",
@@ -435,7 +445,7 @@
    "link_fieldname": "tache_de_travail"
   }
  ],
- "modified": "2026-12-10 12:00:00.000000",
+ "modified": "2026-12-12 12:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Tache de travail",

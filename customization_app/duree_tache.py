@@ -262,17 +262,18 @@ def calculer(type_intervention: str | None, client: str | None, commande: str | 
             "detail": _("{0} : {1} ({2})").format(choix[1], texte_duree(minutes), _("machine du client"))}
 
 
-def pour_rdv(client: str | None, type_intervention: str | None, commande: str | None = None,
-             maximum: int = 240) -> int | None:
-    """La durée que le portail /rdv réserve : celle de la machine si elle tient dans une demi-journée, sinon None
-    (la durée du type ; le bureau ajuste). Ne lève jamais : un réglage cassé ne bloque pas une réservation."""
+def pour_rdv(client: str | None, type_intervention: str | None, commande: str | None = None) -> int | None:
+    """La durée que le portail /rdv réserve : TOUJOURS celle de la machine quand elle est connue (sa consigne du
+    12/12/2026 : « j'ai défini des temps de main d'œuvre, ils sont prioritaires dans la prise des rendez-vous »).
+    Avant, une machine de plus de 4 h retombait en silence sur la durée du type : 75 min réservées pour une
+    intervention de 6 h. C'est au portail de dire qu'elle ne tient pas dans une demi-journée
+    (`portail_rdv_planning.plus_longue_fenetre`). None = aucune machine connue : la durée du type.
+    Ne lève jamais : un réglage cassé ne bloque pas une réservation."""
     try:
         r = calculer(type_intervention, client, commande)
     except Exception:
         return None
-    if not r or r["journee"] or r["minutes"] > maximum:
-        return None
-    return r["minutes"]
+    return cint(r["minutes"]) or None if r else None
 
 
 # --------------------------------------------------------------------------- tâche
