@@ -34,6 +34,12 @@ class TestTousLesEmployes(unittest.TestCase):
         self.assertEqual(F.completer_equipe(["ANCIEN", "BADIS"], {"BADIS": "Badis", "SALMA": None}), ["ANCIEN", "BADIS", "SALMA"])
         self.assertEqual(F.completer_equipe([], {}), [])
 
+    def test_le_partenaire_n_est_jamais_propose(self):
+        """Wassim, 12/12/2026 : « Economic Aqua Solution, on la retire »."""
+        actifs = {"SALMA": "Salma", "ECO": "Economic Aqua Solution", "BADIS": "Badis"}
+        self.assertEqual(F.completer_equipe(["BADIS", "ECO"], actifs, {"ECO"}), ["BADIS", "SALMA"])
+        self.assertIn("PC.employes_partenaires()", inspect.getsource(F.contexte))
+
     def test_la_fenetre_propose_tout_le_monde_formateurs_du_reglage_en_tete(self):
         js = open(os.path.join(BASE, "customize_erpnext", "page", "suivi_activite", "suivi_activite.js"), encoding="utf-8").read()
         self.assertIn("formateurs.concat(employes.filter(", js)

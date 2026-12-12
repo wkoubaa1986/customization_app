@@ -146,10 +146,11 @@ def _noms(employes) -> dict:
                                as_list=True))
 
 
-def completer_equipe(equipe: list, actifs: dict) -> list:
-    """L'équipe technique dans son ordre, puis les autres employés actifs ({identifiant: nom}) par ordre alphabétique."""
-    equipe = list(dict.fromkeys(e for e in equipe if e))
-    return equipe + sorted((e for e in actifs if e not in equipe), key=lambda e: (actifs[e] or e).lower())
+def completer_equipe(equipe: list, actifs: dict, exclus=()) -> list:
+    """L'équipe technique dans son ordre, puis les autres employés actifs ({identifiant: nom}) par ordre alphabétique.
+    `exclus` : ceux qui ne sont pas du personnel de la maison (partenaire), jamais proposés."""
+    equipe = list(dict.fromkeys(e for e in equipe if e and e not in exclus))
+    return equipe + sorted((e for e in actifs if e not in equipe and e not in exclus), key=lambda e: (actifs[e] or e).lower())
 
 
 def _equipe_rdv():
@@ -246,9 +247,13 @@ def contexte():
     from customization_app import sous_traitant as ST
 
     # Le partenaire sous-traitant a une fiche Employé pour ses tâches : ce n'est pas quelqu'un de la maison à former.
+    # Le partenaire non plus (Wassim, 12/12/2026 : « Economic Aqua Solution, on la retire »).
+    from customization_app import partenaire_clients as PC
+
+    partenaires = PC.employes_partenaires()
     actifs = {e: r.employee_name for e, r in SA.employes_actifs().items() if e in connus or not ST.est_sous_traitant(e)}
     noms = {**actifs, **_noms(connus)}
-    connus = completer_equipe(connus, actifs)
+    connus = completer_equipe(connus, actifs, partenaires)
     return {
         "peut_demander": responsable,
         "pret": _apprenants_actifs() and TYPE_FORMATION in (

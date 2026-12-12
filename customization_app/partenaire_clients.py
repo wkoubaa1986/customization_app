@@ -35,6 +35,12 @@ def employe_partenaire(user: str | None = None):
     return frappe.db.get_value("Employee", {"user_id": user or PARTNER_USER, "status": "Active"}, "name")
 
 
+def employes_partenaires() -> set:
+    """Les fiches Employé des partenaires : le compte partenaire et les partenaires de l'app RDV. Ils ont un
+    calendrier pour leurs tâches, mais ne sont pas du personnel de la maison (ni formés, ni chargés d'appels)."""
+    return {e for e in [employe_partenaire(), *zones_partenaires()] if e}
+
+
 def clients_geres() -> set:
     """Les clients à exclure de nos relances. Vide tant que le champ n'existe pas."""
     if not champs_presents():
