@@ -535,6 +535,83 @@ class TestProtectionJournee(_Journee):
         self._invariants(p, [visite])
 
 
+class TestLocalisationTournee(_Journee):
+    """Calcul et application sur des visites fictives, sans requête aux cartographes."""
+
+    def setUp(self):
+        super().setUp()
+        self.a, self.b = self.emps[:2]
+        self.techniciens = {self.a, self.b}
+        self._poser(patch.object(T, "controle_localisation_actif", return_value=True))
+        self._poser(patch("requests.sessions.Session.send", side_effect=AssertionError("Réseau interdit")))
+
+    def _appliquer(self, p, plan):
+        return T.appliquer(self.JOUR, plan, fenetre=0, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+
+    def test_google_estime_signale_et_les_deux_epingles_respectees(self):
+        import frappe
+        fixe = self._tache("fixe", self.a, "09:00", heure_fixe=1, employe_fixe=1)
+        mobile = self._tache("mobile", self.a, "15:00")
+        with patch.object(T, "coordonnees_tache", return_value=(*EST, "Google Maps estimé")):
+            p = self._proposer([self.a])
+            self._invariants(p, [fixe, mobile])
+            self.assertEqual({x["tache"] for x in p["positions_estimees"]}, {fixe, mobile})
+            plan = self._plan(p)
+            self.assertEqual([x["tache"] for x in plan], [mobile])
+            plan.append(dict(tache=fixe, employe=self.b, starts_on=self.JOUR + " 16:00:00"))
+            r = self._appliquer(p, plan)
+        self.assertEqual(r["modifiees"], [mobile])
+        doc = frappe.get_doc(T.TACHE, fixe)
+        self.assertEqual((doc.custom_choix_du_staff, str(doc.starts_on)), (self.a, self.JOUR + " 09:00:00"))
+
+    def test_position_disparue_au_second_arret_aucune_ecriture_partielle(self):
+        import frappe
+        un = self._tache("A", self.a, "14:00")
+        deux = self._tache("B", self.a, "16:00")
+        p = self._proposer([self.a])
+        plan = self._plan(p)
+        self.assertEqual({x["tache"] for x in plan}, {un, deux})
+        with patch.object(T, "coordonnees_tache", side_effect=[(*EST, "adresse"), None]):
+            with self.assertRaisesRegex(frappe.ValidationError, "position de " + plan[1]["tache"]):
+                self._appliquer(p, plan)
+        for nom in (un, deux):
+            debut = frappe.db.get_value(T.TACHE, nom, "starts_on")
+            self.assertEqual(str(debut), self.JOUR + " " + self.taches[nom]["heure"] + ":00")
+
+    def test_sans_lien_ni_secteur_toute_la_tournee_est_conservee(self):
+        import frappe
+        sans = self._tache("sans lieu", self.a, "09:00")
+        autre = self._tache("même tournée", self.a, "14:00")
+        visite = self._tache("autre tournée", self.b, "15:00")
+        frappe.db.set_value(T.TACHE, sans, dict(google_map="", select_address=None, secteur=None))
+        p = self._proposer([self.a, self.b])
+        self.assertEqual({x["tache"] for x in p["conservees_sans_position"]}, {sans, autre})
+        self._invariants(p, [visite])
+        self.assertEqual([e["employe"] for e in p["employes"]], [self.b])
+
+    def test_estimation_loin_de_la_route_remplacee_et_trajets_recalcules(self):
+        import frappe
+        nom = self._tache("A", self.a, "14:00")
+        frappe.db.set_value(T.TACHE, nom, "secteur", "Secteur 1")
+        appels = []
+
+        def matrice(points, osrm, ecarts=None, budget=None):
+            appels.append(points[-1])
+            if ecarts is not None:
+                ecarts[:] = [0, 201]
+            mn, km, _ = T.matrice_haversine(points)
+            return mn, km, "osrm"
+
+        with patch.object(T, "_centres_secteurs", return_value={"Secteur 1": NORD}), \
+                patch.object(T, "coordonnees_tache", return_value=(*EST, "Google Maps estimé")), \
+                patch.object(T, "matrice", side_effect=matrice):
+            p = self._proposer([self.a])
+        self.assertEqual(appels, [EST, NORD])
+        arret, = self._arrets(p)
+        self.assertEqual((arret["lat"], arret["lng"], arret["position"]), (*NORD, "secteur"))
+        self.assertTrue(any("201 m" in w for w in p["avertissements"]))
+
+
 class TestUnDeuxTroisTechniciens(_Journee):
     def _essai(self, nb, fenetre, graine):
         techs = self.emps[:nb]

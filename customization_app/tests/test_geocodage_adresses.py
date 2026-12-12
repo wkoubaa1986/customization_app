@@ -210,10 +210,18 @@ class TestServices(unittest.TestCase):
             req.assert_not_called()
 
 
-class TestValidation(unittest.TestCase):
+class _SansReseau(unittest.TestCase):
     def setUp(self):
-        flags = patch.object(frappe.local, "flags", frappe._dict(in_test=False), create=True)
-        flags.start(); self.addCleanup(flags.stop)
+        # Le décorateur Frappe lit local.flags même sans site. Rétablir le contexte du site s'il existe.
+        if hasattr(frappe.local, "flags"):
+            self.addCleanup(setattr, frappe.local, "flags", frappe.local.flags)
+        else:
+            self.addCleanup(delattr, frappe.local, "flags")
+        frappe.local.flags = frappe._dict(in_test=False)
+        self.enterContext(patch("requests.sessions.Session.send", side_effect=AssertionError("Réseau interdit")))
+
+
+class TestValidation(_SansReseau):
 
     def test_jeton_autre_utilisateur_refuse(self):
         cache = MagicMock()
@@ -243,36 +251,46 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(doc.custom_geocode_signature, "")
 
 
-class TestIntegrationTournee(unittest.TestCase):
+class TestIntegrationTournee(_SansReseau):
     def setUp(self):
-        flags = patch.object(frappe.local, "flags", frappe._dict(in_test=False), create=True)
-        flags.start(); self.addCleanup(flags.stop)
+        super().setUp()
+        self.instant = datetime.datetime(2026, 11, 19, 12)
+        for p in (patch.object(frappe.utils, "now_datetime", return_value=self.instant),
+                  patch.object(T, "_superviseur"), patch.object(T, "absents_du_jour", return_value=set()),
+                  patch.object(T, "controle_localisation_actif", return_value=True),
+                  patch.object(T, "_centres_secteurs", return_value={}),
+                  patch.object(frappe, "db", MagicMock())):
+            self.enterContext(p)
+        frappe.db.sql.return_value = []
         self.tache = frappe._dict(name="T-TEST", select_address="ADDR-TEST", custom_type_dintervention="Entretien",
-            status="Open", custom_choix_du_staff="EMP-TEST", starts_on="2026-11-20 09:00:00", ends_on="2026-11-20 09:30:00",
-            custom_tournee_fixe=1, custom_tournee_employe_fixe=1)
+            status="Open", custom_choix_du_staff="EMP-TEST", starts_on="2026-11-20 09:00:00", ends_on="2026-11-20 09:30:00")
         self.cfg = {"depot": (36.87, 10.19), "exclus": set(), "types": ["Entretien"], "debut": 480, "fin": 1080}
 
     def test_position_introuvable_conserve_la_journee_sans_inventer_de_trajet(self):
-        with patch.object(T, "_superviseur"), patch.object(T, "config", return_value=self.cfg), \
+        with patch.object(T, "config", return_value=self.cfg), \
                 patch.object(T, "_champs_epingles", return_value=[]), patch.object(T.frappe, "get_all", return_value=[self.tache]), \
-                patch.object(T, "_centres_secteurs", return_value={}), patch.object(T, "controle_localisation_actif", return_value=True), \
-                patch.object(T, "coordonnees_tache", return_value=None), patch.object(T, "matrice") as matrice, \
-                patch.object(T.frappe, "db", MagicMock()) as db:
-            db.get_value.return_value = "Adresse sans numéro : bâtiment à confirmer."
+                patch("customization_app.renfort.renforts_des_taches", return_value={}), \
+                patch.object(T, "coordonnees_tache", return_value=None), patch.object(T, "matrice") as matrice:
             r = T.proposer("2026-11-20")
         self.assertEqual(r["employes"], [])
+        self.assertFalse(r["applicable"])
         self.assertEqual(r["conservees_sans_position"][0]["tache"], "T-TEST")
         self.assertNotIn("positions_a_verifier", r)
         matrice.assert_not_called()
 
-    def test_application_refuse_une_position_expiree_sans_ecriture(self):
-        with patch.object(T, "_superviseur"), patch.object(T, "config", return_value=self.cfg), \
-                patch.object(T.frappe, "get_doc", return_value=self.tache), patch.object(T, "_centres_secteurs", return_value={}), \
-                patch.object(T, "controle_localisation_actif", return_value=True), patch.object(T, "coordonnees_tache", return_value=None), \
-                patch.object(T.frappe, "throw", side_effect=frappe.ValidationError), patch.object(T.frappe, "db", MagicMock()) as db:
+    def test_application_refuse_une_position_disparue_sans_ecriture(self):
+        # Une version absente ou un horaire inchangé ne doivent pas masquer le contrôle du lieu.
+        version = T._version_journee(self.instant.date() + datetime.timedelta(days=1), self.instant)
+        self.tache.save = MagicMock()
+        with patch.object(T, "config", return_value=self.cfg), patch.object(frappe, "get_doc", return_value=self.tache), \
+                patch.object(T, "verifier_chevauchements_application"), patch.object(T, "coordonnees_tache", return_value=None) as lire, \
+                patch.object(frappe, "throw", side_effect=frappe.ValidationError) as refus:
             with self.assertRaises(frappe.ValidationError):
-                T.appliquer("2026-11-20", [{"tache": "T-TEST", "starts_on": self.tache.starts_on}])
-            db.set_value.assert_not_called()
+                T.appliquer("2026-11-20", [{"tache": "T-TEST", "starts_on": "2026-11-20 09:30:00"}],
+                            calcule_le=str(self.instant), version_journee=version)
+        self.assertIn("position de T-TEST", refus.call_args.args[0])
+        lire.assert_called_once_with(self.tache, {})
+        self.tache.save.assert_not_called()
         self.assertFalse(frappe.flags.get("tournee_sans_reseau"))
 
 
@@ -343,19 +361,15 @@ class TestEstimationAutomatique(unittest.TestCase):
             r = A.resoudre_pour_tournee(self.a.name, centres={})
         self.assertIsNone(r['point'])
 
-    def test_preflight_estimation_autorisee_et_epingles_preservees(self):
-        # Le plan peut avancer avec une estimation ; les épingles posées entre le
-        # calcul et Appliquer continuent à protéger l'heure et l'employé.
-        t = MagicMock()
-        t.name='T-TEST'; t.status='Open'; t.starts_on='2026-11-20 09:00:00'; t.ends_on='2026-11-20 09:30:00'
-        t.custom_choix_du_staff='EMP-TEST'
-        t.get.side_effect = {'custom_type_dintervention':'Entretien', T.HEURE_FIXE:1, T.EMPLOYE_FIXE:1}.get
-        with patch.object(frappe.local, 'flags', frappe._dict(), create=True), patch.object(T, '_superviseur'), \
-                patch.object(T, 'config', return_value={'types':['Entretien'],'prevenir':{}}), \
-                patch.object(T.frappe,'get_doc',return_value=t), patch.object(T.frappe,'db',MagicMock()), \
-                patch.object(T,'controle_localisation_actif',return_value=True), \
-                patch.object(T,'_centres_secteurs',return_value={}), \
-                patch.object(T,'coordonnees_tache',return_value=(36.81,10.18,'Google Maps estimé')):
-            r=T.appliquer('2026-11-20',[{'tache':t.name,'employe':'AUTRE','starts_on':'2026-11-20 11:00:00','ends_on':'2026-11-20 11:30:00'}])
-        self.assertEqual(r['modifiees'],[])
-        t.save.assert_not_called()
+    def test_estimation_trop_lointaine_replie_sur_le_secteur_sans_valider(self):
+        self.a.update(custom_latitude=35.1, custom_longitude=10.19, custom_geocode_source="texte google estimé",
+                      custom_geocode_statut="À vérifier", custom_geocode_expire_le="2026-12-01 00:00:00")
+        self.a.custom_geocode_signature = A.signature(self.a)
+        t = frappe._dict(select_address=self.a.name, secteur="Secteur 1")
+        centre = (36.81, 10.18)
+        with patch.object(frappe, "flags", frappe._dict(tournee_sans_reseau=True)), \
+                patch.object(frappe, "get_doc", return_value=self.a), patch.object(T, "controle_localisation_actif", return_value=True), \
+                patch.object(A, "rechercher", return_value={"candidats": []}) as recherche, patch.object(A, "_memoriser") as ecrire:
+            self.assertEqual(T.coordonnees_tache(t, {t.secteur: centre}), (*centre, "secteur"))
+            recherche.assert_called_once_with(self.a, reseau=False)
+            ecrire.assert_not_called()
