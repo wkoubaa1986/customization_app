@@ -256,10 +256,9 @@ def _hors_secteur(secteur, contexte):
 def _adresses_du_client(client, commande=None):
     """Les adresses du client (Dynamic Link), prêtes pour l'écran. `commande` (séance du lien du site) : seul le
     déplacement payé de CETTE commande ouvre la réservation hors zone."""
+    # a.* : la position exacte se juge sur les champs de géocodage (geocodage_adresses), pas sur une liste figée ici.
     lignes = frappe.db.sql(
-        """SELECT a.name, a.address_line1, a.city, a.state, a.pincode, a.country,
-                  a.custom_state_s, a.custom_villes_s, a.custom_secteur,
-                  a.custom_lien_google_map
+        """SELECT a.*
            FROM tabAddress a
            JOIN `tabDynamic Link` dl ON dl.parent = a.name
                 AND dl.parenttype = 'Address'
@@ -304,9 +303,160 @@ def _adresses_du_client(client, commande=None):
         "secteur": l.custom_secteur or "",
         "partenaire": bool(planning.contexte_partenaire(config, l.custom_state_s or l.state)),
         "lien_maps": l.custom_lien_google_map or "",
+        "position_exacte": _position_exacte(l),
         "rdv_en_cours": en_cours.get(l.name) or {},
         "deplacement": deplacement(l),
     } for l in lignes]
+
+
+# ------------------------------------------------------------------ position exacte de l'adresse (12/12/2026)
+#
+# Le client choisit une adresse sans position exacte : l'écran lui demande, SANS BLOQUER la réservation, le lien
+# Google Maps de chez lui (ou sa position GPS s'il y est). « Exacte » = ce que les tournées retiennent comme exact
+# (geocodage_adresses.position_memorisee, ou validée par un employé) — la même règle que la page /position
+# (collecte_position, SMS J−2) : une adresse déjà exacte n'affiche RIEN.
+
+PRECISION_GPS_MAX = 150         # m, comme collecte_position.PRECISION_MAX
+MOTIF_TEXTE_MODIFIE = "Adresse modifiée : position à vérifier."   # geocodage_adresses.adresse_modifiee
+POSITIONS_MAX = 10              # envois de position par client et par heure
+LECTURES_MAX = 30               # relectures d'un lien enregistré par client, sur 10 min
+
+
+def _point_du_lien(lien, reseau):
+    """Le lien Google Maps lu comme les tournées le lisent (geocodage_liens.resoudre_lien) → (point, détail) ;
+    point None si le lien ne désigne pas un lieu précis (recherche de texte, position réseau du téléphone, illisible)."""
+    from customization_app import tournee_optimisation as tournee
+    from customization_app.geocodage_liens import resoudre_lien
+
+    detail = resoudre_lien(lien, reseau=reseau) or {}
+    p = detail.get("point")
+    return (tuple(p) if p and not tournee.position_grossiere(p) else None), detail
+
+
+def _position_exacte(a, reseau=False):
+    """True : les tournées ont le point exact, pas de message. False : le demander au client. None : un lien Google
+    enregistré qui ne se lit qu'en ligne (lien court maps.app.goo.gl) — l'écran le fait relire quand le client choisit
+    l'adresse (`etat_position_adresse`), pas à l'ouverture : la connexion reste rapide."""
+    from customization_app import geocodage_adresses as geo
+    from customization_app.geocodage_liens import lien_google
+
+    try:
+        if geo.position_memorisee(a) or a.get("custom_geocode_valide_par"):
+            return True
+        lien = (a.get("custom_lien_google_map") or "").strip()
+        # Texte de l'adresse changé APRÈS le lien : les tournées ne lui font plus confiance, nous non plus.
+        if not lien or not lien_google(lien) or a.get("custom_geocode_motif") == MOTIF_TEXTE_MODIFIE:
+            return False
+        point, detail = _point_du_lien(lien, reseau)
+        if point:
+            return True
+        return False if (reseau or detail.get("point")) else None
+    except Exception:
+        # Jamais de message au client à cause d'une erreur chez nous.
+        frappe.log_error(title="Portail RDV : position exacte de l'adresse %s" % a.get("name"))
+        return True
+
+
+def _adresse_pour_position(jeton, adresse):
+    session = _session(jeton, adresse=adresse)
+    doc = _adresse_du_client(session["client"], adresse)
+    return session, doc
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def etat_position_adresse(jeton, adresse):
+    """L'écran demande, quand le client choisit l'adresse, si son lien Google enregistré désigne un lieu précis
+    (lecture en ligne, mise en cache 24 h par geocodage_liens). → {"position_exacte": bool}"""
+    session, doc = _adresse_pour_position(jeton, adresse)
+    if _compteur_depasse("rdv_position_lecture:%s" % session["client"], LECTURES_MAX, 600):
+        return {"position_exacte": True}   # trop de relectures : on se tait plutôt que d'insister
+    return {"position_exacte": _position_exacte(doc, reseau=True) is not False}
+
+
+def _point_envoye(lien, latitude, longitude, precision):
+    """(point, lien à enregistrer, détail du lien) ou frappe.throw avec la consigne à suivre."""
+    from customization_app import geocodage_adresses as geo
+    from customization_app import tournee_optimisation as tournee
+    from customization_app.geocodage_liens import lien_google
+
+    lien = (lien or "").strip()
+    if lien:
+        if len(lien) > 2000 or not lien_google(lien) or "/maps/dir" in lien:
+            frappe.throw(_("Collez le lien de partage de Google Maps (il commence par https://maps.app.goo.gl/…)."))
+        point, detail = _point_du_lien(lien, reseau=True)
+        if not point:
+            frappe.throw(_("Ce lien ne montre pas un lieu précis. Dans Google Maps, appuyez longuement sur votre "
+                           "maison pour poser le repère rouge, puis Partager → Copier le lien."))
+        return point, lien, detail
+    try:
+        marge = float(precision)
+    except (TypeError, ValueError):
+        marge = None
+    if not marge or not 0 < marge <= PRECISION_GPS_MAX:
+        frappe.throw(_("Votre téléphone ne donne pas une position assez précise (activez la localisation, ou "
+                       "envoyez plutôt le lien Google Maps)."))
+    p = geo.position(latitude, longitude)
+    if not p or tournee.position_grossiere(p):
+        frappe.throw(_("Position GPS illisible — envoyez plutôt le lien Google Maps."))
+    p = tuple(round(x, 7) for x in p)
+    return p, "https://maps.google.com/?q=%.7f,%.7f" % p, {}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+def envoyer_position_adresse(jeton, adresse, lien=None, latitude=None, longitude=None, precision=None):
+    """Le client donne la position exacte de son adresse : un lien Google Maps, ou sa position GPS sur place.
+
+    Enregistrée comme la page /position (collecte_position.confirmer) : position « Validée » de l'adresse, que les
+    tournées utilisent, et le lien des interventions à venir à cette adresse s'il était vide ou l'ancien lien. Un point
+    loin du secteur de l'adresse n'écrase rien : il part en commentaire sur l'adresse, à vérifier par l'équipe.
+    Jamais bloquant pour la réservation."""
+    from customization_app import geocodage_adresses as geo
+    from customization_app import tournee_optimisation as tournee
+
+    session, doc = _adresse_pour_position(jeton, adresse)
+    if _compteur_depasse("rdv_position:%s" % session["client"], POSITIONS_MAX, 3600):
+        frappe.throw(_("Trop d'envois — réessayez dans une heure, ou appelez-nous."))
+    point, nouveau_lien, detail = _point_envoye(lien, latitude, longitude, precision)
+    methode = "lien" if (lien or "").strip() else "gps"
+
+    a = frappe.get_doc("Address", doc.name, for_update=True)
+    if _position_exacte(a) is True:
+        return {"ok": True, "deja": True, "position_exacte": True, "lien_maps": a.get("custom_lien_google_map") or ""}
+
+    secteur = a.get("custom_secteur")
+    if not tournee.plausible(point, secteur, tournee._centres_secteurs()):
+        a.add_comment("Comment", _("Position envoyée par le client depuis l'app de rendez-vous ({0}), à plus de {1} km "
+                                   "du centre du secteur {2} : {3} — à vérifier avant de corriger l'adresse.").format(
+            methode, tournee.PLAUSIBLE_KM, secteur, nouveau_lien))
+        frappe.db.commit()
+        return {"ok": True, "a_verifier": True, "position_exacte": False}
+
+    ancien_lien = (a.get("custom_lien_google_map") or "").strip()
+    a.custom_lien_google_map = nouveau_lien
+    valeurs = dict(custom_lien_google_map=nouveau_lien, custom_latitude=point[0], custom_longitude=point[1],
+                   custom_geocode_statut="Validée", custom_geocode_source="position validée",
+                   custom_geocode_motif=("Lien Google Maps donné par le client dans l'app de rendez-vous." if methode == "lien"
+                                         else "Position GPS du client sur place, envoyée depuis l'app de rendez-vous."),
+                   custom_geocode_signature=geo.signature(a), custom_geocode_expire_le=None,
+                   custom_geocode_valide_par=None)
+    choix = detail.get("choix") or {}
+    if choix.get("service") == "google":
+        # Lieu Google lu par l'API : conservation limitée à 30 jours (geocodage_adresses.purger_expirees) — le lien
+        # reste, les tournées le relisent ensuite.
+        valeurs.update(custom_geocode_source="lien google lieu confirmé",
+                       custom_geocode_expire_le=add_days(get_datetime(choix.get("obtenu_le")), 30))
+    frappe.db.set_value("Address", a.name, valeurs)
+
+    # Les interventions à venir à cette adresse : leur lien suit s'il était vide ou l'ancien lien de l'adresse (un lien
+    # posé à la main sur la tâche reste). set_value met `modified` à jour : une tournée calculée avant est périmée.
+    for t in frappe.get_all(DOCTYPE_TACHE, filters={"select_address": a.name, "status": "Open",
+                                                    "starts_on": [">=", frappe.utils.now_datetime()]},
+                            fields=["name", "google_map"], limit_page_length=0):
+        if not (t.google_map or "").strip() or (t.google_map or "").strip() == ancien_lien:
+            frappe.db.set_value(DOCTYPE_TACHE, t.name, "google_map", nouveau_lien)
+    frappe.db.commit()
+    # Seulement CETTE adresse : une séance ouverte par le lien du site ne voit pas les autres adresses du compte.
+    return {"ok": True, "position_exacte": True, "lien_maps": nouveau_lien}
 
 
 def _gouvernorat_adresse(adresse):

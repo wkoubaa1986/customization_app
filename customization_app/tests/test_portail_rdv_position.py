@@ -1,0 +1,220 @@
+"""Portail /rdv : position Google Maps exacte de l'adresse choisie (12/12/2026).
+
+Une adresse sans position exacte affiche un message NON BLOQUANT ; le client colle son lien Google Maps ou envoie son
+GPS sur place, on l'enregistre comme la page /position (collecte_position). Une adresse déjà exacte n'affiche rien.
+À lancer dans le contexte du site (unittest simple), jamais par `bench run-tests` sur le site de dev : tout ce qui est
+écrit en base est annulé (commit neutralisé + rollback)."""
+import unittest
+from unittest import mock
+
+import frappe
+
+from customization_app import geocodage_adresses as geo
+from customization_app import geocodage_liens as liens
+from customization_app import portail_rdv as P
+from customization_app import tournee_optimisation as tournee
+
+PRECIS = (36.8521234, 10.1912345)          # un vrai point de la Marsa, hors grille réseau
+PRECIS6 = (36.852123, 10.191235)           # le même, tel que la base le garde (6 décimales)
+LIEN_PRECIS = "https://maps.google.com/?q=36.8521234,10.1912345"
+LIEN_GRILLE = "https://maps.google.com/?q=36.86486486486486,10.269593759846"   # position réseau du téléphone
+LIEN_COURT = "https://maps.app.goo.gl/AbCdEfGhIjKlMnOp9"
+CENTRES = {"Secteur Essai": (36.85, 10.20)}
+
+
+def adresse(**kw):
+    return frappe._dict(dict({"name": "ADR-X", "custom_lien_google_map": None, "custom_geocode_motif": None}, **kw))
+
+
+class TestPositionExacte(unittest.TestCase):
+    """Le jugement « exacte » : celui des tournées, sinon le lien lu."""
+
+    def test_position_retenue_par_les_tournees(self):
+        with mock.patch.object(geo, "position_memorisee", return_value=PRECIS):
+            self.assertIs(P._position_exacte(adresse()), True)
+
+    def test_validee_par_un_employe(self):
+        self.assertIs(P._position_exacte(adresse(custom_geocode_valide_par="x@y.tn")), True)
+
+    def test_sans_lien_ou_lien_etranger(self):
+        for lien in (None, "", "https://example.com/?q=36.85,10.19", "Rue des Jasmins"):
+            with self.subTest(lien=lien):
+                self.assertIs(P._position_exacte(adresse(custom_lien_google_map=lien)), False)
+
+    def test_lien_avec_coordonnees_lu_hors_ligne(self):
+        self.assertIs(P._position_exacte(adresse(custom_lien_google_map=LIEN_PRECIS)), True)
+
+    def test_position_reseau_du_telephone_pas_exacte(self):
+        self.assertTrue(tournee.position_grossiere((36.86486486486486, 10.269593759846)))
+        self.assertIs(P._position_exacte(adresse(custom_lien_google_map=LIEN_GRILLE)), False)
+
+    def test_texte_modifie_apres_le_lien(self):
+        a = adresse(custom_lien_google_map=LIEN_PRECIS, custom_geocode_motif=P.MOTIF_TEXTE_MODIFIE)
+        self.assertIs(P._position_exacte(a), False)
+
+    def test_lien_court_relu_en_ligne_au_choix(self):
+        a = adresse(custom_lien_google_map=LIEN_COURT)
+        with mock.patch.object(liens, "resoudre_lien", return_value=None):
+            self.assertIsNone(P._position_exacte(a))                 # à l'ouverture : on ne sait pas encore
+            self.assertIs(P._position_exacte(a, reseau=True), False)  # relu : pas un lieu précis
+        with mock.patch.object(liens, "resoudre_lien", return_value={"point": list(PRECIS)}):
+            self.assertIs(P._position_exacte(a, reseau=True), True)
+
+    def test_erreur_chez_nous_pas_de_message(self):
+        with mock.patch.object(geo, "position_memorisee", side_effect=RuntimeError("panne")), \
+                mock.patch.object(frappe, "log_error"):
+            self.assertIs(P._position_exacte(adresse()), True)
+
+
+class TestPointEnvoye(unittest.TestCase):
+    def test_lien_qui_n_est_pas_google_refuse(self):
+        for lien in ("https://pirate.tn/maps?q=36.85,10.19", "javascript:alert(1)",
+                     "https://www.google.com/maps/dir/A/B", "https://maps.app.goo.gl/" + "x" * 2100):
+            with self.subTest(lien=lien[:50]), self.assertRaises(frappe.ValidationError):
+                P._point_envoye(lien, None, None, None)
+
+    def test_lien_sans_lieu_precis_refuse(self):
+        with mock.patch.object(liens, "resoudre_lien", return_value=None), self.assertRaises(frappe.ValidationError):
+            P._point_envoye("https://www.google.com/maps/search/rue+des+jasmins", None, None, None)
+        with self.assertRaises(frappe.ValidationError):
+            P._point_envoye(LIEN_GRILLE, None, None, None)
+
+    def test_lien_precis_garde_tel_quel(self):
+        point, lien, _ = P._point_envoye("  " + LIEN_PRECIS + " ", None, None, None)
+        self.assertEqual(point, PRECIS)
+        self.assertEqual(lien, LIEN_PRECIS)
+
+    def test_gps_precis(self):
+        point, lien, detail = P._point_envoye(None, "36.85212344", "10.19123449", "18.5")
+        self.assertEqual(point, PRECIS)
+        self.assertEqual(lien, LIEN_PRECIS)
+        self.assertEqual(detail, {})
+
+    def test_gps_imprecis_ou_absent_refuse(self):
+        for lat, lng, precision in (("36.85", "10.19", "151"), ("36.85", "10.19", None), ("36.85", "10.19", "0"),
+                                    ("36.85", "10.19", "abc"), ("48.85", "2.35", "10"), (None, None, "10"),
+                                    ("36.86486486486486", "10.2695937", "10")):
+            with self.subTest(lat=lat, precision=precision), self.assertRaises(frappe.ValidationError):
+                P._point_envoye(None, lat, lng, precision)
+
+
+class TestEnvoyerPosition(unittest.TestCase):
+    """L'écriture, sur une vraie adresse créée dans la transaction (annulée à la fin)."""
+
+    def setUp(self):
+        frappe.set_user("Administrator")
+        self.a = frappe.get_doc({"doctype": "Address", "address_title": "Essai position RDV",
+                                 "address_type": "Shipping", "address_line1": "12 rue des Essais",
+                                 "city": "La Marsa", "country": "Tunisia",
+                                 "custom_lien_google_map": LIEN_COURT}).insert(ignore_permissions=True)
+        frappe.db.set_value("Address", self.a.name, "custom_secteur", "Secteur Essai", update_modified=False)
+        frappe.set_user("Guest")
+        self.session = {"client": "Client essai", "telephone": "20000000"}
+        self.patches = [
+            mock.patch.object(frappe.db, "commit"),
+            mock.patch.object(P, "_adresse_pour_position",
+                              side_effect=lambda j, n: (self.session, frappe.get_doc("Address", n))),
+            mock.patch.object(P, "_compteur_depasse", return_value=False),
+            mock.patch.object(tournee, "_centres_secteurs", return_value=dict(CENTRES)),
+        ]
+        for p in self.patches:
+            p.start()
+
+    def tearDown(self):
+        for p in reversed(self.patches):
+            p.stop()
+        frappe.set_user("Administrator")
+        frappe.db.rollback()
+
+    def envoyer(self, **kw):
+        taches_ecrites = {}
+        vrai_set_value = frappe.db.set_value
+
+        def set_value(doctype, nom, champ, valeur=None, *a, **k):
+            if doctype == P.DOCTYPE_TACHE:
+                taches_ecrites[nom] = valeur
+                return None
+            return vrai_set_value(doctype, nom, champ, valeur, *a, **k)
+
+        taches = [frappe._dict(name="T-vide", google_map=""), frappe._dict(name="T-ancien", google_map=LIEN_COURT),
+                  frappe._dict(name="T-main", google_map="https://maps.app.goo.gl/PoseParLeMagasin")]
+        vrai_get_all = frappe.get_all
+
+        def get_all(doctype, *a, **k):
+            return taches if doctype == P.DOCTYPE_TACHE else vrai_get_all(doctype, *a, **k)
+
+        with mock.patch.object(frappe.db, "set_value", side_effect=set_value), \
+                mock.patch.object(frappe, "get_all", side_effect=get_all):
+            res = P.envoyer_position_adresse("jeton", self.a.name, **kw)
+        return res, taches_ecrites
+
+    def test_gps_sur_place_enregistre_comme_la_page_position(self):
+        res, taches = self.envoyer(latitude=PRECIS[0], longitude=PRECIS[1], precision=12)
+        self.assertEqual(res, {"ok": True, "position_exacte": True, "lien_maps": LIEN_PRECIS})
+        a = frappe.get_doc("Address", self.a.name)
+        self.assertEqual((a.custom_lien_google_map, a.custom_geocode_statut, a.custom_geocode_source),
+                         (LIEN_PRECIS, "Validée", "position validée"))
+        self.assertEqual(geo.position_memorisee(a), PRECIS6)     # les tournées le prennent (6 décimales en base)
+        self.assertIs(P._position_exacte(a), True)               # plus de message
+        self.assertIsNone(a.custom_geocode_valide_par)           # pas un employé
+        # Le lien des interventions à venir suit s'il était vide ou l'ancien ; celui posé à la main reste.
+        self.assertEqual(taches, {"T-vide": LIEN_PRECIS, "T-ancien": LIEN_PRECIS})
+
+    def test_lien_google_lieu_conserve_trente_jours(self):
+        detail = {"point": list(PRECIS), "choix": {"service": "google", "obtenu_le": "2026-12-12 10:00:00"}}
+        lu = lambda url, reseau=True: detail if "LieuGoogle" in url else None   # l'ancien lien court : illisible
+        with mock.patch.object(liens, "resoudre_lien", side_effect=lu):
+            res, _ = self.envoyer(lien="https://maps.app.goo.gl/LieuGoogle12345")
+        a = frappe.get_doc("Address", self.a.name)
+        self.assertEqual(res["lien_maps"], "https://maps.app.goo.gl/LieuGoogle12345")
+        self.assertEqual(a.custom_geocode_source, "lien google lieu confirmé")
+        self.assertEqual(str(a.custom_geocode_expire_le)[:10], "2027-01-11")
+        with mock.patch.object(geo, "now_datetime", return_value=frappe.utils.get_datetime("2026-12-20")):
+            self.assertEqual(geo.position_memorisee(a), PRECIS6)
+
+    def test_point_loin_du_secteur_n_ecrase_rien(self):
+        res, taches = self.envoyer(latitude=35.8256, longitude=10.6369, precision=10)   # Sousse
+        self.assertEqual(res, {"ok": True, "a_verifier": True, "position_exacte": False})
+        a = frappe.get_doc("Address", self.a.name)
+        self.assertEqual(a.custom_lien_google_map, LIEN_COURT)
+        self.assertNotEqual(a.custom_geocode_statut, "Validée")
+        self.assertEqual(taches, {})
+        commentaire = frappe.get_all("Comment", filters={"reference_doctype": "Address",
+                                                          "reference_name": self.a.name, "comment_type": "Comment"},
+                                     pluck="content")
+        self.assertTrue(commentaire and "35.8256000,10.6369000" in commentaire[0], commentaire)
+
+    def test_adresse_deja_exacte_conservee(self):
+        self.envoyer(latitude=PRECIS[0], longitude=PRECIS[1], precision=12)
+        res, taches = self.envoyer(latitude=36.8600000, longitude=10.2000000, precision=12)
+        self.assertTrue(res.get("deja"))
+        self.assertEqual(taches, {})
+        self.assertEqual(frappe.db.get_value("Address", self.a.name, "custom_lien_google_map"), LIEN_PRECIS)
+
+    def test_trop_d_envois(self):
+        with mock.patch.object(P, "_compteur_depasse", return_value=True), self.assertRaises(frappe.ValidationError):
+            self.envoyer(latitude=PRECIS[0], longitude=PRECIS[1], precision=12)
+
+
+class TestPortee(unittest.TestCase):
+    """La séance du lien du site (sans code SMS) n'envoie une position que pour l'adresse de SA commande."""
+
+    def test_autre_adresse_refusee(self):
+        jeton = frappe.generate_hash(length=24)
+        P._cache().set_value("rdv_session:%s" % jeton, {"client": "C", "commande_seule": "SO-1",
+                                                        "adresses_seules": ["ADR-1"]}, expires_in_sec=60)
+        try:
+            for appel in (lambda: P.etat_position_adresse(jeton, "ADR-2"),
+                          lambda: P.envoyer_position_adresse(jeton, "ADR-2", lien=LIEN_PRECIS)):
+                with self.assertRaises(frappe.PermissionError):
+                    appel()
+        finally:
+            P._cache().delete_value("rdv_session:%s" % jeton)
+
+    def test_seance_expiree(self):
+        with self.assertRaises(frappe.AuthenticationError):
+            P.envoyer_position_adresse("jeton-inconnu", "ADR-1", lien=LIEN_PRECIS)
+
+
+if __name__ == "__main__":
+    unittest.main()

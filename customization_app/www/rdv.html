@@ -379,6 +379,28 @@
       <div class="rdv-cols"><div class="rdv-col">
       <label>Adresse d'intervention</label>
       <div id="rdv-adresses"></div>
+      <!-- Adresse choisie sans position Google Maps exacte : on la demande, sans bloquer la réservation. -->
+      <div id="position-exacte" style="display:none;margin-top:8px;padding:10px 12px;border-radius:10px;
+           background:#fef9c3;color:#713f12;font-size:13px;line-height:1.45">
+        <div id="pos-demande">
+          <b>📍 Merci de nous communiquer la position Google Maps exacte de cette adresse</b> — le technicien
+          vous trouvera du premier coup. <span style="opacity:.8">(Facultatif : vous pouvez réserver sans.)</span>
+          <div style="display:flex;gap:6px;margin-top:8px">
+            <input type="url" id="pos-lien" placeholder="Collez ici le lien Google Maps"
+              style="flex:1;min-width:0;margin:0" autocomplete="off">
+            <button type="button" class="rdv-btn" id="pos-envoyer"
+              style="width:auto;margin:0;padding:8px 14px">Envoyer</button>
+          </div>
+          <button type="button" class="rdv-btn secondaire" id="pos-gps"
+            style="max-width:100%;margin-top:6px">📡 Je suis à cette adresse : envoyer ma position</button>
+          <details style="margin-top:6px">
+            <summary style="cursor:pointer;font-weight:600">Comment copier le lien ?</summary>
+            Dans l'application Google Maps, appuyez longuement sur votre maison pour poser le repère rouge,
+            puis <b>Partager</b> → <b>Copier le lien</b>, et collez-le ci-dessus.
+          </details>
+        </div>
+        <div id="pos-retour" style="display:none;margin-top:6px;font-weight:600"></div>
+      </div>
       <button type="button" class="rdv-btn secondaire" id="btn-ajouter-adresse"
         style="max-width:100%;margin-top:8px">➕ Ajouter une adresse</button>
 
@@ -602,6 +624,7 @@
     rendre_types();
     rendre_commandes_installables();
     rendre_adresses();
+    rendre_position();
     rendre_historique();
     // L'assistant guide un CLIENT ; devant un utilisateur du magasin il encombre l'écran (et coûte un appel
     // à chaque question). Même chose pour le « Bonjour » : on ne salue pas le client à sa place.
@@ -1431,8 +1454,88 @@
 
   // Adresse hors secteur, ou adresse qui a DÉJÀ un rendez-vous en cours :
   // dans les deux cas les types se grisent, pas de nouvelle réservation.
+  // ── Position Google Maps exacte (12/12/2026) — JAMAIS bloquante ─────────
+  // position_exacte vient du serveur : true = les tournées ont le point exact (rien à afficher) ; false = on demande
+  // le lien de chez lui (ou son GPS sur place) ; null = un lien court enregistré, relu en ligne au choix de l'adresse.
+  const position_merci = {};
+  function adresse_courante() {
+    return ((seance && seance.adresses) || []).find((x) => x.adresse === adresse_choisie);
+  }
+  function rendre_position() {
+    const zone = $("position-exacte"), a = adresse_courante();
+    const merci = a && position_merci[a.adresse];
+    if (!a || (a.position_exacte !== false && !merci)) { zone.style.display = "none"; return; }
+    zone.style.display = "block";
+    $("pos-demande").style.display = merci ? "none" : "block";
+    zone.style.background = merci === "ok" ? "#dcfce7" : merci ? "#e0f2fe" : "#fef9c3";
+    zone.style.color = merci === "ok" ? "#166534" : merci ? "#075985" : "#713f12";
+    const retour = $("pos-retour");
+    retour.style.display = merci ? "block" : "none";
+    retour.textContent = merci === "ok" ? "✅ Merci, la position exacte de cette adresse est enregistrée."
+      : merci ? "Merci, nous avons bien reçu ce point. Il semble loin de l'adresse : notre équipe le vérifiera." : "";
+  }
+  function position_erreur(t) {
+    const r = $("pos-retour");
+    r.textContent = t || ""; r.style.display = t ? "block" : "none";
+  }
+  async function verifier_position() {
+    const a = adresse_courante();
+    $("pos-lien").value = "";
+    position_erreur(null);
+    if (a && a.position_exacte === null) {
+      try {
+        const res = await appeler("etat_position_adresse", { jeton, adresse: a.adresse }, null);
+        a.position_exacte = !!res.position_exacte;
+      } catch (e) { a.position_exacte = true; }   // erreur chez nous : on n'embête pas le client
+    }
+    rendre_position();
+  }
+  async function envoyer_position(corps, bouton) {
+    const a = adresse_courante();
+    if (!a) return;
+    position_erreur(null);
+    try {
+      const res = await appeler("envoyer_position_adresse", Object.assign({ jeton, adresse: a.adresse }, corps), bouton);
+      if (res.position_exacte) { a.position_exacte = true; a.lien_maps = res.lien_maps || a.lien_maps; }
+      position_merci[a.adresse] = res.a_verifier ? "verif" : "ok";
+      rendre_position();
+    } catch (e) {
+      position_erreur("⚠️ " + e.message);
+    }
+  }
+  $("pos-envoyer").addEventListener("click", () => {
+    const lien = $("pos-lien").value.trim();
+    if (!lien) return position_erreur("Collez d'abord le lien copié dans Google Maps.");
+    envoyer_position({ lien }, $("pos-envoyer"));
+  });
+  $("pos-lien").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") { e.preventDefault(); $("pos-envoyer").click(); }
+  });
+  $("pos-gps").addEventListener("click", () => {
+    const a = adresse_courante();
+    if (!a) return;
+    if (!navigator.geolocation) return position_erreur("Votre téléphone ne donne pas sa position ici — collez plutôt le lien Google Maps.");
+    if (!confirm("Vous êtes en ce moment à l'adresse « " + (a.ligne || a.ville) + " » ?")) return;
+    const bouton = $("pos-gps");
+    bouton.disabled = true;
+    position_erreur("📡 Recherche de votre position…");
+    navigator.geolocation.getCurrentPosition((pos) => {
+      bouton.disabled = false;
+      const c = pos.coords;
+      if (!(c.accuracy > 0 && c.accuracy <= 150)) {
+        return position_erreur("Position trop imprécise (± " + Math.round(c.accuracy || 0) +
+          " m) : activez la localisation précise, ou collez le lien Google Maps.");
+      }
+      envoyer_position({ latitude: c.latitude, longitude: c.longitude, precision: c.accuracy }, bouton);
+    }, () => {
+      bouton.disabled = false;
+      position_erreur("Position non disponible (localisation refusée ou coupée) — collez plutôt le lien Google Maps.");
+    }, { enableHighAccuracy: true, timeout: 20000, maximumAge: 0 });
+  });
+
   function apres_choix_adresse() {
     const a = (seance.adresses || []).find((x) => x.adresse === adresse_choisie);
+    verifier_position();
     const hors = hors_secteur_choisi();
     const occupes = (a && a.rdv_en_cours) || {};
     // Bandeau : le hors-secteur (bloquant), ou le rappel quand TOUS les types
