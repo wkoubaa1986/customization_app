@@ -17,7 +17,8 @@ BASE = os.path.dirname(inspect.getfile(customization_app))
 
 class TestCompteRenduAutre(unittest.TestCase):
     def test_autre_exige_le_compte_rendu_comme_les_interventions(self):
-        self.assertEqual(C.TYPES_RAPPORT, ("Entretien", "Réparation", "Installation", "Visite", "Autre"))
+        # « Formation » (12/12/2026) : le formateur clôt en notant le produit ou les points abordés.
+        self.assertEqual(C.TYPES_RAPPORT, ("Entretien", "Réparation", "Installation", "Visite", "Autre", "Formation"))
         self.assertIn("rapport_requis = type_i in TYPES_RAPPORT", inspect.getsource(C.exigences))
 
     def test_la_fiche_dit_la_meme_chose(self):

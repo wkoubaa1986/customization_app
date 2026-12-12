@@ -101,6 +101,9 @@ class SuiviActivite {
     r.find("#sa-config").toggle(!!ctx.peut_configurer).on("click", () => frappe.set_route("Form", "Config Suivi Activite"));
     r.find(".sa-onglet").on("click", (e) => this.onglet($(e.currentTarget).attr("data-onglet")));
     this.reunions = new SuiviReunions(this);
+    // 🎓 Formations des techniciens et constructions « pour apprendre » (12/12/2026) — customization_app.formations.
+    this.formations = new SuiviFormations(this);
+    this.formations.compteur();
     // Onglet Primes : « Primes » pour la direction (tous les employés), « Ma prime » pour l'employé
     // qui en a une ; absent pour les autres. Le serveur refait le contrôle à chaque appel.
     const prime = ctx.prime || {};
@@ -147,6 +150,8 @@ class SuiviActivite {
     r.find(".sa-onglet").removeClass("actif").filter(`[data-onglet="${nom}"]`).addClass("actif");
     r.find("#sa-vue-activites").toggle(nom === "activites");
     r.find("#sa-vue-reunions").toggle(nom === "reunions");
+    r.find("#sa-vue-formations").toggle(nom === "formations");
+    if (nom === "formations") this.formations.charger();
     r.find("#sa-vue-primes").toggle(nom === "primes");
     r.find("#sa-vue-cout").toggle(nom === "cout");
     if (nom === "reunions") this.reunions.charger();
@@ -824,3 +829,161 @@ class SuiviReunions {
     d.show();
   }
 }
+
+// ── 🎓 Formations ────────────────────────────────────────────────────────────────────────────────────────────────
+// Une formation est une tâche du calendrier (type « Formation ») : le formateur la mène, les techniciens formés y
+// sont « en renfort », cochés « vient pour apprendre ». Une construction demandée ici est la tâche « Construction »
+// habituelle, avec les techniciens qui viennent apprendre. Tout est côté serveur : customization_app.formations.
+const FO_API = "customization_app.formations";
+
+class SuiviFormations {
+  constructor(parent) {
+    this.parent = parent;
+    this.$root = parent.$root;
+    this.data = null;
+  }
+
+  async compteur() {
+    try { await this.charger(true); } catch (e) { /* onglet non accessible */ }
+  }
+
+  async charger(silencieux) {
+    this.data = (await frappe.call({ method: FO_API + ".contexte", freeze: false })).message || {};
+    const d = this.data;
+    // Pastille : une formation est à planifier (le responsable), ou il me reste à dire ce que j'ai appris.
+    const moi = this.parent.ctx.moi;
+    const a_noter = (d.passees || []).concat(d.a_venir || []).filter((x) => (x.apprenants || []).some((a) => a.employe === moi && !a.appris)
+      && x.date <= frappe.datetime.get_today()).length;
+    const n = (d.peut_demander && d.quinzaine && d.quinzaine.a_planifier ? 1 : 0) + a_noter;
+    this.$root.find("#sa-fo-n").text(n).toggle(n > 0);
+    if (!silencieux) this.rendre();
+  }
+
+  rendre() {
+    const d = this.data, r = this.$root, q = d.quinzaine || {};
+    const noms = (d.formateurs || []).map((f) => f.employee_name);
+    const regl = [`<span class="${q.a_planifier ? "sa-fo-alerte" : ""}">${q.a_planifier ? "⏰ " : "🎓 "}${sa_esc(q.texte || "")}</span>`];
+    regl.push(noms.length
+      ? `<span>Formateurs : <b>${sa_esc(noms.join(", "))}</b> · une formation tous les ${sa_esc(d.rythme)} jours</span>`
+      : `<span>Aucun formateur dans le réglage : choisissez-le à chaque demande.</span>`);
+    if (!d.pret) regl.push(`<span class="sa-fo-alerte">Le type « Formation » n’est pas encore installé sur ce site (mise à jour à faire).</span>`);
+    r.find("#sa-fo-regl").html(regl.join("")
+      + (d.peut_demander ? `<span style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary btn-xs" id="fo-formation">🎓 Demander une formation</button>
+          <button type="button" class="btn btn-default btn-xs" id="fo-construction">🔧 Demander une construction</button>
+          ${this.parent.ctx.peut_configurer ? `<button type="button" class="btn btn-default btn-xs" id="fo-regl">⚙️ Réglage</button>` : ""}</span>` : ""));
+    r.find("#fo-formation").on("click", () => this.demander("Formation"));
+    r.find("#fo-construction").on("click", () => this.demander("Construction"));
+    r.find("#fo-regl").on("click", () => frappe.set_route("Form", "Config Suivi Activite"));
+
+    const moi = this.parent.ctx.moi;
+    const carte = (x) => {
+      const quand = `${sa_jour(x.date)} ${sa_date(x.date)} · ${x.jour_entier ? "toute la journée" : sa_esc(x.debut) + " → " + sa_esc(x.fin)}`;
+      const points = x.type === "Formation"
+        ? `<div class="l"><span class="k">Produit / points abordés (${sa_esc(x.meneur_nom)})</span>${x.points ? sa_esc(x.points) : `<span class="attente">⏳ à noter par le formateur à la clôture</span>`}</div>`
+        : (x.points ? `<div class="l"><span class="k">Compte rendu (${sa_esc(x.meneur_nom)})</span>${sa_esc(x.points)}</div>` : "");
+      const appris = (x.apprenants || []).map((a) => {
+        const bouton = (a.employe === moi || d.peut_demander) && x.date <= frappe.datetime.get_today()
+          ? ` <button type="button" class="btn btn-default btn-xs" data-fo-appris="${sa_esc(x.tache)}" data-emp="${sa_esc(a.employe)}" data-nom="${sa_esc(a.nom)}" data-texte="${sa_esc(a.appris)}">✍️ ${a.appris ? "Corriger" : (a.employe === moi ? "Ce que j’ai appris" : "Noter pour lui")}</button>` : "";
+        return `<div class="l"><span class="k">${sa_esc(a.nom)} a appris</span>${a.appris ? sa_esc(a.appris) : `<span class="attente">⏳ pas encore noté</span>`}${bouton}</div>`;
+      }).join("");
+      return `<div class="sa-fo ${x.type === "Construction" ? "construction" : ""} ${x.faite ? "faite" : ""}">
+        <div class="tete"><b>${sa_esc((x.sujet || "").startsWith(x.icone) ? x.sujet : x.icone + " " + (x.sujet || x.type))}</b><span class="q">${sa_esc(quand)}</span>
+          <span class="q">${x.faite ? "✅ terminée" : (x.date < frappe.datetime.get_today() ? "⏳ pas encore clôturée" : "🗓️ prévue")}</span>
+          <a href="/app/tache-de-travail/${encodeURIComponent(x.tache)}" target="_blank">${sa_esc(x.tache)} ↗</a></div>
+        ${points}${appris}</div>`;
+    };
+    const av = d.a_venir || [], pa = d.passees || [];
+    r.find("#sa-fo-liste").html(
+      `<div class="sa-groupe">À venir — ${av.length}</div>` + (av.length ? av.map(carte).join("")
+        : `<div class="sa-reu-vide">Aucune formation prévue.${d.peut_demander ? " Cliquez « Demander une formation »." : ""}</div>`)
+      + (pa.length ? `<div class="sa-groupe">Passées (60 jours) — ${pa.length}</div>` + pa.map(carte).join("") : ""));
+    r.find("#sa-fo-liste [data-fo-appris]").on("click", (e) => this.noter($(e.currentTarget)));
+  }
+
+  noter($b) {
+    const pour_moi = $b.attr("data-emp") === this.parent.ctx.moi;
+    frappe.prompt([{ fieldtype: "Small Text", fieldname: "texte", reqd: 1, default: $b.attr("data-texte") || "",
+                     label: pour_moi ? "En une ou deux phrases : ce que vous savez faire maintenant" : `Ce que ${$b.attr("data-nom")} a appris` }],
+      async (v) => {
+        await frappe.call({ method: FO_API + ".noter_appris", args: { tache: $b.attr("data-fo-appris"), texte: v.texte, employe: $b.attr("data-emp") } });
+        frappe.show_alert({ message: "C’est noté", indicator: "green" }, 4);
+        this.charger();
+      }, "🎓 Ce qui a été appris", "Enregistrer");
+  }
+
+  demander(type) {
+    const d = this.data || {}, formation = type === "Formation";
+    const employes = d.employes || [];
+    const options_meneur = (formation && (d.formateurs || []).length ? d.formateurs : employes)
+      .map((e) => ({ value: e.name, label: e.employee_name }));
+    const meneur_defaut = formation ? (d.formateur_propose || (options_meneur[0] || {}).value) : (d.constructeur || (options_meneur[0] || {}).value);
+    // Formation : « il la fait pour les deux techniciens en même temps » → cochés d’avance. Construction : « un
+    // technicien ou les deux » → c’est lui qui coche.
+    const choisis = new Set(formation ? (d.techniciens || []).filter((e) => e !== meneur_defaut) : []);
+    const plages = d.plages || { matin: ["10:00", "13:00"] };
+    const dlg = new frappe.ui.Dialog({
+      title: formation ? "🎓 Demander une formation" : "🔧 Demander une construction",
+      fields: [
+        { fieldtype: "Data", fieldname: "sujet", label: formation ? "Sujet (le produit, la machine, le geste)" : "Note (facultatif)", reqd: formation ? 1 : 0 },
+        { fieldtype: "Select", fieldname: "meneur", label: formation ? "Formateur" : "Qui construit", options: options_meneur, default: meneur_defaut, reqd: 1 },
+        ...(formation ? [] : [
+          { fieldtype: "Link", fieldname: "machine", label: "Machine à construire (facultatif)", options: "Item", only_select: 1 },
+          { fieldtype: "Float", fieldname: "quantite", label: "Quantité", default: 1, depends_on: "eval:doc.machine" }]),
+        { fieldtype: "Column Break" },
+        { fieldtype: "Date", fieldname: "date", label: "Jour", reqd: 1,
+          default: formation ? ((d.quinzaine || {}).conseillee || frappe.datetime.get_today()) : (d.demain || frappe.datetime.add_days(frappe.datetime.get_today(), 1)) },
+        { fieldtype: "Select", fieldname: "duree", label: "Durée", options: (d.durees || []).join("\n"), default: formation ? "Matin" : "Journée entière", reqd: 1,
+          description: `Matin = ${plages.matin.join(" → ")}${plages.apres_midi ? " · Après-midi = " + plages.apres_midi.join(" → ") : ""} (les plages de l’app RDV)` },
+        { fieldtype: "Time", fieldname: "heure", label: "Heure de début", default: plages.matin[0] + ":00", depends_on: "eval:['2 h','3 h'].includes(doc.duree)" },
+        { fieldtype: "Section Break" },
+        { fieldtype: "HTML", fieldname: "parts" },
+        { fieldtype: "Section Break" },
+        { fieldtype: "HTML", fieldname: "apercu" }],
+      primary_action_label: "Créer la tâche",
+      primary_action: async (v) => {
+        if (formation && !choisis.size) return frappe.msgprint("Cochez au moins un technicien à former.");
+        const r = await frappe.call({ method: FO_API + ".demander", freeze: true, args: {
+          type_tache: type, date: v.date, duree: v.duree, heure: v.heure, meneur: v.meneur, apprenants: Array.from(choisis),
+          sujet: v.sujet, machine: v.machine, quantite: v.quantite } });
+        dlg.hide();
+        frappe.show_alert({ message: `${formation ? "Formation" : "Construction"} créée dans le calendrier : ${(r.message || {}).tache}`, indicator: "green" }, 6);
+        this.charger();
+      },
+    });
+    const $p = dlg.fields_dict.parts.$wrapper, $a = dlg.fields_dict.apercu.$wrapper;
+    $p.html(`<label class="control-label" style="font-size:12px">${formation ? "Techniciens formés" : "Techniciens en renfort pour apprendre"}
+        <span class="text-muted">— cliquez pour cocher / décocher${formation ? "" : " ; aucun = construction sans apprenti"}</span></label><div class="sa-chips"></div>`);
+    let minuterie = null, tour = 0;
+    const apercu = () => {
+      clearTimeout(minuterie);
+      minuterie = setTimeout(async () => {
+        const v = dlg.get_values(true) || {}, moi = ++tour;
+        if (!v.date || !v.duree || !v.meneur || (formation && !choisis.size)) return $a.html("");
+        let x;
+        try {
+          x = (await frappe.call({ method: FO_API + ".apercu", freeze: false, args: {
+            type_tache: type, date: v.date, duree: v.duree, heure: v.heure, meneur: v.meneur, apprenants: Array.from(choisis) } })).message;
+        } catch (e) { return $a.html(""); }
+        if (moi !== tour) return;
+        const qui = (l) => (l && l.length ? sa_esc(l.join(", ")) : "<b>personne</b>");
+        const rdv = x.dimanche ? "" : (x.passer_au_suivant
+          ? `🗓️ App RDV : réglée sur « passer au suivant », elle prend déjà le technicien suivant quand l’un n’a plus la place.`
+          : `🗓️ App RDV ce jour-là — matin : <b>${qui((x.rdv || {}).matin)}</b> · après-midi : <b>${qui((x.rdv || {}).apres_midi)}</b>
+             <span class="text-muted">(d’habitude : ${sa_esc((x.habituels || []).join(", "))})</span>`);
+        $a.html(`<div class="sa-fo-apercu">🕘 ${sa_esc(x.quand)}<div>${rdv}</div>
+          ${(x.conflits || []).map((c) => `<div class="w">⚠️ ${sa_esc(c)}</div>`).join("")}</div>`);
+      }, 350);
+    };
+    const peindre = () => {
+      const meneur = dlg.get_value("meneur");
+      choisis.delete(meneur);
+      sa_chips($p.find(".sa-chips"), employes.filter((e) => e.name !== meneur), choisis, apercu);
+      apercu();
+    };
+    ["meneur", "date", "duree", "heure"].forEach((f) => { dlg.fields_dict[f].df.onchange = () => (f === "meneur" ? peindre() : apercu()); });
+    dlg.show();
+    peindre();
+  }
+}
+

@@ -411,7 +411,7 @@ class _Banc:
             if t["employe"] not in employes or not (debut <= jour <= fin):
                 continue
             e = out.setdefault((t["employe"], jour), _entree(sorti=False))
-            sorti = bool(t["secteur"]) or t["type"] in PL.DUREES
+            sorti = PL.est_visite(None, t["secteur"], t["type"])
             if sorti:
                 e["sorti"] = True
                 e["visites"] = e.get("visites", 0) + 1
@@ -429,6 +429,8 @@ class _Banc:
                     e[demi].append((t["debut"], t["fin"]))
                     if t["secteur"] and t["debut"] < we and t["fin"] > ws:
                         e["secteurs"][demi].add(t["secteur"])
+                if t["type"] in PL.TYPES_APPRENTISSAGE and t["debut"] < we and t["fin"] > ws:
+                    e.setdefault("pris", set()).add(demi)
         return out
 
     def _lointains(self, debut, fin):
@@ -1001,3 +1003,99 @@ class TestHeureFixeEtTechniciensDuReglage(unittest.TestCase):
             self.assertEqual(liste(banc), ["Badis", "Amine", "Sadok", "Jamel"])
         with self._banc(nb=0) as banc:                                        # pas de plafond de personnes
             self.assertEqual(liste(banc), ["Badis", "Amine", "Sadok", "Jamel"])
+
+
+class TestFormationEtConstruction(unittest.TestCase):
+    """Wassim, 12/12/2026 : « pour ces journées, l'application rendez-vous peut prendre exceptionnellement, si elle est
+    limitée aux 2 premiers techniciens, le technicien qui est libre, c'est-à-dire qui ne fait ni formation ni
+    construction ». Formation courte : remplacement sur la demi-journée concernée (sa réponse « oui »)."""
+
+    JOUR = _dt.date(2027, 1, 5)                  # un mardi
+
+    def _banc(self, taches=(), nb=2, plafond=PL.MODE_PREMIERS, conges=()):
+        banc = _Banc(nb, plafond=plafond, conges=conges)
+        for employe, type_i, debut, fin, jour_entier in taches:
+            banc.taches.append({"employe": employe, "type": type_i, "secteur": None, "jour_entier": jour_entier,
+                                "debut": _dt.datetime.combine(self.JOUR, _dt.time.fromisoformat(debut)),
+                                "fin": _dt.datetime.combine(self.JOUR, _dt.time.fromisoformat(fin)), "moteur": False})
+        return banc
+
+    def _formation(self, debut="09:30", fin="12:30", jour_entier=False, formateur="Jamel", formes=("Badis", "Amine")):
+        return [(e, "Formation", debut, fin, jour_entier) for e in (formateur,) + tuple(formes)]
+
+    def _qui(self, banc, demi):
+        """Ceux à qui l'app peut donner un entretien cette demi-journée, dans l'ordre où elle les essaie."""
+        with mock.patch.object(PL, "voisins_ouverts", lambda *a: set()):
+            pool, taches = PL._candidats(banc.config, self.JOUR, demi, "Secteur 2", None, None, None)
+            return [e for e in pool if PL._demi_faisable(taches.get((e, self.JOUR)), self.JOUR, demi, "Secteur 2",
+                                                         30, banc.config) is not None]
+
+    def test_une_formation_n_est_pas_une_visite(self):
+        self.assertFalse(PL.est_visite("Adresse du magasin", "Secteur 1", "Formation"))
+        self.assertFalse(PL.est_visite("Adresse du magasin", None, "Construction"))
+        self.assertTrue(PL.est_visite(None, None, "Entretien"))
+        with self._banc(self._formation()) as banc:                  # … donc rien au compteur du plafond par technicien
+            taches = banc._taches_periode(banc.EQUIPE, self.JOUR, self.JOUR)
+        self.assertFalse(any(e.get("visites") for e in taches.values()))
+
+    def test_formation_du_matin_le_libre_prend_le_matin_seulement(self):
+        with self._banc(self._formation()) as banc:                  # Jamel forme Badis et Amine, 9 h 30 → 12 h 30
+            self.assertEqual(self._qui(banc, "matin"), ["Sadok"])    # le seul libre ; Jamel forme, il n'est pas libre
+            self.assertEqual(self._qui(banc, "apres_midi"), ["Badis", "Amine"])
+
+    def test_si_le_remplacant_construit_il_n_est_pas_libre(self):
+        taches = self._formation() + [("Sadok", "Construction", "09:30", "12:30", False)]
+        with self._banc(taches) as banc:
+            self.assertEqual(self._qui(banc, "matin"), [])           # tout le monde est pris : personne ce matin-là
+            self.assertEqual(self._qui(banc, "apres_midi"), ["Badis", "Amine"])
+
+    def test_sans_remplacant_libre_il_garde_les_heures_qui_lui_restent(self):
+        # Formation courte 9 h 30 → 11 h pour Badis et Amine ; Sadok et Jamel en congé : pas de libre.
+        taches = [(e, "Formation", "09:30", "11:00", False) for e in ("Badis", "Amine")]
+        conges = {("Sadok", self.JOUR), ("Jamel", self.JOUR)}
+        with self._banc(taches, conges=conges) as banc:
+            self.assertEqual(self._qui(banc, "matin"), ["Badis", "Amine"])
+            qui, debut, _duree = PL.placer(banc.config, self.JOUR, "matin", "Secteur 2", "Entretien")
+        self.assertEqual((qui, debut.strftime("%H:%M")), ("Badis", "11:30"))                # 30 min après la formation
+
+    def test_un_seul_technicien_en_formation(self):
+        with self._banc([("Badis", "Formation", "13:30", "16:30", False)]) as banc:
+            self.assertEqual(self._qui(banc, "matin"), ["Badis", "Amine"])
+            self.assertEqual(self._qui(banc, "apres_midi"), ["Amine", "Sadok"])             # Sadok remplace Badis
+
+    def test_technicien_en_renfort_sur_une_construction(self):
+        # Sadok construit toute la matinée, Amine est en renfort pour apprendre : Jamel est le libre.
+        taches = [("Sadok", "Construction", "09:30", "12:30", False), ("Amine", "Construction", "09:30", "12:30", False)]
+        with self._banc(taches) as banc:
+            self.assertEqual(self._qui(banc, "matin"), ["Badis", "Jamel"])
+
+    def test_formation_avant_la_plage_ne_remplace_personne(self):
+        with self._banc(self._formation("08:00", "09:30")) as banc:
+            self.assertEqual(self._qui(banc, "matin"), ["Badis", "Amine"])
+
+    def test_journee_entiere_le_libre_prend_toute_la_journee(self):
+        with self._banc(self._formation(jour_entier=True)) as banc:
+            self.assertEqual(self._qui(banc, "matin"), ["Sadok"])
+            self.assertEqual(self._qui(banc, "apres_midi"), ["Sadok"])
+
+    def test_passer_au_suivant_ne_change_pas(self):
+        with self._banc(self._formation(), plafond=PL.MODE_SUIVANTS) as banc:
+            self.assertEqual(self._qui(banc, "matin"), ["Sadok"])    # les autres n'ont plus la place ce matin
+
+    def test_le_magasin_peut_imposer_le_remplacant_ce_matin_la(self):
+        import frappe
+
+        def imposer(banc, employe, demi):
+            try:
+                return PL.placer(banc.config, self.JOUR, demi, "Secteur 2", "Entretien", employe=employe)[0]
+            except frappe.ValidationError:
+                frappe.local.message_log = []
+                return None
+        with self._banc(self._formation()) as banc:
+            self.assertEqual(imposer(banc, "Sadok", "matin"), "Sadok")
+            self.assertIsNone(imposer(banc, "Sadok", "apres_midi"))  # l'après-midi, Badis et Amine ont repris
+            self.assertIsNone(imposer(banc, "Badis", "matin"))
+            with mock.patch.object(PL, "premier_jour", lambda *a: self.JOUR), \
+                    mock.patch.object(PL, "getdate", lambda *a: a[0] if a else self.JOUR):
+                self.assertEqual(PL.employes_mobilisables(banc.config, horizon=0), ["Badis", "Amine", "Sadok"])
+

@@ -340,6 +340,15 @@ def ma_journee(date=None, employe=None):
     except Exception:
         paiements = {}                                  # un badge ne doit jamais empêcher d'AFFICHER la journée
 
+    # 🎓 Formation, ou construction où il vient apprendre (12/12/2026) : la carte lui demande ce qu'il a appris.
+    try:
+        from customization_app import formations as FO
+
+        apprentissages = FO.pour_ma_journee([t.name for t in taches], cible)
+        appris_en_attente = FO.en_attente(cible)
+    except Exception:
+        apprentissages, appris_en_attente = {}, []     # ne doit jamais empêcher d'AFFICHER la journée
+
     lignes = []
     for t in taches:
         aramex, bordereau = _aramex(t.commande_client)
@@ -405,6 +414,8 @@ def ma_journee(date=None, employe=None):
             "reprise_possible": _reprise_possible(t, sous_traitant),
             # Vérification de stock que porte la tâche : elle se termine toute seule à l'accord des deux.
             "verification": etapes.get(t.name),
+            # Il vient apprendre sur cette tâche : {apprenant, appris} — sinon None.
+            "apprentissage": apprentissages.get(t.name),
         })
 
     return {
@@ -413,6 +424,8 @@ def ma_journee(date=None, employe=None):
         # l'horloge du téléphone. Un autre jour : pas d'alerte.
         "maintenant_min": minutes_du_jour(now_datetime()) if jour == getdate(nowdate()) else None,
         "heure_fixe_avant": HEURE_FIXE_AVANT,
+        # Formations et constructions déjà commencées où il n'a pas encore noté ce qu'il a appris.
+        "appris_en_attente": appris_en_attente,
         "employe": cible,
         # Sous-traitant : l'écran remplace « Clôturer » par la clôture mobile (articles + règlement)
         # et ajoute « Mon stock ».

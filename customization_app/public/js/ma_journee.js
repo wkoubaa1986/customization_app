@@ -21,6 +21,7 @@ frappe.provide("frappe.views");
     const ICONES = {
         "Entretien": "🔧", "Réparation": "🧰", "Installation": "🔨",
         "Livraison": "🚚", "Visite": "👋", "Autre": "☕",
+        "Formation": "🎓", "Construction": "🔧",
     };
 
     /**
@@ -218,6 +219,8 @@ frappe.provide("frappe.views");
             w.on("click", "[data-bordereau-photo]", (e) =>
                 this._photo_bordereau($(e.currentTarget).data("bordereau-photo")));
             w.on("click", "[data-terminer]", (e) => this._terminer(e.currentTarget));
+            // 🎓 « Ce que j’ai appris » : le technicien formé le note sur sa ligne (formations.noter_appris).
+            w.on("click", "[data-appris]", (e) => this._noter_appris($(e.currentTarget)));
             w.on("click", "[data-fiche]", (e) => {
                 e.preventDefault();
                 this._fiche($(e.currentTarget).data("fiche"));
@@ -318,8 +321,16 @@ frappe.provide("frappe.views");
                     data-ouverte="${l.statut === "Open" ? 1 : 0}" class="${l.statut === "Open" ? "" : "faite"}"
                     >${l.statut === "Open" ? "" : "✓ "}${esc(l.debut)} · ${esc(l.client || "")}<span class="e"></span></a>`).join("")}
               </div>` : "";
+            // 🎓 Formations déjà commencées où il n’a pas encore dit ce qu’il a appris (12/12/2026).
+            const appris = (m.appris_en_attente || []);
+            const bandeau_appris = appris.length ? `
+              <div class="mj-appris" style="border:1px solid #7c3aed;background:#f5f3ff;border-radius:12px;padding:10px 12px;margin:6px 0 10px">
+                <div style="font-weight:700;color:#5b21b6">🎓 ${__("Dites ce que vous avez appris")}</div>
+                ${appris.map((a) => `<div style="font-size:12.5px;color:#4c1d95;margin-top:6px">${esc(a.icone)} ${esc(frappe.datetime.str_to_user(a.date))} · ${esc(a.sujet || a.type)}
+                  <button type="button" class="btn btn-xs btn-primary" style="margin-left:6px" data-appris="${esc(a.tache)}" data-sujet="${esc(a.sujet || a.type)}">✍️ ${__("Ce que j’ai appris")}</button></div>`).join("")}
+              </div>` : "";
             this.$corps.html(`
-              ${bandeau_verifs}${bandeau}${bandeau_machines}${bandeau_caisse}
+              ${bandeau_appris}${bandeau_verifs}${bandeau}${bandeau_machines}${bandeau_caisse}
               <div class="mj-bar">
                 <input type="date" class="form-control" data-jour value="${esc(this.jour)}">
                 ${selecteur}
@@ -441,7 +452,7 @@ frappe.provide("frappe.views");
               </div>
               <div class="mj-corps">
                 ${window.historique_pieces_html && l.client_id ? window.historique_pieces_html(l.client_id) : ""}
-                ${this._tel(l, esc)}${this._adresse(l, esc)}${this._articles(l, esc)}
+                ${l.type === "Formation" ? "" : this._tel(l, esc)}${this._adresse(l, esc)}${this._articles(l, esc)}
                 ${l.note ? `<div class="mj-l"><span class="k">${__("Note")}</span>
                     <span>${esc(l.note)}</span></div>` : ""}
                 ${reprise ? `<div class="mj-l"><span class="k">${__("Atelier")}</span><span>
@@ -451,6 +462,7 @@ frappe.provide("frappe.views");
                     <span class="mj-badge att">⏳ ${esc(l.verification.etape || "")}</span>
                     <div class="mj-conf">${__("La tâche passe au vert toute seule quand les deux ont accepté les quantités.")}</div></span></div>` : ""}
                 ${this._aramex_bloc(l, esc)}${this._cloture(l, esc)}${this._reglement(l, esc)}
+                ${this._appris(l, esc)}
                 ${this._photos(l, esc)}
               </div>
               ${faite ? "" : this._actions(l, esc)}
@@ -567,9 +579,48 @@ frappe.provide("frappe.views");
               </span></div>`;
         }
 
+        /** 🎓 Il vient apprendre sur cette tâche : ce qu’il a noté, et le bouton pour le noter ou le corriger.
+         *  Visible même une fois la tâche terminée : c’est souvent après qu’il l’écrit. */
+        _appris(l, esc) {
+            const a = l.apprentissage;
+            if (!a) return "";
+            return `<div class="mj-l"><span class="k">🎓 ${__("Appris")}</span><span>
+                ${a.appris ? `<span>${esc(a.appris)}</span> ` : `<span class="mj-manque">${__("à noter après la séance")}</span> `}
+                <button type="button" class="btn btn-xs ${a.appris ? "btn-default" : "btn-primary"}" data-appris="${esc(l.tache)}"
+                  data-sujet="${esc(l.note || l.type || "")}" data-texte="${esc(a.appris || "")}"
+                  >✍️ ${a.appris ? __("Corriger") : __("Ce que j’ai appris")}</button></span></div>`;
+        }
+
+        _noter_appris($b) {
+            const tache = $b.attr("data-appris");
+            const d = new frappe.ui.Dialog({
+                title: __("🎓 Ce que j’ai appris"),
+                fields: [
+                    { fieldtype: "HTML", fieldname: "sujet",
+                      options: `<div class="text-muted small" style="margin-bottom:6px">${frappe.utils.escape_html($b.attr("data-sujet") || "")}</div>` },
+                    { fieldtype: "Small Text", fieldname: "texte", reqd: 1, default: $b.attr("data-texte") || "",
+                      label: __("En une ou deux phrases : ce que vous savez faire maintenant") },
+                ],
+                primary_action_label: __("Enregistrer"),
+                primary_action: (v) => frappe.call({
+                    method: "customization_app.formations.noter_appris",
+                    args: { tache, texte: v.texte, employe: (this.data || {}).employe || null },
+                    freeze: true,
+                    callback: () => {
+                        d.hide();
+                        frappe.show_alert({ message: __("C’est noté"), indicator: "green" }, 4);
+                        this.charger();
+                    },
+                }),
+            });
+            d.show();
+        }
+
         /** Ce qu'il reste à faire — dit AVANT que « Terminer » n'échoue. */
         _cloture(l, esc) {
             if (l.statut !== "Open" || l.verification) return "";
+            // Formation : c’est le formateur qui clôt (points abordés) ; le technicien formé note ce qu’il a appris.
+            if (l.type === "Formation" && l.apprentissage) return "";
             const e = l.exigences || {};
             // Le VERDICT vient de la fiche (`tache_exigences_completes`) : deux
             // juges pour une même clôture finiraient par se contredire.
@@ -588,7 +639,7 @@ frappe.provide("frappe.views");
                 if (e.gmap_requis && !e.gmap) manque.push(__("position GPS"));
             }
             if (e.commande_requise && !e.commande) manque.push(__("commande liée"));
-            if (e.rapport_requis && !e.rapport) manque.push(__("compte rendu"));
+            if (e.rapport_requis && !e.rapport) manque.push(l.type === "Formation" ? __("produit ou points abordés") : __("compte rendu"));
             // Construction : la transformation, faite par celui en renfort (Hedi) — jamais levée par un code.
             if (e.transformation && !e.transformation.ok)
                 manque.push(e.transformation.qui
@@ -700,6 +751,8 @@ frappe.provide("frappe.views");
                 ? `<button class="btn btn-sm mj-btn-reprise" data-reprise="${esc(l.tache)}"
                      title="${__("Vous ne pouvez pas finir sur place et vous repartez avec la machine : un dossier de réparation est créé")}"
                     >🔧 ${__("Machine reprise")}</button>` : "";
+            // Formation suivie comme technicien formé : pas de clôture pour lui (le formateur la fait).
+            if (l.type === "Formation" && l.apprentissage) return `<div class="mj-actions">${ouvrir}</div>`;
             return `<div class="mj-actions">
               ${ouvrir}
               ${reprise}

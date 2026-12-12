@@ -138,7 +138,8 @@ def exigence_du_doc(doc):
 # au local (dans_local), on ne l'exige pas.
 TYPES_GMAP = {"Installation", "Visite", "Entretien", "Livraison"}
 #: types dont la clôture exige le compte rendu — MIROIR du mandatory_depends_on de `rapport_visite` (tache_de_travail.json)
-TYPES_RAPPORT = ("Entretien", "Réparation", "Installation", "Visite", "Autre")
+# « Formation » (12/12/2026) : le compte rendu du formateur = le produit présenté ou les points abordés.
+TYPES_RAPPORT = ("Entretien", "Réparation", "Installation", "Visite", "Autre", "Formation")
 
 
 def gmap_requis(doc):
@@ -271,6 +272,11 @@ def verifier_photos_cloture(doc, method=None):
     if doc.get("custom_type_dintervention") == "Construction":
         from customization_app.construction_machine import verifier_cloture
         verifier_cloture(doc)
+
+    # Formation : le formateur clôt en notant le produit ou les points abordés — une donnée, pas une preuve : aucun
+    # code ne la remplace. Un technicien formé ne clôt pas, il note ce qu'il a appris (formations.py).
+    from customization_app.formations import verifier_cloture as verifier_formation
+    verifier_formation(doc)
 
     if cint(doc.get("dispense_photos")):
         return
@@ -416,6 +422,8 @@ def exigences(tache):
         "commande_annulee": bool(doc.get("commande_client")) and frappe.db.get_value(
             "Sales Order", doc.get("commande_client"), "docstatus") == 2,
         "rapport_requis": rapport_requis,
+        # Formation : le champ du compte rendu demande le produit ou les points abordés.
+        "rapport_label": _libelle_rapport(type_i),
         "rapport": bool((doc.get("rapport_visite") or "").strip()),
         "rapport_texte": doc.get("rapport_visite") or "",
         "actif": regle_active(),
@@ -434,6 +442,13 @@ def exigences(tache):
         # Construction : la transformation à faire (Hedi), son état — None pour les autres types.
         "transformation": _etat_transformation(doc) if type_i == "Construction" else None,
     }
+
+
+def _libelle_rapport(type_i):
+    if type_i == "Formation":
+        from customization_app.formations import LIBELLE_RAPPORT
+        return _(LIBELLE_RAPPORT)
+    return None
 
 
 def _etat_transformation(doc):

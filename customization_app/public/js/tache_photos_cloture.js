@@ -213,7 +213,8 @@ function tache_dialogue_cloture(frm, exigences) {
     if (ex.rapport_requis) {
         champs.push({
             fieldtype: "Small Text", fieldname: "rapport",
-            label: __("Rapport d'intervention"), reqd: ex.rapport ? 0 : 1,
+            // Formation : « Produit présenté ou points abordés » (cloture_tache.exigences → rapport_label).
+            label: ex.rapport_label || __("Rapport d'intervention"), reqd: ex.rapport ? 0 : 1,
             default: ex.rapport_texte || "",
         });
     }

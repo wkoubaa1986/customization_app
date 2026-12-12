@@ -17,7 +17,12 @@
   "reunion_lieu",
   "reunion_visio",
   "reunion_creer_jours_avant",
-  "reunion_rappel_sms"
+  "reunion_rappel_sms",
+  "section_formations",
+  "formation_formateur_1",
+  "formation_formateur_2",
+  "column_break_formation",
+  "formation_rythme_jours"
  ],
  "fields": [
   {
@@ -98,10 +103,41 @@
    "fieldtype": "Check",
    "label": "Rappel SMS aux participants (la veille 18:00 et le jour 08:00)",
    "default": "0"
+  },
+  {
+   "fieldname": "section_formations",
+   "fieldtype": "Section Break",
+   "label": "Formations des techniciens",
+   "description": "Les formations se demandent à la main, depuis l'onglet « Formations » du Suivi d'activité. Ce réglage sert au rappel « à planifier » et au formateur proposé."
+  },
+  {
+   "fieldname": "formation_formateur_1",
+   "fieldtype": "Link",
+   "options": "Employee",
+   "label": "Formateur",
+   "ignore_user_permissions": 1
+  },
+  {
+   "fieldname": "formation_formateur_2",
+   "fieldtype": "Link",
+   "options": "Employee",
+   "label": "Second formateur (en alternance)",
+   "ignore_user_permissions": 1
+  },
+  {
+   "fieldname": "column_break_formation",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "formation_rythme_jours",
+   "fieldtype": "Int",
+   "label": "Une formation tous les N jours",
+   "non_negative": 1,
+   "description": "Vide ou 0 = 15 jours. Rien n'est créé automatiquement : l'onglet rappelle seulement qu'une formation est à planifier."
   }
  ],
  "links": [],
- "modified": "2026-10-19 10:00:00.000000",
+ "modified": "2026-12-12 20:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Suivi Activite",

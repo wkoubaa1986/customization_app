@@ -334,7 +334,8 @@ def etat_transformation(doc) -> dict:
     """Pour l'écran de clôture : la transformation est-elle faite, produit-elle les machines attendues ?"""
     nom = doc.get(CHAMP_TRANSFORMATION)
     attendues = machines_attendues(doc)
-    renforts = [r.employe for r in (doc.get("renfort") or [])]
+    # celui qui fait la transformation : l'aide du constructeur, pas un technicien venu apprendre (formations.py)
+    renforts = [r.employe for r in (doc.get("renfort") or []) if not cint(r.get("apprenant"))]
     qui = ", ".join(frappe.db.get_value("Employee", e, "employee_name") or e for e in renforts) or None
     etat = {"requise": True, "nom": nom, "ok": False, "qui": qui, "par": None,
             "attendues": texte_machines(attendues), "manques": "", "message": ""}

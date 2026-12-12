@@ -189,8 +189,16 @@ def _liste_employes(config):
 CHAMP_PLAFOND = "max_interventions"
 
 
+# Formation et construction d'une machine (12/12/2026) : le technicien qui la donne, la suit ou y est en renfort pour
+# apprendre n'est pas chez un client — et pendant ce temps il n'est pas « libre » pour les rendez-vous (`_sortants`).
+TYPES_APPRENTISSAGE = ("Formation", "Construction")
+
+
 def est_visite(adresse, secteur, type_intervention):
-    """Une intervention chez un client, pour les réservations et les transferts de tournée."""
+    """Une intervention chez un client, pour les réservations et les transferts de tournée. Une formation ou une
+    construction n'en est jamais une, même avec une adresse."""
+    if type_intervention in TYPES_APPRENTISSAGE:
+        return False
     return bool(adresse or secteur) or type_intervention in DUREES
 
 
@@ -371,7 +379,7 @@ def _taches_periode(employes, debut, fin, exclure=None):
         entree = out.setdefault(cle, {"matin": [], "apres_midi": [],
                                       "secteurs": {"matin": set(), "apres_midi": set()},
                                       "gouvernorats": set(), "jour_entier": False,
-                                      "sorti": False, "absent": False})
+                                      "sorti": False, "absent": False, "pris": set()})
         # SORTI = il va chez un client (une adresse, un secteur, ou un type d'intervention). Une réunion, une
         # vérification de stock, une récupération n'en font pas une des N personnes sorties du jour (12/12/2026).
         sorti = est_visite(l.adresse, l.secteur, l.type_i)
@@ -413,6 +421,11 @@ def _taches_periode(employes, debut, fin, exclure=None):
                 deborde = demi == "apres_midi" and l.starts_on < ws and fin_reelle <= fin_matin_travail
                 if l.secteur and l.starts_on < we and fin_reelle > ws and not deborde:
                     entree["secteurs"][demi].add(l.secteur)
+            # En formation ou en construction PENDANT la plage annoncée au client : cette demi-journée, il n'est pas
+            # libre — le suivant de la liste qui l'est prend sa place (`_sortants`). Une formation finie avant la
+            # plage (8 h 30 → 10 h) ne prend la place de personne.
+            if l.type_i in TYPES_APPRENTISSAGE and l.starts_on < we and fin_reelle > ws:
+                entree["pris"].add(demi)
     return out
 
 
@@ -813,8 +826,9 @@ def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None
         # tous) ; avec « Passer au suivant de la liste », le réglage autorise déjà toute la liste. Avant ce jour, un
         # technicien imposé passait devant le plafond — choix du 19/11/2026 jamais confirmé.
         if reglage and not contexte and jour.weekday() != 6 and not _deborder(config):
-            presents = [e for e in reglage if (e, jour) not in conges and not _est_absent(taches.get((e, jour)))]
-            if employe not in presents[:_nb_actifs(config, reglage)]:
+            # Les mêmes que ceux que l'app prendrait d'elle-même cette demi-journée, remplaçant d'un technicien en
+            # formation compris (`_sortants`).
+            if employe not in _sortants(config, reglage, taches, jour, conges, demi):
                 return []
         return [employe]
     if contexte:
@@ -846,10 +860,41 @@ def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None
     #     demi-journée. Un technicien complet est sauté, le suivant le remplace : il peut donc sortir plus de N
     #     personnes dans la journée — c'est le sens de ce réglage. Seule la PLACE fait passer au suivant, jamais le
     #     secteur : un premier de liste qui a du temps mais travaille ailleurs ne fait pas sortir un collègue.
-    presents = [e for e in liste if (e, jour) not in conges and not _est_absent(taches.get((e, jour)))]
+    #   - FORMATION ou CONSTRUCTION (12/12/2026) : avec « Les premiers de la liste seulement », celui qui en a une
+    #     pendant la demi-journée laisse son rang au suivant LIBRE, pour cette demi-journée (`_sortants`). « Passer au
+    #     suivant » le fait déjà : celui qui n'a plus la place est sauté.
     if _deborder(config):
+        presents = [e for e in liste if (e, jour) not in conges and not _est_absent(taches.get((e, jour)))]
         return [e for e in presents if _a_de_la_place(taches.get((e, jour)), jour, demi, duree)][:nb]
-    return [e for e in presents[:nb] if not _employe_bloque_jour(taches.get((e, jour)), jour)]
+    return [e for e in _sortants(config, liste, taches, jour, conges, demi)
+            if not _employe_bloque_jour(taches.get((e, jour)), jour)]
+
+
+def _pris(entree, demi):
+    """En formation ou en construction pendant cette demi-journée (meneur ou en renfort). PURE."""
+    return demi in DEMIS and demi in ((entree or {}).get("pris") or ())
+
+
+def _sortants(config, liste, taches, jour, conges, demi=None):
+    """Les N techniciens du réglage qui sortent cette demi-journée, avec « Les premiers de la liste seulement ». PURE.
+
+    Les N premiers PRÉSENTS. Sa règle du 12/12/2026 pour les jours de formation et de construction : « l'application
+    peut prendre exceptionnellement le technicien qui est libre, c'est-à-dire qui ne fait ni formation ni
+    construction ». Un technicien pris par une formation ou une construction pendant cette demi-journée laisse donc
+    son rang au suivant de la liste qui est LIBRE — pour cette demi-journée seulement, il reprend sa place à l'autre.
+    Faute de remplaçant libre, il garde son rang avec les heures qui lui restent : on ne ferme pas une demi-journée
+    qu'il peut encore servir après sa formation. Sans `demi` : les N premiers présents, sans remplacement."""
+    nb = _nb_actifs(config, liste)
+    presents = [e for e in liste if (e, jour) not in conges and not _est_absent(taches.get((e, jour)))]
+    libres = [e for e in presents if not _pris(taches.get((e, jour)), demi)]
+    if len(libres) == len(presents):
+        return presents[:nb]
+    retenus = set(libres[:nb])
+    for e in presents[:nb]:
+        if len(retenus) >= nb:
+            break
+        retenus.add(e)
+    return [e for e in presents if e in retenus]
 
 
 MODE_REPARTITION = "Répartition sur les disponibles"
@@ -1111,7 +1156,9 @@ def employes_mobilisables(config, contexte=None, type_intervention=None, horizon
     nb, retenus, jour = _nb_actifs(config, liste), set(), debut
     while jour <= fin and len(retenus) < len(liste):
         if jour.weekday() != 6:
-            retenus.update([e for e in liste if (e, jour) not in conges and not _est_absent(taches.get((e, jour)))][:nb])
+            # Par demi-journée : le remplaçant d'un technicien en formation doit pouvoir être choisi lui aussi.
+            for demi in DEMIS:
+                retenus.update(_sortants(config, liste, taches, jour, conges, demi))
         jour = add_days(jour, 1)
     if cint(config.get("autoriser_dimanche")) and config.get("employe_dimanche") in liste:
         retenus.add(config.get("employe_dimanche"))

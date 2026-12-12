@@ -112,6 +112,19 @@
     .sa-reu-vide { color: #94a3b8; font-size: 13px; text-align: center; padding: 20px; }
     .sa-reu-regl { font-size: 12.5px; color: #475569; display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; }
     @media (max-width: 760px) { .sa-reu { grid-template-columns: 1fr; } }
+    /* Onglet Formations (12/12/2026) : une carte par formation ou construction où quelqu’un vient apprendre. */
+    .sa-fo { background: var(--card-bg,#fff); border: 1px solid var(--border-color,#e4e8ee); border-left: 4px solid #7c3aed;
+             border-radius: 10px; padding: 10px 14px; margin-bottom: 8px; }
+    .sa-fo.construction { border-left-color: #b45309; }
+    .sa-fo.faite { opacity: .85; }
+    .sa-fo .tete { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: baseline; }
+    .sa-fo .tete b { font-size: 14px; } .sa-fo .tete .q { color: #64748b; font-size: 12.5px; }
+    .sa-fo .tete a { margin-left: auto; font-size: 12px; color: #0f6e8c; }
+    .sa-fo .l { font-size: 13px; margin-top: 6px; } .sa-fo .l .k { color: #64748b; font-size: 12px; margin-right: 6px; }
+    .sa-fo .attente { color: #b45309; }
+    .sa-fo-alerte { color: #b45309; font-weight: 600; }
+    .sa-fo-apercu { font-size: 12.5px; border: 1px solid #e2e8f0; background: #f8fafc; border-radius: 8px; padding: 8px 10px; }
+    .sa-fo-apercu .w { color: #b45309; margin-top: 4px; }
 
     /* fenêtre de réunion */
     .rr-head { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; justify-content: space-between; }
@@ -150,6 +163,7 @@
   <div class="sa-onglets">
     <span class="sa-onglet actif" data-onglet="activites">☑️ Activités</span>
     <span class="sa-onglet" data-onglet="reunions">🗓️ Réunions <span class="n" id="sa-reu-n" style="display:none"></span></span>
+    <span class="sa-onglet" data-onglet="formations">🎓 Formations <span class="n" id="sa-fo-n" style="display:none"></span></span>
     <span class="sa-onglet" data-onglet="primes" id="sa-onglet-primes" style="display:none">💰 Primes</span>
     <span class="sa-onglet" data-onglet="cout" id="sa-onglet-cout" style="display:none">📊 Coût des primes</span>
   </div>
@@ -157,6 +171,12 @@
   <div id="sa-vue-primes" style="display:none"></div>
   <div id="sa-vue-cout" style="display:none"></div>
 
+  <div id="sa-vue-formations" style="display:none">
+    <div class="sa-card">
+      <div class="sa-reu-regl" id="sa-fo-regl"></div>
+    </div>
+    <div id="sa-fo-liste"></div>
+  </div>
   <div id="sa-vue-reunions" style="display:none">
     <div class="sa-card">
       <div class="sa-reu-regl" id="sa-reu-regl"></div>
