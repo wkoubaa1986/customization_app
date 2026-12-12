@@ -915,7 +915,10 @@ class SuiviFormations {
   demander(type) {
     const d = this.data || {}, formation = type === "Formation";
     const employes = d.employes || [];
-    const options_meneur = (formation && (d.formateurs || []).length ? d.formateurs : employes)
+    // Formation : les formateurs du réglage d’abord (celui dont c’est le tour est proposé), puis tout autre employé —
+    // une formation de Salma n’est pas forcément donnée par Jamel ou Sadok.
+    const formateurs = formation ? (d.formateurs || []) : [];
+    const options_meneur = formateurs.concat(employes.filter((e) => !formateurs.some((f) => f.name === e.name)))
       .map((e) => ({ value: e.name, label: e.employee_name }));
     const meneur_defaut = formation ? (d.formateur_propose || (options_meneur[0] || {}).value) : (d.constructeur || (options_meneur[0] || {}).value);
     // Formation : « il la fait pour les deux techniciens en même temps » → cochés d’avance. Construction : « un
@@ -942,7 +945,7 @@ class SuiviFormations {
         { fieldtype: "HTML", fieldname: "apercu" }],
       primary_action_label: "Créer la tâche",
       primary_action: async (v) => {
-        if (formation && !choisis.size) return frappe.msgprint("Cochez au moins un technicien à former.");
+        if (formation && !choisis.size) return frappe.msgprint("Cochez au moins une personne à former.");
         const r = await frappe.call({ method: FO_API + ".demander", freeze: true, args: {
           type_tache: type, date: v.date, duree: v.duree, heure: v.heure, meneur: v.meneur, apprenants: Array.from(choisis),
           sujet: v.sujet, machine: v.machine, quantite: v.quantite } });
@@ -952,7 +955,7 @@ class SuiviFormations {
       },
     });
     const $p = dlg.fields_dict.parts.$wrapper, $a = dlg.fields_dict.apercu.$wrapper;
-    $p.html(`<label class="control-label" style="font-size:12px">${formation ? "Techniciens formés" : "Techniciens en renfort pour apprendre"}
+    $p.html(`<label class="control-label" style="font-size:12px">${formation ? "Employés formés" : "En renfort pour apprendre"}
         <span class="text-muted">— cliquez pour cocher / décocher${formation ? "" : " ; aucun = construction sans apprenti"}</span></label><div class="sa-chips"></div>`);
     let minuterie = null, tour = 0;
     const apercu = () => {

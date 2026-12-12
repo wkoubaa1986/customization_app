@@ -23,6 +23,24 @@ FENETRES = {"matin": ("10:00:00", "13:00:00"), "apres_midi": ("14:00:00", "18:00
 JOUR = dt.date(2026, 12, 15)
 
 
+class TestTousLesEmployes(unittest.TestCase):
+    """Wassim, 12/12/2026 : « je ne vois pas tous les employés, Salma par exemple »."""
+
+    def test_l_equipe_technique_d_abord_puis_les_autres_par_nom(self):
+        actifs = {"SALMA": "Salma Ben Saïd", "BADIS": "Badis Nasri", "NEJIB": "nejib Koubaa", "JAMEL": "Jamel Aloui"}
+        self.assertEqual(F.completer_equipe(["JAMEL", "BADIS", None, "JAMEL"], actifs), ["JAMEL", "BADIS", "NEJIB", "SALMA"])
+
+    def test_un_technicien_inactif_deja_dans_l_equipe_reste_et_rien_n_est_double(self):
+        self.assertEqual(F.completer_equipe(["ANCIEN", "BADIS"], {"BADIS": "Badis", "SALMA": None}), ["ANCIEN", "BADIS", "SALMA"])
+        self.assertEqual(F.completer_equipe([], {}), [])
+
+    def test_la_fenetre_propose_tout_le_monde_formateurs_du_reglage_en_tete(self):
+        js = open(os.path.join(BASE, "customize_erpnext", "page", "suivi_activite", "suivi_activite.js"), encoding="utf-8").read()
+        self.assertIn("formateurs.concat(employes.filter(", js)
+        self.assertIn("Employés formés", js)
+        self.assertNotIn("au moins un technicien", js + inspect.getsource(F))
+
+
 class TestTourDuFormateur(unittest.TestCase):
     def test_le_suivant_du_dernier(self):
         self.assertEqual(F.prochain_formateur(["JAMEL", "SADOK"], "JAMEL"), "SADOK")

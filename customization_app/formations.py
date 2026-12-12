@@ -146,6 +146,12 @@ def _noms(employes) -> dict:
                                as_list=True))
 
 
+def completer_equipe(equipe: list, actifs: dict) -> list:
+    """L'équipe technique dans son ordre, puis les autres employés actifs ({identifiant: nom}) par ordre alphabétique."""
+    equipe = list(dict.fromkeys(e for e in equipe if e))
+    return equipe + sorted((e for e in actifs if e not in equipe), key=lambda e: (actifs[e] or e).lower())
+
+
 def _equipe_rdv():
     """(config de l'app RDV, la liste de ses techniciens dans l'ordre, les N premiers)."""
     from customization_app import portail_rdv_planning as PL
@@ -235,7 +241,14 @@ def contexte():
         constructeur, aides = None, []          # Config Prime absent : la demande de construction le dira
     formateurs = cfg["formateurs"]
     connus = list(dict.fromkeys(formateurs + liste_rdv + ([constructeur] if constructeur else []) + list(aides)))
-    noms = _noms(connus)
+    # Tout employé actif peut être formé ou former (Wassim, 12/12/2026 : « je ne vois pas tous les employés, Salma
+    # par exemple ») : l'équipe technique d'abord, dans son ordre, puis les autres par ordre alphabétique.
+    from customization_app import sous_traitant as ST
+
+    # Le partenaire sous-traitant a une fiche Employé pour ses tâches : ce n'est pas quelqu'un de la maison à former.
+    actifs = {e: r.employee_name for e, r in SA.employes_actifs().items() if e in connus or not ST.est_sous_traitant(e)}
+    noms = {**actifs, **_noms(connus)}
+    connus = completer_equipe(connus, actifs)
     return {
         "peut_demander": responsable,
         "pret": _apprenants_actifs() and TYPE_FORMATION in (
@@ -270,7 +283,7 @@ def _lire_demande(type_tache, date, duree, heure, meneur, apprenants):
     apprenants = [e for e in dict.fromkeys(frappe.parse_json(apprenants) if isinstance(apprenants, str) else (apprenants or []))
                   if e and e != meneur]
     if type_tache == TYPE_FORMATION and not apprenants:
-        frappe.throw(_("Cochez au moins un technicien à former."))
+        frappe.throw(_("Cochez au moins une personne à former."))
     debut, fin, jour_entier = horaires(date, duree, heure, PL.fenetres())
     return debut, fin, jour_entier, apprenants
 
@@ -405,7 +418,7 @@ def noter_appris(tache, texte, employe=None):
         employe = moi
     ligne = _ligne_apprenant(tache, employe) if employe else None
     if not ligne:
-        frappe.throw(_("Vous n’êtes pas noté comme technicien formé sur cette tâche."), frappe.PermissionError)
+        frappe.throw(_("Vous n’êtes pas noté parmi les personnes formées sur cette tâche."), frappe.PermissionError)
     frappe.db.set_value(DOCTYPE_RENFORT, ligne.name, {"appris": texte[:2000], "appris_le": now_datetime()},
                         update_modified=False)
     nom = frappe.db.get_value("Employee", employe, "employee_name") or employe
