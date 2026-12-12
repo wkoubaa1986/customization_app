@@ -55,17 +55,28 @@ class TestCollecte(unittest.TestCase):
         with patch.object(C, "now_datetime", return_value=datetime.datetime(2027, 1, 1)):
             self.assertTrue(C._terrain(t))
             for change in (dict(status="Cancelled"), dict(status="Completed"), dict(dans_local="Oui"),
-                           dict(custom_type_dintervention="Autre"), dict(custom_client=""), dict(select_address=""),
-                           dict(starts_on="2026-01-01 09:00:00")):
+                           dict(custom_type_dintervention="Congé"), dict(custom_type_dintervention="Jour de récupération"),
+                           dict(custom_client=""), dict(starts_on=None), dict(starts_on="2026-01-01 09:00:00")):
                 self.assertFalse(C._terrain(frappe._dict({**t, **change})))
             t.custom_type_dintervention = "Livraison"
             with patch.object(C.rappels, "_est_aramex", return_value=True):
                 self.assertFalse(C._terrain(t))
 
-    def test_seulement_une_estimation_avec_restauration_des_drapeaux(self):
+    def test_tous_les_employes_et_tous_les_types_de_visites_meme_sans_adresse(self):
+        with patch.object(C, "now_datetime", return_value=datetime.datetime(2027, 1, 1)):
+            for employe in (None, "A", "B"):
+                for typ in ("Entretien", "Installation", "Livraison", "Visite", "Réparation", "Autre",
+                            "Construction", "Tournée commerciale", "Nouveau type"):
+                    t = frappe._dict(status="Open", custom_client="C", starts_on="2027-01-03 10:00:00",
+                                     custom_type_dintervention=typ, custom_choix_du_staff=employe)
+                    self.assertTrue(C._terrain(t), (typ, employe))
+
+    def test_point_absent_ou_estime_avec_restauration_des_drapeaux(self):
         with patch.object(frappe, "flags", frappe._dict(tournee_sans_reseau=False)):
-            for source in ("tâche", "adresse", "Google Maps", "dépôt", None):
-                with patch.object(C.tournee, "coordonnees_tache", return_value=(1, 2, source) if source else None):
+            with patch.object(C.tournee, "coordonnees_tache", return_value=None):
+                self.assertEqual(C._estimation({}, {}), "Sans position")
+            for source in ("tâche", "adresse", "Google Maps", "dépôt"):
+                with patch.object(C.tournee, "coordonnees_tache", return_value=(1, 2, source)):
                     self.assertIsNone(C._estimation({}, {}))
             for source in ("secteur", "grossière", "Google Maps estimé", "texte estimé"):
                 with patch.object(C.tournee, "coordonnees_tache", return_value=(1, 2, source)):

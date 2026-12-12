@@ -6,7 +6,7 @@
  "naming_rule": "Expression",
  "engine": "InnoDB",
  "creation": "2026-12-12 14:24:00.000000",
- "modified": "2026-12-12 14:24:00.000000",
+ "modified": "2026-12-12 14:41:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "sort_field": "creation",
@@ -58,8 +58,7 @@
    "fieldtype": "Link",
    "label": "Adresse",
    "read_only": 1,
-   "options": "Address",
-   "reqd": 1
+   "options": "Address"
   },
   {
    "fieldname": "visite",

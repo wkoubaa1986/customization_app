@@ -19,6 +19,7 @@ DEMANDE = "Demande Position Client"
 CONFIG = "Config Portail RDV"
 TACHE = "Tache de travail"
 PRECISION_MAX = 150
+SANS_POSITION = "Sans position"
 INVALIDE = "Ce lien est invalide, déjà utilisé ou expiré."
 
 
@@ -47,7 +48,8 @@ def _cle(t):
 def _contexte(t, a, numero):
     # Le numéro n'est jamais affiché au porteur du lien. Un changement de client,
     # adresse, lien Maps ou mobile rend le lien caduc, y compris si le jour reste le même.
-    return _hash(t.name, t.custom_client, a.name, geo.signature(a), t.google_map or "", t.secteur or "",
+    return _hash(t.name, t.custom_client, t.select_address or "", geo.signature(a) if a else "",
+                 t.google_map or "", t.secteur or "",
                  str(getdate(t.starts_on)), numero)
 
 
@@ -58,23 +60,33 @@ def _mobile(client):
 
 
 def _terrain(t):
-    if (t.status != "Open" or t.dans_local == "Oui" or not t.custom_client or not t.select_address
-            or get_datetime(t.starts_on) <= now_datetime()):
+    """Toutes les visites client du calendrier, indépendamment du salarié et des types du rappel J−1."""
+    if (t.status != "Open" or t.dans_local == "Oui" or not t.custom_client
+            or t.custom_type_dintervention in ("Congé", "Jour de récupération")
+            or not t.starts_on or get_datetime(t.starts_on) <= now_datetime()):
         return False
+    # La date d'expédition Aramex n'est pas celle du passage chez le client.
     if t.custom_type_dintervention == rappels.TYPE_LIVRAISON:
         return not rappels._est_aramex(t.commande_client)
-    return t.custom_type_dintervention in rappels.TYPES_RAPPELES
+    return True
 
 
-def _adresse(t, verrou=False):
+def _lieu(t, centres, verrou=False):
+    """Recontrôlé à la sélection, à la création du lien et à sa confirmation.
+
+    Sans adresse choisie, seul le point de la tâche pourra être modifié.
+    """
     if not _terrain(t):
         return None
-    a = frappe.get_doc("Address", t.select_address, for_update=verrou)
-    if {l.link_name for l in a.links if l.link_doctype == "Customer"} != {t.custom_client}:
-        return None
-    if a.disabled or a.country != "Tunisia" or geo.position_memorisee(a) or a.get("custom_geocode_valide_par"):
-        return None
-    return a
+    a = None
+    if t.select_address:
+        a = frappe.get_doc("Address", t.select_address, for_update=verrou)
+        if {l.link_name for l in a.links if l.link_doctype == "Customer"} != {t.custom_client}:
+            return None
+        if a.disabled or a.country != "Tunisia" or geo.position_memorisee(a) or a.get("custom_geocode_valide_par"):
+            return None
+    source = _estimation(t, centres)
+    return (a, source) if source else None
 
 
 def _estimation(t, centres):
@@ -84,18 +96,18 @@ def _estimation(t, centres):
         position = tournee.coordonnees_tache(t, centres)
     finally:
         frappe.flags.tournee_sans_reseau = precedent
-    return position[2] if position and tournee.position_estimee(position[2]) else None
+    if not position:
+        return SANS_POSITION
+    return position[2] if tournee.position_estimee(position[2]) else None
 
 
 def _candidat(t, centres):
-    a = _adresse(t)
-    if not a:
+    lieu = _lieu(t, centres)
+    if not lieu:
         return None
-    source = _estimation(t, centres)
-    if not source:
-        return None
+    a, source = lieu
     numero = _mobile(t.custom_client)
-    return dict(tache=t.name, source=source, client=t.custom_client, adresse=a.name, numero=numero,
+    return dict(tache=t.name, source=source, client=t.custom_client, adresse=t.select_address, numero=numero,
                 jour=getdate(t.starts_on), expire_le=t.starts_on, contexte=_contexte(t, a, numero), cle=_cle(t))
 
 
@@ -112,7 +124,9 @@ def _conflits(visites):
     adresses, clients = {}, {}
     for t in visites:
         if _terrain(t):
-            adresses.setdefault(t.custom_client, set()).add(t.select_address)
+            # Deux tâches sans adresse ne sont pas forcément au même endroit.
+            adresses.setdefault(t.custom_client, set()).add(("adresse", t.select_address) if t.select_address
+                                                           else ("tâche", t.name))
     if not adresses:
         return set()
     for c in frappe.get_all("Customer", filters={"name": ["in", list(adresses)]},
@@ -126,8 +140,9 @@ def _conflits(visites):
     return ambigus
 
 
-def _selection(jour):
-    lignes = _visites(jour)
+def _selection(jour, lignes=None):
+    if lignes is None:
+        lignes = _visites(jour)
     centres = tournee._centres_secteurs()
     resultat, erreurs = [], []
     for t in lignes:
@@ -161,23 +176,27 @@ def _filtrer(lignes, deja, conflits):
 def apercu(jours=None):
     frappe.only_for(("System Manager", "Sales Manager"))
     jour = now_datetime().date() + timedelta(days=_delai(jours))
-    lignes, erreurs = _selection(jour)
+    visites = _visites(jour)
+    lignes, erreurs = _selection(jour, visites)
     return {"jour": jour.strftime("%d/%m/%Y"), "dev": _dev(), "erreurs": len(erreurs),
+            "ouvertes": len(visites), "sans_position": sum(c["source"] == SANS_POSITION for c in lignes),
             "lignes": [{k: c[k] for k in ("tache", "source", "motif")} for c in lignes]}
 
 
 def _preparer(c):
     """Réserver la demande en base avant tout appel à la passerelle. Pas de code en clair en base."""
     t = frappe.get_doc(TACHE, c["tache"], for_update=True)
-    a = _adresse(t, verrou=True)
-    if (not a or not c["numero"] or _contexte(t, a, _mobile(t.custom_client)) != c["contexte"]
-            or not _estimation(t, tournee._centres_secteurs())
+    lieu = _lieu(t, tournee._centres_secteurs(), verrou=True)
+    if not lieu:
+        return None
+    a, source = lieu
+    if (not c["numero"] or _contexte(t, a, _mobile(t.custom_client)) != c["contexte"]
             or frappe.db.exists(DEMANDE, {"cle_demande": c["cle"]})
             or t.custom_client in _conflits(_visites(c["jour"]))):
         return None
     code = secrets.token_urlsafe(16)
-    d = frappe.get_doc(dict(doctype=DEMANDE, tache=t.name, client=t.custom_client, adresse=a.name,
-        visite=getdate(t.starts_on), origine=c["source"], expire_le=t.starts_on, empreinte=_hash(code),
+    d = frappe.get_doc(dict(doctype=DEMANDE, tache=t.name, client=t.custom_client, adresse=t.select_address or None,
+        visite=getdate(t.starts_on), origine=source, expire_le=t.starts_on, empreinte=_hash(code),
         contexte=c["contexte"], cle_demande=c["cle"], etat_sms="Préparé", etat_position="En attente"))
     d.insert(ignore_permissions=True)
     return d.name, code
@@ -242,12 +261,14 @@ def _ouvrir(code, verrou=False):
     if d.etat_sms not in etats:
         return None
     t = frappe.get_doc(TACHE, d.tache, for_update=verrou)
-    if t.custom_client != d.client or t.select_address != d.adresse or getdate(t.starts_on) != getdate(d.visite):
+    if (t.custom_client != d.client or (t.select_address or "") != (d.adresse or "")
+            or getdate(t.starts_on) != getdate(d.visite)):
         return None
-    a = _adresse(t, verrou)
-    if not a or d.contexte != _contexte(t, a, _mobile(t.custom_client)):
+    lieu = _lieu(t, tournee._centres_secteurs(), verrou)
+    if not lieu:
         return None
-    if t.custom_client in _conflits(_visites(d.visite)) or not _estimation(t, tournee._centres_secteurs()):
+    a, _ = lieu
+    if d.contexte != _contexte(t, a, _mobile(t.custom_client)) or t.custom_client in _conflits(_visites(d.visite)):
         return None
     return d, t, a
 
@@ -286,7 +307,7 @@ def confirmer(code=None, latitude=None, longitude=None, methode=None, precision=
     if not ouvert:
         return {"erreur": INVALIDE}
     d, t, a = ouvert
-    secteur = t.secteur or a.get("custom_secteur")
+    secteur = t.secteur or (a and a.get("custom_secteur"))
     centres = tournee._centres_secteurs()
     motif = ""
     if not centres.get(secteur) or secteur == "Hors Secteur":
@@ -294,12 +315,13 @@ def confirmer(code=None, latitude=None, longitude=None, methode=None, precision=
     elif not tournee.plausible(p, secteur, centres):
         motif = "Point éloigné du secteur. Vérifier avant de modifier l’adresse."
     lien = "https://maps.google.com/?q=%.7f,%.7f" % p
-    if not motif:
+    if not motif and a:
         a.custom_lien_google_map = lien
         frappe.db.set_value("Address", a.name, dict(custom_lien_google_map=lien, custom_latitude=p[0],
             custom_longitude=p[1], custom_geocode_statut="Validée", custom_geocode_source="position validée",
             custom_geocode_motif="Point confirmé par le client pour son intervention.",
             custom_geocode_signature=geo.signature(a), custom_geocode_expire_le=None, custom_geocode_valide_par=None))
+    if not motif:
         # Mettre à jour modified pour invalider toute optimisation calculée avant la réponse.
         frappe.db.set_value(TACHE, t.name, "google_map", lien)
     frappe.db.set_value(DEMANDE, d.name, dict(point=lien, methode=methode,

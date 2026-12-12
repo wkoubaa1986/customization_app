@@ -29,6 +29,7 @@ class TestInvitation(unittest.TestCase):
                    link_doctype="Customer", link_name=self.nom)
         self.t = self.creer(C.TACHE, status="Open", custom_client=self.nom, select_address=self.nom,
                             custom_type_dintervention="Entretien", starts_on=f"{self.jour} 10:00:00", secteur="Secteur 1")
+        frappe.db.savepoint("avant_invitation")
         self.c = C._candidat(self.t, self.centres)
         self.identifiant, self.code = C._preparer(self.c)
         frappe.db.set_value(C.DEMANDE, self.identifiant, "etat_sms", "Simulation")
@@ -41,6 +42,60 @@ class TestInvitation(unittest.TestCase):
     def annuler(self):
         frappe.set_user("Administrator")
         frappe.db.rollback(save_point="essai_position_client")
+
+    def invitation_pour(self, **champs):
+        frappe.db.rollback(save_point="avant_invitation")
+        frappe.db.set_value(C.TACHE, self.nom, champs)
+        lignes, erreurs = C._selection(self.jour)
+        self.assertNotIn(self.nom, erreurs)
+        candidat, = [c for c in lignes if c["tache"] == self.nom]
+        self.assertFalse(candidat["motif"])
+        self.identifiant, self.code = C._preparer(candidat)
+        frappe.db.set_value(C.DEMANDE, self.identifiant, "etat_sms", "Simulation")
+        return candidat
+
+    def test_sans_position_sans_secteur_collecte_et_controle(self):
+        c = self.invitation_pour(secteur=None, select_address=None, custom_type_dintervention="Autre")
+        self.assertEqual(c["source"], "Sans position")
+        self.assertIn("jour", C.etat(self.code))
+        frappe.set_user("Guest")
+        self.assertTrue(C.confirmer(self.code, 36.82, 10.19, "gps", 25)["a_verifier"])
+        d = frappe.get_doc(C.DEMANDE, self.identifiant)
+        self.assertIn("36.8200000,10.1900000", d.point)
+        self.assertEqual(d.etat_position, "À vérifier")
+        self.assertFalse(frappe.db.get_value(C.TACHE, self.nom, "google_map"))
+
+    def test_sans_adresse_seule_la_tache_est_modifiee(self):
+        self.invitation_pour(select_address="", custom_type_dintervention="Construction")
+        self.assertFalse(C.confirmer(self.code, 36.82, 10.19, "carte")["a_verifier"])
+        self.assertIn("36.8200000,10.1900000", frappe.db.get_value(C.TACHE, self.nom, "google_map"))
+        self.assertFalse(frappe.db.get_value("Address", self.nom, "custom_latitude"))
+        self.assertIsNone(C._candidat(frappe.get_doc(C.TACHE, self.nom), self.centres))
+
+    def test_sans_point_avec_adresse_secteur_de_l_adresse(self):
+        c = self.invitation_pour(secteur="", custom_type_dintervention="Tournée commerciale")
+        self.assertEqual(c["source"], "Sans position")
+        self.assertFalse(C.confirmer(self.code, 36.82, 10.19, "carte")["a_verifier"])
+        self.assertEqual(C.geo.position_memorisee(frappe.get_doc("Address", self.nom)), (36.82, 10.19))
+
+    def test_ajout_adresse_invalide_lien_sans_adresse(self):
+        self.invitation_pour(select_address=None)
+        frappe.db.set_value(C.TACHE, self.nom, "select_address", self.nom)
+        self.assertIn("erreur", C.etat(self.code))
+
+    def test_reaffectation_ne_change_pas_le_lien_ni_le_nombre_de_demandes(self):
+        c = self.invitation_pour(custom_choix_du_staff="EMP-A", custom_type_dintervention="Autre")
+        frappe.db.set_value(C.TACHE, self.nom, "custom_choix_du_staff", "EMP-B")
+        self.assertIn("jour", C.etat(self.code))
+        self.assertIsNone(C._preparer(c))
+        self.assertTrue(C.confirmer(self.code, 36.82, 10.19, "gps", 25)["ok"])
+        self.assertEqual(frappe.db.count(C.DEMANDE, {"tache": self.nom}), 1)
+
+    def test_deux_visites_sans_adresse_ne_sont_pas_le_meme_lieu(self):
+        self.invitation_pour(select_address=None)
+        frappe.get_doc(dict(doctype=C.TACHE, name=self.nom + "-B", status="Open", custom_client=self.nom,
+            custom_type_dintervention="Autre", starts_on=f"{self.jour} 14:00:00")).db_insert()
+        self.assertIn("erreur", C.etat(self.code))
 
     def test_confirmation_anonyme_une_fois_seulement(self):
         frappe.set_user("Guest")
