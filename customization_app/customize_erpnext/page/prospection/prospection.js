@@ -66,9 +66,11 @@
 			this.d = this.demande = null;
 			const d = await appeler("choix");
 			this.annuaire = d.fiches.map((f, index) => ({...f, index}));
+			this.groupes = d.groupes;
+			this.groupesClients = [...new Set(d.fiches.filter(f => f.ref[0] === "client" && f.groupe).map(f => f.groupe))].sort();
 			this.maximum = d.maximum;
 			this.selection = new Map(clients.map(nom => [JSON.stringify(["client", nom]), ["client", nom]]));
-			const filtres = {groupe: "Groupe", secteur: "Secteur", commercial: "Commercial", badge: "Badge de paiement"};
+			const filtres = {secteur: "Secteur", commercial: "Commercial", badge: "Badge de paiement"};
 			const rappels = d.fiches.filter(f => f.rappel).length;
 			this.root.innerHTML = `
 				<div class="pr-bar between"><h3>Préparer une prospection</h3>${bouton("accueil", "Listes en cours")}</div>
@@ -86,8 +88,10 @@
 						<div class="pr-grid pr-filtres">
 							<label>Liste<select name="type" class="form-control">
 								<option value="client">Clients</option><option value="lead">Prospects</option>
+								<option value="lead_rappel">Prospects à rappeler</option>
 								<option value="rappel">À rappeler (${rappels})</option><option value="selection">Sélection</option></select></label>
 							<label class="pr-wide">Rechercher<input class="form-control" name="recherche" placeholder="Nom, société ou téléphone"></label>
+							<label class="pr-groupe">Groupe<select name="filtre_groupe" class="form-control"></select></label>
 							${Object.entries(filtres).map(([k, label]) => `<label class="pr-client">${label}
 								<select name="${k}" class="form-control"><option value="">Tous</option>
 								${options([...new Set(d.fiches.map(f => f[k]).filter(Boolean))].sort())}</select></label>`).join("")}
@@ -98,6 +102,10 @@
 					</div>
 					<div class="pr-panel">
 						<h4>Nouveaux prospects</h4>
+						<label>Groupe par défaut pour la saisie et le fichier
+							<select class="form-control" name="groupe_liste"><option value="">Aucun</option>${options(d.groupes)}</select></label>
+						<small>Le groupe de la ligne ou de la colonne « Groupe » ou « Type » est prioritaire.
+						Les clients conservent leur groupe.</small>
 						<div class="pr-saisies"></div>
 						<div class="pr-bar">${bouton("ajouter", "+ Saisir une personne")}
 							<label>Importer un Excel<input class="form-control" type="file" name="fichier" accept=".xlsx"></label></div>
@@ -129,13 +137,27 @@
 
 		filtrer() {
 			const type = this.champ("type"), q = this.champ("recherche").toLowerCase();
+			this.el(".pr-groupe").hidden = type === "selection";
+			const groupes = type === "client" ? this.groupesClients : this.groupes;
+			if (groupes !== this.groupesAffiches) {
+				const menu = this.el('[name="filtre_groupe"]');
+				const avant = menu.value;
+				menu.innerHTML = `<option value="">Tous</option>${options(groupes)}`;
+				menu.value = groupes.includes(avant) ? avant : "";
+				this.groupesAffiches = groupes;
+			}
+			const groupe = type === "selection" ? "" : this.champ("filtre_groupe");
 			const filtres = Array.from(this.root.querySelectorAll(".pr-client"), label => {
 				label.hidden = type !== "client";
 				const s = label.querySelector("select");
 				return [s.name, s.value];
 			});
 			this.visibles = this.annuaire.filter(f => {
-				if (type === "rappel" ? !f.rappel : type === "selection" ? !this.selection.has(JSON.stringify(f.ref)) : f.ref[0] !== type) return false;
+				if (groupe && f.groupe !== groupe) return false;
+				if (type === "selection" && !this.selection.has(JSON.stringify(f.ref))) return false;
+				if ((type === "rappel" || type === "lead_rappel") && !f.rappel) return false;
+				if (type === "client" && f.ref[0] !== "client") return false;
+				if ((type === "lead" || type === "lead_rappel") && f.ref[0] !== "lead") return false;
 				if (type === "client" && filtres.some(([k, v]) => v && f[k] !== v)) return false;
 				return !q || [f.nom, f.societe, ...f.numeros].join(" ").toLowerCase().includes(q);
 			});
@@ -161,6 +183,8 @@
 			this.el(".pr-saisies").insertAdjacentHTML("beforeend", `<div class="pr-grid pr-manuel">
 				${Object.entries(champs).map(([k, label]) => `<label>${label}<input class="form-control" name="${k}"
 					type="${k === "telephone" ? "tel" : k === "email" ? "email" : "text"}" maxlength="140"></label>`).join("")}
+				<label>Groupe<select class="form-control" name="groupe"><option value="">Par défaut</option>
+					${options(this.groupes)}</select></label>
 				${bouton("retirer", "Retirer")}</div>`);
 			this.el(".pr-manuel:last-child input").focus();
 		}
@@ -169,10 +193,10 @@
 			const selection = [...this.selection.values()];
 			if (selection.length > this.maximum) return frappe.msgprint(`Sélectionnez au plus ${this.maximum} personnes.`);
 			const saisie = Array.from(this.root.querySelectorAll(".pr-manuel"), ligne =>
-				Object.fromEntries(Array.from(ligne.querySelectorAll("input"), i => [i.name, i.value.trim()])));
+				Object.fromEntries(Array.from(ligne.querySelectorAll("input, select"), i => [i.name, i.value.trim()])));
 			const fichier = this.el('[name="fichier"]').files[0];
 			if (fichier && fichier.size > 2 * 1024 * 1024) return frappe.msgprint("Le fichier dépasse 2 Mo.");
-			const args = {selection, saisie};
+			const args = {selection, saisie, groupe: this.champ("groupe_liste")};
 			if (fichier) {
 				args.fichier = await new Promise((resolve, reject) => {
 					const lecteur = new FileReader();
@@ -197,7 +221,7 @@
 				<small>${d.refuses.length} refus · Aucune fiche enregistrée pour le moment. Seules les lignes retenues seront ajoutées.</small>
 				${d.refuses.length ? `<div class="pr-list pr-error">${d.refuses.map(r => `<div>${texte([r.source, r.motif])}</div>`).join("")}</div>` : ""}
 				<div class="pr-list">${d.lignes.map(l => `<div class="pr-row"><span><b>${texte([l.nom, l.societe])}</b>
-					· ${esc(l.action)}<small>${texte([l.source, ...l.telephones.split("\n"), l.email, l.adresse, l.ville, l.activite])}</small>
+					· ${texte([l.action, l.groupe || "Sans groupe"])}<small>${texte([l.source, ...l.telephones.split("\n"), l.email, l.adresse, l.ville, l.activite])}</small>
 					${l.avertissement ? `<small class="pr-error">${esc(l.avertissement)}</small>` : ""}</span></div>`).join("")}</div></div>
 				<div class="pr-bar between pr-submit">${bouton("modifier", "Modifier la liste")}
 				${d.lignes.length ? bouton("creer", "Créer la tâche", true) : ""}</div>`;
@@ -240,7 +264,7 @@
 					${bouton("accueil", "Listes en cours")}
 				</div>
 				<div class="pr-meter"><div style="width:${100 * b.appeles / (b.total || 1)}%"></div></div>
-				<p>${esc(b.texte)}</p>
+				<p class="pr-bilan">${esc(b.texte)}</p>
 				<div class="pr-carte"></div>
 				${fini && d.modifiable ? `<div class="pr-panel">
 					<label>Compte rendu<textarea name="rapport" class="form-control" rows="3" maxlength="2000">${esc(b.texte)}</textarea></label>
@@ -249,7 +273,7 @@
 				<div class="pr-panel"><h4>Liste des appels</h4>
 					<div class="pr-list">${d.lignes.map((l, i) => `<button type="button" class="pr-row" data-pr="carte" data-index="${i}">
 						<span>${l.appele_le ? "✓" : (i + 1)}</span>
-						<span>${texte([l.nom, l.societe])}<small>${texte([l.interet || l.joignable || "À appeler", quand(l.date_rappel)])}</small></span>
+						<span>${texte([l.nom, l.societe])}<small>${texte([l.groupe, l.interet || l.joignable || "À appeler", quand(l.date_rappel)])}</small></span>
 					</button>`).join("")}</div></div>`;
 			const prochain = d.lignes.findIndex(l => !l.appele_le);
 			if (prochain !== -1) this.carte(prochain);
@@ -260,14 +284,15 @@
 			const d = this.d, l = d.lignes[index], dernier = l.dernier;
 			this.index = index;
 			this.root.querySelectorAll('[data-pr="carte"]').forEach((b, i) => b.classList.toggle("active", i === index));
-			const choix = (nom, label, valeurs) => `<div class="lae-sec">
+			const choix = (nom, label, valeurs, initial) => `<div class="lae-sec">
 				<div class="lae-lab">${label}</div><div class="lae-choix" data-groupe="${nom}">
-				${valeurs.map(v => `<button type="button" class="lae-choix-btn" data-pr="choisir" aria-pressed="false">${esc(v)}</button>`).join("")}
+				${valeurs.map(v => `<button type="button" class="lae-choix-btn${v === initial ? " on" : ""}"
+					data-pr="choisir" aria-pressed="${v === initial}">${esc(v)}</button>`).join("")}
 				</div></div>`;
 			const resultat = l.appele_le ? `<div class="lae-dire pr-note"><b>${texte([quand(l.appele_le), l.joignable, l.interet])}</b><br>${
 				texte([l.produits, l.ca_renseigne ? l.ca_possible + " DT/an" : "", l.date_rappel && "Rappel " + quand(l.date_rappel), l.note])}</div>` : "";
 			this.el(".pr-carte").innerHTML = `<div class="lae-card">
-				<div class="lae-lab">${l.client ? "Client" : "Prospect"} · ${index + 1} sur ${d.lignes.length}</div>
+				<div class="lae-lab">${texte([l.client ? "Client" : "Prospect", l.groupe])} · ${index + 1} sur ${d.lignes.length}</div>
 				<div class="lae-nom">${esc(l.nom || l.societe)}</div>
 				<div class="lae-lieu">${texte([l.nom && l.societe !== l.nom && l.societe, l.activite])}</div>
 				<div class="lae-lieu">${texte([l.adresse, l.ville])}</div>
@@ -279,6 +304,7 @@
 				${resultat || (!d.modifiable ? "" : `
 					${choix("joignable", "Joignable", d.joignable)}
 					<div class="pr-qualification" hidden>
+						${l.client ? "" : choix("groupe", "Groupe · obligatoire", d.groupes, l.groupe)}
 						${choix("interet", "Intérêt", d.interets)}
 						<label class="lae-sec pr-rappel" hidden>Date de rappel (facultative)
 							<input type="date" name="rappel" class="form-control" min="${frappe.datetime.get_today()}"></label>
@@ -315,6 +341,10 @@
 			if (!joignable) return frappe.msgprint("Indiquez si la personne est joignable.");
 			const args = {tache: d.tache, appel: l.name, joignable, note: this.champ("note")};
 			if (joignable === "Oui") {
+				if (!l.client) {
+					args.groupe = this.valeurs("groupe")[0];
+					if (!args.groupe) return frappe.msgprint("Choisissez le groupe du prospect.");
+				}
 				args.interet = this.valeurs("interet")[0];
 				if (!args.interet) return frappe.msgprint("Précisez l’intérêt.");
 				args.ca_possible = this.champ("ca");

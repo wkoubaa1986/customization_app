@@ -271,3 +271,5 @@ customization_app.patches.profil_facture_30_ambassades
 customization_app.patches.portail_rdv_premiers_de_la_liste
 # Portail de rendez-vous : « Règles d'installation » > Durée par machine, colonne « RDV en ligne » — le domestique sans les adoucisseurs (12/12/2026).
 customization_app.patches.portail_rdv_machines_en_ligne
+# Étiquette du prospect partagée avec les autres points d’entrée du Lead.
+customization_app.patches.etiquette_prospect

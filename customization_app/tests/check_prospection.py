@@ -20,8 +20,8 @@ class TestEcran(unittest.TestCase):
 		pages = tests.parent / "customize_erpnext/page"
 		template = "".join(html_to_js_template(f"{nom}.html", (pages / nom / f"{nom}.html").read_text())
 		                   for nom in ("clients_b2b", "prospection"))
-		f = excel(["Client", "Contact", "Fixe", "Mobile", "Adresse", "Courriel"],
-		          ["Entreprise", "Contact Test", "31000000", "45000000 / 99000001", "Rue <test>", "info@example.org"],
+		f = excel(["Client", "Contact", "Fixe", "Mobile", "Adresse", "Courriel", "Groupe"],
+		          ["Entreprise", "Contact Test", "31000000", "45000000 / 99000001", "Rue <test>", "info@example.org", "Atelier"],
 		          ["Refus", None])
 		longue = excel(["Nom", "Téléphone"], *[[f"Test {i}", 92000000 + i] for i in range(57)])
 		with subprocess.Popen(["node", str(tests / "check_prospection.js")], text=True,
@@ -38,6 +38,8 @@ class TestEcran(unittest.TestCase):
 		self.assertEqual(base.tables[P.TACHE]["1"].ends_on.strftime("%H:%M"), "10:15")
 		self.assertEqual(base.tables[P.TACHE]["2"].ends_on.strftime("%H:%M"), "13:15")
 		self.assertEqual(base.tables[P.APPEL]["1"].produits, "Filtres\nEntretien")
+		self.assertEqual([base.tables[P.APPEL][i].groupe for i in ("1", "2", "3")], ["Pro", "Pro", "Industriel"])
+		self.assertEqual(base.tables[P.APPEL]["3"].produits, "Machines industrielles")
 		self.assertEqual(len(base.tables["Comment"]), 1)
 
 

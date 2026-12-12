@@ -7,6 +7,7 @@ from unittest.mock import patch
 import frappe
 
 from customization_app import api
+from customization_app import etiquettes_prospect as E
 from customization_app import prospection as P
 from customization_app.tests.test_prospection_import import excel
 
@@ -53,6 +54,8 @@ class TestParcours(unittest.TestCase):
 			frappe.local.flags = frappe._dict(in_test=True)
 			self.addCleanup(delattr, frappe.local, "flags")
 		self.tables = {k: {} for k in (P.TACHE, P.APPEL, "Lead", "Customer", "Comment")}
+		self.tables["Customer Group"] = {nom: frappe._dict(name=nom, is_group=int(nom == "Racine"))
+		                                 for nom in ("Atelier", "Pro", "Racine")}
 		self.tables["Customer"]["C"] = frappe._dict(name="C", customer_name="Fictif", custom_liste_telephone="71000000",
 		                                             custom_badge_paiement="Stable", customer_group="Pro")
 		self.sql_db = sqlite3.connect(":memory:")
@@ -112,9 +115,20 @@ class TestParcours(unittest.TestCase):
 
 	def get_values(self, type_, filtres, champs, **kw):
 		return [frappe._dict({k: l.get(k) for k in champs}) for l in self.tables[type_].values()
-		        if all(l[k] == v for k, v in filtres.items())]
+		        if all((l[k] in v[1] if isinstance(v, list) and v[0] == "in" else l[k] == v)
+		               for k, v in filtres.items())]
 
-	def get_all(self, type_, fields, filters=None, or_filters=None, **kw):
+	def get_value(self, type_, nom, champs, **kw):
+		self.assertEqual((type_, kw.get("for_update")), ("Lead", True))
+		return next(iter(self.get_values(type_, {"name": nom}, champs)), None)
+
+	def set_value(self, type_, nom, champ, valeur):
+		self.assertEqual((type_, champ), ("Lead", E.CHAMP))
+		self.tables[type_][nom][champ] = valeur
+
+	def get_all(self, type_, fields=None, filters=None, or_filters=None, pluck=None, **kw):
+		if pluck:
+			return [r[pluck] for r in self.get_values(type_, filters or {}, [pluck])]
 		if type_ != P.APPEL:
 			return self.get_values(type_, filters or {}, fields)
 		return [l for l in reversed(list(self.tables[type_].values())) if l.appele_le
@@ -152,7 +166,7 @@ class TestParcours(unittest.TestCase):
 		P.noter(t, manuel.name, "Faux numéro")
 		with self.assertRaises(frappe.ValidationError):
 			P.cloturer(t)
-		P.noter(t, prospect.name, "Oui", "À rappeler", note="À midi", date_rappel="2026-12-14")
+		P.noter(t, prospect.name, "Oui", "À rappeler", note="À midi", date_rappel="2026-12-14", groupe="Atelier")
 		with self.assertRaises(frappe.ValidationError):
 			P.noter(t, client.name, "Ne répond pas")
 		self.assertEqual(len(self.tables["Comment"]), 1)
@@ -169,6 +183,7 @@ class TestParcours(unittest.TestCase):
 		fiches = P.choix()["fiches"]
 		self.assertEqual((fiches[0]["groupe"], fiches[0]["commercial"], fiches[0]["secteur"]), ("Pro", "Vente", "Nord"))
 		self.assertEqual([f["ref"] for f in fiches if f["rappel"]], [["lead", prospect.lead]])
+		self.assertEqual([f["groupe"] for f in fiches if f["rappel"]], ["Atelier"])
 		t2 = self.creer(saisie=[dict(nom="Mis à jour", telephone="+216 91 000 000")])
 		ligne, = P.ouvrir(t2)["lignes"]
 		self.assertEqual((ligne.lead, ligne.ville, ligne.dernier.note), (prospect.lead, "Tunis", "À midi"))
@@ -177,6 +192,79 @@ class TestParcours(unittest.TestCase):
 		P.noter(t2, ligne.name, "Ne répond pas")
 		self.assertFalse(any(f["rappel"] for f in P.choix()["fiches"]))
 		self.assertIn("1/1", P.cloturer(t2)["rapport"])
+
+	def test_classement_obligatoire_pour_le_seul_prospect_joint(self):
+		t = self.creer(saisie=[dict(nom="Test", telephone="91000000")])
+		l, = P.ouvrir(t)["lignes"]
+		self.assertFalse(l.groupe)
+		for groupe in ("", "Racine", "Inconnu", ["Pro"]):
+			with self.subTest(groupe=groupe), self.assertRaises(frappe.ValidationError):
+				P.noter(t, l.name, "Oui", "Pas intéressé", groupe=groupe)
+		with self.assertRaises(frappe.ValidationError):
+			P.noter(t, l.name, "Faux numéro", groupe="Pro")
+		self.assertFalse(self.tables[P.APPEL][l.name].appele_le)
+		self.assertFalse(self.tables["Lead"][l.lead].get(E.CHAMP))
+		r = P.noter(t, l.name, "Ne répond pas")
+		self.assertEqual(r["bilan"]["par_groupe"], {"Sans groupe": 1})
+
+	def test_groupe_client_reel_en_lecture_seule_meme_apres_import(self):
+		t = self.creer(fichier=excel(["Nom", "Téléphone", "Type"], ["Test", 71000000, "Industriel"]))
+		l, = P.ouvrir(t)["lignes"]
+		self.assertEqual(l.groupe, "Pro")
+		with self.assertRaises(frappe.ValidationError):
+			P.noter(t, l.name, "Oui", "Intéressé", groupe="Industriel")
+		self.assertFalse(self.tables["Lead"] or self.tables["Comment"])
+		self.tables["Customer"]["C"].customer_group = "Atelier"
+		self.assertEqual(P.ouvrir(t)["lignes"][0].groupe, "Atelier")
+		r = P.noter(t, l.name, "Oui", "Intéressé")
+		self.assertEqual(r["ligne"]["groupe"], "Atelier")
+		self.tables["Customer"]["C"].customer_group = "Pro"
+		self.assertEqual(P.resultats(t)["bilan"]["par_groupe"], {"Atelier": 1})
+		self.assertEqual(P.ouvrir(t)["lignes"][0].groupe, "Atelier")
+
+	def test_etiquette_partagee_et_bilan_historique_apres_reclassement(self):
+		args = dict(fichier=excel(["Nom", "Tél", "Groupe"], ["Test", 92000000, "Atelier"]), groupe="Pro")
+		self.assertEqual(P.choix()["groupes"], ["Atelier", "Pro", "Industriel"])
+		self.assertEqual(P.apercu(**args)["lignes"][0]["groupe"], "Atelier")
+		self.assertFalse(self.tables["Lead"])
+		t = self.creer(**args)
+		l, = P.ouvrir(t)["lignes"]
+		fiche = self.tables["Lead"][l.lead]
+		self.assertEqual((fiche[E.CHAMP], self.tables[P.APPEL][l.name].groupe), ("Atelier", "Atelier"))
+		t2 = self.creer(selection=[["lead", l.lead]])
+		self.roles = []
+		r = P.noter(t, l.name, "Oui", "Intéressé", 500, ["Machines industrielles"], groupe="Industriel")
+		self.assertEqual((r["ligne"]["groupe"], fiche[E.CHAMP]), ("Industriel", "Industriel"))
+		self.assertEqual(r["bilan"]["par_groupe"], {"Industriel": 1})
+		self.assertIn("\n1 Industriel", P.cloturer(t)["rapport"])
+		self.assertEqual(P.ouvrir(t2)["lignes"][0].groupe, "Industriel")
+		for nom, valeur in ((l.lead, "Racine"), (l.lead, "Inconnu"), ("Absent", "Pro"), ({}, "Pro")):
+			with self.assertRaises(frappe.ValidationError):
+				E.etiqueter(nom, valeur)
+		self.assertEqual(fiche[E.CHAMP], "Industriel")
+		E.etiqueter(l.lead, "Pro")
+		l2, = P.ouvrir(t2)["lignes"]
+		self.assertEqual(l2.groupe, "Pro")
+		P.noter(t2, l2.name, "Faux numéro")
+		self.assertEqual(fiche[E.CHAMP], "Pro")
+		self.assertEqual(P.resultats(t2)["bilan"]["par_groupe"], {"Pro": 1})
+		a, = P.resultats(t)["appels"]
+		self.assertEqual((a["lead"], a["groupe"], a["interet"], a["ca_annuel_dt"], a["produits"]),
+		                 (l.lead, "Industriel", "Intéressé", 500, ["Machines industrielles"]))
+		self.assertNotIn("Industriel", self.tables["Customer Group"])
+
+	def test_empreinte_et_reimport_du_groupe(self):
+		saisie = [dict(nom="Test", telephone="92000000")]
+		a = P.apercu(saisie=saisie, groupe="Atelier")
+		with self.assertRaises(frappe.ValidationError):
+			P.creer("E", "2026-12-12 10:15", 15, a["empreinte"], saisie=saisie, groupe="Industriel")
+		self.assertFalse(self.tables[P.TACHE] or self.tables["Lead"])
+		t = self.creer(saisie=saisie, groupe="Atelier")
+		l, = P.ouvrir(t)["lignes"]
+		self.assertEqual(l.groupe, "Atelier")
+		self.creer(saisie=saisie, groupe="Industriel")
+		self.assertEqual(len(self.tables["Lead"]), 1)
+		self.assertEqual(self.tables["Lead"][l.lead].get(E.CHAMP), "Industriel")
 
 	def test_partenaire_exclu_des_choix_de_la_creation_et_de_la_reaffectation(self):
 		self.assertEqual(P.choix()["employes"], {"E": "Test"})

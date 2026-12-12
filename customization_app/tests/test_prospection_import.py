@@ -22,8 +22,42 @@ class TestImport(unittest.TestCase):
 		self.clients = {"C": dict(nom="Magasin", numeros=["71000000", "22111000"], contacts="Ali · 22111000")}
 		self.leads = {"L": dict(nom="Ancien", ville="Nabeul", numeros=["21600000"])}
 
-	def preparer(self, selection=(), saisie=(), fichier=None):
-		return I.preparer(self.clients, self.leads, selection, saisie, fichier)
+	def preparer(self, selection=(), saisie=(), fichier=None, groupe=""):
+		return I.preparer(self.clients, self.leads, selection, saisie, fichier, groupe=groupe,
+		                  etiquettes=["Atelier", "Pro", "Industriel"])
+
+	def test_groupe_de_la_liste_colonne_prioritaire_et_inconnue_sans_repli(self):
+		for titre in ("Groupe", "Type"):
+			with self.subTest(titre=titre):
+				f = excel(["Client", "Tél", titre, "Email"], ["A", 92000000, " industriel "],
+				          ["B", 92000001], ["C", 92000002, "x" * 150, "invalide"])
+				b = self.preparer(fichier=f, groupe="Atelier")
+				self.assertFalse(b["refuses"])
+				a, b, c = b["lignes"]
+				self.assertEqual([a["groupe"], b["groupe"], c["groupe"]], ["Industriel", "Atelier", ""])
+				self.assertEqual(a["maj"]["groupe"], "Industriel")
+				self.assertNotIn("groupe", c["maj"])
+				self.assertIn("Groupe inconnu", c["avertissement"])
+				self.assertIn("E-mail invalide", c["avertissement"])
+
+	def test_classement_de_la_saisie_ne_remplace_ni_selection_ni_client(self):
+		self.leads["L"]["groupe"] = "Atelier"
+		self.clients["C"]["groupe"] = "Pro"
+		saisie = [dict(telephone="71000000", groupe="Industriel"), dict(nom="N", telephone="93000000"),
+		          dict(nom="M", telephone="93000001", groupe="Pro")]
+		l, c, n, m = self.preparer([["lead", "L"]], saisie, groupe="Industriel")["lignes"]
+		self.assertEqual([x["groupe"] for x in (l, c, n, m)], ["Atelier", "Pro", "Industriel", "Pro"])
+		self.assertFalse(l["maj"] or c["maj"])
+
+	def test_reimport_sans_groupe_valide_conserve_le_classement(self):
+		self.leads["L"]["groupe"] = "Pro"
+		for valeur in ("", "Inconnu"):
+			l, = self.preparer(saisie=[dict(telephone="21600000", groupe=valeur)])["lignes"]
+			self.assertEqual(l["groupe"], "Pro")
+			self.assertNotIn("groupe", l["maj"])
+		l, = self.preparer(saisie=[dict(telephone="21600000")], groupe="Atelier")["lignes"]
+		self.assertIn("Pro", l["avertissement"])
+		self.assertEqual(l["maj"]["groupe"], "Atelier")
 
 	def test_fixes_mobiles_et_indicatifs(self):
 		self.assertEqual(I.numeros("71 000 000 / +216 50-000-000", "00216 50000000\n21600000", "21690000000"),

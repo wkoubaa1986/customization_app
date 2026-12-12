@@ -26,6 +26,7 @@ COLONNES = {
 	"adresse": ("adresse", "adresse postale", "adresse client", "adresse du client", "address"),
 	"ville": ("ville", "localite", "gouvernorat", "city"),
 	"activite": ("activite", "secteur", "secteur d activite", "domaine", "metier"),
+	"groupe": ("groupe", "type"),
 }
 _NUMERO = r"(?:(?:\+|00)?216)?([2-9][0-9]{7})"
 
@@ -143,8 +144,27 @@ def _coordonnees(fiche, saisie, type_, telephones):
 	return donnees, contacts, maj, avertissement
 
 
-def preparer(clients, prospects, selection, saisie, fichier=None, *, email_unique=True):
+def _classement(fiche, saisie, type_, defaut, etiquettes):
+	"""La sélection garde son groupe. Une colonne inconnue ne déclenche jamais le défaut."""
+	actuel = fiche.get("groupe") or ""
+	if saisie is None:
+		return actuel, ""
+	valeur = str(saisie.get("groupe") or "").strip()
+	choix = etiquettes.get(valeur.casefold()) if valeur else defaut
+	if valeur and not choix:
+		return actuel, "Groupe inconnu ignoré." if actuel else "Groupe inconnu. À classer pendant l’appel."
+	if type_ == "client":
+		return actuel, ""
+	if choix and actuel and choix != actuel:
+		return choix, f"Remplacera le groupe « {actuel} » du prospect."
+	return choix or actuel, ""
+
+
+def preparer(clients, prospects, selection, saisie, fichier=None, *, email_unique=True, groupe="", etiquettes=()):
 	"""Les identifiants choisis sont relus dans l’annuaire. Un numéro ambigu ne modifie aucune fiche."""
+	if groupe and groupe not in etiquettes:
+		raise ValueError("Choisissez un groupe de prospect dans la liste.")
+	par_nom = {e.casefold(): e for e in etiquettes}
 	entrees = [(f"Sélection · {i}", ref, None) for i, ref in enumerate(selection, 1)]
 	entrees += [(f"Saisie · ligne {i}", None, l) for i, l in enumerate(saisie, 1)]
 	if fichier:
@@ -221,11 +241,15 @@ def preparer(clients, prospects, selection, saisie, fichier=None, *, email_uniqu
 				avertissement = "E-mail déjà utilisé par un autre prospect. Conservé sur cet appel uniquement."
 			else:
 				emails[email] = nom
+		classement, remarque = _classement(fiche, saisie, type_, groupe, par_nom)
+		if type_ == "lead" and classement and classement != fiche.get("groupe"):
+			maj["groupe"] = classement
+		avertissement = " ".join(filter(None, (avertissement, remarque)))
 		action = "Client" if type_ == "client" else (
 			"Nouveau prospect" if not nom else "Prospect à mettre à jour" if maj else "Prospect")
 		lignes.append(dict(donnees, source=source, client=nom if type_ == "client" else None,
 		                   lead=nom if type_ == "lead" else None, telephones="\n".join(telephones),
-		                   contacts=contacts, action=action, maj=maj, avertissement=avertissement))
+		                   contacts=contacts, groupe=classement, action=action, maj=maj, avertissement=avertissement))
 		vus.add((type_, nom))
 		appeles.update(telephones)
 	bilan = {"lignes": lignes, "refuses": refuses}

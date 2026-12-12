@@ -8,8 +8,30 @@ from unittest.mock import Mock, patch
 import frappe
 
 from customization_app import api
+from customization_app import etiquettes_prospect as E
 from customization_app import historique_client as H
 from customization_app import prospection as P
+from customization_app.patches import etiquette_prospect
+
+
+class TestEtiquettes(unittest.TestCase):
+	@patch.object(frappe, "get_all")
+	def test_feuilles_et_etiquette_supplementaire_unique(self, lire):
+		lire.return_value = ["Artisans", "Distributeurs"]
+		self.assertEqual(E.etiquettes(), ["Artisans", "Distributeurs", "Industriel"])
+		lire.assert_called_once_with("Customer Group", filters={"is_group": 0}, pluck="name", order_by="name asc")
+		lire.return_value.append("Industriel")
+		self.assertEqual(E.etiquettes().count("Industriel"), 1)
+
+	@patch.object(etiquette_prospect, "create_custom_fields")
+	def test_champ_du_lead_sans_liste_figee(self, creer):
+		etiquette_prospect.execute()
+		champs, = creer.call_args.args
+		self.assertEqual(list(champs), ["Lead"])
+		champ, = champs["Lead"]
+		self.assertEqual((champ["fieldname"], champ["fieldtype"], champ["read_only"]), (E.CHAMP, "Data", 1))
+		self.assertNotIn("options", champ)
+		self.assertIn(etiquette_prospect.__name__, (Path(__file__).parents[1] / "patches.txt").read_text().splitlines())
 
 
 class TestDuree(unittest.TestCase):
@@ -31,6 +53,17 @@ class TestVerdict(unittest.TestCase):
 		r = P.verdict("Oui", "Intéressé", "123,450", '["Filtres", "Entretien", "Filtres"]', " essai ")
 		self.assertEqual((r["ca_possible"], r["ca_renseigne"], r["note"]), (123.45, 1, "essai"))
 		self.assertEqual(r["produits"].splitlines(), ["Filtres", "Entretien"])
+
+	def test_machines_industrielles_et_decompte_des_seuls_appeles(self):
+		self.assertEqual(P.PRODUITS[1:4], ("Adoucisseurs", "Machines industrielles", "Filtres"))
+		v = P.verdict("Oui", "Intéressé", 10, ["Machines industrielles"])
+		self.assertEqual(v["produits"], "Machines industrielles")
+		appel = dict(v, appele_le="2026-12-12", groupe="Industriel")
+		b = P.bilan([appel, appel, dict(P.verdict("Ne répond pas"), appele_le="2026-12-12"),
+		             dict(appel, groupe="Atelier"), dict(groupe="Non appelé")])
+		self.assertEqual(b["par_groupe"], {"Industriel": 2, "Atelier": 1, "Sans groupe": 1})
+		self.assertIn("2 Industriel", b["texte"].splitlines()[1])
+		self.assertFalse(P.bilan([{}])["par_groupe"])
 
 	def test_montant_inconnu_ou_nul(self):
 		self.assertFalse(P.verdict("Oui", "Pas intéressé")["ca_renseigne"])
@@ -98,6 +131,7 @@ class TestVerdict(unittest.TestCase):
 		t = champs("tache_de_travail")
 		self.assertIn(P.TYPE, t["custom_type_dintervention"]["options"].splitlines())
 		a = champs("appel_prospection")
+		self.assertEqual(a["groupe"]["fieldtype"], "Data")
 		self.assertEqual(set(P._IDENTITE + P._RESULTAT) - a.keys(), set())
 		for cle, valeurs in (("joignable", P.JOIGNABLE), ("interet", P.INTERETS)):
 			self.assertEqual(a[cle]["options"].splitlines()[1:], list(valeurs))

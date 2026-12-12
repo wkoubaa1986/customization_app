@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import html
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -11,6 +11,7 @@ import frappe
 from frappe.utils import cint, get_datetime, now_datetime, nowdate
 
 from customization_app import clients_b2b as B2B
+from customization_app import etiquettes_prospect as E
 from customization_app import partenaire_clients as PC
 from customization_app import prospection_import as I
 from customization_app.duree_tache import texte_duree
@@ -22,8 +23,8 @@ MINUTES_FIXES = 10  # Ouverture et clôture de la liste.
 MINUTES_PAR_APPEL = 4
 JOIGNABLE = ("Oui", "Ne répond pas", "Faux numéro")
 INTERETS = ("Pas intéressé", "À rappeler", "Intéressé", "Très intéressé")
-PRODUITS = ("Osmoseurs", "Adoucisseurs", "Filtres", "Entretien", "Autres")
-_RESULTAT = ["joignable", "interet", "ca_renseigne", "ca_possible", "produits", "note", "date_rappel", "appele_le"]
+PRODUITS = ("Osmoseurs", "Adoucisseurs", "Machines industrielles", "Filtres", "Entretien", "Autres")
+_RESULTAT = ["groupe", "joignable", "interet", "ca_renseigne", "ca_possible", "produits", "note", "date_rappel", "appele_le"]
 _IDENTITE = ["nom", "societe", "ville", "activite", "telephones", "email", "adresse", "contacts"]
 _ACTION = object()  # Distinguer une action du service d’une sauvegarde du formulaire.
 
@@ -130,11 +131,11 @@ def _annuaire(verrouiller=False):
 
 	# Lecture courante à la confirmation d’un import pour ne pas créer deux Lead simultanément.
 	for l in frappe.db.get_values("Lead", {}, ["name", "lead_name", "company_name", "city", "industry",
-	                                         "mobile_no", "phone", "email_id", "disabled", "status"],
+	                                         "mobile_no", "phone", "email_id", "disabled", "status", E.CHAMP],
 	                              as_dict=True, order_by="name", for_update=verrouiller):
 		prospects[l.name] = dict(nom=l.lead_name, societe=l.company_name, ville=l.city, activite=l.industry,
 		                         numeros=I.mobiles_d_abord(I.numeros(l.mobile_no, l.phone)), email=l.email_id,
-		                         exclu=l.disabled or l.status in ("Converted", "Do Not Contact"))
+		                         groupe=l.get(E.CHAMP), exclu=l.disabled or l.status in ("Converted", "Do Not Contact"))
 	# Lead ne porte qu’un mobile et un fixe. Retrouver aussi un prospect par son troisième
 	# numéro, même si sa dernière liste n’a pas encore été appelée. Aucun document Address.
 	if prospects:
@@ -206,7 +207,7 @@ def choix():
 			fiches.append(dict(ref=[type_, nom], nom=p["nom"], societe=p.get("societe"), numeros=p["numeros"],
 			                   groupe=p.get("groupe"), secteur=p.get("secteur"), commercial=p.get("commercial"),
 			                   badge=p.get("badge"), rappel=rappel, date_rappel=dernier.date_rappel if rappel else None))
-	return dict(employes=_equipe(), fiches=fiches, maximum=I.MAX_LIGNES)
+	return dict(employes=_equipe(), fiches=fiches, maximum=I.MAX_LIGNES, groupes=E.etiquettes())
 
 
 def _liste(valeur):
@@ -217,7 +218,7 @@ def _liste(valeur):
 	return valeur
 
 
-def _preparer(selection, saisie, fichier, confirmer=False):
+def _preparer(selection, saisie, fichier, groupe, confirmer=False):
 	try:
 		selection, saisie = _liste(selection), _liste(saisie)
 		if any(not isinstance(ref, list) or len(ref) != 2 or ref[0] not in ("client", "lead")
@@ -226,15 +227,16 @@ def _preparer(selection, saisie, fichier, confirmer=False):
 		clients, leads = _annuaire(verrouiller=bool(confirmer and (saisie or fichier)))
 		email_unique = bool(saisie or fichier) and not cint(
 			frappe.db.get_single_value("CRM Settings", "allow_lead_duplication_based_on_emails"))
-		return I.preparer(clients, leads, selection, saisie, fichier, email_unique=email_unique)
+		return I.preparer(clients, leads, selection, saisie, fichier, email_unique=email_unique,
+		                  groupe=groupe, etiquettes=E.etiquettes())
 	except ValueError as exc:
 		frappe.throw(str(exc))
 
 
 @frappe.whitelist(methods=["POST"])
-def apercu(selection="[]", saisie="[]", fichier=None):
+def apercu(selection="[]", saisie="[]", fichier=None, groupe=""):
 	B2B._guard()
-	liste = _preparer(selection, saisie, fichier)
+	liste = _preparer(selection, saisie, fichier, groupe)
 	minutes = duree_estimee(len(liste["lignes"]))
 	return dict(liste, duree_estimee=minutes, duree_texte=texte_duree(minutes), minutes_par_appel=MINUTES_PAR_APPEL)
 
@@ -256,7 +258,7 @@ def _prospect(ligne):
 		from erpnext.selling.doctype.customer.customer import parse_full_name
 
 		doc.first_name, doc.middle_name, doc.last_name = parse_full_name(maj["nom"])
-	for source, champ in (("societe", "company_name"), ("ville", "city"), ("email", "email_id")):
+	for source, champ in (("societe", "company_name"), ("ville", "city"), ("email", "email_id"), ("groupe", E.CHAMP)):
 		if source in maj:
 			doc.set(champ, maj[source])
 	# L’activité libre reste sur l’appel, seule une industrie existante peut être liée sur Lead.
@@ -268,7 +270,7 @@ def _prospect(ligne):
 
 
 @frappe.whitelist(methods=["POST"])
-def creer(employe, debut, duree, empreinte, selection="[]", saisie="[]", fichier=None):
+def creer(employe, debut, duree, empreinte, selection="[]", saisie="[]", fichier=None, groupe=""):
 	B2B._guard()
 	equipe = _equipe()
 	if _nom(employe) not in equipe:
@@ -282,7 +284,7 @@ def creer(employe, debut, duree, empreinte, selection="[]", saisie="[]", fichier
 	except (ValueError, OverflowError):
 		frappe.throw("Vérifiez le jour, l’heure et la durée en minutes.")
 	_verifier_creneau(debut, fin)
-	apercu = _preparer(selection, saisie, fichier, confirmer=True)
+	apercu = _preparer(selection, saisie, fichier, groupe, confirmer=True)
 	if empreinte != apercu["empreinte"] or not apercu["lignes"]:
 		frappe.throw("Liste vide ou modifiée. Vérifiez à nouveau l’aperçu.")
 	lignes = apercu["lignes"]
@@ -296,7 +298,7 @@ def creer(employe, debut, duree, empreinte, selection="[]", saisie="[]", fichier
 	for i, l in enumerate(lignes, 1):
 		lead = None if l["client"] else _prospect(l)
 		appel = frappe.get_doc(dict(doctype=APPEL, tache=tache.name, ordre=i, client=l["client"], lead=lead,
-		                            **{k: l[k] for k in _IDENTITE}))
+		                            groupe=l["groupe"], **{k: l[k] for k in _IDENTITE}))
 		appel.flags.notifications = []
 		appel.insert(ignore_permissions=True)
 	return dict(tache=tache.name, nombre=len(lignes))
@@ -315,8 +317,11 @@ def bilan(lignes):
 	montant = f"{ca:.3f}".replace(".", ",")
 	texte = (f"{len(appeles)}/{len(lignes)} appelés · {joints} joints · {interesses} intéressés"
 	         f" · CA annuel possible {montant} DT")
+	groupes = Counter(l.get("groupe") or "Sans groupe" for l in appeles)
+	if groupes:
+		texte += "\n" + " · ".join(f"{n} {g}" for g, n in groupes.most_common())
 	return dict(total=len(lignes), appeles=len(appeles), joints=joints, interesses=interesses,
-	            ca_possible=float(ca), texte=texte)
+	            ca_possible=float(ca), par_groupe=dict(groupes), texte=texte)
 
 
 def resultats(tache):
@@ -324,15 +329,25 @@ def resultats(tache):
 	doc, _ = _tache(tache)
 	lignes = _lignes(doc.name)
 	return dict(tache=doc.name, bilan=bilan(lignes), appels=[
-		dict(client=l.client, lead=l.lead, nom=l.nom or l.societe, joignable=l.joignable, interet=l.interet,
+		dict(client=l.client, lead=l.lead, nom=l.nom or l.societe, groupe=l.groupe, joignable=l.joignable, interet=l.interet,
 		     produits=(l.produits or "").splitlines(), ca_annuel_dt=l.ca_possible if l.ca_renseigne else None,
 		     note=l.note, rappel=l.date_rappel) for l in lignes if l.appele_le])
+
+
+def _actualiser_groupes(lignes):
+	"""Relire en lots les fiches des appels à faire, sans réécrire les classements passés."""
+	for lien, table, champ in (("client", "Customer", "customer_group"), ("lead", "Lead", E.CHAMP)):
+		a_faire = {l.get(lien): l for l in lignes if not l.appele_le and l.get(lien)}
+		if a_faire:
+			for fiche in frappe.get_all(table, filters={"name": ["in", list(a_faire)]}, fields=["name", champ]):
+				a_faire[fiche.name].groupe = fiche.get(champ) or ""
 
 
 @frappe.whitelist()
 def ouvrir(tache):
 	doc, modifiable = _tache(tache)
 	lignes = _lignes(doc.name)
+	_actualiser_groupes(lignes)
 	derniers = _derniers({l.client for l in lignes if l.client}, {l.lead for l in lignes if l.lead}, sauf=doc.name)
 	for l in lignes:
 		l.dernier = derniers.get(_cle(l))
@@ -340,7 +355,7 @@ def ouvrir(tache):
 			l.activite = l.dernier.activite
 	return dict(tache=doc.name, debut=doc.starts_on, employe=doc.custom_employé, statut=doc.status,
 	            modifiable=modifiable, lignes=lignes, bilan=bilan(lignes), rapport=doc.rapport_visite,
-	            joignable=JOIGNABLE, interets=INTERETS, familles=PRODUITS)
+	            joignable=JOIGNABLE, interets=INTERETS, familles=PRODUITS, groupes=E.etiquettes())
 
 
 def verdict(joignable, interet="", ca_possible=None, produits="[]", note="", date_rappel=None):
@@ -389,7 +404,7 @@ def _commentaire(l):
 
 
 @frappe.whitelist(methods=["POST"])
-def noter(tache, appel, joignable, interet="", ca_possible=None, produits="[]", note="", date_rappel=None):
+def noter(tache, appel, joignable, interet="", ca_possible=None, produits="[]", note="", date_rappel=None, groupe=""):
 	doc, _ = _tache(tache, ecrire=True)
 	l = frappe.get_doc(APPEL, _nom(appel), for_update=True)
 	if l.tache != doc.name:
@@ -400,6 +415,12 @@ def noter(tache, appel, joignable, interet="", ca_possible=None, produits="[]", 
 		l.update(verdict(joignable, interet, ca_possible, produits, note, date_rappel))
 	except ValueError as exc:
 		frappe.throw(str(exc))
+	if not l.client and joignable == "Oui":
+		l.groupe = E.etiqueter(l.lead, groupe)
+	else:
+		if groupe:
+			frappe.throw("Seul un prospect joint peut être classé pendant l’appel.")
+		_actualiser_groupes([l])
 	l.appele_le = now_datetime()
 	l.appele_par = doc.custom_choix_du_staff
 	l.flags.notifications = []
@@ -410,7 +431,7 @@ def noter(tache, appel, joignable, interet="", ca_possible=None, produits="[]", 
 		commentaire.flags.notifications = []
 		commentaire.insert(ignore_permissions=True)
 	etat = frappe.db.get_values(APPEL, {"tache": doc.name},
-	                            ["joignable", "interet", "ca_renseigne", "ca_possible", "appele_le"],
+	                            ["groupe", "joignable", "interet", "ca_renseigne", "ca_possible", "appele_le"],
 	                            as_dict=True, for_update=True)
 	return dict(ligne={k: l.get(k) for k in _RESULTAT}, bilan=bilan(etat))
 
