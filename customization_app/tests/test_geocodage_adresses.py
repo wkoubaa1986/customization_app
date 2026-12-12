@@ -268,8 +268,11 @@ class TestIntegrationTournee(_SansReseau):
         self.cfg = {"depot": (36.87, 10.19), "exclus": set(), "types": ["Entretien"], "debut": 480, "fin": 1080}
 
     def test_position_introuvable_conserve_la_journee_sans_inventer_de_trajet(self):
+        def lignes(doctype, **kwargs):
+            return {T.TACHE: [self.tache], "Comment": []}[doctype]
+
         with patch.object(T, "config", return_value=self.cfg), \
-                patch.object(T, "_champs_epingles", return_value=[]), patch.object(T.frappe, "get_all", return_value=[self.tache]), \
+                patch.object(T, "_champs_epingles", return_value=[]), patch.object(T.frappe, "get_all", side_effect=lignes), \
                 patch("customization_app.renfort.renforts_des_taches", return_value={}), \
                 patch.object(T, "coordonnees_tache", return_value=None), patch.object(T, "matrice") as matrice:
             r = T.proposer("2026-11-20")
