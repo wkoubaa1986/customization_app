@@ -27,43 +27,73 @@ def adresse(**kw):
 
 
 class TestPositionExacte(unittest.TestCase):
-    """Le jugement « exacte » : celui des tournées, sinon le lien lu."""
+    """Le jugement « exacte » : celui de la collecte J−2 de Codex (position mémorisée, sinon le point des tournées),
+    puis le lien court relu en ligne."""
+
+    def juger(self, a, source=None, **kw):
+        with mock.patch.object(P, "_source_tournee", return_value=source) as appel:
+            return P._position_exacte(a, centres=CENTRES, **kw), appel
 
     def test_position_retenue_par_les_tournees(self):
         with mock.patch.object(geo, "position_memorisee", return_value=PRECIS):
-            self.assertIs(P._position_exacte(adresse()), True)
+            r, appel = self.juger(adresse())
+        self.assertIs(r, True)
+        appel.assert_not_called()
 
     def test_validee_par_un_employe(self):
-        self.assertIs(P._position_exacte(adresse(custom_geocode_valide_par="x@y.tn")), True)
+        self.assertIs(self.juger(adresse(custom_geocode_valide_par="x@y.tn"))[0], True)
+
+    def test_meme_definition_que_la_collecte(self):
+        # Point des tournées exact → rien ; absent ou approximatif (tournee.position_estimee) → on demande.
+        for source in ("adresse", "Google Maps", "tâche"):
+            with self.subTest(source=source):
+                self.assertIs(self.juger(adresse(), source)[0], True)
+        for source in (None, "secteur", tournee.GROSSIERE, "texte estimé", "Google Maps estimé"):
+            with self.subTest(source=source):
+                self.assertIs(self.juger(adresse(), source)[0], False)
 
     def test_sans_lien_ou_lien_etranger(self):
         for lien in (None, "", "https://example.com/?q=36.85,10.19", "Rue des Jasmins"):
             with self.subTest(lien=lien):
-                self.assertIs(P._position_exacte(adresse(custom_lien_google_map=lien)), False)
-
-    def test_lien_avec_coordonnees_lu_hors_ligne(self):
-        self.assertIs(P._position_exacte(adresse(custom_lien_google_map=LIEN_PRECIS)), True)
+                self.assertIs(self.juger(adresse(custom_lien_google_map=lien), "secteur")[0], False)
 
     def test_position_reseau_du_telephone_pas_exacte(self):
         self.assertTrue(tournee.position_grossiere((36.86486486486486, 10.269593759846)))
-        self.assertIs(P._position_exacte(adresse(custom_lien_google_map=LIEN_GRILLE)), False)
+        self.assertIs(self.juger(adresse(custom_lien_google_map=LIEN_GRILLE), tournee.GROSSIERE)[0], False)
 
     def test_texte_modifie_apres_le_lien(self):
-        a = adresse(custom_lien_google_map=LIEN_PRECIS, custom_geocode_motif=P.MOTIF_TEXTE_MODIFIE)
-        self.assertIs(P._position_exacte(a), False)
+        a = adresse(custom_lien_google_map=LIEN_COURT, custom_geocode_motif=P.MOTIF_TEXTE_MODIFIE)
+        with mock.patch.object(liens, "resoudre_lien", return_value={"point": list(PRECIS)}):
+            self.assertIs(self.juger(a, "secteur", reseau=True)[0], False)
 
     def test_lien_court_relu_en_ligne_au_choix(self):
         a = adresse(custom_lien_google_map=LIEN_COURT)
         with mock.patch.object(liens, "resoudre_lien", return_value=None):
-            self.assertIsNone(P._position_exacte(a))                 # à l'ouverture : on ne sait pas encore
-            self.assertIs(P._position_exacte(a, reseau=True), False)  # relu : pas un lieu précis
+            self.assertIsNone(self.juger(a, "secteur")[0])                  # à l'ouverture : on ne sait pas encore
+            self.assertIs(self.juger(a, "secteur", reseau=True)[0], False)  # relu : pas un lieu précis
         with mock.patch.object(liens, "resoudre_lien", return_value={"point": list(PRECIS)}):
-            self.assertIs(P._position_exacte(a, reseau=True), True)
+            self.assertIs(self.juger(a, "secteur", reseau=True)[0], True)
 
     def test_erreur_chez_nous_pas_de_message(self):
         with mock.patch.object(geo, "position_memorisee", side_effect=RuntimeError("panne")), \
                 mock.patch.object(frappe, "log_error"):
-            self.assertIs(P._position_exacte(adresse()), True)
+            self.assertIs(P._position_exacte(adresse(), centres=CENTRES), True)
+
+
+class TestMotifAVerifier(unittest.TestCase):
+    """Le refus d'écrire de collecte_position.confirmer, repris tel quel."""
+
+    def test_secteur_sans_centre_ou_hors_secteur(self):
+        centres = dict(CENTRES, **{"Hors Secteur": (36.0, 10.0)})
+        for secteur in (None, "", "Secteur inconnu", "Hors Secteur"):
+            with self.subTest(secteur=secteur):
+                self.assertIn("sans centre connu", P._motif_a_verifier(PRECIS, secteur, centres))
+
+    def test_point_loin_du_centre(self):
+        self.assertIn("éloigné", P._motif_a_verifier((35.8256, 10.6369), "Secteur Essai", CENTRES))
+
+    def test_point_plausible(self):
+        self.assertEqual(P._motif_a_verifier(PRECIS, "Secteur Essai", CENTRES), "")
 
 
 class TestPointEnvoye(unittest.TestCase):
@@ -79,10 +109,17 @@ class TestPointEnvoye(unittest.TestCase):
         with self.assertRaises(frappe.ValidationError):
             P._point_envoye(LIEN_GRILLE, None, None, None)
 
-    def test_lien_precis_garde_tel_quel(self):
-        point, lien, _ = P._point_envoye("  " + LIEN_PRECIS + " ", None, None, None)
+    def test_lien_a_coordonnees_enregistre_comme_la_collecte(self):
+        # Le point en coordonnées → le lien de collecte_position.confirmer, quel que soit le lien collé.
+        point, lien, _ = P._point_envoye("  https://maps.google.com/?q=36.85212344,10.19123449&z=17 ", None, None, None)
         self.assertEqual(point, PRECIS)
         self.assertEqual(lien, LIEN_PRECIS)
+
+    def test_lieu_google_garde_le_lien_d_origine(self):
+        detail = {"point": list(PRECIS), "choix": {"service": "google", "obtenu_le": "2026-12-12 10:00:00"}}
+        with mock.patch.object(liens, "resoudre_lien", return_value=detail):
+            point, lien, _ = P._point_envoye("https://maps.app.goo.gl/LieuGoogle12345", None, None, None)
+        self.assertEqual((point, lien), (PRECIS, "https://maps.app.goo.gl/LieuGoogle12345"))
 
     def test_gps_precis(self):
         point, lien, detail = P._point_envoye(None, "36.85212344", "10.19123449", "18.5")
@@ -162,7 +199,7 @@ class TestEnvoyerPosition(unittest.TestCase):
 
     def test_lien_google_lieu_conserve_trente_jours(self):
         detail = {"point": list(PRECIS), "choix": {"service": "google", "obtenu_le": "2026-12-12 10:00:00"}}
-        lu = lambda url, reseau=True: detail if "LieuGoogle" in url else None   # l'ancien lien court : illisible
+        lu = lambda url, reseau=True: detail if "LieuGoogle" in (url or "") else None   # l'ancien lien court : illisible
         with mock.patch.object(liens, "resoudre_lien", side_effect=lu):
             res, _ = self.envoyer(lien="https://maps.app.goo.gl/LieuGoogle12345")
         a = frappe.get_doc("Address", self.a.name)
@@ -183,6 +220,21 @@ class TestEnvoyerPosition(unittest.TestCase):
                                                           "reference_name": self.a.name, "comment_type": "Comment"},
                                      pluck="content")
         self.assertTrue(commentaire and "35.8256000,10.6369000" in commentaire[0], commentaire)
+
+    def test_secteur_sans_centre_n_ecrase_rien(self):
+        frappe.db.set_value("Address", self.a.name, "custom_secteur", "Hors Secteur", update_modified=False)
+        res, taches = self.envoyer(latitude=PRECIS[0], longitude=PRECIS[1], precision=12)
+        self.assertTrue(res.get("a_verifier"))
+        self.assertEqual(taches, {})
+        self.assertEqual(frappe.db.get_value("Address", self.a.name, "custom_lien_google_map"), LIEN_COURT)
+
+    def test_adresse_sans_position_demandee_vraie_regle(self):
+        # Sans mock de la règle : la vraie fonction des tournées, sur la vraie adresse créée pour l'essai.
+        a = frappe.get_doc("Address", self.a.name)
+        with mock.patch.object(liens, "resoudre_lien", return_value=None):
+            self.assertIs(P._position_exacte(a, reseau=True, centres=dict(CENTRES)), False)
+        self.envoyer(latitude=PRECIS[0], longitude=PRECIS[1], precision=12)
+        self.assertIs(P._position_exacte(frappe.get_doc("Address", self.a.name), centres=dict(CENTRES)), True)
 
     def test_adresse_deja_exacte_conservee(self):
         self.envoyer(latitude=PRECIS[0], longitude=PRECIS[1], precision=12)
