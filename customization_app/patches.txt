@@ -273,3 +273,5 @@ customization_app.patches.portail_rdv_premiers_de_la_liste
 customization_app.patches.portail_rdv_machines_en_ligne
 # Étiquette du prospect partagée avec les autres points d’entrée du Lead.
 customization_app.patches.etiquette_prospect
+# Optimisation des tournées : résumé du soir par e-mail (19 h 15), rien n'est appliqué — allumé explicitement.
+customization_app.patches.resume_soir_optimisation

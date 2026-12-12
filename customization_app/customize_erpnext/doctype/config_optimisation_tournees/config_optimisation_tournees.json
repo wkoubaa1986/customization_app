@@ -44,6 +44,9 @@
   "sujet_email",
   "modele_sms",
   "modele_email",
+  "sec_resume_soir",
+  "resume_soir",
+  "resume_soir_emails",
   "sec_tech",
   "osrm_url",
   "col_google",
@@ -302,6 +305,25 @@
    "description": "Vide = même texte que le SMS."
   },
   {
+   "fieldname": "sec_resume_soir",
+   "fieldtype": "Section Break",
+   "label": "Résumé du soir (19 h 15)",
+   "description": "Chaque soir à 19 h 15, la proposition du lendemain est calculée avec les cases par défaut de la fenêtre « Optimiser la journée » et envoyée par e-mail. Rien n'est appliqué : ni heure, ni technicien, ni message au client. Pour appliquer, passez par le bouton du calendrier avant le SMS de 20 h."
+  },
+  {
+   "fieldname": "resume_soir",
+   "fieldtype": "Check",
+   "label": "Envoyer le résumé du soir",
+   "default": "0"
+  },
+  {
+   "fieldname": "resume_soir_emails",
+   "fieldtype": "Small Text",
+   "label": "Destinataires du résumé",
+   "depends_on": "eval:doc.resume_soir",
+   "description": "Un e-mail par ligne. Vide : l'e-mail des alertes de « Config Relances »."
+  },
+  {
    "fieldname": "sec_tech",
    "fieldtype": "Section Break",
    "label": "Distances et temps de trajet"
@@ -405,7 +427,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-12-12 18:21:00.000000",
+ "modified": "2026-12-12 23:40:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Optimisation Tournees",

@@ -1039,6 +1039,10 @@ scheduler_events = {
         # Collecte du point d’intervention à J−2 par défaut, heure locale du site.
         "45 19 * * *": ["customization_app.collecte_position.cron"],
 
+        # Optimisation des tournées, 19 h 15 : la proposition du lendemain par e-mail, RIEN n'est appliqué
+        # (tournee_du_soir.py) — avant le SMS de 20 h qui annonce l'heure au client.
+        "15 19 * * *": ["customization_app.tournee_du_soir.cron"],
+
         # Tous les jours à 07:30 : création/MAJ liste interventions Nizar
         "30 7 * * *": [
             "customization_app.api.tache_journalier_nizar",

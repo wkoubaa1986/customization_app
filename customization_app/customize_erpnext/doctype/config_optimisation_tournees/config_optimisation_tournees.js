@@ -3,6 +3,12 @@ frappe.ui.form.on("Config Optimisation Tournees", {
   refresh(frm) {
     charger_horaires_portail(frm);
     frm.add_custom_button("🧪 Comparer les géocodeurs", () => ouvrir_essais_geocodage(frm));
+    // Résumé du soir (tournee_du_soir.py) : le voir tel qu’il partirait, sans rien envoyer ni appliquer.
+    frm.add_custom_button("📧 Voir le résumé du soir", () => {
+      frappe.prompt({ fieldname: "date", fieldtype: "Date", label: "Journée à calculer", reqd: 1, default: frappe.datetime.add_days(frappe.datetime.get_today(), 1) },
+        (v) => window.open("/api/method/customization_app.tournee_du_soir.apercu?date=" + encodeURIComponent(v.date), "_blank"),
+        "Résumé du soir", "Voir");
+    });
     frm.add_custom_button("📍 Géocoder les adresses", () => {
       frappe.confirm(
         "Contrôler les adresses à localiser avec Google et, si configuré, votre serveur Nominatim privé ? " +
