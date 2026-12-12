@@ -23,17 +23,20 @@ class TestEcran(unittest.TestCase):
 		f = excel(["Client", "Contact", "Fixe", "Mobile", "Adresse", "Courriel"],
 		          ["Entreprise", "Contact Test", "31000000", "45000000 / 99000001", "Rue <test>", "info@example.org"],
 		          ["Refus", None])
+		longue = excel(["Nom", "Téléphone"], *[[f"Test {i}", 92000000 + i] for i in range(57)])
 		with subprocess.Popen(["node", str(tests / "check_prospection.js")], text=True,
 		                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as node:
 			def repondre(obj):
 				print(json.dumps(obj, default=str), file=node.stdin, flush=True)
-			repondre(dict(template=template, fichier=f))
+			repondre(dict(template=template, fichier=f, longue=longue))
 			for ligne in node.stdout:
 				methode, args = json.loads(ligne)
 				self.assertIn(methode, ("choix", "apercu", "creer", "ouvrir", "noter", "cloturer", "accueil"))
 				repondre(getattr(P, methode)(**args))
 			self.assertEqual(node.wait(timeout=5), 0)
 		self.assertEqual(base.tables[P.TACHE]["1"].rapport_visite, "Bilan modifié")
+		self.assertEqual(base.tables[P.TACHE]["1"].ends_on.strftime("%H:%M"), "10:15")
+		self.assertEqual(base.tables[P.TACHE]["2"].ends_on.strftime("%H:%M"), "13:15")
 		self.assertEqual(base.tables[P.APPEL]["1"].produits, "Filtres\nEntretien")
 		self.assertEqual(len(base.tables["Comment"]), 1)
 

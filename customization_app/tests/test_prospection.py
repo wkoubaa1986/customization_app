@@ -12,6 +12,14 @@ from customization_app import historique_client as H
 from customization_app import prospection as P
 
 
+class TestDuree(unittest.TestCase):
+	def test_estimation_en_minutes_arrondie_au_quart_d_heure_superieur(self):
+		for nombre, minutes in ((0, 0), (1, 15), (5, 30), (6, 45), (10, 60), (20, 90),
+		                        (30, 135), (50, 210), (57, 240), (58, 255), (100, 420)):
+			with self.subTest(nombre=nombre):
+				self.assertEqual(P.duree_estimee(nombre), minutes)
+
+
 class TestVerdict(unittest.TestCase):
 	def test_gabarit_compatible_avec_le_desk(self):
 		html = (Path(__file__).parents[1] / "customize_erpnext/page/prospection/prospection.html").read_text()

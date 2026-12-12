@@ -10,20 +10,30 @@ from decimal import Decimal, InvalidOperation
 import frappe
 from frappe.utils import cint, get_datetime, now_datetime, nowdate
 
-from customization_app.api import DUREE_INTERVENTION
 from customization_app import clients_b2b as B2B
 from customization_app import partenaire_clients as PC
 from customization_app import prospection_import as I
+from customization_app.duree_tache import texte_duree
 
 TACHE = "Tache de travail"
 TYPE = "Prospection"
 APPEL = "Appel Prospection"
+MINUTES_FIXES = 10  # Ouverture et clôture de la liste.
+MINUTES_PAR_APPEL = 4
 JOIGNABLE = ("Oui", "Ne répond pas", "Faux numéro")
 INTERETS = ("Pas intéressé", "À rappeler", "Intéressé", "Très intéressé")
 PRODUITS = ("Osmoseurs", "Adoucisseurs", "Filtres", "Entretien", "Autres")
 _RESULTAT = ["joignable", "interet", "ca_renseigne", "ca_possible", "produits", "note", "date_rappel", "appele_le"]
 _IDENTITE = ["nom", "societe", "ville", "activite", "telephones", "email", "adresse", "contacts"]
 _ACTION = object()  # Distinguer une action du service d’une sauvegarde du formulaire.
+
+
+def duree_estimee(nombre: int) -> int:
+	"""Minutes à réserver pour les appels retenus, arrondies au quart d’heure supérieur."""
+	if nombre <= 0:
+		return 0
+	minutes = MINUTES_FIXES + MINUTES_PAR_APPEL * nombre
+	return ((minutes + 14) // 15) * 15
 
 
 def _responsable():
@@ -196,7 +206,7 @@ def choix():
 			fiches.append(dict(ref=[type_, nom], nom=p["nom"], societe=p.get("societe"), numeros=p["numeros"],
 			                   groupe=p.get("groupe"), secteur=p.get("secteur"), commercial=p.get("commercial"),
 			                   badge=p.get("badge"), rappel=rappel, date_rappel=dernier.date_rappel if rappel else None))
-	return dict(employes=_equipe(), fiches=fiches, maximum=I.MAX_LIGNES, duree=DUREE_INTERVENTION[TYPE])
+	return dict(employes=_equipe(), fiches=fiches, maximum=I.MAX_LIGNES)
 
 
 def _liste(valeur):
@@ -224,7 +234,9 @@ def _preparer(selection, saisie, fichier, confirmer=False):
 @frappe.whitelist(methods=["POST"])
 def apercu(selection="[]", saisie="[]", fichier=None):
 	B2B._guard()
-	return _preparer(selection, saisie, fichier)
+	liste = _preparer(selection, saisie, fichier)
+	minutes = duree_estimee(len(liste["lignes"]))
+	return dict(liste, duree_estimee=minutes, duree_texte=texte_duree(minutes), minutes_par_appel=MINUTES_PAR_APPEL)
 
 
 def _prospect(ligne):

@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import frappe
 
+from customization_app import api
 from customization_app import prospection as P
 from customization_app.tests.test_prospection_import import excel
 
@@ -29,6 +30,10 @@ class Document(frappe._dict):
 		assert ignore_permissions and self.flags.notifications == []
 		if self.doctype == P.TACHE:
 			P.verifier_tache(self)
+			if self.is_new():
+				self["__islocal"] = 1
+				api._fixer_duree_a_la_creation(self)
+				del self["__islocal"]
 		if self.doctype == "Lead":
 			self.lead_name = " ".join(filter(None, (self.first_name, self.middle_name, self.last_name))) or self.company_name
 		table = self.base.tables[self.doctype]
@@ -119,6 +124,14 @@ class TestParcours(unittest.TestCase):
 	def creer(self, **kw):
 		a = P.apercu(**kw)
 		return P.creer("E", "2026-12-12 10:15", "75", a["empreinte"], **kw)["tache"]
+
+	def test_duree_sur_les_seuls_appels_retenus(self):
+		self.assertNotIn("duree", P.choix())
+		saisie = [dict(nom="Sans numéro"), dict(nom="Contact", telephone="55000000")]
+		a = P.apercu(selection=[["client", "C"]], saisie=saisie)
+		self.assertEqual((len(a["lignes"]), len(a["refuses"]), a["duree_estimee"]), (1, 2, 15))
+		self.assertEqual(P.apercu(saisie=saisie[:1])["duree_estimee"], 0)
+		self.assertFalse(self.tables[P.TACHE])
 
 	def test_depuis_excel_jusqu_au_bilan_puis_rappel(self):
 		f = excel(["Nom", "Téléphone", "Ville"], ["Contact", "55000000"], ["Autre", 91000000, "Tunis"],

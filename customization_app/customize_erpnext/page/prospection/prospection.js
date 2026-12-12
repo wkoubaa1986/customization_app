@@ -77,7 +77,8 @@
 						${Object.entries(d.employes).map(([id, nom]) => `<option value="${esc(id)}">${esc(nom)}</option>`).join("")}</select></label>
 					<label>Jour<input class="form-control" name="jour" type="date" value="${frappe.datetime.get_today()}"></label>
 					<label>Heure<input class="form-control" name="heure" type="time" value="09:00"></label>
-					<label>Durée en minutes<input class="form-control" name="duree" type="number" min="1" max="1439" value="${d.duree}"></label>
+					<label>Durée en minutes<input class="form-control" name="duree" type="number" min="1" max="1439"
+						placeholder="Selon la liste"></label>
 				</div>
 				<section class="pr-sources">
 					<div class="pr-panel">
@@ -106,6 +107,10 @@
 					</div>
 					<div class="pr-bar between pr-submit"><b class="pr-compte"></b>${bouton("apercu", "Vérifier la liste", true)}</div>
 				</section><section class="pr-apercu" hidden></section>`;
+			this.dureeManuelle = false;
+			this.el('[name="duree"]').addEventListener("input", e => {
+				this.dureeManuelle = e.target.value !== "";
+			});
 			if (clients.length) this.el('[name="type"]').value = "selection";
 			this.el(".pr-filtres").oninput = () => this.filtrer();
 			this.el(".pr-fiches").onchange = e => {
@@ -177,12 +182,19 @@
 				});
 			}
 			const d = await appeler("apercu", args);
-			this.demande = {...args, empreinte: d.empreinte};
+			this.demande = {...args, empreinte: d.empreinte, duree: d.duree_estimee};
+			if (!this.dureeManuelle) this.el('[name="duree"]').value = d.duree_estimee || "";
+			const nombre = d.lignes.length;
+			const retenus = nombre === 1 ? "1 appel retenu" : `${nombre} appels retenus`;
+			const estimation = nombre
+				? `${retenus} · durée estimée ${esc(d.duree_texte)}, environ ${esc(d.minutes_par_appel)} min par appel`
+				: "Aucun appel retenu";
 			this.el(".pr-sources").hidden = true;
 			const zone = this.el(".pr-apercu");
 			zone.hidden = false;
-			zone.innerHTML = `<div class="pr-panel"><h4>${d.lignes.length} appel(s) retenu(s) · ${d.refuses.length} refus</h4>
-				<small>Aucune fiche enregistrée pour le moment. Seules les lignes retenues seront ajoutées.</small>
+			zone.innerHTML = `<div class="pr-panel"><h4>${estimation}</h4>
+				${d.duree_estimee > 4 * 60 ? '<p class="alert alert-warning">Liste longue. Pensez à la couper en deux tâches.</p>' : ""}
+				<small>${d.refuses.length} refus · Aucune fiche enregistrée pour le moment. Seules les lignes retenues seront ajoutées.</small>
 				${d.refuses.length ? `<div class="pr-list pr-error">${d.refuses.map(r => `<div>${texte([r.source, r.motif])}</div>`).join("")}</div>` : ""}
 				<div class="pr-list">${d.lignes.map(l => `<div class="pr-row"><span><b>${texte([l.nom, l.societe])}</b>
 					· ${esc(l.action)}<small>${texte([l.source, ...l.telephones.split("\n"), l.email, l.adresse, l.ville, l.activite])}</small>
@@ -193,6 +205,7 @@
 		}
 
 		modifier() {
+			if (!this.dureeManuelle) this.el('[name="duree"]').value = "";
 			this.el(".pr-sources").hidden = false;
 			this.el(".pr-apercu").hidden = true;
 			this.demande = null;
@@ -202,7 +215,9 @@
 			const employe = this.champ("employe");
 			if (!employe) return frappe.msgprint("Choisissez l’employé qui fera les appels.");
 			const debut = this.champ("jour") + " " + this.champ("heure");
-			const d = await appeler("creer", {...this.demande, employe, debut, duree: this.champ("duree")});
+			const duree = this.el('[name="duree"]');
+			if (duree.validity?.badInput) return duree.reportValidity();
+			const d = await appeler("creer", {...this.demande, employe, debut, duree: duree.value || this.demande.duree});
 			frappe.show_alert({message: "Tâche créée · " + d.nombre + " appel(s)", indicator: "green"});
 			this.demande = null;
 			await this.ouvrir(d.tache);
