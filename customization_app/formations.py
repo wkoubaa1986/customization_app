@@ -346,17 +346,22 @@ def apercu(type_tache, date, duree, meneur, apprenants=None, heure=None):
 # --------------------------------------------------------------------------- écriture
 
 @frappe.whitelist(methods=["POST"])
-def demander(type_tache, date, duree, meneur, apprenants=None, sujet=None, heure=None, machine=None, quantite=None):
+def demander(type_tache, date, duree, meneur, apprenants=None, sujet=None, heure=None, machine=None, quantite=None,
+             activite=None):
     """Crée la tâche du calendrier : formation (formateur + techniciens formés) ou construction (constructeur +
-    techniciens venus apprendre). Responsable du Suivi d'activité seulement."""
+    techniciens venus apprendre). Responsable du Suivi d'activité seulement.
+    `activite` : l'activité du Suivi d'activité à laquelle la tâche est rattachée dès sa création (activite_taches)."""
     _responsable()
+    if activite:
+        from customization_app import activite_taches as AT
+        activite = AT.verifier_activite(activite)
     debut, fin, jour_entier, apprenants = _lire_demande(type_tache, date, duree, heure, meneur, apprenants)
     sujet = (sujet or "").strip()
     if type_tache == TYPE_FORMATION and not sujet:
         frappe.throw(_("Indiquez le sujet de la formation (le produit, la machine, le geste)."))
     noms = _noms([meneur] + apprenants)
     renforts = [{"employe": e, "apprenant": 1} for e in apprenants]
-    valeurs = {}
+    valeurs = {"activite": activite} if activite else {}
     if type_tache == TYPE_CONSTRUCTION:
         from customization_app import construction_machine as CM
 
@@ -426,6 +431,9 @@ def noter_appris(tache, texte, employe=None):
                     "reference_name": tache,
                     "content": _("🎓 {0} — ce que j’ai appris : {1}").format(
                         frappe.utils.escape_html(nom), frappe.utils.escape_html(texte[:2000]))}).insert(ignore_permissions=True)
+    # Formation rattachée à une activité du Suivi d'activité : ce qui a été appris y revient en note.
+    from customization_app import activite_taches as AT
+    AT.noter_appris(tache, nom, texte)
     return {"tache": tache, "employe": employe}
 
 

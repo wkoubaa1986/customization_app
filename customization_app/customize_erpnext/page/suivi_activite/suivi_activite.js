@@ -28,6 +28,7 @@ frappe.pages["suivi-activite"].on_page_show = function (wrapper) {
 
 const SA_API = "customization_app.suivi_activite";
 const RR_API = "customization_app.reunion_activite";
+const AT_API = "customization_app.activite_taches";        // tâches du calendrier rattachées à une activité
 const sa_jour = (d) => { const o = frappe.datetime.str_to_obj(String(d).slice(0, 10)); return ["dim.", "lun.", "mar.", "mer.", "jeu.", "ven.", "sam."][o.getDay()]; };
 /** Libellé court d'une date d'étape : « ven. 24/10 », avec le retard en jours si elle est passée et non faite. */
 function sa_date_etape(e) {
@@ -250,6 +251,7 @@ class SuiviActivite {
     if (total) meta.push(`☑️ ${faites}/${total}`);
     if (a.etapes_retard) meta.push(`<b style="color:#b91c1c">⏰ ${a.etapes_retard} étape${a.etapes_retard > 1 ? "s" : ""} en retard</b>`);
     else if (a.prochaine && !SA_FERMES.includes(a.statut)) meta.push(`→ ${sa_esc(a.prochaine.libelle)}${a.prochaine.responsable_nom ? " · 👤 " + sa_esc(a.prochaine.responsable_nom) : ""}${a.prochaine.date_prevue ? " · " + sa_esc(sa_jour(a.prochaine.date_prevue) + " " + sa_date(a.prochaine.date_prevue).slice(0, 5)) : ""}`);
+    if (a.nb_taches) meta.push(`<span title="Tâches du calendrier rattachées">📅 ${a.nb_taches}</span>`);
     if (a.nb_fichiers) meta.push(`📎 ${a.nb_fichiers}`);
     if (a.nb_notes) meta.push(`📝 ${a.nb_notes}`);
     if (a.ia_ameliore) meta.push(`✨`);
@@ -267,6 +269,38 @@ class SuiviActivite {
       <div class="col"><div class="sa-prog"><div style="width:${Math.max(0, Math.min(100, a.avancement || 0))}%"></div></div>
         <div class="sa-pct">${a.avancement || 0} %</div></div>
     </div>`;
+  }
+
+  /** 🔗 Rattacher une tâche existante du calendrier (formation, construction, tournée commerciale) à l’activité. */
+  rattacher_tache(a, apres) {
+    const dlg = new frappe.ui.Dialog({
+      title: "🔗 Rattacher une tâche du calendrier",
+      fields: [
+        { fieldtype: "Data", fieldname: "mot", label: "Chercher (sujet ou numéro de tâche)" },
+        { fieldtype: "HTML", fieldname: "liste" }],
+    });
+    const $l = dlg.fields_dict.liste.$wrapper;
+    let tour = 0, minuterie = null;
+    const charger = async () => {
+      const moi = ++tour;
+      const lignes = (await frappe.call({ method: AT_API + ".rattachables", freeze: false,
+        args: { name: a.name, recherche: dlg.get_value("mot") || "" } })).message || [];
+      if (moi !== tour) return;
+      $l.html(`<div class="small text-muted" style="margin-bottom:6px">Formations, constructions et tournées commerciales à venir ou des 60 derniers jours, pas encore rattachées. Touchez une ligne.</div>`
+        + (lignes.map((t) => `<div class="sa-fic" data-choisir="${sa_esc(t.tache)}" style="cursor:pointer;border-bottom:1px solid #f1f5f9;padding:7px 2px">${sa_esc(t.icone)}
+            <span><b>${sa_esc(t.libelle)}</b><br><span class="small text-muted">${t.date ? sa_esc(sa_jour(t.date) + " " + sa_date(t.date)) : "sans date"}${t.heure ? " · " + sa_esc(t.heure) : ""}
+              · 👤 ${sa_esc(t.employe_nom)}${(t.avec || []).length ? " + " + sa_esc(t.avec.join(", ")) : ""} · ${t.faite ? "✅ terminée" : "🗓️ " + (t.passee ? "passée, pas clôturée" : "prévue")} · ${sa_esc(t.tache)}</span></span></div>`).join("")
+          || `<div class="small text-muted">Aucune tâche à rattacher. Créez-la d’abord : formation ou construction avec les boutons de l’activité, tournée commerciale depuis Clients B2B.</div>`));
+    };
+    dlg.fields_dict.mot.$input.on("input", () => { clearTimeout(minuterie); minuterie = setTimeout(charger, 300); });
+    $l.on("click", "[data-choisir]", async (e) => {
+      await frappe.call({ method: AT_API + ".rattacher", freeze: true, args: { name: a.name, tache: $(e.currentTarget).attr("data-choisir") } });
+      dlg.hide();
+      frappe.show_alert({ message: "Tâche rattachée à l’activité", indicator: "green" }, 4);
+      if (apres) await apres();
+    });
+    dlg.show();
+    charger();
   }
 
   // ── Fiche détaillée ──────────────────────────────────────────────────────────
@@ -353,6 +387,18 @@ class SuiviActivite {
           <span class="dt ${dt.cls}" data-dater="${sa_esc(e.name)}" data-val="${sa_esc(e.date_prevue || "")}" title="Changer la date">📅 ${sa_esc(dt.txt)}</span>
           ${e.fait && e.fait_le ? `<span class="small text-muted">✓ ${sa_esc(sa_date(e.fait_le))}</span>` : ""}
           <span class="sup" data-sup-etape="${sa_esc(e.name)}" title="Retirer">✕</span></div>`; }).join("");
+      // 📅 Tâches du calendrier rattachées (formation, construction, tournée) — customization_app.activite_taches.
+      const etat_tache = (t) => t.annulee ? "🚫 annulée" : t.faite ? "✅ terminée" : (t.passee ? "⏳ pas encore clôturée" : "🗓️ prévue");
+      const taches = (a.taches || []).map((t) => `<div class="sa-fic" ${t.annulee ? `style="opacity:.55"` : ""}>${sa_esc(t.icone)}
+          <a href="/app/tache-de-travail/${encodeURIComponent(t.tache)}" target="_blank" title="${sa_esc(t.tache)}">${sa_esc(t.libelle)}</a>
+          <span class="small text-muted">${t.date ? sa_esc(sa_jour(t.date) + " " + sa_date(t.date)) : "sans date"}${t.heure ? " · " + sa_esc(t.heure) : (t.jour_entier ? " · toute la journée" : "")}
+            · 👤 ${sa_esc(t.employe_nom)}${(t.avec || []).length ? " + " + sa_esc(t.avec.join(", ")) : ""} · ${etat_tache(t)}</span>
+          ${a.peut_lier ? `<span class="sup" data-detacher="${sa_esc(t.tache)}" data-libelle="${sa_esc(t.libelle)}" title="Détacher de l’activité (la tâche reste au calendrier)">✕</span>` : ""}</div>`).join("");
+      const section_taches = (a.taches || []).length || a.peut_lier ? `<div class="sa-section"><h6>📅 Tâches du calendrier
+            ${a.peut_lier ? `<button type="button" class="btn btn-default btn-xs" data-lier="Formation">🎓 Formation</button>
+            <button type="button" class="btn btn-default btn-xs" data-lier="Construction">🔧 Construction</button>
+            <button type="button" class="btn btn-default btn-xs" data-lier="existante">🔗 Rattacher une tâche</button>` : ""}</h6>
+          ${taches || `<div class="small text-muted">Aucune tâche rattachée. Une formation, une construction ou une tournée commerciale peut être liée à cette activité : son compte rendu reviendra ici en note à la clôture.</div>`}</div>` : "";
       const photos = (a.fichiers || []).filter((f) => f.photo);
       const docs = (a.fichiers || []).filter((f) => !f.photo);
       const notes = (a.notes || []).slice().reverse();
@@ -364,6 +410,7 @@ class SuiviActivite {
           <div class="sa-ajout"><input type="text" class="form-control input-sm sa-nouvelle-etape" placeholder="Nouvelle étape puis Entrée…">
             <div class="sa-etape-resps">${frappe.suivi_responsables_html(equipeAct, [])}</div>
             <input type="date" class="form-control input-sm sa-etape-date" title="Prévue le"><button type="button" class="btn btn-default btn-sm sa-ajouter-etape">Ajouter</button></div></div>
+        ${section_taches}
         <div class="sa-section"><h6>📷 Photos et documents
             <button type="button" class="btn btn-default btn-xs sa-btn-fichier">➕ Ajouter</button></h6>
           ${photos.length ? `<div class="sa-galerie">${photos.map((f) => `<div class="ph">
@@ -423,6 +470,18 @@ class SuiviActivite {
       finally { $bouton.prop("disabled", false); }
     });
     $z.on("click", "[data-ordre]", (e) => { const $o = $(e.currentTarget); if (!$o.hasClass("off")) appel("etape", { action: $o.attr("data-ordre"), ligne: $o.attr("data-ligne") }); });
+    $z.on("click", "[data-lier]", async (e) => {
+      const quoi = $(e.currentTarget).attr("data-lier");
+      if (quoi === "existante") return this.rattacher_tache(a, recharger);
+      // La fenêtre de l’onglet Formations, avec l’activité déjà choisie : la tâche naît rattachée.
+      if (!this.formations.data) await this.formations.charger(true);
+      this.formations.demander(quoi, { activite: a.name, sujet: quoi === "Formation" ? a.titre : "", apres: recharger });
+    });
+    $z.on("click", "[data-detacher]", (e) => {
+      const $t = $(e.currentTarget);
+      frappe.confirm(`Détacher « ${sa_esc($t.attr("data-libelle"))} » de cette activité ? La tâche reste au calendrier.`,
+        () => frappe.call({ method: AT_API + ".detacher", args: { name: a.name, tache: $t.attr("data-detacher") } }).then(recharger));
+    });
     $z.on("click", ".sa-btn-note", () => {
       const v = $z.find(".sa-nouvelle-note").val();
       if (v && v.trim()) appel("ajouter_note", { texte: v.trim() });
@@ -912,7 +971,9 @@ class SuiviFormations {
       }, "🎓 Ce qui a été appris", "Enregistrer");
   }
 
-  demander(type) {
+  /** `options` : { activite, sujet, apres } quand la demande part d’une activité du suivi (la tâche naît rattachée). */
+  demander(type, options) {
+    options = options || {};
     const d = this.data || {}, formation = type === "Formation";
     const employes = d.employes || [];
     // Formation : les formateurs du réglage d’abord (celui dont c’est le tour est proposé), puis tout autre employé —
@@ -928,7 +989,8 @@ class SuiviFormations {
     const dlg = new frappe.ui.Dialog({
       title: formation ? "🎓 Demander une formation" : "🔧 Demander une construction",
       fields: [
-        { fieldtype: "Data", fieldname: "sujet", label: formation ? "Sujet (le produit, la machine, le geste)" : "Note (facultatif)", reqd: formation ? 1 : 0 },
+        { fieldtype: "Data", fieldname: "sujet", label: formation ? "Sujet (le produit, la machine, le geste)" : "Note (facultatif)", reqd: formation ? 1 : 0,
+          default: options.sujet || "", description: options.activite ? `Rattachée à l’activité ${options.activite}` : "" },
         { fieldtype: "Select", fieldname: "meneur", label: formation ? "Formateur" : "Qui construit", options: options_meneur, default: meneur_defaut, reqd: 1 },
         ...(formation ? [] : [
           { fieldtype: "Link", fieldname: "machine", label: "Machine à construire (facultatif)", options: "Item", only_select: 1 },
@@ -948,10 +1010,11 @@ class SuiviFormations {
         if (formation && !choisis.size) return frappe.msgprint("Cochez au moins une personne à former.");
         const r = await frappe.call({ method: FO_API + ".demander", freeze: true, args: {
           type_tache: type, date: v.date, duree: v.duree, heure: v.heure, meneur: v.meneur, apprenants: Array.from(choisis),
-          sujet: v.sujet, machine: v.machine, quantite: v.quantite } });
+          sujet: v.sujet, machine: v.machine, quantite: v.quantite, activite: options.activite || null } });
         dlg.hide();
         frappe.show_alert({ message: `${formation ? "Formation" : "Construction"} créée dans le calendrier : ${(r.message || {}).tache}`, indicator: "green" }, 6);
-        this.charger();
+        this.charger(!this.$root.find("#sa-fo-liste").is(":visible"));
+        if (options.apres) await options.apres();
       },
     });
     const $p = dlg.fields_dict.parts.$wrapper, $a = dlg.fields_dict.apercu.$wrapper;

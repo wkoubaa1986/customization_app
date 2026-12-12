@@ -230,6 +230,8 @@ def get_activites(employe=None, recherche=None, inclure_fermees=0):
                                             fields=["parent", "count(name) as n"], group_by="parent",
                                             as_list=True)) if noms else {}
     nb_fichiers, nb_notes = compte("Activite Fichier"), compte("Activite Note")
+    from customization_app import activite_taches as AT
+    nb_taches = AT.compter(noms)         # tâches du calendrier rattachées (formation, construction, tournée)
     etapes, vignettes, affectes, etapes_retard, prochaine = {}, {}, {}, {}, {}
     actifs = employes_actifs()
     aujourdhui = getdate(nowdate())
@@ -254,6 +256,7 @@ def get_activites(employe=None, recherche=None, inclure_fermees=0):
     for r in rows:
         r["nb_fichiers"] = cint(nb_fichiers.get(r.name))
         r["nb_notes"] = cint(nb_notes.get(r.name))
+        r["nb_taches"] = cint(nb_taches.get(r.name))
         r["etapes"] = etapes.get(r.name, [0, 0])
         r["vignette"] = vignettes.get(r.name)
         r["employes"] = affectes.get(r.name, [])
@@ -299,6 +302,10 @@ def get_activite(name):
             e["responsable_nom"] = ", ".join(actifs[n].employee_name for n in e["responsables"])
     d["peut_supprimer"] = est_responsable()
     d["peut_reaffecter"] = est_responsable()
+    # Tâches du calendrier rattachées (12/12/2026) : formation, construction, tournée — activite_taches.py.
+    from customization_app import activite_taches as AT
+    d["taches"] = AT.taches_de(doc.name)
+    d["peut_lier"] = est_responsable() and AT.pret()
     return d
 
 
@@ -475,6 +482,9 @@ def ajouter_note(name, texte):
 def supprimer(name):
     if not est_responsable():
         frappe.throw(_("Seul un responsable peut supprimer une activité."), frappe.PermissionError)
+    # Ses tâches du calendrier restent, sans lien : sinon le contrôle des liens refuse la suppression.
+    from customization_app import activite_taches as AT
+    AT.detacher_tout(name)
     frappe.delete_doc(DOCTYPE, name)
     return {"ok": True}
 

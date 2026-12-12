@@ -334,6 +334,8 @@ doc_events = {
             "customization_app.flotte_gps.on_tache_change",
             # Commande du site : l'état du rendez-vous part sur sa commande WooCommerce (« Mon compte »).
             "customization_app.rdv_site.sur_tache",
+            # Tâche rattachée à une activité du Suivi d'activité : à la clôture, son compte rendu y revient en note.
+            "customization_app.activite_taches.on_tache_update",
         ],
         # Tâche supprimée : les simples renvois (ligne d'appel, message GPS, tournée,
         # visite) sont vidés AVANT le contrôle des liens — sinon une liste d'appels
