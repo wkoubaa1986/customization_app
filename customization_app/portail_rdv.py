@@ -623,7 +623,8 @@ def _prevenir(session, sms, sujet, corps_html):
 # Demande de Wassim : un employé prend le rendez-vous au téléphone, l'adresse n'a pas de position Google Maps exacte →
 # l'app le lui dit, et le SMS de confirmation porte le lien personnel /position de la collecte J−2 (collecte_position).
 # Le client qui réserve lui-même a déjà le bandeau sous l'adresse : rien de plus pour lui.
-TEXTE_LIEN_POSITION = " Pour que le technicien vous trouve, indiquez votre position ici : %s"
+# Mêmes mots que la page /position (« Où se trouve l’entrée ? ») et que l’employé au téléphone.
+TEXTE_LIEN_POSITION = " Pour que le technicien vous trouve du premier coup, indiquez l'entrée de chez vous ici : %s"
 
 
 def _position_par_sms(client, telephone):

@@ -1463,12 +1463,16 @@
   }
   // Magasin (12/12/2026) : l'employé n'est PAS chez le client — pas de bouton GPS (il enverrait la position du
   // magasin) ; on lui dit plutôt que la confirmation emporte le lien /position, ou, à défaut, quoi demander au client.
-  const POS_TEXTE_MAGASIN_SMS = "<b>📍 Pas de position Google Maps exacte pour cette adresse.</b> Rien à faire de votre "
-    + "côté : le SMS de confirmation du rendez-vous contiendra un lien pour que le client envoie sa position en un geste. "
-    + "<span style=\"opacity:.8\">S’il vous envoie déjà un lien Google Maps, collez-le ci-dessous.</span>";
-  const POS_TEXTE_MAGASIN_SANS_SMS = "<b>📍 Pas de position Google Maps exacte pour cette adresse.</b> Le client ne peut "
-    + "pas recevoir le lien par SMS (aucun mobile, ou plusieurs numéros au dossier) : demandez-lui le lien Google Maps de "
-    + "son domicile et collez-le ci-dessous. <span style=\"opacity:.8\">(Facultatif : la réservation reste possible.)</span>";
+  const POS_TEXTE_MAGASIN_SMS = "<b>📍 Pas de position exacte pour cette adresse.</b> Dites-le au client pendant "
+    + "l’appel :<div style=\"margin:6px 0;padding:6px 10px;border-left:3px solid #ca8a04;background:#fffbeb;"
+    + "font-style:italic\">« Vous allez recevoir un SMS de confirmation avec un lien. Ouvrez-le et indiquez l’entrée "
+    + "de chez vous : si vous y êtes, appuyez sur “Je suis sur place”. Dix secondes, et le technicien vous trouvera "
+    + "du premier coup. »</div><span style=\"opacity:.8\">S’il vous envoie déjà un lien Google Maps, collez-le "
+    + "ci-dessous.</span>";
+  const POS_TEXTE_MAGASIN_SANS_SMS = "<b>📍 Pas de position exacte pour cette adresse.</b> Ce client ne peut pas "
+    + "recevoir le lien par SMS (aucun mobile, ou plusieurs numéros au dossier) : pendant l’appel, demandez-lui de vous "
+    + "envoyer sa position Google Maps (WhatsApp ou SMS), puis collez le lien ci-dessous. "
+    + "<span style=\"opacity:.8\">(Facultatif : la réservation reste possible.)</span>";
   function rendre_position() {
     const zone = $("position-exacte"), a = adresse_courante();
     const merci = a && position_merci[a.adresse];
