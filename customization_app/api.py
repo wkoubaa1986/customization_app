@@ -1394,6 +1394,11 @@ def before_save_tache_de_travail(doc, method=None):
     from customization_app.jours_feries import avertir_ferie
     avertir_ferie(doc)
 
+    # Technicien absent ce jour-là, ou déjà pris à cette heure : on prévient, on ne bloque pas (12/12/2026). Le
+    # portail ne pose jamais ces cas ; ils naissent au calendrier, au glisser, dans « Gérer les interventions ».
+    from customization_app.rdv_garde_fous import avertir as avertir_conflits_rdv
+    avertir_conflits_rdv(doc)
+
     # Le nom de l'employé affiché suit TOUJOURS le choix du staff (voir tache_employe.py).
     from customization_app.tache_employe import aligner_nom_employe
     aligner_nom_employe(doc)

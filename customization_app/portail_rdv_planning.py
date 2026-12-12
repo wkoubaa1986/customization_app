@@ -239,7 +239,7 @@ def _taches_periode(employes, debut, fin, exclure=None):
     from customization_app import renfort
 
     colonnes = """t.starts_on, t.ends_on, t.custom_type_dintervention AS type_i, t.secteur,
-                  t.`toute_la_journée` AS jour_entier,
+                  t.`toute_la_journée` AS jour_entier, t.select_address AS adresse,
                   COALESCE(NULLIF(a.custom_state_s, ''), a.state) AS gouvernorat"""
     # 08/12/2026 : un technicien EN RENFORT sur une tâche est pris comme le chef — même créneau, même secteur.
     en_renfort = f"""
@@ -268,7 +268,13 @@ def _taches_periode(employes, debut, fin, exclure=None):
         cle = (l.employe, jour)
         entree = out.setdefault(cle, {"matin": [], "apres_midi": [],
                                       "secteurs": {"matin": set(), "apres_midi": set()},
-                                      "gouvernorats": set(), "jour_entier": False})
+                                      "gouvernorats": set(), "jour_entier": False,
+                                      "sorti": False, "absent": False})
+        # SORTI = il va chez un client (une adresse, un secteur, ou un type d'intervention). Une réunion, une
+        # vérification de stock, une récupération n'en font pas une des N personnes sorties du jour (12/12/2026).
+        sorti = bool(l.adresse or l.secteur) or l.type_i in DUREES
+        if sorti:
+            entree["sorti"] = True
         # Zone partenaire : UN gouvernorat par JOURNÉE (Sousse OU Monastir OU Mahdia — demande 03/10/2026).
         if l.gouvernorat:
             entree["gouvernorats"].add(_gouvernorat_normalise(l.gouvernorat))
@@ -278,6 +284,10 @@ def _taches_periode(employes, debut, fin, exclure=None):
         # laissait l'après-midi ouvert et proposait le technicien absent.
         if cint(l.jour_entier):
             entree["jour_entier"] = True
+            # « Toute la journée » SANS client = une ABSENCE posée en tâche (récupération, congé) : il ne sort pas,
+            # son suivant de la liste prend sa place — comme pour un congé approuvé (`absents`).
+            if not sorti:
+                entree["absent"] = True
             continue
         fin_reelle = l.ends_on or (l.starts_on + datetime.timedelta(
             minutes=DUREES.get(l.type_i, 60)))
@@ -316,6 +326,35 @@ def _jours_conges(employes, debut, fin):
             out.add((l.employee, jour))
             jour = add_days(jour, 1)
     return out
+
+
+def _est_absent(entree):
+    """Absence posée en tâche ce jour-là (« toute la journée » sans client : récupération, congé). PURE."""
+    return bool(entree and entree.get("absent"))
+
+
+def _est_sorti(entree):
+    """Compte-t-il parmi les personnes SORTIES du jour (le plafond) ? Il faut une tâche chez un client — pas une
+    réunion ni une absence. Une entrée sans la clé « sorti » (anciens appels, tests) compte comme sortie. PURE."""
+    return bool(entree) and bool(entree.get("sorti", True)) and not entree.get("absent")
+
+
+def absents(employes, debut, fin, taches=None):
+    """LA règle d'absence, une seule pour tout le monde (rendez-vous, garde-fous, « Optimiser la journée ») :
+    {(employe, date)} des jours où l'employé ne travaille pas — congé ou récupération APPROUVÉ (Leave Application)
+    OU tâche « toute la journée » sans client (jour de récupération, congé posé au calendrier).
+
+    Avant le 12/12/2026 les deux sources se contredisaient : le congé approuvé libérait la place du technicien, la
+    récupération posée en tâche la GARDAIT — avec un plafond à 1, les samedis de récupération du premier de la liste
+    fermaient le portail alors que le suivant était libre.
+    `taches` : le résultat de `_taches_periode` quand l'appelant l'a déjà (une requête de moins)."""
+    employes = [e for e in (employes or []) if e]
+    if not employes:
+        return set()
+    if taches is None:
+        taches = _taches_periode(employes, debut, fin)
+    return _jours_conges(employes, debut, fin) | {cle for cle, e in taches.items()
+                                                  if cle[0] in employes and _est_absent(e)}
 
 
 def _jours_secteurs_lointains(debut, fin):
@@ -659,14 +698,16 @@ def _pool_du_jour(config, liste, taches, jour, conges=frozenset(), contexte=None
     # n'offre plus de créneau CE JOUR-LÀ, même si un collègue est libre. C'est
     # le sens d'un plafond ; le client se voit proposer le jour suivant.
     #
-    # « Mobilisé » = porte au moins une tâche non annulée ce jour-là, qu'elle
+    # « Mobilisé » = porte au moins une tâche CHEZ UN CLIENT ce jour-là, qu'elle
     # vienne du portail ou du magasin : ce qui compte est qu'il soit sorti.
-    mobilises = [e for e in liste if taches.get((e, jour))]
+    # 12/12/2026 : une réunion ou une vérification de stock ne mobilise plus (le troisième de la liste prenait la
+    # place du deuxième pour une réunion), et une absence posée en tâche libère la place comme un congé approuvé.
+    mobilises = [e for e in liste if _est_sorti(taches.get((e, jour)))]
     pool = []
     for employe in mobilises + [e for e in liste if e not in mobilises]:
         if len(pool) >= nb:
             break
-        if (employe, jour) in conges:
+        if (employe, jour) in conges or _est_absent(taches.get((employe, jour))):
             continue
         # Un mobilisé PLEIN consomme sa place sans pouvoir prendre le rendez-vous.
         plein = _employe_bloque_jour(taches.get((employe, jour)), jour)
@@ -763,6 +804,43 @@ def disponibilites(config, secteur, type_intervention, horizon=HORIZON_PLANNING,
     return jours
 
 
+def _rang_secteur(entree, demi, secteur, permis):
+    """Où en est ce technicien par rapport au secteur demandé, du plus proche au plus loin. PURE.
+    0 : il y est déjà cette demi-journée ; 1 : il y est l'autre demi-journée ; 2 : il est cette demi-journée dans un
+    secteur compatible (groupe ou voisin) ; 3 : il est sorti ailleurs ; 4 : il n'a rien."""
+    if not entree:
+        return 4
+    secteurs = entree.get("secteurs") or {}
+    ici = secteurs.get(demi) or set()
+    la = secteurs.get("apres_midi" if demi == "matin" else "matin") or set()
+    if secteur in ici:
+        return 0
+    if secteur in la:
+        return 1
+    if ici and ici <= permis:
+        return 2
+    return 3 if (ici or la) else 4
+
+
+def ordre_affectation(pool, taches, jour, demi, secteur, permis, repartir=False):
+    """Dans quel ordre essayer les techniciens du jour. PURE.
+
+    12/12/2026 — « d'abord celui qui est déjà dans le secteur » : à 2 ou 3 techniciens, le moteur donnait le
+    rendez-vous au premier de la liste même quand son collègue était déjà dans la rue d'à côté ; rejoué sur six
+    semaines de demandes réelles, cela coupait 15 secteurs entre deux techniciens (9 à 10 avec cette règle, sans
+    perdre un créneau). Le tri est STABLE : à rang égal, l'ordre reçu (celui de la liste) reprend la main.
+      - « Priorité à l'ordre de la liste » : le rang du secteur, puis la liste ;
+      - « Répartition sur les disponibles » : celui qui est déjà dans le secteur, sinon le moins chargé de la
+        demi-journée."""
+    def cle(e):
+        entree = taches.get((e, jour))
+        rang = _rang_secteur(entree, demi, secteur, permis)
+        if repartir:
+            return (0, 0) if rang <= 1 else (1, _charge_demi(entree, demi))
+        return (rang, 0)
+    return sorted(pool, key=cle)
+
+
 def _candidats(config, jour, demi, secteur, contexte, employe, exclure):
     """Qui peut prendre ce rendez-vous, dans l'ordre où l'app les essaie, et leurs tâches du jour.
     -> (employés, tâches). Lève si le secteur a déjà sa journée de la semaine ailleurs."""
@@ -776,10 +854,16 @@ def _candidats(config, jour, demi, secteur, contexte, employe, exclure):
         frappe.throw(_("Ce secteur a déjà sa journée cette semaine-là — "
                        "choisissez un autre créneau proposé."))
     pool = _pool_du_jour(config, liste, taches, jour, conges, contexte, employe)
-    if _repartir(config) and not employe:
-        # Le tri est STABLE : à charge égale, l'ordre de la liste reprend la main.
-        pool = sorted(pool, key=lambda e: _charge_demi(taches.get((e, jour)), demi))
-    return pool, taches
+    if employe:
+        return pool, taches
+    if contexte:
+        # Zone partenaire : un seul gouvernorat par journée, pas de secteurs — la charge seule départage.
+        if _repartir(config):
+            # Le tri est STABLE : à charge égale, l'ordre de la liste reprend la main.
+            pool = sorted(pool, key=lambda e: _charge_demi(taches.get((e, jour)), demi))
+        return pool, taches
+    permis = _compagnons(config or {}, secteur) | voisins_ouverts(config or {}, jour, secteur)
+    return ordre_affectation(pool, taches, jour, demi, secteur, permis, _repartir(config)), taches
 
 
 def heures_possibles(entree, jour, demi, secteur, duree, config=None, gouvernorat=None):
