@@ -294,7 +294,9 @@ class _Journee(unittest.TestCase):
         self.techniciens = set()
         self._poser(patch.object(T, "employes_techniciens", side_effect=lambda employes: {e for e in employes if e in self.techniciens}))
         self.rdv = set(self.emps)
-        self._poser(patch.object(T, "_employes_rdv", side_effect=lambda: set(self.rdv)))
+        self.reglage = {}
+        self._poser(patch.object(T, "_portail_rdv", side_effect=lambda: (
+            self.reglage, [e for e in self.emps if e in self.rdv], set(self.rdv))))
         self.plafonds = {}
         self._poser(patch.object(T.PL, "plafonds_interventions", side_effect=lambda: dict(self.plafonds)))
         self._poser(patch.object(T.PL, "fenetres", return_value={"matin": ("09:30", "12:30"), "apres_midi": ("13:30", "18:15")}))
@@ -341,7 +343,7 @@ class _Journee(unittest.TestCase):
     def _arrets(self, p):
         return [a for e in p["employes"] for a in e["apres"]["arrets"]]
 
-    def _invariants(self, p, attendues=None, absents=(), plancher=None):
+    def _invariants(self, p, attendues=None, absents=(), plancher=None, remplacements=()):
         """Ce qui doit tenir dans TOUTE proposition."""
         vues = []
         for e in p["employes"]:
@@ -362,7 +364,9 @@ class _Journee(unittest.TestCase):
                     self.assertEqual(a["employe"], info["employe"], "employé fixe déplacé : %s" % info["code"])
                 if a["deplace"]:
                     self.assertFalse({a["employe"], info["employe"]} & set(absents), "tâche confiée ou retirée à un absent : %s" % info["code"])
-                    self.assertTrue({a["employe"], info["employe"]} <= self.techniciens, "redistribution hors techniciens : %s" % info["code"])
+                    self.assertIn(info["employe"], self.techniciens)
+                    if a["employe"] not in self.techniciens:
+                        self.assertIn((a["tache"], a["employe"]), remplacements)
                     self.assertNotEqual(a["employe"], info["employe"])
                 else:
                     self.assertEqual(a["employe"], info["employe"])
@@ -502,6 +506,169 @@ class TestAtelier(_Journee):
 
     def _appliquer(self, p, plan):
         return T.appliquer(self.JOUR, plan, fenetre=0, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+
+    def _deux_premiers(self):
+        self.reglage.update(nb_employes=2, mode_plafond=T.PL.MODE_PREMIERS)
+        self.techniciens = {self.a, self.b}
+
+    def test_remplacant_sans_role_et_sans_tache_recoit_les_visites_des_deux_formes(self):
+        self._deux_premiers()
+        self._atelier("Formation", "Après-midi", [self.a, self.b])
+        a = self._tache("A", self.a, "14:00", heure_fixe=1)
+        b = self._tache("B", self.b, "16:00", heure_fixe=1)
+        ligne = next(e for e in T.employes_du_jour(self.JOUR) if e["employe"] == self.remplacant)
+        self.assertTrue(ligne["sans_tache"])
+        self.assertFalse(ligne["technicien"])
+        self.assertEqual(list(ligne["remplacement"]), ["Après-midi"])
+        self.assertEqual(len(ligne["remplacement"]["Après-midi"]), 2)
+        p = T.proposer(self.JOUR)
+        attendus = {(a, self.remplacant), (b, self.remplacant)}
+        self._invariants(p, self.taches, remplacements=attendus)
+        self.assertNotIn(self.remplacant, p["equilibrage"]["techniciens"])
+        plan = self._plan(p)
+        self.assertEqual({(x["tache"], x["employe"]) for x in plan}, attendus)
+        self.assertCountEqual(self._appliquer(p, plan)["modifiees"], [a, b])
+
+    def test_construction_du_meneur_sans_promesse_le_remplacant_reste_sur_sa_demi_journee(self):
+        import frappe
+        self._deux_premiers()
+        self._tache("ATELIER", self.a, "13:30", lieu=None, type_="Construction", fin="18:15")
+        visite = self._tache("A", self.a, "15:00")
+        # Le technicien ne peut pas la reprendre le matin, le remplaçant a sa propre visite.
+        self._tache("MATIN", self.a, "09:30", lieu=None, type_="Autre", fin="12:45")
+        propre = self._tache("PROPRE", self.remplacant, "16:30")
+        ligne = next(e for e in T.employes_du_jour(self.JOUR) if e["employe"] == self.remplacant)
+        self.assertEqual(ligne["mobiles"], 0)
+        p = self._proposer([self.a, self.remplacant])
+        self._invariants(p, self.taches, remplacements={(visite, self.remplacant)})
+        transfert, = self._plan(p)
+        self.assertEqual((transfert["tache"], transfert["employe"]), (visite, self.remplacant))
+        self.assertGreaterEqual(transfert["starts_on"][11:16], "13:30")
+        self.assertLessEqual(transfert["ends_on"][11:16], "18:15")
+        for nom, emp in ((visite, self.remplacant), (propre, self.b), (propre, self.remplacant)):
+            with self.subTest(nom=nom, emp=emp), self.assertRaisesRegex(frappe.ValidationError, "remplaçant"):
+                self._appliquer(p, [dict(tache=nom, employe=emp, starts_on=self.JOUR + " 10:30:00")])
+        self.assertEqual(self._appliquer(p, [transfert])["modifiees"], [visite])
+
+    def test_seules_les_visites_en_conflit_avec_l_atelier_sont_cessibles_au_remplacant(self):
+        import frappe
+        self._deux_premiers()
+        self._tache("FORMATION", self.chef, "14:00", lieu=None, type_="Formation", fin="16:00",
+                    renfort=[{"employe": self.a, "apprenant": 1}])
+        matin = self._tache("MATIN", self.a, "10:00", heure_fixe=1)
+        apres = self._tache("APRES", self.a, "16:00", heure_fixe=1)
+        autre = self._tache("B", self.b, "14:00", heure_fixe=1)
+        conflit = self._tache("CONFLIT", self.a, "15:00", heure_fixe=1)
+        p = self._proposer([self.a, self.b, self.remplacant])
+        for nom in (matin, apres, autre):
+            with self.subTest(nom=nom), self.assertRaisesRegex(frappe.ValidationError, "remplaçant"):
+                self._appliquer(p, [dict(tache=nom, employe=self.remplacant, starts_on=self.JOUR + " 15:00:00")])
+        self.assertTrue(all(x["tache"] == conflit for x in self._plan(p) if x["employe"] == self.remplacant))
+        plan = [dict(tache=conflit, employe=self.remplacant, starts_on=self.JOUR + " 15:00:00")]
+        self.assertEqual(self._appliquer(p, plan)["modifiees"], [conflit])
+
+    def test_plafond_du_remplacant_et_employe_fixe_conflits_signales_sans_bloquer(self):
+        import frappe
+        self._deux_premiers()
+        self._atelier("Formation", "Après-midi", [self.a, self.b])
+        self._tache("PROPRE", self.remplacant, "10:30")
+        self.plafonds[self.remplacant] = 2
+        libres = [self._tache("A", self.a, "14:00", heure_fixe=1), self._tache("B", self.b, "15:30", heure_fixe=1)]
+        fixe = self._tache("FIXE", self.a, "17:00", heure_fixe=1, employe_fixe=1)
+        p = self._proposer(self.emps)
+        self.assertTrue(p["applicable"], p.get("non_applicable"))
+        self.assertTrue(any("chevauchent déjà" in m for m in p["avertissements"]))
+        ligne = next(e for e in p["employes"] if e["employe"] == self.remplacant)
+        self.assertEqual((ligne["visites"], ligne["visites_apres"]), (1, 2))
+        transfert, = self._plan(p)
+        self.assertIn(transfert["tache"], libres)
+        self.assertEqual(transfert["employe"], self.remplacant)
+        self.assertFalse(next(x for x in self._arrets(p) if x["tache"] == fixe)["deplace"])
+        self.plafonds[self.remplacant] = 1
+        with self.assertRaisesRegex(frappe.ValidationError, "plafond"):
+            self._appliquer(p, [transfert])
+
+    def test_absence_du_remplacant_et_rang_relu_a_l_application(self):
+        import frappe
+        self._deux_premiers()
+        self._tache("ATELIER", self.a, "09:30", lieu=None, type_="Construction", fin="12:30")
+        self._tache("A", self.a, "10:30", heure_fixe=1)
+        self._absent(self.remplacant)
+        p = self._proposer([self.a, self.remplacant, self.chef])
+        transfert, = self._plan(p)
+        self.assertEqual(transfert["employe"], self.chef)
+        with self.assertRaisesRegex(frappe.ValidationError, "absent"):
+            self._appliquer(p, [dict(transfert, employe=self.remplacant)])
+        with patch.object(T.PL, "_jours_conges", return_value={(self.chef, T.getdate(self.JOUR))}):
+            with self.assertRaisesRegex(frappe.ValidationError, "absent"):
+                self._appliquer(p, [transfert])
+        self.reglage["nb_employes"] = 1
+        with self.assertRaisesRegex(frappe.ValidationError, "remplaçant"):
+            self._appliquer(p, [transfert])
+
+    def test_formation_deplacee_ou_annulee_pas_de_transfert_residuel(self):
+        import frappe
+        self._deux_premiers()
+        nom = self._atelier("Formation", "Après-midi", [self.a, self.b])
+        visite = self._tache("A", self.a, "14:00", heure_fixe=1)
+        p = self._proposer(self.emps)
+        transfert, = self._plan(p)
+        frappe.db.set_value(T.TACHE, nom, {"starts_on": self.JOUR + " 16:00:00", "ends_on": self.JOUR + " 18:00:00"})
+        with self.assertRaisesRegex(frappe.ValidationError, "journée a changé"):
+            self._appliquer(p, [transfert])
+        frappe.db.set_value(T.TACHE, nom, "status", "Cancelled")
+        lignes = T.employes_du_jour(self.JOUR)
+        self.assertNotIn(self.remplacant, {e["employe"] for e in lignes})
+        with self.assertRaisesRegex(frappe.ValidationError, "remplaçant"):
+            self._appliquer(self._proposer(self.emps), [transfert])
+        self.assertEqual(frappe.db.get_value(T.TACHE, visite, "custom_choix_du_staff"), self.a)
+
+    def test_remplacant_jour_entier_heures_courtes_et_selection_respectee(self):
+        self._deux_premiers()
+        self._tache("ATELIER", self.chef, "10:00", type_="Construction", lieu=None, fin="12:00",
+                    toute_la_journée=1, renfort=[{"employe": self.a, "apprenant": 1}])
+        visite = self._tache("PM", self.a, "15:00", heure_fixe=1)
+        sans = self._proposer([self.a])
+        self.assertNotIn(self.remplacant, {e["employe"] for e in sans["employes"]})
+        self.assertEqual(self._plan(sans), [])
+        avec = self._proposer([self.a, self.remplacant])
+        e = next(e for e in avec["employes"] if e["employe"] == self.remplacant)
+        self.assertEqual(set(e["remplacement"]), {"Matin", "Après-midi"})
+        self.assertEqual([(t["tache"], t["employe"]) for t in self._plan(avec)], [(visite, self.remplacant)])
+        self.assertEqual(self._appliquer(avec, self._plan(avec))["modifiees"], [visite])
+
+    def test_le_rang_ne_change_pas_quand_un_employe_est_exclu_ou_decoche(self):
+        self._deux_premiers()
+        self._tache("ATELIER", self.a, "10:00", type_="Formation", lieu=None, fin="12:00")
+        self._tache("AM", self.a, "11:00", heure_fixe=1)
+        self.cfg["exclus"].add(self.remplacant)
+        lignes = T.employes_du_jour(self.JOUR)
+        self.assertFalse(any(e["remplacement"] for e in lignes))
+        p = self._proposer([self.a, self.remplacant, self.chef])
+        self.assertEqual(self._plan(p), [])
+
+    def test_remplacant_du_matin_pas_de_bascule_a_la_reprise_apres_recalage(self):
+        from customization_app import tournee_google
+        self._deux_premiers()
+        self._atelier("Formation", "Matin", [self.a, self.b])
+        visite = self._tache("AM", self.a, "10:00")
+        recaler = tournee_google.recaler_proposition
+        passages = []
+
+        def trajet_allonge(employes, *args, **kwargs):
+            for e in employes:
+                if e["employe"] == self.remplacant and e["apres"]["arrets"]:
+                    a, = e["apres"]["arrets"]
+                    passages.append(a["fenetre"])
+                    a["debut_min"] = _mn("13:30")
+            return recaler(employes, *args, **kwargs)
+
+        with patch.object(tournee_google, "recaler_proposition", side_effect=trajet_allonge):
+            p = self._proposer([self.a, self.b, self.remplacant], fenetre=180)
+        self.assertEqual(passages, [(_mn("09:30"), _mn("12:15"))])
+        self.assertIn(visite, {a["tache"] for a in p["non_places"]})
+        self.assertEqual(self._plan(p), [])
+        self.assertTrue(p["applicable"], p.get("non_applicable"))
 
     def test_formation_meneur_et_renforts_cedent_au_remplacant(self):
         import frappe

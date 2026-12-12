@@ -165,6 +165,16 @@ class TestPointes(unittest.TestCase):
 
 
 class TestSolveur(unittest.TestCase):
+    def test_la_demi_journee_du_remplacant_ne_restreint_pas_le_technicien(self):
+        # Le premier véhicule ne roule que le matin. Le second remplace l'après-midi seulement.
+        visite = {"service": 30, "fenetre": (600, 1050), "vehicules": [0, 1],
+                  "fenetres_remplacants": {1: (840, 1050)}}
+        for fins, attendu in (([780, 780], [[(1, 600)], []]), ([600, 1080], [[], [(1, 840)]]),
+                              ([600, 780], [[], []])):
+            with self.subTest(fins=fins):
+                sol = T.resoudre([[0, 0], [0, 0]], [visite], 2, 540, 1080, fins=fins, limite_s=0.1)
+                self.assertEqual(sol["routes"], attendu)
+
     def test_equilibrage_avec_un_donneur_sans_place_et_un_receveur_plafonne(self):
         # Le donneur reste dans l'équilibrage. Son collègue a aussi 15 min
         # de charge fixe hors tournée pour départager les deux répartitions à 3 et 4.
@@ -363,7 +373,7 @@ class TestJournee(unittest.TestCase):
         # Les scénarios historiques comparent les trajets sans équilibrage de charge.
         # Deux techniciens simulés ; aucun rôle réel n'est modifié.
         from unittest.mock import patch
-        self.enterContext(patch.object(T, "_employes_rdv", return_value={self.e1, self.e2}))
+        self.enterContext(patch.object(T, "_portail_rdv", return_value=({}, [self.e1, self.e2], {self.e1, self.e2})))
         self.enterContext(patch.object(T.PL, "plafonds_interventions", return_value={}))
         self.enterContext(patch.object(T.PL, "fenetres", return_value={"matin": ("09:00", "12:30"), "apres_midi": ("13:30", "18:15")}))
         roles = patch.object(T, "employes_techniciens", return_value={self.e1, self.e2})

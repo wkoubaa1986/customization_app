@@ -2,7 +2,7 @@
  * « 🗺️ Optimiser la journée » — calendrier des tâches (demande du 02/10/2026).
  *
  * Pour le jour affiché, réordonne les tournées des employés du portail RDV.
- * Les transferts et l’équilibrage de charge sont réservés aux techniciens.
+ * Les techniciens échangent des visites. Le portail désigne les remplaçants en cas d’atelier.
  * La proposition se lit d'abord — par employé, avant / après, tâches déplacées ou décalées, itinéraire
  * Google Maps — et ne s'écrit qu'au bouton « Appliquer ».
  *
@@ -21,7 +21,15 @@
     return `<span data-opt-plafond class="${n >= e.plafond_interventions ? "text-warning" : "text-muted"}"
       style="font-size:12px;white-space:nowrap" title="Plafond quotidien du portail RDV, visites fixes et renforts chez les clients compris. Formations et constructions exclues.">${avant}<b>${esc(n)} / ${esc(e.plafond_interventions)} ${e.plafond_interventions === 1 && n <= 1 ? "intervention" : "interventions"}</b></span>`;
   }
+  const remplacant = e => Object.keys(e.remplacement || {}).length > 0;
   function modeTechnicien(e) {
+    if (remplacant(e)) {
+      const periodes = Object.entries(e.remplacement).map(([demi, noms]) =>
+        `${esc(demi)} · ${noms.map(esc).join(", ")}`).join(" / ");
+      const role = auPlafond(e) ? "Plafond atteint, aucune visite supplémentaire"
+        : "Peut recevoir les visites pendant la formation ou la construction";
+      return `Remplaçant du jour · ${role}<br>${periodes}`;
+    }
     if (!e.technicien || e.absent) return "Parcours individuel";
     if (e.atelier_jour_entier) return "Atelier toute la journée · peut céder des visites, n’en reçoit aucune";
     if (!auPlafond(e)) return "Technicien · redistribution possible";
@@ -194,7 +202,7 @@
     const epingles = (a) => (a.non_place ? pastille("⏸ pas de place", "Pas de place dans la tournée optimisée : gardée telle quelle (même employé, même heure)", "#b91c1c", "#fee2e2")
       : a.heure_fixe && a.employe_fixe ? pastille("📌 heure et employé fixes", "Les deux cases sont cochées sur la tâche : elle ne bouge pas", "#475569", "#e2e8f0")
       : a.fixe ? pastille("📌 fixe", "Type non déplaçable, réparation au local ou tâche terminée : elle ne bouge pas", "#475569", "#e2e8f0")
-      : a.heure_fixe ? pastille("🕘 heure fixe", "L’heure promise est gardée ; le changement d’employé reste réservé aux transferts entre techniciens", "#9a3412", "#ffedd5")
+      : a.heure_fixe ? pastille("🕘 heure fixe", "L’heure promise est gardée. Un technicien ou le remplaçant du jour peut reprendre la visite.", "#9a3412", "#ffedd5")
       : a.employe_fixe ? pastille("👤 employé fixe", "« Employé fixe » coché sur la tâche : le technicien est gardé, l’heure peut bouger", "#1e40af", "#dbeafe") : "");
     const libelleArret = (a, gras) => {
       const nom = esc(a.client || a.type || a.tache);
@@ -213,7 +221,7 @@
         ${positionEstimee(a.position) ? `<span style="color:#b91c1c;font-size:11px"> ≈ position estimée</span>` : ""}</div>`;
     const cartes = p.employes.map((e, i) => { const it = itineraires(e.depart_point || p.depot, e.apres.arrets), coul = COULEURS[i % COULEURS.length]; return `<div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px">
-          <b>👤 ${esc(e.nom)}</b> <span class="text-muted" data-opt-mode style="font-size:11.5px">${e.atelier_jour_entier ? modeTechnicien(e) : e.technicien ? (e.equilibrage_charge ? "Technicien · équilibrage de charge" : "Technicien") : "Parcours individuel · tâches conservées"}</span>
+          <b>👤 ${esc(e.nom)}</b> <span class="text-muted" data-opt-mode style="font-size:11.5px">${remplacant(e) || e.atelier_jour_entier ? modeTechnicien(e) : e.technicien ? (e.equilibrage_charge ? "Technicien · équilibrage de charge" : "Technicien") : "Parcours individuel · tâches conservées"}</span>
           ${compteurInterventions(e)}
           <span class="text-muted" style="font-size:11.5px">départ ${esc(e.depart)} · journée ${esc((e.journee || [])[0] || "")}–${esc((e.journee || [])[1] || "")}</span>
           <span style="font-size:12.5px">${e.avant.km} km · ${e.avant.minutes} min → <b>${e.apres.km} km · ${e.apres.minutes} min</b>
@@ -312,7 +320,7 @@
           description: "Concerne les retours avec un horaire particulier. La fin saisie pour un seul calcul reste stricte. Les visites restent dans les plages du portail RDV." },
         { fieldtype: "Column Break" },
         { fieldtype: "HTML", fieldname: "aide", options: `<div style="margin-top:26px;display:flex;gap:12px;align-items:flex-start">
-          <div class="text-muted" style="font-size:12px;flex:1">Seuls les calendriers du portail RDV participent, sauf les partenaires et les employés exclus. Les créneaux en équipe restent réservés, même si le chef est hors calcul. Seuls les techniciens présents peuvent échanger des tâches. L’équilibrage tient compte des interventions, des trajets, du stationnement et du rangement. Les heures et employés fixes sont respectés. Le planning change uniquement après « Appliquer ».</div>
+          <div class="text-muted" style="font-size:12px;flex:1">Seuls les calendriers du portail RDV participent, sauf les partenaires et les employés exclus. Les créneaux en équipe restent réservés, même si le chef est hors calcul. Les techniciens présents peuvent échanger des tâches. Le remplaçant garde ses horaires et ses tâches. Il peut reprendre les visites qui chevauchent un atelier sur la demi-journée indiquée. L’équilibrage tient compte des interventions, des trajets, du stationnement et du rangement. Les heures et employés fixes sont respectés. Le planning change uniquement après « Appliquer ».</div>
           <a class="btn btn-default btn-xs" href="/app/config-optimisation-tournees" target="_blank" title="Magasin, heures, pause, stationnement, heures de pointe, types, exclus, domiciles" style="white-space:nowrap">⚙️ Réglages</a></div>` },
         { fieldtype: "Section Break", label: "Employés du jour" },
         { fieldtype: "HTML", fieldname: "employes" },
@@ -426,7 +434,7 @@
         ${liste.map((e) => `<div data-emp="${esc(e.employe)}" style="display:flex;align-items:center;gap:10px;padding:4px 0;border-bottom:1px solid #f1f5f9">
           ${horsCalcul(e) ? `<label class="text-muted" style="margin:0;display:flex;align-items:center;gap:6px"><input type="checkbox" disabled> <b>${esc(e.nom)}</b>
             <span>${e.taches} tâche(s)${e.hors_rdv ? " · hors app RDV" : ""}${e.exclu ? " · exclu par le réglage" : ""}</span></label>` : `
-          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.absent || e.sans_tache ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? (auPlafond(e) || e.atelier_jour_entier ? "aucune tâche à son nom" : "aucune tâche à son nom — cochez pour lui en confier") : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même, il garde ses tâches et n’en reçoit aucune" : ""}</span></label>
+          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.absent || (e.sans_tache && !remplacant(e)) ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? (remplacant(e) || auPlafond(e) || e.atelier_jour_entier ? "aucune tâche à son nom" : "aucune tâche à son nom — cochez pour lui en confier") : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même, il garde ses tâches et n’en reçoit aucune" : ""}</span></label>
           ${compteurInterventions(e)}
           <span class="text-muted" style="font-size:11.5px">${modeTechnicien(e)}</span>
           <select class="form-control input-xs" style="width:auto;height:26px;padding:0 6px;font-size:12px">

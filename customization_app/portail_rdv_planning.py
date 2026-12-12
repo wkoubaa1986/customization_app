@@ -402,6 +402,7 @@ def _taches_periode(employes, debut, fin, exclure=None, *, distinguer_atelier=Fa
             if distinguer_atelier and l.type_i in TYPES_APPRENTISSAGE:
                 # Ne jamais effacer une récupération également posée ce jour-là.
                 entree["atelier_jour_entier"] = True
+                entree["pris"].update(DEMIS)
             elif not sorti:
                 entree["absent"] = True
             continue
@@ -431,6 +432,9 @@ def _taches_periode(employes, debut, fin, exclure=None, *, distinguer_atelier=Fa
             # plage (8 h 30 → 10 h) ne prend la place de personne.
             if l.type_i in TYPES_APPRENTISSAGE and l.starts_on < we and fin_reelle > ws:
                 entree["pris"].add(demi)
+                if distinguer_atelier:
+                    # Les tournées ne peuvent céder au remplaçant que les visites en conflit réel.
+                    entree.setdefault("ateliers", {}).setdefault(demi, []).append((l.starts_on, fin_reelle))
     return out
 
 
