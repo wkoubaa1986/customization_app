@@ -30,12 +30,12 @@ class TestCollecte(unittest.TestCase):
     def test_pas_de_second_sms_apres_une_relance_du_cron(self):
         self.assertTrue(C._filtrer([ligne()], {"A"}, set())[0]["motif"])
 
-    def test_un_seul_passage_par_jour_a_19h30(self):
+    def test_un_seul_passage_par_jour_a_19h45(self):
         from customization_app.hooks import scheduler_events
 
         passages = [horaire for horaire, methodes in scheduler_events["cron"].items()
                     for methode in methodes if methode == "customization_app.collecte_position.cron"]
-        self.assertEqual(passages, ["30 19 * * *"])
+        self.assertEqual(passages, ["45 19 * * *"])
 
     def test_parametre_et_format_du_sms(self):
         self.assertEqual([C._delai(x) for x in (None, 0, "2", 7, 8)], [2, 2, 2, 7, 2])
@@ -139,7 +139,7 @@ class TestCollecte(unittest.TestCase):
                 patch.object(C, "_dev", return_value=False), patch.object(frappe, "db", MagicMock()) as db, \
                 patch.object(frappe, "local", frappe._dict(site="erp.example.invalid")), \
                 patch.object(frappe.utils, "get_url", return_value="https://erp.example.invalid"), \
-                patch.object(C, "now_datetime", return_value=datetime.datetime(2026, 12, 12, 19, 30)), \
+                patch.object(C, "now_datetime", return_value=datetime.datetime(2026, 12, 12, 19, 45)), \
                 patch.object(C, "_preparer", side_effect=[("D1", "a" * 22), ("D2", "b" * 22)]):
             db.get_single_value.return_value = "1"
             C._envoyer(c)

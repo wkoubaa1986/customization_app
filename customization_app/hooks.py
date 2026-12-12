@@ -1033,7 +1033,7 @@ scheduler_events = {
         "0 8 * * *": ["customization_app.reunion_activite.cron_rappel_jour"],
 
         # Collecte du point d’intervention à J−2 par défaut, heure locale du site.
-        "30 19 * * *": ["customization_app.collecte_position.cron"],
+        "45 19 * * *": ["customization_app.collecte_position.cron"],
 
         # Tous les jours à 07:30 : création/MAJ liste interventions Nizar
         "30 7 * * *": [
