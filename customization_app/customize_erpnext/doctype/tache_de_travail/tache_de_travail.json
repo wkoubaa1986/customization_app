@@ -400,7 +400,7 @@
    "no_copy": 1,
    "search_index": 1,
    "ignore_user_permissions": 1,
-   "depends_on": "eval:doc.activite || ['Formation', 'Construction', 'Tournée commerciale'].includes(doc.custom_type_dintervention)",
+   "depends_on": "eval:doc.activite || ['Formation', 'Construction', 'Tournée commerciale', 'Prospection'].includes(doc.custom_type_dintervention)",
    "description": "La formation, la construction ou la tournée rattachée à une activité : à la clôture, son compte rendu revient en note dans l’activité."
   },
   {
@@ -513,7 +513,7 @@
    "link_fieldname": "tache_de_travail"
   }
  ],
- "modified": "2026-12-12 22:45:00.000000",
+ "modified": "2026-12-12 23:05:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Tache de travail",

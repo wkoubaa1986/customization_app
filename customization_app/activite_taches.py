@@ -7,7 +7,7 @@ plus, une activité peut avoir plusieurs tâches. Seul le responsable du Suivi d
 employés de l'activité voient ses tâches (date, employé, état).
 
 - Depuis une activité : « 🎓 Formation » / « 🔧 Construction » créent la tâche déjà rattachée (`formations.demander`),
-  « 🔗 Rattacher » prend une tâche existante — formation, construction ou tournée commerciale (la tournée se crée
+  « 🔗 Rattacher » prend une tâche existante — formation, construction, tournée commerciale ou prospection (la tournée se crée
   depuis Clients B2B, avec ses clients).
 - « ☕ Tâche au magasin » (sa demande suivante : « créer une tâche de travail Autre, lieu Magasin, avec ce qu'il y a
   dans la tâche en note, avec le ou les employés ») : `creer_tache` pose au calendrier UNE tâche de type « Autre », sans
@@ -26,9 +26,9 @@ from frappe.utils import add_days, cint, get_datetime, getdate, now_datetime, no
 DOCTYPE_TACHE = "Tache de travail"
 DOCTYPE_ACTIVITE = "Activite Employe"
 CHAMP = "activite"
-TYPES_LIABLES = ("Formation", "Construction", "Tournée commerciale")
+TYPES_LIABLES = ("Formation", "Construction", "Tournée commerciale", "Prospection")
 TYPE_MAGASIN = "Autre"       # la tâche créée depuis l'activité ; jamais proposée au rattachement (trop de tâches « Autre »)
-ICONES = {"Formation": "🎓", "Construction": "🔧", "Tournée commerciale": "🧭", TYPE_MAGASIN: "☕"}
+ICONES = {"Formation": "🎓", "Construction": "🔧", "Tournée commerciale": "🧭", "Prospection": "📞", TYPE_MAGASIN: "☕"}
 DUREES_MAGASIN = {"30 min": 30, "1 h": 60, "2 h": 120, "3 h": 180, "4 h": 240, "Journée (8 h)": 480}
 LONGUEUR_SUJET = 1500
 JOURS_PASSES = 60            # une tâche plus ancienne n'est plus proposée au rattachement
@@ -132,7 +132,7 @@ def verifier_activite(name):
 
 @frappe.whitelist()
 def rattachables(name, recherche=None):
-    """Les formations, constructions et tournées commerciales qu'on peut rattacher à l'activité : pas annulées, pas
+    """Les formations, constructions, tournées commerciales et prospections qu'on peut rattacher à l'activité : pas annulées, pas
     déjà rattachées, à venir ou des 60 derniers jours."""
     _responsable()
     if not pret():
@@ -159,7 +159,7 @@ def rattacher(name, tache):
     if not t:
         frappe.throw(_("Tâche inconnue : {0}.").format(tache))
     if t.type not in TYPES_LIABLES:
-        frappe.throw(_("Seules une formation, une construction ou une tournée commerciale se rattachent à une activité."))
+        frappe.throw(_("Seules une formation, une construction, une tournée commerciale ou une prospection se rattachent à une activité."))
     if t.get(CHAMP) and t.get(CHAMP) != name:
         frappe.throw(_("{0} est déjà rattachée à l’activité {1}. Détachez-la d’abord.").format(tache, t.get(CHAMP)))
     if t.get(CHAMP) != name:

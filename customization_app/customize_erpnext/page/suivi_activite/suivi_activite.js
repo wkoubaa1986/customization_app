@@ -309,7 +309,7 @@ class SuiviActivite {
     dlg.$wrapper.find("textarea[data-fieldname=note]").attr("rows", 7);
   }
 
-  /** 🔗 Rattacher une tâche existante du calendrier (formation, construction, tournée commerciale) à l’activité. */
+  /** 🔗 Rattacher une tâche existante du calendrier (formation, construction, tournée commerciale, prospection) à l’activité. */
   rattacher_tache(a, apres) {
     const dlg = new frappe.ui.Dialog({
       title: "🔗 Rattacher une tâche du calendrier",
@@ -324,11 +324,11 @@ class SuiviActivite {
       const lignes = (await frappe.call({ method: AT_API + ".rattachables", freeze: false,
         args: { name: a.name, recherche: dlg.get_value("mot") || "" } })).message || [];
       if (moi !== tour) return;
-      $l.html(`<div class="small text-muted" style="margin-bottom:6px">Formations, constructions et tournées commerciales à venir ou des 60 derniers jours, pas encore rattachées. Touchez une ligne.</div>`
+      $l.html(`<div class="small text-muted" style="margin-bottom:6px">Formations, constructions, tournées commerciales et prospections à venir ou des 60 derniers jours, pas encore rattachées. Touchez une ligne.</div>`
         + (lignes.map((t) => `<div class="sa-fic" data-choisir="${sa_esc(t.tache)}" style="cursor:pointer;border-bottom:1px solid #f1f5f9;padding:7px 2px">${sa_esc(t.icone)}
             <span><b>${sa_esc(t.libelle)}</b><br><span class="small text-muted">${t.date ? sa_esc(sa_jour(t.date) + " " + sa_date(t.date)) : "sans date"}${t.heure ? " · " + sa_esc(t.heure) : ""}
               · 👤 ${sa_esc(t.employe_nom)}${(t.avec || []).length ? " + " + sa_esc(t.avec.join(", ")) : ""} · ${t.faite ? "✅ terminée" : "🗓️ " + (t.passee ? "passée, pas clôturée" : "prévue")} · ${sa_esc(t.tache)}</span></span></div>`).join("")
-          || `<div class="small text-muted">Aucune tâche à rattacher. Créez-la d’abord : formation ou construction avec les boutons de l’activité, tournée commerciale depuis Clients B2B.</div>`));
+          || `<div class="small text-muted">Aucune tâche à rattacher. Créez-la d’abord : formation ou construction avec les boutons de l’activité, tournée commerciale depuis Clients B2B, prospection depuis le calendrier.</div>`));
     };
     dlg.fields_dict.mot.$input.on("input", () => { clearTimeout(minuterie); minuterie = setTimeout(charger, 300); });
     $l.on("click", "[data-choisir]", async (e) => {

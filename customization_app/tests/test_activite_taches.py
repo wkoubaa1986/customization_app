@@ -35,6 +35,8 @@ class TestLibelles(unittest.TestCase):
     def test_note_de_cloture(self):
         t = AT.texte_cloture("Formation", "2026-12-21 10:00:00", "Tache-09754", "Jamel Aloui", "  Vanne,\n réglage de la dureté. ")
         self.assertEqual(t, "🎓 Formation du 21/12/2026 terminée (Tache-09754) — Jamel Aloui : Vanne, réglage de la dureté.")
+        self.assertEqual(AT.texte_cloture("Prospection", "2026-12-17 10:00:00", "Tache-4", "Salma", "5/5 appelés · 3 joints"),
+                         "📞 Prospection du 17/12/2026 terminée (Tache-4) — Salma : 5/5 appelés · 3 joints")
         self.assertEqual(AT.texte_cloture("Tournée commerciale", "2026-12-14", "Tache-1", None, ""),
                          "🧭 Tournée commerciale du 14/12/2026 terminée (Tache-1).")
         self.assertEqual(AT.texte_cloture("Autre", "2026-12-17 15:00:00", "Tache-3", "Hedi", "Rangé."),
@@ -91,7 +93,7 @@ class TestTacheAuMagasin(unittest.TestCase):
 
 class TestCablage(unittest.TestCase):
     def test_les_trois_types_demandes(self):
-        self.assertEqual(AT.TYPES_LIABLES, ("Formation", "Construction", "Tournée commerciale"))
+        self.assertEqual(AT.TYPES_LIABLES, ("Formation", "Construction", "Tournée commerciale", "Prospection"))
         # « Autre » se crée depuis l'activité mais ne se propose pas au rattachement : il y en a trop (stock, etc.).
         self.assertEqual(set(AT.ICONES), set(AT.TYPES_LIABLES) | {AT.TYPE_MAGASIN})
         self.assertNotIn(AT.TYPE_MAGASIN, AT.TYPES_LIABLES)
