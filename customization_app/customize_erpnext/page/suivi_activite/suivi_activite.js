@@ -271,6 +271,44 @@ class SuiviActivite {
     </div>`;
   }
 
+  /** ☕ Mettre l’activité au calendrier : une tâche « Autre », au magasin, pour ses employés, son contenu en note. */
+  async tache_magasin(a, apres) {
+    const p = (await frappe.call({ method: AT_API + ".preparer_tache", args: { name: a.name } })).message || {};
+    const equipe = p.employes || [];
+    if (!equipe.length) return frappe.msgprint("Affectez d’abord l’activité à au moins un employé actif, puis enregistrez.");
+    const choisis = new Set(equipe.map((e) => e.name));
+    const dlg = new frappe.ui.Dialog({
+      title: "☕ Tâche au magasin",
+      fields: [
+        { fieldtype: "Date", fieldname: "date", label: "Jour", reqd: 1, default: p.jour || frappe.datetime.add_days(frappe.datetime.get_today(), 1) },
+        { fieldtype: "Column Break" },
+        { fieldtype: "Time", fieldname: "heure", label: "Heure de début", reqd: 1, default: "09:00:00" },
+        { fieldtype: "Column Break" },
+        { fieldtype: "Select", fieldname: "duree", label: "Durée", options: (p.durees || []).join("\n"), default: "1 h", reqd: 1 },
+        { fieldtype: "Section Break" },
+        { fieldtype: "HTML", fieldname: "qui" },
+        { fieldtype: "Small Text", fieldname: "note", label: "Note de la tâche (ce que l’employé lit)", default: p.note || a.titre, reqd: 1 },
+        { fieldtype: "HTML", fieldname: "aide" }],
+      primary_action_label: "Créer la tâche",
+      primary_action: async (v) => {
+        // L’ordre de l’activité fait foi : le premier coché porte la tâche, les autres sont « En renfort ».
+        const employes = equipe.map((e) => e.name).filter((e) => choisis.has(e));
+        if (!employes.length) return frappe.msgprint("Cochez au moins un employé.");
+        const r = (await frappe.call({ method: AT_API + ".creer_tache", freeze: true,
+          args: { name: a.name, date: v.date, heure: v.heure, duree: v.duree, employes, note: v.note } })).message || {};
+        dlg.hide();
+        frappe.show_alert({ message: `Tâche créée au calendrier : ${r.tache} · ${(r.employes || []).join(", ")}`, indicator: "green" }, 6);
+        if (apres) await apres();
+      },
+    });
+    const $q = dlg.fields_dict.qui.$wrapper;
+    $q.html(`<label class="control-label" style="font-size:12px">Employés <span class="text-muted">— ceux de l’activité, cliquez pour décocher</span></label><div class="sa-chips"></div>`);
+    sa_chips($q.find(".sa-chips"), equipe, choisis);
+    dlg.fields_dict.aide.$wrapper.html(`<div class="small text-muted">Type « Autre », au magasin, sans client. Une seule tâche : ${equipe.length > 1 ? "le premier employé coché la porte, les autres y sont « En renfort »." : "pour " + sa_esc(equipe[0].employee_name) + "."} À la clôture, le compte rendu revient en note dans l’activité.</div>`);
+    dlg.show();
+    dlg.$wrapper.find("textarea[data-fieldname=note]").attr("rows", 7);
+  }
+
   /** 🔗 Rattacher une tâche existante du calendrier (formation, construction, tournée commerciale) à l’activité. */
   rattacher_tache(a, apres) {
     const dlg = new frappe.ui.Dialog({
@@ -395,10 +433,11 @@ class SuiviActivite {
             · 👤 ${sa_esc(t.employe_nom)}${(t.avec || []).length ? " + " + sa_esc(t.avec.join(", ")) : ""} · ${etat_tache(t)}</span>
           ${a.peut_lier ? `<span class="sup" data-detacher="${sa_esc(t.tache)}" data-libelle="${sa_esc(t.libelle)}" title="Détacher de l’activité (la tâche reste au calendrier)">✕</span>` : ""}</div>`).join("");
       const section_taches = (a.taches || []).length || a.peut_lier ? `<div class="sa-section"><h6>📅 Tâches du calendrier
-            ${a.peut_lier ? `<button type="button" class="btn btn-default btn-xs" data-lier="Formation">🎓 Formation</button>
+            ${a.peut_lier ? `<button type="button" class="btn btn-default btn-xs" data-lier="magasin">☕ Tâche au magasin</button>
+            <button type="button" class="btn btn-default btn-xs" data-lier="Formation">🎓 Formation</button>
             <button type="button" class="btn btn-default btn-xs" data-lier="Construction">🔧 Construction</button>
             <button type="button" class="btn btn-default btn-xs" data-lier="existante">🔗 Rattacher une tâche</button>` : ""}</h6>
-          ${taches || `<div class="small text-muted">Aucune tâche rattachée. Une formation, une construction ou une tournée commerciale peut être liée à cette activité : son compte rendu reviendra ici en note à la clôture.</div>`}</div>` : "";
+          ${taches || `<div class="small text-muted">Aucune tâche rattachée. « ☕ Tâche au magasin » met cette activité au calendrier de ses employés ; une formation, une construction ou une tournée commerciale peut aussi lui être liée. Le compte rendu reviendra ici en note à la clôture.</div>`}</div>` : "";
       const photos = (a.fichiers || []).filter((f) => f.photo);
       const docs = (a.fichiers || []).filter((f) => !f.photo);
       const notes = (a.notes || []).slice().reverse();
@@ -473,6 +512,7 @@ class SuiviActivite {
     $z.on("click", "[data-lier]", async (e) => {
       const quoi = $(e.currentTarget).attr("data-lier");
       if (quoi === "existante") return this.rattacher_tache(a, recharger);
+      if (quoi === "magasin") return this.tache_magasin(a, recharger);
       // La fenêtre de l’onglet Formations, avec l’activité déjà choisie : la tâche naît rattachée.
       if (!this.formations.data) await this.formations.charger(true);
       this.formations.demander(quoi, { activite: a.name, sujet: quoi === "Formation" ? a.titre : "", apres: recharger });

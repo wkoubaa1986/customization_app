@@ -9,6 +9,10 @@ employés de l'activité voient ses tâches (date, employé, état).
 - Depuis une activité : « 🎓 Formation » / « 🔧 Construction » créent la tâche déjà rattachée (`formations.demander`),
   « 🔗 Rattacher » prend une tâche existante — formation, construction ou tournée commerciale (la tournée se crée
   depuis Clients B2B, avec ses clients).
+- « ☕ Tâche au magasin » (sa demande suivante : « créer une tâche de travail Autre, lieu Magasin, avec ce qu'il y a
+  dans la tâche en note, avec le ou les employés ») : `creer_tache` pose au calendrier UNE tâche de type « Autre », sans
+  adresse (au magasin, comme une vérification de stock), le premier employé en « Employé », les autres « En renfort »,
+  le contenu de l'activité dans la note.
 - À la clôture de la tâche, son compte rendu revient en NOTE dans l'activité (`on_tache_update`). Aucune étape n'est
   cochée et l'avancement ne bouge pas : c'est l'employé ou le responsable qui juge où en est l'activité.
 - Rien n'est écrit tant que la colonne n'existe pas (avant le migrate).
@@ -23,7 +27,10 @@ DOCTYPE_TACHE = "Tache de travail"
 DOCTYPE_ACTIVITE = "Activite Employe"
 CHAMP = "activite"
 TYPES_LIABLES = ("Formation", "Construction", "Tournée commerciale")
-ICONES = {"Formation": "🎓", "Construction": "🔧", "Tournée commerciale": "🧭"}
+TYPE_MAGASIN = "Autre"       # la tâche créée depuis l'activité ; jamais proposée au rattachement (trop de tâches « Autre »)
+ICONES = {"Formation": "🎓", "Construction": "🔧", "Tournée commerciale": "🧭", TYPE_MAGASIN: "☕"}
+DUREES_MAGASIN = {"30 min": 30, "1 h": 60, "2 h": 120, "3 h": 180, "4 h": 240, "Journée (8 h)": 480}
+LONGUEUR_SUJET = 1500
 JOURS_PASSES = 60            # une tâche plus ancienne n'est plus proposée au rattachement
 LONGUEUR_NOTE = 1200
 
@@ -48,10 +55,13 @@ def _noms_employes(employes) -> dict:
 
 def libelle_tache(type_tache: str, sujet: str | None, nom_employe: str | None) -> str:
     """Ce qu'on lit sur une ligne : le sujet de la tâche sans l'icône déjà affichée, sinon le type et l'employé."""
-    sujet = (sujet or "").strip()
+    # La première ligne seulement : la note d'une tâche au magasin reprend toute l'activité.
+    sujet = next((l.strip() for l in (sujet or "").splitlines() if l.strip()), "")
     icone = ICONES.get(type_tache, "")
     if icone and sujet.startswith(icone):
         sujet = sujet[len(icone):].strip()
+    if len(sujet) > 110:
+        sujet = sujet[:109].rstrip() + "…"
     return sujet or " — ".join(x for x in (type_tache, nom_employe) if x)
 
 
@@ -173,12 +183,95 @@ def detacher_tout(activite: str):
         frappe.db.sql(f"update `tab{DOCTYPE_TACHE}` set `{CHAMP}` = null where `{CHAMP}` = %s", activite)
 
 
+# --------------------------------------------------------------------------- tâche au magasin
+
+def note_activite(titre: str, description: str | None, etapes: list) -> str:
+    """PURE. Ce que l'employé lit sur sa tâche : l'activité, sa description, ce qui reste à faire.
+    `etapes` : [{libelle, fait}]."""
+    lignes = [(titre or "").strip()]
+    description = (description or "").strip()
+    if description:
+        lignes += ["", description]
+    restantes = [(e.get("libelle") or "").strip() for e in etapes or [] if not cint(e.get("fait")) and (e.get("libelle") or "").strip()]
+    if restantes:
+        lignes += ["", "À faire :"] + ["- " + l for l in restantes]
+    texte = "\n".join(lignes).strip()
+    return texte if len(texte) <= LONGUEUR_SUJET else texte[:LONGUEUR_SUJET].rstrip() + "…"
+
+
+def titre_magasin(titre_activite: str, noms: list) -> str:
+    """PURE. La tuile du calendrier : l'activité, le lieu, qui la fait."""
+    titre_activite = " ".join((titre_activite or "").split())
+    if len(titre_activite) > 70:
+        titre_activite = titre_activite[:69].rstrip() + "…"
+    lignes = ["%s %s" % (ICONES[TYPE_MAGASIN], titre_activite), "Magasin", noms[0] if noms else ""]
+    if len(noms) > 1:
+        lignes.append("avec " + ", ".join(noms[1:]))
+    return "\n".join(l for l in lignes if l)
+
+
+@frappe.whitelist()
+def preparer_tache(name):
+    """Ce que la fenêtre « ☕ Tâche au magasin » propose : les employés de l'activité, sa note, les durées."""
+    from customization_app import suivi_activite as SA
+
+    _responsable()
+    doc = frappe.get_doc(DOCTYPE_ACTIVITE, _activite(name))
+    actifs = SA.employes_actifs([r.employe for r in doc.affectations])
+    return {"employes": [{"name": r.employe, "employee_name": actifs[r.employe].employee_name}
+                         for r in doc.affectations if r.employe in actifs],
+            "note": note_activite(doc.titre, doc.description, [{"libelle": e.libelle, "fait": e.fait} for e in doc.etapes]),
+            # Demain à l'heure du site : le navigateur d'un compte réglé sur un autre fuseau se trompe de jour.
+            "durees": list(DUREES_MAGASIN), "jour": add_days(nowdate(), 1), "pret": pret()}
+
+
+@frappe.whitelist(methods=["POST"])
+def creer_tache(name, date, heure, duree, employes, note=None):
+    """Crée au calendrier la tâche « Autre » de l'activité, au magasin : le premier employé la porte, les autres sont
+    « En renfort ». Elle naît rattachée ; sa clôture renvoie le compte rendu dans l'activité."""
+    from customization_app import suivi_activite as SA
+
+    activite = verifier_activite(name)
+    if duree not in DUREES_MAGASIN:
+        frappe.throw(_("Durée inconnue : {0}.").format(duree))
+    if not date or getdate(date) < getdate(nowdate()):
+        frappe.throw(_("Choisissez une date à partir d’aujourd’hui."))
+    employes = frappe.parse_json(employes) if isinstance(employes, str) else (employes or [])
+    employes = [e for e in dict.fromkeys(employes) if e]
+    if not employes:
+        frappe.throw(_("Cochez au moins un employé."))
+    actifs = SA.employes_actifs(employes)
+    if set(employes) - set(actifs):
+        frappe.throw(_("Un employé est inactif ou son compte est désactivé. Choisissez un employé actif."))
+    doc = frappe.get_doc(DOCTYPE_ACTIVITE, activite)
+    note = (note or "").strip() or note_activite(doc.titre, doc.description, [{"libelle": e.libelle, "fait": e.fait} for e in doc.etapes])
+    heure = str(heure or "09:00:00")
+    debut = get_datetime("%s %s" % (getdate(date), heure if len(heure) > 5 else heure + ":00"))
+    noms = [actifs[e].employee_name for e in employes]
+    tache = frappe.get_doc({
+        "doctype": DOCTYPE_TACHE, "custom_type_dintervention": TYPE_MAGASIN, "custom_choix_du_staff": employes[0],
+        "starts_on": debut, "ends_on": frappe.utils.add_to_date(debut, minutes=DUREES_MAGASIN[duree]), "status": "Open",
+        "subject": note[:LONGUEUR_SUJET + 1], "titre": titre_magasin(doc.titre, noms),
+        "renfort": [{"employe": e} for e in employes[1:]], CHAMP: activite,
+    })
+    try:
+        from customization_app.api import compute_tache_color
+        tache.color = compute_tache_color(tache)
+    except Exception:
+        pass
+    tache.flags.duree_fixee = True          # sinon la durée du type « Autre » (2 h) remplace celle demandée
+    tache.flags.ignore_permissions = True
+    tache.insert()
+    return {"tache": tache.name, "date": str(debut.date()), "heure": debut.strftime("%H:%M"), "employes": noms}
+
+
 # --------------------------------------------------------------------------- retour dans l'activité
 
 def texte_cloture(type_tache: str, date, tache: str, nom_employe: str | None, compte_rendu: str | None) -> str:
     """La note écrite dans l'activité quand la tâche est clôturée."""
     quand = getdate(date).strftime("%d/%m/%Y") if date else ""
-    tete = "%s %s%s terminée (%s)" % (ICONES.get(type_tache, "📅"), type_tache, " du " + quand if quand else "", tache)
+    nom_type = "Tâche au magasin" if type_tache == TYPE_MAGASIN else type_tache
+    tete = "%s %s%s terminée (%s)" % (ICONES.get(type_tache, "📅"), nom_type, " du " + quand if quand else "", tache)
     if nom_employe:
         tete += " — " + nom_employe
     compte_rendu = " ".join((compte_rendu or "").split())

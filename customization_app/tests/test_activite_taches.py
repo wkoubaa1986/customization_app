@@ -28,11 +28,17 @@ class TestLibelles(unittest.TestCase):
         self.assertEqual(AT.libelle_tache("Construction", "", "Sadok Bouziri"), "Construction — Sadok Bouziri")
         self.assertEqual(AT.libelle_tache("Construction", None, None), "Construction")
 
+    def test_la_premiere_ligne_seulement(self):
+        self.assertEqual(AT.libelle_tache("Autre", "\nRanger la réserve\n\nÉtagères du fond.\n- Trier", "Hedi"), "Ranger la réserve")
+        self.assertLessEqual(len(AT.libelle_tache("Autre", "x" * 400, None)), 110)
+
     def test_note_de_cloture(self):
         t = AT.texte_cloture("Formation", "2026-12-21 10:00:00", "Tache-09754", "Jamel Aloui", "  Vanne,\n réglage de la dureté. ")
         self.assertEqual(t, "🎓 Formation du 21/12/2026 terminée (Tache-09754) — Jamel Aloui : Vanne, réglage de la dureté.")
         self.assertEqual(AT.texte_cloture("Tournée commerciale", "2026-12-14", "Tache-1", None, ""),
                          "🧭 Tournée commerciale du 14/12/2026 terminée (Tache-1).")
+        self.assertEqual(AT.texte_cloture("Autre", "2026-12-17 15:00:00", "Tache-3", "Hedi", "Rangé."),
+                         "☕ Tâche au magasin du 17/12/2026 terminée (Tache-3) — Hedi : Rangé.")
         longue = AT.texte_cloture("Construction", None, "Tache-2", "Sadok", "x" * 5000)
         self.assertTrue(longue.startswith("🔧 Construction terminée (Tache-2) — Sadok : "))
         self.assertTrue(longue.endswith("…"))
@@ -45,10 +51,50 @@ class TestLibelles(unittest.TestCase):
         self.assertIn('repere="terminée (%s)" % doc.name', inspect.getsource(AT.on_tache_update))
 
 
+class TestTacheAuMagasin(unittest.TestCase):
+    """Wassim, 12/12/2026 : « créer une tâche de travail Autre, lieu Magasin, avec ce qu'il y a dans la tâche en note,
+    avec le ou les employés »."""
+
+    def test_la_note_reprend_l_activite_et_ce_qui_reste_a_faire(self):
+        note = AT.note_activite(" Ranger la réserve ", "Étagères du fond.\nÉtiqueter.", [
+            {"libelle": "Vider", "fait": 1}, {"libelle": " Trier ", "fait": 0}, {"libelle": "", "fait": 0}, {"libelle": "Étiqueter"}])
+        self.assertEqual(note, "Ranger la réserve\n\nÉtagères du fond.\nÉtiqueter.\n\nÀ faire :\n- Trier\n- Étiqueter")
+        self.assertEqual(AT.note_activite("Seul le titre", None, []), "Seul le titre")
+        self.assertEqual(AT.note_activite("Tout est fait", "", [{"libelle": "a", "fait": 1}]), "Tout est fait")
+        longue = AT.note_activite("T", "x" * 5000, [])
+        self.assertEqual(len(longue), AT.LONGUEUR_SUJET + 1)
+        self.assertTrue(longue.endswith("…"))
+
+    def test_la_tuile_du_calendrier(self):
+        self.assertEqual(AT.titre_magasin("Ranger la réserve", ["Hedi ibidhii"]), "☕ Ranger la réserve\nMagasin\nHedi ibidhii")
+        self.assertEqual(AT.titre_magasin("Ranger  la\nréserve", ["Hedi", "Salma", "Badis"]), "☕ Ranger la réserve\nMagasin\nHedi\navec Salma, Badis")
+        self.assertLessEqual(len(AT.titre_magasin("x" * 300, ["A"]).split("\n")[0]), 73)
+
+    def test_une_seule_tache_le_premier_la_porte_les_autres_en_renfort(self):
+        source = inspect.getsource(AT.creer_tache)
+        for attendu in ('"custom_type_dintervention": TYPE_MAGASIN', '"custom_choix_du_staff": employes[0]',
+                        '"renfort": [{"employe": e} for e in employes[1:]]', "CHAMP: activite", "duree_fixee = True",
+                        "verifier_activite(name)"):
+            self.assertIn(attendu, source)
+        # au magasin : ni client ni adresse, comme une vérification de stock — elle ne compte pas comme une visite
+        for absent in ("select_address", "custom_client", "secteur"):
+            self.assertNotIn(absent, source)
+        self.assertEqual(AT.TYPE_MAGASIN, "Autre")
+        self.assertEqual(AT.DUREES_MAGASIN["1 h"], 60)
+
+    def test_l_ecran_de_la_tache_au_magasin(self):
+        with open(os.path.join(BASE, "customize_erpnext", "page", "suivi_activite", "suivi_activite.js"), encoding="utf-8") as f:
+            js = f.read()
+        for attendu in ('data-lier="magasin"', "tache_magasin(a, recharger)", '".preparer_tache"', '".creer_tache"'):
+            self.assertIn(attendu, js)
+
+
 class TestCablage(unittest.TestCase):
     def test_les_trois_types_demandes(self):
         self.assertEqual(AT.TYPES_LIABLES, ("Formation", "Construction", "Tournée commerciale"))
-        self.assertEqual(set(AT.ICONES), set(AT.TYPES_LIABLES))
+        # « Autre » se crée depuis l'activité mais ne se propose pas au rattachement : il y en a trop (stock, etc.).
+        self.assertEqual(set(AT.ICONES), set(AT.TYPES_LIABLES) | {AT.TYPE_MAGASIN})
+        self.assertNotIn(AT.TYPE_MAGASIN, AT.TYPES_LIABLES)
 
     def test_le_champ_de_la_tache(self):
         with open(os.path.join(BASE, "customize_erpnext", "doctype", "tache_de_travail", "tache_de_travail.json"), encoding="utf-8") as f:
