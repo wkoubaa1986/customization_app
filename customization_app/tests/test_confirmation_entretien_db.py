@@ -62,6 +62,28 @@ class TestPresence(unittest.TestCase):
         self.assertEqual(t.status, "Open")
         self.assertEqual(t.starts_on, self.t.starts_on)
 
+    def verifier_type_a_trois_jours(self, nature):
+        frappe.db.set_value(G.TACHE, self.nom, dict(custom_type_dintervention=nature, creation=self.jour))
+        self.t = frappe.get_doc(G.TACHE, self.nom)
+        self.code = E.code_pour(self.t, "20000000")
+        self.assertIn(self.nom, [t.name for t in E.candidats(self.cfg, self.jour)])
+        self.inviter()
+        self.assertEqual(G.etat(self.code)["type_intervention"], nature)
+        jour_appel = E.jour_appel(self.visite, self.cfg.appels)
+        self.assertIn((self.nom, nature), [(l["tache"], l["type"]) for l in E.liste_appels(self.cfg, jour_appel)])
+        self.assertEqual(E.etats([self.nom])[self.nom], "Non confirmé")
+        frappe.set_user("Guest")
+        self.assertTrue(G.repondre_entretien(self.code, "confirmer")["confirme"])
+        frappe.set_user("Administrator")
+        self.assertEqual(E.etats([self.nom])[self.nom], "Confirmé")
+        self.assertNotIn(self.nom, [l["tache"] for l in E.liste_appels(self.cfg, jour_appel)])
+
+    def test_reparation_a_trois_jours(self):
+        self.verifier_type_a_trois_jours("Réparation")
+
+    def test_installation_a_trois_jours(self):
+        self.verifier_type_a_trois_jours("Installation")
+
     def test_gps_puis_presence_et_relance_meme_code(self):
         nom = self.inviter()
         self.assertTrue(G.confirmer(self.code, 36.82, 10.19, "gps", 20)["ok"])
@@ -104,6 +126,7 @@ class TestPresence(unittest.TestCase):
             (G.DEMANDE, nom, "etat_sms", "Envoyé"),
             ("Customer", self.nom, "custom_liste_telephone", "20000001"),
             (G.TACHE, self.nom, "status", "Cancelled"),
+            (G.TACHE, self.nom, "custom_type_dintervention", "Installation"),
             (G.TACHE, self.nom, "starts_on", f"{self.visite + timedelta(days=1)} 11:30:00"),
         ):
             original = frappe.db.get_value(dt, cle, champ)

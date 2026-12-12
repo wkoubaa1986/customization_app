@@ -656,10 +656,12 @@
     rendre_bandeau_agent();
     montrer("etape-rdv");
     // Depuis /position, après l’identification habituelle, uniquement parmi les RDV de cette séance.
-    const jourEntretien = new URLSearchParams(location.hash.slice(1)).get("entretien");
-    if (!jeton_agent && jourEntretien) {
-      const rdvs = (seance.rendez_vous || []).filter(r => r.modifiable && r.type === "Entretien"
-        && (r.date || "").slice(0, 10) === jourEntretien);
+    const cible = new URLSearchParams(location.hash.slice(1));
+    const jourRdv = cible.get("rdv") || cible.get("entretien");
+    const typeRdv = cible.get("rdv") ? cible.get("type") : "Entretien";
+    if (!jeton_agent && jourRdv && ["Entretien","Réparation","Installation"].includes(typeRdv)) {
+      const rdvs = (seance.rendez_vous || []).filter(r => r.modifiable && r.type === typeRdv
+        && (r.date || "").slice(0, 10) === jourRdv);
       document.querySelector('[data-onglet="panneau-historique"]').click();
       if (rdvs.length === 1) {
         const bouton = Array.from($("panneau-historique").querySelectorAll("[data-move]"))

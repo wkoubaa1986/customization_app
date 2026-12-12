@@ -355,7 +355,7 @@ def executer(envoyer: bool = True, confirmation=None) -> dict:
         cfg = entretien.reglages({})
     if cfg.actif:
         resultat["simulation"] = resultat["simulation"] or entretien.gps._dev()
-        # Priorité aux autres types s’il y a aussi un entretien pour le même client.
+        # Priorité aux rappels ordinaires pour un même client.
         demain = sorted(demain, key=entretien.eligible)
     # La veille passe avant les sollicitations plus lointaines. Une seule demande
     # de présence par client ce soir, même si le cron est rejoué.

@@ -1283,9 +1283,9 @@ def employes_du_jour(date):
     horaires = _horaires_rdv()
     detail = _taches_par_employe(jour, dict(cfg, **horaires), autorises)
     # Affichage seul. Ni le solveur ni l’application ne dépendent de la réponse du client.
-    from customization_app.confirmation_entretien import etats
+    from customization_app.confirmation_entretien import TYPES_CONFIRMATION, etats
 
-    confirmations = etats({t["tache"] for lignes in detail.values() for t in lignes if t["type"] == "Entretien"})
+    confirmations = etats({t["tache"] for lignes in detail.values() for t in lignes if t["type"] in TYPES_CONFIRMATION})
     for lignes in detail.values():
         for t in lignes:
             if t["tache"] in confirmations:

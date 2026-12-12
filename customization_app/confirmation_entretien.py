@@ -1,4 +1,4 @@
-"""Présence aux entretiens : le lien de /position et la file de l’onglet Appels.
+"""Confirmation des rendez-vous par le lien de /position et la file de l’onglet Appels.
 
 La réponse appartient au créneau de la tâche. La position et la confirmation
 peuvent être données dans n’importe quel ordre. Aucune des deux ne déplace
@@ -19,6 +19,8 @@ from frappe.utils import cint, get_datetime, getdate, now_datetime
 from customization_app import collecte_position as gps
 from customization_app import modeles_sms, rappel_rdv as rappels
 
+# Les noms des champs et des API restent compatibles avec les premiers liens d'entretien.
+TYPES_CONFIRMATION = ("Entretien", "Réparation", "Installation")
 CONFIRME = "Confirmé"
 DEPLACER = "À déplacer"
 VERDICTS = (CONFIRME, DEPLACER, "Annule", "Ne répond pas")
@@ -43,10 +45,11 @@ def reglages(config=None):
 
 
 def eligible(t):
-    return bool(t.get("status") == "Open" and t.get("custom_type_dintervention") == "Entretien"
+    """Trois jours civils inclus, indépendamment de l’heure de création ou de la visite."""
+    return bool(t.get("status") == "Open" and t.get("custom_type_dintervention") in TYPES_CONFIRMATION
                 and t.get("custom_client") and t.get("dans_local") != "Oui"
                 and t.get("creation") and t.get("starts_on")
-                and (getdate(t.get("starts_on")) - getdate(t.get("creation"))).days > 3)
+                and (getdate(t.get("starts_on")) - getdate(t.get("creation"))).days >= 3)
 
 
 def etat(t):
@@ -62,7 +65,7 @@ def etats(noms):
     if not noms or not reglages().actif:
         return {}
     return {t.name: etat(t) for t in frappe.get_all(gps.TACHE, filters={"name": ["in", list(noms)],
-            "custom_type_dintervention": "Entretien", "status": "Open"}, fields=CHAMPS,
+            "custom_type_dintervention": ["in", TYPES_CONFIRMATION], "status": "Open"}, fields=CHAMPS,
             limit_page_length=0) if eligible(t)}
 
 
@@ -78,7 +81,7 @@ def _creneau(t):
 def avant_enregistrement(doc):
     """Un formulaire (ou une copie) ne peut ni fabriquer ni rétablir une ancienne réponse."""
     avant = doc.get_doc_before_save()
-    if not any(t and t.get("custom_type_dintervention") == "Entretien" for t in (avant, doc)):
+    if not any(t and t.get("custom_type_dintervention") in TYPES_CONFIRMATION for t in (avant, doc)):
         return
     change = avant and (_creneau(avant) != _creneau(doc) or any(
         (avant.get(k) or "") != (doc.get(k) or "")
@@ -101,7 +104,7 @@ def annonce(t):
 
 def _contexte(t, numero):
     # Le GPS peut changer après l’envoi. Ne pas l’inclure dans la preuve de présence.
-    return gps._hash("entretien", t.name, str(t.creation), t.custom_client, t.get("select_address") or "",
+    return gps._hash(t.custom_type_dintervention.lower(), t.name, str(t.creation), t.custom_client, t.get("select_address") or "",
                      _creneau(t), t.get("cycle_entretien") or "", numero)
 
 
@@ -159,7 +162,7 @@ def liste_appels(cfg, jour):
         return []
     debut = jour + timedelta(days=cfg.appels)
     fin = debut + timedelta(days=1 if jour.weekday() == 5 else 0)
-    taches = frappe.get_list(gps.TACHE, filters={"status": "Open", "custom_type_dintervention": "Entretien",
+    taches = frappe.get_list(gps.TACHE, filters={"status": "Open", "custom_type_dintervention": ["in", TYPES_CONFIRMATION],
         "starts_on": ["between", [f"{debut} 00:00:00", f"{fin} 23:59:59"]]},
         fields=CHAMPS + ["modified", "nom_client", "tel"], order_by="starts_on asc, name asc", limit_page_length=0)
     taches = [t for t in taches if a_appeler(t, jour, cfg.appels)]
@@ -167,7 +170,7 @@ def liste_appels(cfg, jour):
         return []
     telephones = dict(frappe.get_all("Customer", filters={"name": ["in", [t.custom_client for t in taches]]},
                                      fields=["name", "custom_liste_telephone"], as_list=True, limit_page_length=0))
-    return sorted([dict(tache=t.name, version=str(t.modified), client=t.nom_client or t.custom_client,
+    return sorted([dict(tache=t.name, type=t.custom_type_dintervention, version=str(t.modified), client=t.nom_client or t.custom_client,
                         telephone=telephones.get(t.custom_client) or t.tel or "", date=str(t.starts_on)[:16],
                         verdict=t.confirmation_entretien or "", demande=bool(t.deplacement_demande_le))
                    for t in taches], key=lambda l: (not l["demande"], bool(l["verdict"]), l["date"]))
@@ -197,7 +200,7 @@ def candidats(cfg, jour):
         if delai == 1:
             continue
         date = jour + timedelta(days=delai)
-        for t in rappels._taches({"status": "Open", "custom_type_dintervention": "Entretien",
+        for t in rappels._taches({"status": "Open", "custom_type_dintervention": ["in", TYPES_CONFIRMATION],
                 "starts_on": ["between", [f"{date} 00:00:00", f"{date} 23:59:59"]]}):
             if eligible(t):
                 yield t
@@ -221,10 +224,11 @@ def message(t, veille, url=None):
         if not analyse["unicode"] and analyse["longueur"] <= 306:
             return analyse["texte"]
         nom, numero = rappels._technicien(t)
-        court = f"Aqua World - Entretien demain {getdate(t.starts_on):%d/%m} vers {get_datetime(t.starts_on):%H:%M}."
+        court = f"Aqua World - {t.custom_type_dintervention} demain {getdate(t.starts_on):%d/%m} vers {get_datetime(t.starts_on):%H:%M}."
         textes = [f"{court}\nTechnicien {nom} {numero}".strip(), court] if nom or numero else [court]
     else:
-        textes = [f"Aqua World - Rappel de votre entretien du {getdate(t.starts_on):%d/%m}, {annonce(t)}."]
+        nature = t.custom_type_dintervention.lower()
+        textes = [f"Aqua World - Rappel de votre {nature} du {getdate(t.starts_on):%d/%m}, {annonce(t)}."]
     for texte in textes:
         analyse = modeles_sms.analyser(texte + suffixe)
         if not analyse["unicode"] and analyse["longueur"] <= 306:
@@ -298,7 +302,8 @@ def traiter(tache, cfg, jour, envoyer, resultat):
     if rappels._deja_envoye(tache, str(jour)):
         return sauter("Rappel déjà envoyé aujourd’hui")
     t = frappe.get_doc(gps.TACHE, tache.name, for_update=envoyer)
-    if (not eligible(t) or getdate(t.starts_on) != getdate(tache.starts_on)
+    if (not eligible(t) or t.custom_type_dintervention != tache.custom_type_dintervention
+            or getdate(t.starts_on) != getdate(tache.starts_on)
             or t.custom_client != tache.custom_client):
         return sauter("Rendez-vous modifié")
     # Si le lien ne s’applique pas, le rappel ordinaire utilise aussi les valeurs relues sous verrou.
@@ -306,7 +311,7 @@ def traiter(tache, cfg, jour, envoyer, resultat):
         for champ in ("starts_on", "custom_choix_du_staff", "nom_client"):
             tache[champ] = t.get(champ)
     if etat(t) == CONFIRME or (veille and cfg.second != 1):
-        return False if veille else sauter("Entretien déjà confirmé")
+        return False if veille else sauter("Rendez-vous déjà confirmé")
     numero = gps._mobile(t.custom_client, verrou=envoyer)
     if not numero or t.custom_client in gps._conflits(gps._visites(getdate(t.starts_on))):
         # La file d’appels n’exige aucun mobile. Ne jamais adresser le lien à plusieurs destinataires.
@@ -324,7 +329,7 @@ def traiter(tache, cfg, jour, envoyer, resultat):
             rappels._tracer(t, str(jour), invitation.trace, [numero], simule)
         else:
             frappe.get_doc(dict(doctype="Comment", comment_type="Info", reference_doctype=gps.TACHE,
-                reference_name=t.name, content="Confirmation d’entretien par SMS du %s%s" % (
+                reference_name=t.name, content="Confirmation de rendez-vous par SMS du %s%s" % (
                     jour, " (simulation)" if simule else ""))).insert(ignore_permissions=True)
         frappe.db.commit()
     resultat["envoyes"].append(dict(tache=t.name, client=t.nom_client or t.custom_client, numeros=[numero],

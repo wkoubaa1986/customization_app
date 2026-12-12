@@ -97,14 +97,14 @@
   {
    "fieldname": "section_confirmation_entretien",
    "fieldtype": "Section Break",
-   "label": "Confirmation des entretiens"
+   "label": "Confirmation des rendez-vous"
   },
   {
    "fieldname": "confirmation_entretien_active",
    "fieldtype": "Check",
-   "label": "Demander la confirmation des entretiens",
+   "label": "Demander la confirmation des rendez-vous",
    "default": "0",
-   "description": "Entretiens à domicile pris plus de trois jours à l’avance. Les SMS partent à 20 h. Un seul lien permet aussi de préciser la position si la collecte est active. Aucun envoi sur le DEV."
+   "description": "Entretiens, réparations et installations chez le client réservés au moins trois jours à l’avance. Les SMS partent à 20 h. Un seul lien permet aussi de préciser la position si la collecte est active. Aucun envoi sur le DEV."
   },
   {
    "fieldname": "confirmation_premier_jours",
@@ -366,7 +366,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 20:45:00.000000",
+ "modified": "2026-12-12 21:32:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Portail RDV",

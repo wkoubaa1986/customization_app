@@ -421,7 +421,8 @@ def etat(code=None):
 
         cfg = entretien.reglages()
         if cfg.actif:
-            return dict(reponse, entretien=True, visite=str(getdate(d.visite)), position=position,
+            return dict(reponse, entretien=True, type_intervention=t.custom_type_dintervention,
+                        visite=str(getdate(d.visite)), position=position,
                         plage=entretien.annonce(t), magasin=cfg.magasin, confirme=entretien.etat(t) == entretien.CONFIRME,
                         deplacer=bool(t.deplacement_demande_le))
     return reponse if position else {"erreur": INVALIDE}

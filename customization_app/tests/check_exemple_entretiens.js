@@ -51,6 +51,8 @@ async function chargerBloc(dev, recherche, active = false) {
   const lien = "?exemple_entretiens=1";
   const essai = await chargerBloc(1, lien);
   assert.match(essai.contenu, /Clients fictifs/);
+  assert.match(essai.elements[".pa-actions"].innerHTML, /Rendez-vous à confirmer · 3/);
+  for (const type of ["Entretien", "Installation", "Réparation"]) assert.ok(essai.contenu.includes(type));
   assert.match(essai.contenu, /2026-12-14 à 14:00/);
   assert.doesNotMatch(essai.contenu, /href=|tel:/);
   for (const verdict of ["À déplacer", "Ne répond pas", "Annule"]) {
@@ -63,7 +65,7 @@ async function chargerBloc(dev, recherche, active = false) {
   assert.match(essai.elements[".pa-actions"].innerHTML, /confirmer · 2/);
   await essai.choisir("Confirmé");
   await essai.choisir("Confirmé");
-  assert.match(essai.contenu, /Aucun entretien/);
+  assert.match(essai.contenu, /Aucun rendez-vous/);
   essai.recommencer();
   assert.match(essai.contenu, /Inès/);
   assert.deepEqual(essai.appels, []);

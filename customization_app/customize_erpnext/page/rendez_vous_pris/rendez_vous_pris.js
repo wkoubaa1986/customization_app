@@ -139,13 +139,13 @@ frappe.pages["rendez-vous-pris"].on_page_load = function (wrapper) {
     $("#rv-kpis", wrapper).html(
       carte("", "Tous les rendez-vous", t.total, "", t.annules, a.total) +
       d.canaux.map((c) => carte(c.cle, c.libelle, t[c.cle], pct(t[c.cle], t.total), d.annules[c.cle], a[c.cle])).join(""));
-    const entretiens = d.confirmations || [];
-    const confirmes = entretiens.filter(x => x.etat === "Confirmé").length;
-    $("#rv-confirmations", wrapper).html(entretiens.length ? `<details class="rv-card">
-      <summary>Entretiens ouverts pris plus de trois jours à l’avance · <b>${confirmes} confirmés</b> · ${entretiens.length - confirmes} non confirmés</summary>
-      <div style="max-height:270px;overflow:auto">${entretiens.map(x => `<div>
+    const confirmations = d.confirmations || [];
+    const confirmes = confirmations.filter(x => x.etat === "Confirmé").length;
+    $("#rv-confirmations", wrapper).html(confirmations.length ? `<details class="rv-card">
+      <summary>Rendez-vous à domicile pris au moins trois jours à l’avance · <b>${confirmes} confirmés</b> · ${confirmations.length - confirmes} non confirmés</summary>
+      <div style="max-height:270px;overflow:auto">${confirmations.map(x => `<div>
         <a href="/app/tache-de-travail/${encodeURIComponent(x.tache)}" target="_blank" rel="noopener">${esc(x.tache)}</a>
-        · ${esc(x.etat)}</div>`).join("")}</div></details>` : "");
+        · ${esc(x.type)} · ${esc(x.etat)}</div>`).join("")}</div></details>` : "");
     // La répartition d’un coup d’œil : une seule barre, trois segments.
     $("#rv-part", wrapper).html(t.total ? d.canaux.filter((c) => t[c.cle]).map((c) =>
       `<div style="flex:${t[c.cle]} 0 0;background:var(--rv-${c.cle})" title="${esc(c.libelle)} : ${t[c.cle]} (${pct(t[c.cle], t.total)})"></div>`

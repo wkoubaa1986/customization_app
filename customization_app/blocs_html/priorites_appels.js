@@ -12,9 +12,9 @@ function recommencerExemple() {
   const samedi = new Date(jour + "T12:00:00").getDay() === 6;
   const date = frappe.datetime.add_days(jour, samedi ? 2 : 1).slice(0, 10);
   root_element.__entretiens = [
-    {client:"Inès M.", telephone:"XX XXX 001", date:date + " 14:00", demande:true},
-    {client:"Yassine B.", telephone:"XX XXX 002", date:date + " 10:00"},
-    {client:"Leïla G.", telephone:"XX XXX 003", date:date + " 16:00", verdict:"Ne répond pas"}
+    {client:"Inès M.", type:"Réparation", telephone:"XX XXX 001", date:date + " 14:00", demande:true},
+    {client:"Yassine B.", type:"Entretien", telephone:"XX XXX 002", date:date + " 10:00"},
+    {client:"Leïla G.", type:"Installation", telephone:"XX XXX 003", date:date + " 16:00", verdict:"Ne répond pas"}
   ];
   afficherExemple();
 }
@@ -22,7 +22,7 @@ function recommencerExemple() {
 function afficherExemple() {
   $q(".pa-resume").textContent = "Exemple sur le DEV · Clients fictifs, aucune modification enregistrée.";
   $q(".pa-actions").innerHTML =
-    `<button class="pa-btn" data-act="entretiens">📞 Entretiens à confirmer · ${root_element.__entretiens.length}</button>` +
+    `<button class="pa-btn" data-act="entretiens">📞 Rendez-vous à confirmer · ${root_element.__entretiens.length}</button>` +
     '<button class="pa-btn" data-act="recommencer">Recommencer</button>' +
     '<button class="pa-btn" data-act="quitter">Quitter l’exemple</button>';
   if (dialogue) afficherEntretiens();
@@ -46,11 +46,11 @@ async function charger() {
   $q(".pa-resume").innerHTML =
     `Aujourd’hui : <b>${p.total}</b> action(s) · <b class="rdv">📅 ${p.rdv} rendez-vous pris</b>` +
     (p.rdv_hors ? ` (dont ${p.rdv_hors} hors files)` : "") +
-    (suivante ? ` — 👉 à faire maintenant : <b>${esc(suivante.libelle)}</b>` : p.entretiens?.length ? " — des entretiens restent à confirmer" : " — ✅ toutes les files sont vides");
+    (suivante ? ` — 👉 à faire maintenant : <b>${esc(suivante.libelle)}</b>` : p.entretiens?.length ? " — des rendez-vous restent à confirmer" : " — ✅ toutes les files sont vides");
   root_element.__entretiens = p.entretiens;
   $q(".pa-actions").innerHTML =
-    (p.entretiens ? `<button class="pa-btn" data-act="entretiens">📞 Entretiens à confirmer · ${p.entretiens.length}</button>`
-      : surDev ? '<button class="pa-btn" data-act="exemple">Exemple · Entretiens à confirmer</button>' : "") +
+    (p.entretiens ? `<button class="pa-btn" data-act="entretiens">📞 Rendez-vous à confirmer · ${p.entretiens.length}</button>`
+      : surDev ? '<button class="pa-btn" data-act="exemple">Exemple · Rendez-vous à confirmer</button>' : "") +
     (p.tableau ? `<button class="pa-btn" data-act="tableau">📊 Tableau des appels</button>` : "") +
     `<button class="pa-btn" data-act="maj">↻ Actualiser</button>`;
   $q(".pa-files").innerHTML = p.files.map((f, i) => `
@@ -81,7 +81,7 @@ function afficherEntretiens() {
   const carte = (l, i) => `<article style="border-top:1px solid var(--border-color);padding:14px 0">
     ${l.demande ? '<strong class="text-warning">Le client demande à changer la date</strong><br>' : ""}
     <div class="lae-tels">${numeros(l.telephone)}</div>
-    <div>${esc(l.client)} · ${esc(frappe.datetime.str_to_user(l.date.slice(0,10)))} à ${esc(l.date.slice(11))}
+    <div>${esc(l.client)} · <b>${esc(l.type || "Entretien")}</b> · ${esc(frappe.datetime.str_to_user(l.date.slice(0,10)))} à ${esc(l.date.slice(11))}
       ${exemple ? "" : `· <a target="_blank" rel="noopener" href="/app/tache-de-travail/${encodeURIComponent(l.tache)}">Ouvrir la tâche ↗</a>`}</div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${verdicts.map(v =>
       `<button type="button" class="btn btn-sm ${v === l.verdict ? "btn-primary" : "btn-default"}"
@@ -90,7 +90,7 @@ function afficherEntretiens() {
   </article>`;
   const notice = exemple ? '<div class="alert alert-info"><b>Exemple sur le DEV</b> · Clients fictifs. Aucun appel, SMS ou enregistrement.</div>' : "";
   zone.html(notice + (lignes.length ? `<p>Un résultat par appel. Seul « Confirmé » retire la ligne. Les rendez-vous restent au calendrier.</p>${lignes.map(carte).join("")}`
-    : "<p>Aucun entretien à confirmer aujourd’hui.</p>"));
+    : "<p>Aucun rendez-vous à confirmer aujourd’hui.</p>"));
   zone.find("[data-verdict]").on("click", async function () {
     const l = lignes[Number(this.dataset.ligne)];
     if (exemple) {
@@ -108,7 +108,7 @@ function afficherEntretiens() {
 }
 
 function ouvrirEntretiens() {
-  dialogue = new frappe.ui.Dialog({ title:exemple ? "Entretiens à confirmer" : "Appels de confirmation du jour",
+  dialogue = new frappe.ui.Dialog({ title:exemple ? "Rendez-vous à confirmer" : "Appels de confirmation du jour",
     fields:[{fieldtype:"HTML",fieldname:"liste"}], onhide:() => { dialogue=null; } });
   if (exemple) {
     dialogue.set_secondary_action(recommencerExemple);

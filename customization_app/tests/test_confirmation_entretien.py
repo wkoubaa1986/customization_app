@@ -1,4 +1,4 @@
-"""Présence aux entretiens : dates civiles, appels et passage de 20 h, sans site ni réseau."""
+"""Confirmation des rendez-vous à domicile, dates civiles, appels et passage de 20 h."""
 import datetime as dt
 import json
 import unittest
@@ -40,10 +40,23 @@ class TestRegles(unittest.TestCase):
             self.assertEqual(champs["confirmation_" + cle + "_jours"]["default"], valeur)
 
     def test_jours_entiers_et_types(self):
-        self.assertTrue(E.eligible(tache()))
-        for champs in (dict(creation="2026-12-11 00:01:00"), dict(creation=None), dict(starts_on=None),
+        for nature in ("Entretien", "Réparation", "Installation"):
+            with self.subTest(nature=nature):
+                t = tache(custom_type_dintervention=nature)
+                self.assertTrue(E.eligible(t))
+                t.creation = "2026-12-11 19:59:59"
+                self.assertTrue(E.eligible(t))
+                self.assertTrue(E.a_appeler(t, dt.date(2026, 12, 12), 1))
+                t.creation = "2026-12-12 00:00:00"
+                self.assertFalse(E.eligible(t))
+                self.assertFalse(E.a_appeler(t, dt.date(2026, 12, 12), 1))
+                t.update(creation="2026-12-10", dans_local="Oui")
+                self.assertFalse(E.eligible(t))
+        for autre in ("Visite", "Livraison", "Autre", "Formation", None):
+            self.assertFalse(E.eligible(tache(custom_type_dintervention=autre)))
+        for champs in (dict(creation=None), dict(starts_on=None),
                        dict(status="Cancelled"), dict(status="Completed"), dict(dans_local="Oui"),
-                       dict(custom_client=""), dict(custom_type_dintervention="Installation")):
+                       dict(custom_client="")):
             self.assertFalse(E.eligible(tache(**champs)), champs)
 
     def test_samedi_pour_lundi_et_dimanche(self):
@@ -57,11 +70,13 @@ class TestRegles(unittest.TestCase):
         self.assertFalse(E.a_appeler(tache(confirmation_entretien="Confirmé"), dt.date(2026, 12, 12), 1))
 
     def test_file_avec_demande_prioritaire_et_client_sans_mobile(self):
-        lignes = [tache(), tache(name="T2", confirmation_entretien="Confirmé"),
-                  tache(name="T3", deplacement_demande_le="2026-12-11", confirmation_entretien="Ne répond pas")]
+        lignes = [tache(custom_type_dintervention="Installation"), tache(name="T2", confirmation_entretien="Confirmé"),
+                  tache(name="T3", custom_type_dintervention="Réparation",
+                        deplacement_demande_le="2026-12-11", confirmation_entretien="Ne répond pas")]
         with patch.object(frappe, "get_list", return_value=lignes), patch.object(frappe, "get_all", return_value=[]):
             appels = E.liste_appels(E.reglages({"confirmation_entretien_active": 1}), dt.date(2026, 12, 12))
         self.assertEqual([l["tache"] for l in appels], ["T3", "T1"])
+        self.assertEqual([l["type"] for l in appels], ["Réparation", "Installation"])
         self.assertTrue(appels[0]["demande"])
         self.assertEqual(appels[1]["telephone"], "")
 
@@ -76,6 +91,7 @@ class TestRegles(unittest.TestCase):
         ancien = tache(confirmation_entretien="Confirmé", confirmation_le="2026-12-12", cycle_entretien="a")
         self.assertIsNone(enregistrer(None).confirmation_entretien)
         for modification in (dict(starts_on="2026-12-15 11:30:00"), dict(custom_client="C2"),
+                             dict(custom_type_dintervention="Réparation"),
                              dict(select_address="B"), dict(status="Cancelled")):
             doc = enregistrer(ancien, **modification)
             self.assertFalse(doc.confirmation_entretien or doc.confirmation_le)
@@ -167,6 +183,7 @@ class TestRegles(unittest.TestCase):
             self.assertEqual(len(code), 22)
             self.assertEqual(code, E.code_pour(tache(google_map="actualisé"), "20000000"))
             for champs in (dict(starts_on="2026-12-15 11:30:00"), dict(select_address="B"),
+                           dict(custom_type_dintervention="Installation"), dict(custom_type_dintervention="Réparation"),
                            dict(custom_client="C2"), dict(cycle_entretien="autre")):
                 self.assertNotEqual(code, E.code_pour(tache(**champs), "20000000"))
             self.assertNotEqual(code, E.code_pour(tache(), "20000001"))
@@ -193,6 +210,8 @@ class TestSoiree(unittest.TestCase):
         self.trace = self.enterContext(patch.object(R, "_tracer"))
         self.envoi = self.enterContext(patch.object(compagne_sms, "envoyer_sms_verifie"))
         self.enterContext(patch.object(planning, "fenetres", return_value=FENETRES))
+        # La traduction du créneau ne doit pas interroger Redis avec la fausse configuration du test.
+        self.enterContext(patch("customization_app.portail_rdv._", side_effect=lambda texte: texte))
         self.enterContext(patch.object(G, "_dev", return_value=True))
         self.enterContext(patch.object(G, "_mobile", return_value="20000000"))
         self.enterContext(patch.object(G, "_visites", return_value=[]))
@@ -215,6 +234,28 @@ class TestSoiree(unittest.TestCase):
         self.db.set_value.assert_not_called()
         self.db.commit.assert_not_called()
         self.envoi.assert_not_called()
+
+    def test_j_moins_trois_inclus_nom_du_service_et_rappel_court(self):
+        for nature in ("Entretien", "Réparation", "Installation"):
+            with self.subTest(nature=nature):
+                self.t.update(custom_type_dintervention=nature, creation="2026-12-11 19:59:59")
+                r = R.executer(False, self.cfg)
+                sms, = r["envoyes"]
+                self.assertIn("votre " + nature.lower() + " du 14/12", sms["message"])
+                self.assertEqual(self.plus_tard.call_args.args[0]["custom_type_dintervention"],
+                                 ["in", E.TYPES_CONFIRMATION])
+                with patch.object(R, "message_rendez_vous", return_value="漢" * 320):
+                    court = E.message(self.t, True, "https://exemple.invalid/position#" + "x" * 22)
+                self.assertIn(nature + " demain", court)
+                self.assertLessEqual(E.modeles_sms.analyser(court)["segments"], 2)
+        self.envoi.assert_not_called()
+
+    def test_type_modifie_avant_la_relecture(self):
+        self.plus_tard.return_value = [tache(custom_type_dintervention="Installation")]
+        self.t.custom_type_dintervention = "Réparation"
+        r = R.executer(False, self.cfg)
+        self.assertFalse(r["envoyes"])
+        self.assertEqual(r["sautes"][0]["motif"], "Rendez-vous modifié")
 
     def test_aucun_envoi_dev_meme_avec_derogation(self):
         r = R.executer(True, self.cfg)

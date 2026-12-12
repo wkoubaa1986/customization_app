@@ -174,10 +174,11 @@ def get_tableau(du=None, au=None, base="prise", pas=None):
     du, au = _bornes(du, au)
     pas = pas if pas in PAS else pas_auto(du, au)
 
-    from customization_app.confirmation_entretien import etats
+    from customization_app.confirmation_entretien import TYPES_CONFIRMATION, etats
 
     lignes = _lignes(du, au, base)
-    confirmations = etats([l["tache"] for l in lignes if l["type"] == "Entretien"])
+    types_rdv = {l["tache"]: l["type"] for l in lignes if l["type"] in TYPES_CONFIRMATION}
+    confirmations = etats(list(types_rdv))
     resultat = agreger(lignes, du, au, pas)
     duree = (au - du).days + 1
     avant_au = add_days(du, -1)
@@ -191,7 +192,7 @@ def get_tableau(du=None, au=None, base="prise", pas=None):
         "totaux": resultat["totaux"], "annules": resultat["annules"],
         "avant": dict(avant, du=str(avant_du), au=str(avant_au)),
         "periodes": resultat["periodes"],
-        "confirmations": [{"tache": t, "etat": confirmations[t]} for t in sorted(confirmations)],
+        "confirmations": [{"tache": t, "type": types_rdv[t], "etat": confirmations[t]} for t in sorted(confirmations)],
         "utilisateurs": _triees(resultat["utilisateurs"], "user", noms),
         "types": _triees(resultat["types"], "type"),
         "hors": list(HC.TYPES_HORS_CLIENT),

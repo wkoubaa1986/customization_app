@@ -276,7 +276,7 @@ def annoter(evenements: list) -> list:
             if ev["name"] in confirmations:
                 ev["confirmation"] = confirmations[ev["name"]]
     except Exception:
-        frappe.log_error(frappe.get_traceback(), "calendrier_equipe · confirmation des entretiens")
+        frappe.log_error(frappe.get_traceback(), "calendrier_equipe · confirmation des rendez-vous")
     return poser_annotations(evenements, etapes, reprises)
 
 

@@ -9,9 +9,9 @@ frappe.ui.form.on("Config Portail RDV", {
             const esc = frappe.utils.escape_html;
             const lien = t => `<a href="/app/tache-de-travail/${encodeURIComponent(t)}" target="_blank" rel="noopener">${esc(t)}</a>`;
             frappe.msgprint({
-                title: __("Confirmations des entretiens"),
+                title: __("Confirmations des rendez-vous"),
                 message: `<p>Simulation du ${esc(r.jour)} si la fonction est active. Aucun envoi ni enregistrement.</p>
-                  ${r.dev ? '<p><b>DEV · Envoi bloqué</b> · <a target="_blank" rel="noopener" href="/position#essai-entretien">Essayer la page client</a></p>' : ""}
+                  ${r.dev ? '<p><b>DEV · Envoi bloqué</b> · Essayer la page client · <a target="_blank" rel="noopener" href="/position#essai-entretien">Entretien</a> · <a target="_blank" rel="noopener" href="/position#essai-reparation">Réparation</a> · <a target="_blank" rel="noopener" href="/position#essai-installation">Installation</a></p>' : ""}
                   <p><b>Appels du jour · ${r.appels.length}</b><br>${r.appels.map(lien).join(" · ")}</p>
                   <p><b>SMS avec lien à 20 h · ${r.sms.length}</b></p>
                   ${r.sms.map(l => `<p>${lien(l.tache)}<br><span style="white-space:pre-line">${esc(l.texte)}</span></p>`).join("")}

@@ -187,7 +187,7 @@
   {
    "fieldname": "confirmation_entretien",
    "fieldtype": "Select",
-   "label": "Réponse pour l’entretien",
+   "label": "Réponse pour le rendez-vous",
    "read_only": 1,
    "no_copy": 1,
    "options": "\nConfirmé\nÀ déplacer\nAnnule\nNe répond pas",
@@ -501,7 +501,7 @@
    "link_fieldname": "tache_de_travail"
   }
  ],
- "modified": "2026-12-12 21:00:00.000000",
+ "modified": "2026-12-12 21:32:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Tache de travail",

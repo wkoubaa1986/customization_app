@@ -53,7 +53,7 @@ footer{padding:18px 6px}
 <div id="test" hidden>Essai sur le DEV · Rien ne sera enregistré</div>
 <section id="entretien" hidden>
 <span id="entretien-date"></span>
-<h1>Votre entretien Aqua World</h1>
+<h1 id="titre-intervention">Votre rendez-vous Aqua World</h1>
 <div id="actions">
 <p>Pourrez-vous accueillir notre technicien&nbsp;?</p>
 <button type="button" class="principal" id="presence">Je confirme</button>
@@ -102,7 +102,9 @@ footer{padding:18px 6px}
 "use strict";
 const el = id => document.getElementById(id);
 const code = location.hash.slice(1);
-const essai = {{ essai_dev | tojson }} && ["essai", "essai-entretien"].includes(code);
+const essais = new Map([["essai-entretien","Entretien"],["essai-reparation","Réparation"],
+                        ["essai-installation","Installation"]]);
+const essai = {{ essai_dev | tojson }} && (code==="essai" || essais.has(code));
 if (code && !essai) history.replaceState(null, "", location.pathname);
 let carte, repere, choix, veille, delai, precisionMax = 150, envoi = false;
 const dire = texte => { el("statut").textContent = texte; };
@@ -239,7 +241,7 @@ el("presence").onclick=()=>repondre("confirmer");
 el("changer").onclick=()=>repondre("deplacer");
 (async()=>{
     try {
-        const r=essai ? {jour:"Essai",precision_max:150,entretien:code==="essai-entretien",position:true,
+        const r=essai ? {jour:"Essai",precision_max:150,entretien:essais.has(code),type_intervention:essais.get(code),position:true,
                          plage:"matin 10h-13h"} : await api("etat");
         if (r.erreur) { el("attente").textContent=r.erreur; return; }
         el("test").hidden=!essai;
@@ -247,6 +249,8 @@ el("changer").onclick=()=>repondre("deplacer");
         precisionMax=r.precision_max;
         el("attente").hidden=true;
         if (r.entretien) {
+            const type = r.type_intervention || "Entretien";
+            el("titre-intervention").textContent="Votre "+type.toLowerCase()+" Aqua World";
             el("entretien").hidden=false;
             el("entretien-date").textContent=r.jour+" · "+r.plage;
             el("date").hidden=true;
@@ -256,7 +260,7 @@ el("changer").onclick=()=>repondre("deplacer");
                 el("magasin").textContent="Appeler le magasin · "+r.magasin;
                 el("magasin").href="tel:"+r.magasin.replace(/[^+0-9]/g,"");
             }
-            if (!essai) el("deplacer").href="/rdv#entretien="+r.visite;
+            if (!essai) el("deplacer").href="/rdv#"+new URLSearchParams({rdv:r.visite,type});
             afficherReponse(r.confirme,r.deplacer);
         }
         el("formulaire").hidden=el("lieu").hidden;
