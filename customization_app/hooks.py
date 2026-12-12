@@ -1029,11 +1029,11 @@ scheduler_events = {
         "45 8 * * 1-6": ["customization_app.facture_demandee.run_cron"],
 
         # Réunion d'équipe (Suivi d'activité) : rappel aux participants la veille à 18:00 et le jour à 08:00.
-        "0 18 * * *": [
-            "customization_app.reunion_activite.cron_rappel_veille",
-            "customization_app.collecte_position.cron",
-        ],
+        "0 18 * * *": ["customization_app.reunion_activite.cron_rappel_veille"],
         "0 8 * * *": ["customization_app.reunion_activite.cron_rappel_jour"],
+
+        # Collecte du point d’intervention à J−2 par défaut, heure locale du site.
+        "30 19 * * *": ["customization_app.collecte_position.cron"],
 
         # Tous les jours à 07:30 : création/MAJ liste interventions Nizar
         "30 7 * * *": [

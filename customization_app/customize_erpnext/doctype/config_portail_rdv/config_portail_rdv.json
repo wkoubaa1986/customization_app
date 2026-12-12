@@ -77,7 +77,7 @@
   },
   {
    "default": "0",
-   "description": "À 18 h, toutes les tâches ouvertes du calendrier sont examinées, quel que soit l’employé. Un seul SMS par client et par jour de visite pour un point manquant ou estimé. Hors congés, interventions dans nos locaux et expéditions Aramex. Le lien ouvre directement /position. Envoi bloqué sur le DEV.",
+   "description": "À 19 h 30, toutes les tâches ouvertes du calendrier sont examinées, quel que soit l’employé. Un seul SMS par client et par jour de visite pour un point manquant ou estimé. Hors congés, interventions dans nos locaux et expéditions Aramex. Le lien ouvre directement /position. Envoi bloqué sur le DEV.",
    "fieldname": "collecte_position_active",
    "fieldtype": "Check",
    "label": "Demander par SMS les positions manquantes ou approximatives"
@@ -326,7 +326,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 14:41:00.000000",
+ "modified": "2026-12-12 17:47:30.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Portail RDV",
