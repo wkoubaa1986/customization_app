@@ -58,6 +58,11 @@ JOURS_FR = ("lun", "mar", "mer", "jeu", "ven", "sam", "dim")
 
 MODELE_DEFAUT = "gpt-4o-mini"     # bon marché : c'est de l'explication, pas du raisonnement
 MAX_TOKENS = 400
+# 12/12/2026 : les gpt-5 / gpt-6 « réfléchissent » avant de répondre, et cette réflexion se compte dans le plafond.
+# Essai réel : gpt-6-luna a brûlé ses 400 jetons à réfléchir sur 2 questions sur 7 (« Je n'ai pas bien compris »).
+# Réflexion courte (« low », acceptée par Luna et Sol ; refusée par gpt-4o-mini, qui n'en a pas) et une marge pour elle.
+EFFORT = "low"
+MARGE_REFLEXION = 400
 QUESTION_MAX = 500                # caractères
 HISTORIQUE_MAX = 6                # messages gardés (3 échanges)
 QUESTIONS_MAX = 25                # par client et par heure
@@ -127,6 +132,14 @@ EXCLUSIVEMENT en JSON, sans texte autour :
 Mets "action": null si la demande n'est pas claire. Dans une action, n'utilise
 que des valeurs EXACTEMENT présentes dans les données du client ci-dessous ;
 "commande" n'est utile que pour une Installation ou une Livraison.
+
+CERTAINS APPAREILS SE RÉSERVENT PAR TÉLÉPHONE : « ses_appareils » dit, pour
+l'entretien et la réparation, quel appareil a le client, la durée réelle de
+l'intervention et si elle se réserve en ligne ; « installation_par_telephone »
+le dit pour l'installation de chaque commande. Quand ce n'est pas réservable en
+ligne : ne pré-remplis rien ("action": null), ne renvoie pas vers la grille,
+dis-lui que ce rendez-vous s'organise par téléphone, avec le numéro donné. Pour
+une durée, prends celle de « ses_appareils » quand elle existe.
 
 REMPLACER UNE LIVRAISON PAR UNE INSTALLATION : si le client veut que nos
 techniciens installent au lieu de se faire livrer, et que sa commande figure
@@ -231,6 +244,48 @@ def _blocages(adresses, commandes, types, config):
     return out
 
 
+def _telephone_rdv(config):
+    """Le numéro que l'écran donne quand il renvoie au téléphone (grille de rdv.html : le commercial) — le même ici,
+    sinon le client lit deux numéros différents (constaté sur les captures du 12/12/2026)."""
+    return config.get("tel_commercial") or config.get("tel_support")
+
+
+def _par_telephone(planning, duree, categories, config):
+    """Ce que la grille dirait (`portail_rdv._refus_en_ligne`) : None si l'app prend ce rendez-vous, sinon la phrase
+    à dire au client, avec le numéro à appeler."""
+    from customization_app import portail_rdv as p
+
+    refus = p._refus_en_ligne(planning, duree, categories)
+    if not refus:
+        return None
+    tel = _telephone_rdv(config)
+    return "%s. %s" % (refus, ("Appelez-nous au %s pour l'organiser." % tel) if tel else "Appelez-nous pour l'organiser.")
+
+
+def _appareils_du_client(client, planning, config):
+    """Entretien / réparation (12/12/2026) : l'appareil du client, la VRAIE durée (celle de sa machine, pas celle du
+    type) et si l'app le prend. Sans ça le modèle annonçait « 30 minutes » et proposait la grille pour un adoucisseur
+    que la réservation refuse."""
+    from customization_app import portail_rdv as p
+
+    out = []
+    for t in ("Entretien", "Réparation"):
+        duree, categories = p._machine_rdv(client, t)
+        if not categories:
+            continue
+        refus = _par_telephone(planning, duree, categories, config)
+        out.append({"type": t, "appareil": " + ".join(categories), "duree_minutes": duree,
+                    "reservable_en_ligne": not refus, "si_non_reservable": refus})
+    return out
+
+
+def _installation_par_telephone(client, commande, planning, config):
+    from customization_app import portail_rdv as p
+
+    duree, categories = p._machine_rdv(client, "Installation", commande)
+    return _par_telephone(planning, duree, categories, config)
+
+
 def _contexte(session):
     """Les FAITS que le modèle a le droit d'utiliser. Rien d'autre."""
     from customization_app import portail_rdv_planning as planning
@@ -325,8 +380,13 @@ def _contexte(session):
              "total": c.grand_total,
              # Ce qu'il y a à installer : pour répondre « combien pour installer ma commande ? » appareil par appareil.
              "appareils_a_installer": IC.appareils_de_la_commande(c.name),
-             "livraison_par_notre_equipe": bool(c.get("livraison_equipe"))}
+             "livraison_par_notre_equipe": bool(c.get("livraison_equipe")),
+             # Installation refusée en ligne (appareil décoché dans « RDV en ligne », ou plus d'une demi-journée).
+             "installation_par_telephone": _installation_par_telephone(session["client"], c.name, planning, config)}
             for c in commandes if c.sans_tache],
+        # Son appareil pour un entretien ou une réparation : durée réelle, et réservable en ligne ou non.
+        "ses_appareils": _appareils_du_client(session["client"], planning, config),
+        "telephone_magasin": _telephone_rdv(config) or None,
         "rendez_vous_a_venir": [
             {"type": r["type"], "quand": r["date"], "modifiable": r["modifiable"]}
             for r in _rendez_vous_du_client(session["client"]) if r["a_venir"]],
@@ -362,29 +422,26 @@ def _valider_action(action, session, contexte):
     return out or None
 
 
-def _creneaux_pour(session, action, limite=4):
+def _creneaux_pour(jeton, action, limite=4):
     """Les PREMIERS créneaux réellement libres pour l'action proposée.
 
     C'est ici que la règle « il ne promet jamais un créneau » tient : le modèle
     ne choisit pas la date, il dit seulement CE QUE le client veut faire. Les
-    disponibilités sont calculées par le moteur, comme pour la grille — le chat
-    ne fait que les présenter.
+    disponibilités sont celles de la grille — le MÊME appel (`portail_rdv.disponibilites`, 12/12/2026) : durée de la
+    machine, zone partenaire, appareil refusé en ligne ou plus long qu'une demi-journée (aucun créneau, l'écran dit
+    d'appeler). Avant, un calcul à part proposait des créneaux pour un adoucisseur que la réservation refusait.
     """
     if not action or not action.get("type") or not action.get("adresse"):
         return []
     from customization_app import portail_rdv as p
-    from customization_app import portail_rdv_planning as planning
 
-    config = _config()
-    doc = p._adresse_du_client(session["client"], action["adresse"])
-    contexte = planning.contexte_partenaire(
-        config, doc.get("custom_state_s") or doc.get("state"))
-    jours = planning.disponibilites(
-        config, doc.get("custom_secteur"), action["type"], contexte=contexte)
-
-    libelles = planning.fenetres_libellees()
+    grille = p.disponibilites(jeton, adresse=action["adresse"], type_intervention=action["type"],
+                              commande=action.get("commande"))
+    if grille.get("refus") or grille.get("hors_zone"):
+        return []
+    libelles = grille.get("horaires") or {}
     out = []
-    for j in jours:
+    for j in grille.get("jours") or []:
         for demi, mot in (("matin", "matin"), ("apres_midi", "après-midi")):
             if not j.get(demi):
                 continue
@@ -400,26 +457,48 @@ def _creneaux_pour(session, action, limite=4):
     return out
 
 
+def _corps_requete(modele, messages, essai):
+    """Essai 0 : réflexion courte + marge (gpt-5 / gpt-6) ; 1 : sans réflexion (gpt-4o-mini et autres modèles sans
+    `reasoning_effort`) ; 2 : `max_tokens` (les plus anciens). PURE."""
+    corps = {"model": modele, "messages": messages, "response_format": {"type": "json_object"}}
+    if essai == 0:
+        corps.update(reasoning_effort=EFFORT, max_completion_tokens=MAX_TOKENS + MARGE_REFLEXION)
+    elif essai == 1:
+        corps["max_completion_tokens"] = MAX_TOKENS
+    else:
+        corps["max_tokens"] = MAX_TOKENS
+    return corps
+
+
+def _essai_suivant(essai, reponse):
+    """Le modèle refuse un paramètre (400) : l'essai qui s'en passe, ou None. PURE."""
+    if reponse.status_code != 400:
+        return None
+    if essai == 0 and "reasoning_effort" in reponse.text:
+        return 1
+    if essai in (0, 1) and "max_completion_tokens" in reponse.text:
+        return 2
+    return None
+
+
 def _appeler_openai(cle, modele, messages):
     import requests
 
-    reponse = requests.post(
-        "https://api.openai.com/v1/chat/completions",
-        headers={"Authorization": "Bearer %s" % cle},
-        json={"model": modele, "messages": messages,
-              "max_completion_tokens": MAX_TOKENS,
-              "response_format": {"type": "json_object"}},
-        timeout=30)
-    if reponse.status_code == 400 and "max_completion_tokens" in reponse.text:
-        # Les modèles plus anciens attendent `max_tokens`.
+    essai = 0
+    while True:
         reponse = requests.post(
             "https://api.openai.com/v1/chat/completions",
             headers={"Authorization": "Bearer %s" % cle},
-            json={"model": modele, "messages": messages, "max_tokens": MAX_TOKENS,
-                  "response_format": {"type": "json_object"}},
-            timeout=30)
+            json=_corps_requete(modele, messages, essai), timeout=30)
+        suivant = _essai_suivant(essai, reponse)
+        if suivant is None:
+            break
+        essai = suivant
     reponse.raise_for_status()
-    return reponse.json()["choices"][0]["message"]["content"]
+    choix = reponse.json()["choices"][0]
+    if choix.get("finish_reason") == "length" and not (choix["message"].get("content") or "").strip():
+        frappe.log_error("Modèle %s : plafond de jetons atteint sans réponse" % modele, "Assistant RDV : réponse vide")
+    return choix["message"]["content"]
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
@@ -480,7 +559,7 @@ def demander(jeton, question, historique=None):
     # Les créneaux viennent du MOTEUR, jamais du modèle : le chat peut donc
     # proposer de réserver sans jamais promettre une date qui n'existe pas.
     try:
-        creneaux = _creneaux_pour(session, action)
+        creneaux = _creneaux_pour(jeton, action)
     except Exception:
         creneaux = []
     # Conversion livraison -> installation : on ne renvoie le numéro que s'il

@@ -295,15 +295,16 @@
    "label": "Activer l'assistant"
   },
   {
-   "description": "Laisser vide pour gpt-4o-mini. Réglage PROPRE au portail : inutile d'y mettre le modèle coûteux d'AI Settings.",
+   "description": "Vide = gpt-4o-mini. Du moins cher au plus cher — prix OpenAI au 12/12/2026 (entrée / sortie, $ par million de jetons) et coût mesuré sur le dev pour une question du client : gpt-6-luna 0,10 / 0,50, ≈ 0,0004 $ ; gpt-4o-mini 0,15 / 0,60, ≈ 0,0005 $ (ancien, derja en lettres latines faible) ; gpt-6.1-terra 1 / 5, ≈ 0,0033 $ ; gpt-6.2-sol 2 / 10, ≈ 0,0066 $ (le meilleur ; gpt-6-sol et gpt-6.1-sol coûtent le même prix). Astra (8 / 40) n'est pas proposé : trop cher pour des réponses de 3 phrases. Réglage PROPRE au portail, indépendant d'AI Settings.",
    "fieldname": "assistant_modele",
-   "fieldtype": "Data",
-   "label": "Modèle OpenAI de l'assistant"
+   "fieldtype": "Select",
+   "label": "Modèle OpenAI de l'assistant",
+   "options": "\ngpt-6-luna\ngpt-4o-mini\ngpt-6.1-terra\ngpt-6.2-sol"
   }
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 13:10:00.000000",
+ "modified": "2026-12-12 13:20:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Portail RDV",

@@ -984,7 +984,7 @@ def _refus_en_ligne(planning, duree, categories=(), employe_fixe=None):
 
 def _refuser_en_ligne(config, motif):
     if motif:
-        tel = config.get("tel_support") or config.get("tel_commercial")
+        tel = config.get("tel_commercial") or config.get("tel_support")    # le numéro que la grille affiche
         frappe.throw("%s. %s" % (motif, _("Appelez-nous au {0} pour l'organiser.").format(tel) if tel
                                  else _("Appelez-nous pour l'organiser.")))
 
