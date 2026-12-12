@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="strict-origin">
+<title>Mon point d’intervention · Aqua World</title>
+<link rel="stylesheet" href="/assets/frappe/js/lib/leaflet/leaflet.css">
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:#edf5f5;color:#103644;font:16px/1.45 system-ui,sans-serif}
+main{width:min(100%,520px);margin:auto;padding:24px 16px 40px}
+header{display:flex;align-items:center;gap:10px;font-size:19px;letter-spacing:-.4px;font-weight:750;margin:0 6px 21px}
+header svg{width:29px;height:34px}
+section{padding:24px;background:white;border-radius:22px;border:1px solid #d5e7e8;box-shadow:0 8px 26px #15333809}
+h1{font-size:clamp(23px,6.6vw,29px);letter-spacing:-.7px;line-height:1.16;margin:9px 0 12px}
+p{margin:10px 0 16px}
+small,.aide{display:block;color:#4a6570;font-size:14px}
+#date{font-size:13px;font-weight:750;color:#006962;letter-spacing:.7px;text-transform:uppercase}
+button,input,summary{font:inherit;border-radius:12px;width:100%;padding:13px;min-height:49px}
+button,summary{cursor:pointer;font-weight:650}
+button{color:#056059;background:white;border:1px solid #8cc4c1;margin:4px 0 6px}
+button.principal{background:#006b62;color:white;border:1px solid #006b62}
+button:disabled{opacity:.55;cursor:default}
+button:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid #e8a422;outline-offset:3px}
+input{border:1px solid #afc8cf;color:#103644}
+summary{font-size:14px;color:#245969;text-align:center;padding:12px 0}
+details{border-bottom:1px solid #dfeaec;margin-bottom:12px}
+#carte{height:275px;margin:12px 0;border-radius:12px;background:#dcebed}
+.rep{background:transparent;border:0}
+#statut{font-size:14px;margin:9px 0;color:#8a3815}
+#test{background:#fff3d4;color:#744007;text-align:center;padding:8px;font-size:14px;border-radius:12px;margin-bottom:12px}
+#point{border-radius:12px;background:#e6f7f2;padding:13px;color:#084b44;font-size:14px}
+#point a{display:block;color:#005a65;font-weight:650;margin-top:6px}
+#fini{padding:10px 0}
+#fini b{display:block;font-size:24px;color:#006b62}
+footer{padding:18px 6px}
+@media(max-width:385px){section{padding:18px}main{padding:16px 10px}}
+</style>
+</head>
+<body>
+<main>
+<header><svg viewBox="0 0 32 38" aria-hidden="true"><path fill="#007668" d="M16 0C11 9 2 17 2 24a14 14 0 0 0 28 0C30 17 21 9 16 0"/><path stroke="white" fill="none" stroke-width="3" stroke-linecap="round" d="M9 24a7 7 0 0 0 7 7"/></svg>Aqua World &amp; Servicing</header>
+<div id="test" hidden>Essai sur le DEV · Aucune position enregistrée</div>
+<section>
+<div id="attente" role="status">Vérification du lien…</div>
+<div id="formulaire" hidden>
+<span id="date"></span>
+<h1>Où se trouve l’entrée&nbsp;?</h1>
+<p>Indiquez le point où notre technicien doit vous retrouver.</p>
+<button type="button" class="principal" id="gps">Je suis sur place · Utiliser mon GPS</button>
+<button type="button" id="manuel">Choisir un point sur la carte</button>
+<details id="maps"><summary>J’ai déjà un lien Google Maps</summary>
+<label class="aide" for="lien">Collez un lien avec les coordonnées du repère ou sa latitude et sa longitude.</label>
+<input id="lien" type="text" autocomplete="off" placeholder="36.85123, 10.18645">
+<button type="button" id="lire">Vérifier le point</button>
+</details>
+<div id="statut" role="status" aria-live="polite"></div>
+<div id="carte" hidden aria-label="Carte du point d’intervention"></div>
+<div id="validation" hidden>
+<div id="point"><span id="detail"></span><a id="ouvrir" rel="noopener noreferrer" target="_blank">Vérifier dans Google Maps ↗</a></div>
+<p class="aide">Ce repère correspond bien à l’entrée du lieu d’intervention&nbsp;?</p>
+<button type="button" class="principal" id="confirmer">Confirmer ce point</button>
+</div>
+<small>En confirmant, vous transmettez ce point à Aqua World pour guider nos techniciens et le conserver avec votre adresse. Votre rendez-vous reste inchangé.</small>
+</div>
+<div id="fini" hidden role="status"><b>Merci, point reçu.</b><p id="suite"></p>Vous pouvez fermer cette page.</div>
+<noscript>Activez JavaScript pour indiquer le lieu de votre intervention.</noscript>
+</section>
+<footer><small>Ce lien est personnel et utilisable une seule fois. La carte utilise les fonds de carte OpenStreetMap.</small></footer>
+</main>
+<script>window.frappe = {};</script>
+<!-- csrf_token -->
+<script src="/assets/frappe/js/lib/leaflet/leaflet.js"></script>
+<script>
+(() => {
+"use strict";
+const el = id => document.getElementById(id);
+const code = location.hash.slice(1);
+const essai = {{ essai_dev | tojson }} && code === "essai";
+if (code && !essai) history.replaceState(null, "", location.pathname);
+let carte, repere, choix, veille, delai, precisionMax = 150, envoi = false;
+const dire = texte => { el("statut").textContent = texte; };
+async function api(methode, donnees={}) {
+    const headers = {"Content-Type":"application/json"};
+    if (frappe.csrf_token && frappe.csrf_token !== "None") headers["X-Frappe-CSRF-Token"] = frappe.csrf_token;
+    const r = await fetch("/api/method/customization_app.collecte_position."+methode, {
+        method:"POST", headers, cache:"no-store", body:JSON.stringify({code, ...donnees})
+    });
+    if (!r.ok) throw Error();
+    return (await r.json()).message;
+}
+function arreter() {
+    clearTimeout(delai);
+    if (veille != null) navigator.geolocation.clearWatch(veille);
+    veille = null;
+    el("gps").disabled = false;
+}
+function retirer() {
+    choix = null;
+    el("validation").hidden = true;
+    if (repere) { repere.remove(); repere = null; }
+}
+function plan() {
+    if (!window.L) return false;
+    el("carte").hidden = false;
+    if (carte) return true;
+    carte = L.map("carte").setView([36.817,10.17], 11);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom:19, attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+    }).addTo(carte);
+    carte.on("click", e => {
+        if (envoi) return;
+        arreter();
+        retirer();
+        if (carte.getZoom()<16) {
+            carte.setView(e.latlng,Math.min(17,carte.getZoom()+3));
+            dire("Rapprochez-vous puis touchez l’entrée du bâtiment.");
+            return;
+        }
+        choisir(e.latlng.lat,e.latlng.lng,"carte");
+    });
+    return true;
+}
+function choisir(lat,lng,methode,precision=null) {
+    retirer();
+    if (!(lat>=30 && lat<=38 && lng>=7 && lng<=12) || Math.abs(lat*37-Math.round(lat*37))<0.00005) {
+        dire("Position hors zone ou trop approximative. Choisissez un point précis en Tunisie.");
+        return;
+    }
+    choix = {latitude:lat,longitude:lng,methode,precision};
+    if (plan()) {
+        carte.setView([lat,lng],Math.max(17,carte.getZoom()));
+        const icon = L.divIcon({className:"rep",iconSize:[32,40],iconAnchor:[16,39],
+          html:'<svg viewBox="0 0 32 40"><path fill="#b73e1a" stroke="white" stroke-width="2" d="M16 39S1 23 1 16a15 15 0 1 1 30 0c0 7-15 23-15 23Z"/><circle fill="white" cx="16" cy="16" r="6"/></svg>'});
+        repere = L.marker([lat,lng],{icon,interactive:false}).addTo(carte);
+    }
+    el("ouvrir").href="https://maps.google.com/?q="+lat.toFixed(7)+","+lng.toFixed(7);
+    el("detail").textContent=precision ? "Précision annoncée du GPS · "+Math.ceil(precision)+" m" : "Point sélectionné";
+    el("validation").hidden=false;
+    dire("Pour déplacer le repère, touchez la carte à l’endroit souhaité.");
+    el("validation").scrollIntoView({block:"nearest"});
+}
+el("manuel").onclick=()=>{
+    arreter(); retirer();
+    dire(plan() ? "Zoomez sur votre quartier et touchez l’entrée du bâtiment." : "Carte indisponible. Utilisez le GPS ou collez les coordonnées.");
+};
+el("gps").onclick=()=>{
+    arreter(); retirer();
+    if (!navigator.geolocation) { dire("GPS indisponible. Choisissez un point sur la carte."); return; }
+    el("gps").disabled=true;
+    dire("Recherche d’une position précise…");
+    const echec=()=>{ arreter(); dire("GPS indisponible ou trop imprécis. Choisissez un point sur la carte."); };
+    delai=setTimeout(echec,20000);
+    veille=navigator.geolocation.watchPosition(({coords:c})=>{
+        if (veille==null || !(c.accuracy>0 && c.accuracy<=precisionMax)) return;
+        arreter(); choisir(c.latitude,c.longitude,"gps",c.accuracy);
+    }, echec, {enableHighAccuracy:true,maximumAge:0,timeout:20000});
+};
+function lirePoint(valeur) {
+    const paire=/^(-?\d{1,2}\.\d{4,})\s*,\s*\+?(-?\d{1,3}\.\d{4,})$/;
+    let m=valeur.match(paire);
+    if (!m) {
+        const u=new URL(valeur);
+        const h=u.hostname.replace(/^www\./,"");
+        if (u.protocol!=="https:" || !["maps.google.com","google.com","google.fr","google.tn"].includes(h)
+            || (h!=="maps.google.com" && !u.pathname.startsWith("/maps")) || u.pathname.includes("/dir/")) return;
+        m=decodeURIComponent(u.pathname).match(/!3d(-?\d+\.\d{4,})!4d(-?\d+\.\d{4,})/);
+        if (!m) m=(u.searchParams.get("q") || u.searchParams.get("query") || "").match(paire);
+    }
+    return m && [Number(m[1]),Number(m[2])];
+}
+el("lire").onclick=()=>{
+    arreter(); retirer();
+    let p;
+    try { p=lirePoint(el("lien").value.trim()); } catch (_) {}
+    if (!p) { dire("Ce lien ne donne pas de point précis. Collez les coordonnées ou choisissez l’entrée sur la carte."); return; }
+    el("maps").open=false;
+    choisir(p[0],p[1],"lien");
+};
+el("confirmer").onclick=async()=>{
+    if (!choix || envoi) return;
+    arreter(); envoi=true;
+    el("formulaire").inert=true;
+    dire("Confirmation en cours…");
+    try {
+        const r=essai ? {ok:true} : await api("confirmer",choix);
+        if (!r.ok) { dire(r.erreur); return; }
+        el("formulaire").hidden=true;
+        el("suite").textContent=essai ? "Essai terminé. Rien n’a été enregistré." :
+            r.a_verifier ? "Notre équipe vérifiera ce point avant de mettre à jour votre adresse." : "Votre point d’intervention a été enregistré.";
+        el("fini").hidden=false;
+        window.scrollTo(0,0);
+    } catch (_) { dire("Connexion interrompue. Vérifiez votre connexion puis réessayez."); }
+    finally { envoi=false; el("formulaire").inert=false; }
+};
+(async()=>{
+    try {
+        const r=essai ? {jour:"Essai",precision_max:150} : await api("etat");
+        if (r.erreur) { el("attente").textContent=r.erreur; return; }
+        el("test").hidden=!essai;
+        el("date").textContent=essai ? "Votre intervention" : "Intervention du "+r.jour;
+        precisionMax=r.precision_max;
+        el("attente").hidden=true;
+        el("formulaire").hidden=false;
+    } catch (_) { el("attente").textContent="Page indisponible. Rouvrez le lien de votre SMS dans un instant."; }
+})();
+})();
+</script>
+</body>
+</html>

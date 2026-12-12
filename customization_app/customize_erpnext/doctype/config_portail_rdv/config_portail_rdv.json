@@ -24,6 +24,9 @@
   "lien_google_maps",
   "tel_commercial",
   "tel_support",
+  "section_collecte_position",
+  "collecte_position_active",
+  "collecte_position_jours",
   "section_employes",
   "employes_disponibles",
   "section_horaires",
@@ -66,6 +69,25 @@
   {
    "fieldname": "column_break_h1",
    "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "section_collecte_position",
+   "fieldtype": "Section Break",
+   "label": "Position du client avant la visite"
+  },
+  {
+   "default": "0",
+   "description": "À 18 h, un seul SMS par client et par jour de visite, uniquement pour une position estimée. Le lien personnel ouvre directement la page /position. Aucun envoi réel sur le DEV. Le rappel de la veille reste indépendant.",
+   "fieldname": "collecte_position_active",
+   "fieldtype": "Check",
+   "label": "Demander par SMS le point exact des positions approximatives"
+  },
+  {
+   "default": "2",
+   "fieldname": "collecte_position_jours",
+   "fieldtype": "Select",
+   "label": "Jours avant la visite",
+   "options": "1\n2\n3\n4\n5\n6\n7"
   },
   {
    "fieldname": "section_employes",
@@ -304,7 +326,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 13:20:00.000000",
+ "modified": "2026-12-12 14:25:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Portail RDV",

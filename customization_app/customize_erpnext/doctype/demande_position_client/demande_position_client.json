@@ -1,0 +1,181 @@
+{
+ "doctype": "DocType",
+ "module": "Customize erpnext",
+ "name": "Demande Position Client",
+ "autoname": "format:POS-{YYYY}-{#####}",
+ "naming_rule": "Expression",
+ "engine": "InnoDB",
+ "creation": "2026-12-12 14:24:00.000000",
+ "modified": "2026-12-12 14:24:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "actions": [],
+ "links": [],
+ "states": [],
+ "field_order": [
+  "tache",
+  "client",
+  "adresse",
+  "visite",
+  "origine",
+  "expire_le",
+  "etat_sms",
+  "envoye_le",
+  "etat_position",
+  "recu_le",
+  "methode",
+  "precision_m",
+  "point",
+  "motif",
+  "empreinte",
+  "contexte",
+  "cle_demande"
+ ],
+ "fields": [
+  {
+   "fieldname": "tache",
+   "fieldtype": "Link",
+   "label": "Tâche",
+   "read_only": 1,
+   "options": "Tache de travail",
+   "reqd": 1,
+   "in_list_view": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "client",
+   "fieldtype": "Link",
+   "label": "Client",
+   "read_only": 1,
+   "options": "Customer",
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "adresse",
+   "fieldtype": "Link",
+   "label": "Adresse",
+   "read_only": 1,
+   "options": "Address",
+   "reqd": 1
+  },
+  {
+   "fieldname": "visite",
+   "fieldtype": "Date",
+   "label": "Date de visite",
+   "read_only": 1,
+   "reqd": 1,
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "origine",
+   "fieldtype": "Data",
+   "label": "Position avant envoi",
+   "read_only": 1
+  },
+  {
+   "fieldname": "expire_le",
+   "fieldtype": "Datetime",
+   "label": "Lien valable jusqu’au",
+   "read_only": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "etat_sms",
+   "fieldtype": "Select",
+   "label": "SMS",
+   "read_only": 1,
+   "options": "Préparé\nEnvoyé\nÀ contrôler\nSimulation",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "envoye_le",
+   "fieldtype": "Datetime",
+   "label": "Envoyé le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "etat_position",
+   "fieldtype": "Select",
+   "label": "Position",
+   "read_only": 1,
+   "options": "En attente\nConfirmée\nÀ vérifier",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "recu_le",
+   "fieldtype": "Datetime",
+   "label": "Reçue le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "methode",
+   "fieldtype": "Data",
+   "label": "Mode de saisie",
+   "read_only": 1
+  },
+  {
+   "fieldname": "precision_m",
+   "fieldtype": "Float",
+   "label": "Précision annoncée (m)",
+   "read_only": 1,
+   "precision": "1"
+  },
+  {
+   "fieldname": "point",
+   "fieldtype": "Data",
+   "label": "Point fourni par le client",
+   "read_only": 1,
+   "options": "URL"
+  },
+  {
+   "fieldname": "motif",
+   "fieldtype": "Small Text",
+   "label": "Contrôle",
+   "read_only": 1
+  },
+  {
+   "fieldname": "empreinte",
+   "fieldtype": "Data",
+   "label": "Empreinte du code",
+   "read_only": 1,
+   "hidden": 1,
+   "unique": 1,
+   "reqd": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "contexte",
+   "fieldtype": "Data",
+   "label": "Empreinte du rendez-vous",
+   "read_only": 1,
+   "hidden": 1,
+   "reqd": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "cle_demande",
+   "fieldtype": "Data",
+   "label": "Clé de dédoublonnage",
+   "read_only": 1,
+   "hidden": 1,
+   "reqd": 1,
+   "unique": 1,
+   "no_copy": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "report": 1
+  },
+  {
+   "role": "Sales Manager",
+   "read": 1,
+   "report": 1
+  }
+ ]
+}
