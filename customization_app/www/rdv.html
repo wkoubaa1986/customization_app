@@ -912,7 +912,8 @@
         confirmer_second: 0,
       }, null);
       $("fin-quoi").textContent = "Rendez-vous " + res.type + " enregistré";
-      $("fin-quand").textContent = "Le " + res.date + " — " + res.demi_journee;
+      // Même date lisible que la réservation par la grille (« lundi 14 décembre », pas « 2026-12-14 »).
+      $("fin-quand").textContent = "Le " + jolie_date(res.date) + " — " + res.demi_journee;
       ia_basculer(false);
       montrer("etape-fin");
     } catch (e) {
