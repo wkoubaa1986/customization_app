@@ -1,0 +1,555 @@
+"""« Optimiser la journée » : ce qui doit tenir quel que soit le nombre de techniciens (12/12/2026).
+
+Jamais deux tâches qui se chevauchent chez le même technicien, jamais une tâche chez un absent, jamais une heure fixe
+ou un employé fixe déplacés, jamais une tâche dans le passé, un message quand rien ne peut être optimisé.
+
+Les journées sont fabriquées dans un point de sauvegarde et annulées : rien ne reste sur le site.
+"""
+from __future__ import annotations
+
+import datetime
+import random
+import unittest
+from unittest.mock import patch
+
+from customization_app import tournee_optimisation as T
+
+
+def _mn(hm: str) -> int:
+    return int(hm[:2]) * 60 + int(hm[3:5])
+
+
+# ───────────────────────────── fonctions pures ─────────────────────────────
+
+class TestPauseEtTacheLongue(unittest.TestCase):
+    PAUSE = (12 * 60 + 30, 13 * 60 + 30)
+
+    def test_une_installation_de_quatre_heures_ne_tient_ni_avant_ni_apres(self):
+        self.assertTrue(T.pause_ferme_tout((9 * 60, 10 * 60), 240, self.PAUSE))
+
+    def test_un_entretien_garde_des_heures_possibles(self):
+        self.assertFalse(T.pause_ferme_tout((9 * 60, 17 * 60), 30, self.PAUSE))
+        # fenêtre étroite, mais avant la pause : rien n'est fermé
+        self.assertFalse(T.pause_ferme_tout((9 * 60, 9 * 60 + 30), 30, self.PAUSE))
+
+    def test_fenetre_toute_entiere_dans_la_pause(self):
+        self.assertTrue(T.pause_ferme_tout((12 * 60 + 40, 13 * 60), 30, self.PAUSE))
+
+    def test_la_tache_longue_reste_de_cote_et_les_autres_sont_placees(self):
+        # Avant : le domaine vide de la tâche longue rendait TOUT le problème insoluble — plus rien ne bougeait.
+        mn = [[0, 10, 10, 10], [10, 0, 5, 5], [10, 5, 0, 5], [10, 5, 5, 0]]
+        arrets = [{"service": 240, "fenetre": (9 * 60, 10 * 60), "vehicule": None},
+                  {"service": 30, "fenetre": None, "vehicule": None},
+                  {"service": 30, "fenetre": None, "vehicule": None}]
+        sol = T.resoudre(mn, arrets, 1, 8 * 60, 18 * 60, limite_s=1, premiere=9 * 60, pause=self.PAUSE)
+        self.assertEqual(sol["non_places"], [1])
+        self.assertEqual(sorted(n for n, _t in sol["routes"][0]), [2, 3])
+
+
+class TestHeureCourante(unittest.TestCase):
+    MAINTENANT = datetime.datetime(2026, 12, 12, 10, 42)
+
+    def test_jour_a_venir(self):
+        self.assertIsNone(T.minute_courante("2026-12-13", self.MAINTENANT))
+
+    def test_aujourd_hui(self):
+        self.assertEqual(T.minute_courante("2026-12-12", self.MAINTENANT), 10 * 60 + 42)
+
+    def test_jour_passe(self):
+        self.assertEqual(T.minute_courante("2026-12-11", self.MAINTENANT), 24 * 60)
+
+
+def _arret(tache, debut, service=30, de="E1", deplace=False, decale=False, original=None):
+    original = _mn(debut) if original is None else original
+    return {"tache": tache, "client": "Client %s" % tache, "debut": debut, "fin": T._hm(_mn(debut) + service),
+            "starts_on": "2027-03-17 %s:00" % debut, "service": service, "de": de, "deplace": deplace, "decale": decale,
+            "debut_min": _mn(debut), "original_min": original, "ecart_min": _mn(debut) - original, "mobile": True}
+
+
+def _emp(code, *arrets):
+    return {"employe": code, "nom": "Nom %s" % code, "apres": {"arrets": list(arrets)}}
+
+
+class TestPlanRelu(unittest.TestCase):
+    def test_deux_taches_qui_se_suivent_ne_se_chevauchent_pas(self):
+        e = _emp("E1", _arret("A", "09:00", decale=True, original=600), _arret("B", "09:30"))
+        self.assertEqual(T.chevauchements_proposes([e]), [])
+
+    def test_une_tache_deplacee_sur_une_autre_est_vue(self):
+        e = _emp("E1", _arret("A", "09:00"), _arret("B", "09:15", de="E2", deplace=True))
+        conflits = T.chevauchements_proposes([e])
+        self.assertEqual([(c["a"]["tache"], c["b"]["tache"]) for c in conflits], [("A", "B")])
+
+    def test_un_chevauchement_deja_la_que_le_plan_ne_touche_pas_n_est_pas_de_son_fait(self):
+        e = _emp("E1", _arret("A", "09:00"), _arret("B", "09:15"))
+        self.assertEqual(T.chevauchements_proposes([e]), [])
+
+    def test_la_tache_deplacee_revient_chez_son_employe_a_son_heure(self):
+        b = _arret("B", "09:15", de="E2", deplace=True, original=11 * 60)
+        e1, e2 = _emp("E1", _arret("A", "09:00"), b), _emp("E2")
+        appels = []
+        retablis, dernier, restants = T.retablir_chevauchements([e1, e2], lambda employes: appels.append(1) or {"ok": 1})
+        self.assertEqual([r["tache"] for r in retablis], ["B"])
+        self.assertEqual(restants, [])
+        self.assertEqual([a["tache"] for a in e1["apres"]["arrets"]], ["A"])
+        self.assertEqual([(a["tache"], a["debut"], a["deplace"], a["decale"]) for a in e2["apres"]["arrets"]],
+                         [("B", "11:00", False, False)])
+        self.assertEqual(b["starts_on"], "2027-03-17 11:00:00")
+        self.assertEqual((len(appels), dernier), (1, {"ok": 1}))
+
+    def test_rien_a_retablir_rien_n_est_recalcule(self):
+        e = _emp("E1", _arret("A", "09:00"), _arret("B", "10:00"))
+        self.assertEqual(T.retablir_chevauchements([e], lambda employes: self.fail("recalcul inutile")), ([], None, []))
+
+    def test_un_chevauchement_qui_reste_est_rendu(self):
+        # Les deux tâches retrouvent leur place d'origine… qui se chevauchait déjà : plus rien à faire, mais c'est dit.
+        a, b = _arret("A", "09:00", decale=True, original=9 * 60 + 10), _arret("B", "09:15", decale=True, original=9 * 60 + 20)
+        e = _emp("E1", a, b)
+        _retablis, _dernier, restants = T.retablir_chevauchements([e], lambda employes: {})
+        self.assertEqual(restants, [])        # revenues à 09:10 et 09:20, sans bouger : le plan n'y est pour rien
+
+
+def _occ(tache, employe, debut, fin, bouge=False, avant=None):
+    j = "2027-03-17 %s:00"
+    emp_av, d_av, f_av = avant or (employe, debut, fin)
+    return {"tache": tache, "client": tache, "employe": employe, "bouge": bouge,
+            "debut": datetime.datetime.fromisoformat(j % debut), "fin": datetime.datetime.fromisoformat(j % fin),
+            "employe_avant": emp_av, "debut_avant": datetime.datetime.fromisoformat(j % d_av),
+            "fin_avant": datetime.datetime.fromisoformat(j % f_av)}
+
+
+class TestPlanAvantEcriture(unittest.TestCase):
+    def test_une_tache_posee_sur_une_autre(self):
+        occ = [_occ("A", "E1", "11:00", "11:30", bouge=True, avant=("E1", "09:00", "09:30")), _occ("C", "E1", "11:00", "11:30")]
+        self.assertEqual([(a["tache"], b["tache"]) for a, b in T.chevauchements_du_plan(occ)], [("A", "C")])
+
+    def test_des_taches_qui_se_touchent(self):
+        occ = [_occ("A", "E1", "10:30", "11:00", bouge=True, avant=("E1", "09:00", "09:30")), _occ("C", "E1", "11:00", "11:30")]
+        self.assertEqual(T.chevauchements_du_plan(occ), [])
+
+    def test_deux_employes_differents(self):
+        occ = [_occ("A", "E1", "11:00", "11:30", bouge=True, avant=("E1", "09:00", "09:30")), _occ("C", "E2", "11:00", "11:30")]
+        self.assertEqual(T.chevauchements_du_plan(occ), [])
+
+    def test_ce_qui_se_chevauchait_deja_n_est_pas_reproche_au_plan(self):
+        occ = [_occ("A", "E1", "09:05", "09:35", bouge=True, avant=("E1", "09:00", "09:30")), _occ("C", "E1", "09:15", "09:45")]
+        self.assertEqual(T.chevauchements_du_plan(occ), [])
+
+    def test_rien_ne_bouge_rien_n_est_reproche(self):
+        occ = [_occ("A", "E1", "09:00", "09:30"), _occ("C", "E1", "09:15", "09:45")]
+        self.assertEqual(T.chevauchements_du_plan(occ), [])
+
+
+class TestRenfortHorsCalcul(unittest.TestCase):
+    def _a(self, tache, employe, debut=600):
+        return {"tache": tache, "employe": employe, "debut": debut, "service": 60, "lat": 36.8, "lng": 10.2, "mobile": True,
+                "heure_fixe": False, "employe_fixe": False}
+
+    def test_le_renfort_d_un_chef_hors_calcul_a_son_arret_fixe(self):
+        # Jamel (chef) est décoché ; Badis, son renfort, est dans le calcul : il est pris à cette heure-là.
+        points = [(36.8, 10.18)]
+        arrets = [self._a("T1", "BADIS", 540)]
+        out = T.arrets_renfort(arrets, {"EQUIPE": ["BADIS"]}, points, hors_calcul=[self._a("EQUIPE", "JAMEL")])
+        self.assertEqual([(a["tache"], a["employe"], a["renfort_de"], a["mobile"], a["heure_fixe"], a["employe_fixe"]) for a in out],
+                         [("EQUIPE", "BADIS", "JAMEL", False, True, True)])
+        self.assertEqual(out[0]["noeud"], len(points) - 1)
+
+    def test_un_technicien_coche_sans_tache_a_lui_recoit_son_arret_de_renfort(self):
+        points = [(36.8, 10.18)]
+        arrets = [self._a("EQUIPE", "JAMEL")]
+        self.assertEqual(T.arrets_renfort(arrets, {"EQUIPE": ["AMINE"]}, list(points)), [])
+        out = T.arrets_renfort(arrets, {"EQUIPE": ["AMINE"]}, points, presents={"JAMEL", "AMINE"})
+        self.assertEqual([(a["employe"], a["renfort_de"]) for a in out], [("AMINE", "JAMEL")])
+
+    def test_un_renfort_hors_du_calcul_ne_devient_pas_un_vehicule(self):
+        self.assertEqual(T.arrets_renfort([self._a("EQUIPE", "JAMEL")], {"EQUIPE": ["SADOK"]}, [(36.8, 10.18)]), [])
+
+
+# ───────────────────────────── journées fabriquées ─────────────────────────────
+
+EST, OUEST, NORD = (36.870, 10.300), (36.865, 10.075), (36.905, 10.190)
+
+
+class _Journee(unittest.TestCase):
+    JOUR = "2027-03-17"
+    CONFIG = {"equilibre": 1, "pause": (12 * 60 + 30, 13 * 60 + 30), "marge": 10, "rangement": 5}
+
+    def setUp(self):
+        import frappe
+        frappe.set_user("Administrator")
+        frappe.db.savepoint("tournee_invariants")
+        self.addCleanup(self._annuler)
+        frappe.flags.tournee_sans_reseau = True
+        if not (frappe.db.has_column("Tache de travail", "custom_tournee_fixe")
+                and frappe.db.has_column("Tache de travail", "custom_employe_fixe")):
+            self.skipTest("champs « heure fixe » / « employé fixe » absents")
+        if frappe.db.sql("select count(*) from `tabTache de travail` where date(starts_on)=%s and status!='Cancelled'", self.JOUR)[0][0]:
+            self.skipTest("le jour d'essai porte déjà des tâches")
+        self.emps = frappe.get_all("Employee", filters={"status": "Active"}, pluck="name", order_by="name", limit=4)
+        if len(self.emps) < 4:
+            self.skipTest("pas quatre employés actifs")
+        cfg = {"depot": T.DEPOT_DEFAUT, "departs": {}, "debut": 8 * 60, "premiere": 9 * 60, "fin": 18 * 60,
+               "types": list(T.TYPES_MOBILES_DEFAUT), "osrm": T.OSRM_DEFAUT, "equilibre": 0, "exclus": set(),
+               "pause": None, "marge": 0, "rangement": 0, "coef": 1.0, "fenetre": 0, "depassement": 0, "horaires": {}, "pointes": [],
+               "prevenir": {"sms": 0, "email": 0, "seuil": 15, "plage": 60, "sujet": T.SUJET_EMAIL_DEFAUT,
+                            "sms_texte": T.MODELE_SMS_DEFAUT, "email_texte": ""}}
+        cfg.update(self.CONFIG)
+        self.cfg = cfg
+        self._poser(patch.object(T, "config", side_effect=lambda: dict(self.cfg)))
+        # Les techniciens du scénario ; aucun rôle réel n'est modifié.
+        self.techniciens = set()
+        self._poser(patch.object(T, "employes_techniciens", side_effect=lambda employes: {e for e in employes if e in self.techniciens}))
+        self._poser(patch.object(T, "tous_les_techniciens", side_effect=lambda: sorted(self.techniciens)))
+        self.minute = None                # journée à venir, sauf scénario contraire
+        self._poser(patch.object(T, "minute_courante", side_effect=lambda jour, maintenant=None: self.minute))
+        self.client = frappe.db.get_value("Customer", {"disabled": 0}, "name")
+        self.taches = {}                  # nom → {code, employe, heure, heure_fixe, employe_fixe}
+
+    def _poser(self, p):
+        p.start()
+        self.addCleanup(p.stop)
+
+    def _annuler(self):
+        import frappe
+        frappe.flags.tournee_sans_reseau = False
+        frappe.set_user("Administrator")
+        frappe.db.rollback(save_point="tournee_invariants")
+
+    def _tache(self, code, employe, heure, lieu=EST, type_="Entretien", heure_fixe=0, employe_fixe=0, fin=None, **champs):
+        import frappe
+        doc = frappe.get_doc({"doctype": "Tache de travail", "custom_type_dintervention": type_, "custom_choix_du_staff": employe,
+                              "custom_client": self.client if lieu else None, "nom_client": "Client %s" % code,
+                              "starts_on": "%s %s:00" % (self.JOUR, heure), "temps": "15 min", "status": "Open",
+                              "google_map": "https://maps.google.com/?q=%.4f,%.4f" % lieu if lieu else "",
+                              "custom_tournee_fixe": heure_fixe, "custom_employe_fixe": employe_fixe,
+                              "subject": "essai invariants %s" % code, **champs})
+        if fin:
+            doc.ends_on = "%s %s:00" % (self.JOUR, fin)
+        doc.flags.ignore_permissions = True
+        doc.insert()
+        if fin:        # le hook de création pose sa propre durée : la fin voulue est écrite après
+            frappe.db.set_value("Tache de travail", doc.name, "ends_on", "%s %s:00" % (self.JOUR, fin), update_modified=False)
+        self.taches[doc.name] = {"code": code, "employe": employe, "heure": heure, "heure_fixe": bool(heure_fixe),
+                                 "employe_fixe": bool(employe_fixe)}
+        return doc.name
+
+    def _absent(self, employe):
+        """Un jour de récupération posé au calendrier, comme les vrais : « toute la journée », sans client."""
+        return self._tache("RECUP", employe, "08:00", lieu=None, type_="Jour de récupération", **{"toute_la_journée": 1})
+
+    def _proposer(self, employes, fenetre=0):
+        return T.proposer(self.JOUR, fenetre=fenetre, employes=[{"employe": e} for e in employes])
+
+    def _arrets(self, p):
+        return [a for e in p["employes"] for a in e["apres"]["arrets"]]
+
+    def _invariants(self, p, attendues=None, absents=(), plancher=None):
+        """Ce qui doit tenir dans TOUTE proposition."""
+        vues = []
+        for e in p["employes"]:
+            liste = sorted(e["apres"]["arrets"], key=lambda a: a["debut"])
+            for i, a in enumerate(liste):
+                for b in liste[i + 1:]:
+                    self.assertGreaterEqual(_mn(b["debut"]), _mn(a["debut"]) + a["service"],
+                                            "%s : %s %s (%d min) et %s %s se chevauchent" % (e["nom"], a["client"], a["debut"], a["service"], b["client"], b["debut"]))
+            for a in liste:
+                self.assertEqual(a["employe"], e["employe"])
+                if a.get("renfort_de"):
+                    continue
+                vues.append(a["tache"])
+                info = self.taches[a["tache"]]
+                if info["heure_fixe"]:
+                    self.assertEqual(a["debut"], info["heure"], "heure fixe déplacée : %s" % info["code"])
+                if info["employe_fixe"]:
+                    self.assertEqual(a["employe"], info["employe"], "employé fixe déplacé : %s" % info["code"])
+                if a["deplace"]:
+                    self.assertFalse({a["employe"], info["employe"]} & set(absents), "tâche confiée ou retirée à un absent : %s" % info["code"])
+                    self.assertTrue({a["employe"], info["employe"]} <= self.techniciens, "redistribution hors techniciens : %s" % info["code"])
+                    self.assertNotEqual(a["employe"], info["employe"])
+                else:
+                    self.assertEqual(a["employe"], info["employe"])
+                if plancher is not None:
+                    if a["deplace"] or a["decale"]:
+                        self.assertGreaterEqual(_mn(a["debut"]), plancher, "proposée dans le passé : %s" % info["code"])
+                        self.assertGreaterEqual(_mn(info["heure"]), plancher, "une tâche déjà commencée a bougé : %s" % info["code"])
+                # Les heures écrites sont celles affichées.
+                self.assertEqual(a["starts_on"], "%s %s:00" % (self.JOUR, a["debut"]))
+        if attendues is not None:
+            self.assertEqual(sorted(vues), sorted(attendues), "tâche perdue ou en double")
+        self.assertEqual(len(vues), len(set(vues)))
+        self.assertTrue(p["applicable"], p.get("non_applicable"))
+        self.assertEqual(p["deplacees"] + p["decalees"], sum(1 for a in self._arrets(p) if a["deplace"] or a["decale"]))
+
+    def _plan(self, p):
+        return [{"tache": a["tache"], "employe": a["employe"], "starts_on": a["starts_on"], "ends_on": a["ends_on"]}
+                for a in self._arrets(p) if a["deplace"] or a["decale"]]
+
+    def _journee_au_hasard(self, employes, graine):
+        """Une journée sans chevauchement au départ : par employé, 5 créneaux éparpillés entre l'est, l'ouest et le nord,
+        avec des heures fixes, des employés fixes et des épingles complètes."""
+        alea = random.Random(graine)
+        for i, e in enumerate(employes):
+            for k, heure in enumerate(("09:00", "10:15", "11:30", "14:00", "15:30")):
+                base = alea.choice((EST, OUEST, NORD))
+                lieu = (base[0] + alea.uniform(-0.01, 0.01), base[1] + alea.uniform(-0.015, 0.015))
+                tirage = alea.random()
+                heure_fixe, employe_fixe = tirage < 0.30, 0.20 < tirage < 0.45
+                type_ = "Installation" if k in (1, 3) and alea.random() < 0.4 else alea.choice(("Entretien", "Entretien", "Livraison"))
+                self._tache("%d%d" % (i, k), e, heure, lieu, type_, int(heure_fixe), int(employe_fixe))
+
+
+class TestUnDeuxTroisTechniciens(_Journee):
+    def _essai(self, nb, fenetre, graine):
+        techs = self.emps[:nb]
+        self.techniciens = set(techs)
+        self._journee_au_hasard(techs, graine)
+        p = self._proposer(techs, fenetre)
+        self.assertEqual([e["employe"] for e in p["employes"]], sorted(techs))
+        self._invariants(p, attendues=list(self.taches))
+        if fenetre:
+            for a in self._arrets(p):
+                self.assertLessEqual(abs(a["ecart_min"]), fenetre, "limite ± dépassée")
+        return p
+
+    def test_un_technicien_heures_libres(self):
+        p = self._essai(1, 0, 11)
+        self.assertEqual(p["deplacees"], 0)          # personne à qui donner
+
+    def test_un_technicien_limite_d_une_heure(self):
+        self._essai(1, 60, 12)
+
+    def test_deux_techniciens_heures_libres(self):
+        self._essai(2, 0, 21)
+
+    def test_deux_techniciens_limite_d_une_heure(self):
+        self._essai(2, 60, 22)
+
+    def test_trois_techniciens_heures_libres(self):
+        self._essai(3, 0, 31)
+
+    def test_trois_techniciens_limite_d_une_heure(self):
+        self._essai(3, 60, 32)
+
+    def test_le_plan_propose_s_ecrit_sans_chevauchement(self):
+        import frappe
+        p = self._essai(2, 0, 23)
+        plan = self._plan(p)
+        if not plan:
+            self.skipTest("rien à écrire dans ce tirage")
+        r = T.appliquer(self.JOUR, plan, fenetre=0)
+        self.assertEqual(sorted(r["modifiees"]), sorted(x["tache"] for x in plan))
+        self.assertEqual(T.chevauchements_du_plan(T.occupations_apres_plan(self.JOUR, [])), [])
+        # Écrites, les tâches sont bien là où la proposition les montrait.
+        for a in self._arrets(p):
+            self.assertEqual(frappe.db.get_value(T.TACHE, a["tache"], "custom_choix_du_staff"), a["employe"])
+            self.assertEqual(str(frappe.db.get_value(T.TACHE, a["tache"], "starts_on")), a["starts_on"])
+
+
+class TestAbsent(_Journee):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.c = self.emps[:3]
+        self.techniciens = {self.a, self.b, self.c}
+        self._journee_au_hasard([self.a, self.b], 41)
+        self.du_present = list(self.taches)
+        # C est en récupération ; deux interventions sont restées à son nom.
+        self._absent(self.c)
+        self.de_l_absent = [self._tache("C1", self.c, "09:30", OUEST), self._tache("C2", self.c, "11:00", EST)]
+
+    def test_decoche_il_est_hors_du_calcul_et_c_est_dit(self):
+        p = self._proposer([self.a, self.b])
+        self.assertEqual([e["employe"] for e in p["employes"]], sorted([self.a, self.b]))
+        self._invariants(p, attendues=self.du_present, absents={self.c})
+        self.assertEqual(p["absents"], [self.c])
+        self.assertTrue(any("absent ce jour-là" in m and "2 tâche(s)" in m for m in p["avertissements"]), p["avertissements"])
+
+    def test_coche_il_garde_ses_taches_et_n_en_recoit_aucune(self):
+        # Coché exprès (il travaille quand même) : sa tournée est calculée, mais rien ne lui est confié ni retiré.
+        p = self._proposer([self.a, self.b, self.c])
+        self._invariants(p, attendues=self.du_present + self.de_l_absent, absents={self.c})
+        chez_c = next(e for e in p["employes"] if e["employe"] == self.c)
+        self.assertEqual(sorted(a["tache"] for a in chez_c["apres"]["arrets"]), sorted(self.de_l_absent))
+        self.assertFalse(chez_c["technicien"])
+        self.assertTrue(any("noté absent" in m for m in p["avertissements"]), p["avertissements"])
+
+    def test_l_ecran_le_montre_absent(self):
+        ligne = {e["employe"]: e for e in T.employes_du_jour(self.JOUR)}
+        self.assertTrue(ligne[self.c]["absent"])
+        self.assertFalse(ligne[self.a]["absent"])
+
+    def test_un_plan_qui_lui_confie_une_tache_est_refuse(self):
+        import frappe
+        tache = self.du_present[0]
+        debut = "%s %s:00" % (self.JOUR, self.taches[tache]["heure"])
+        with patch.object(T, "verifier_redistribution"):
+            with self.assertRaises(frappe.ValidationError) as ctx:
+                T.appliquer(self.JOUR, [{"tache": tache, "employe": self.c, "starts_on": debut, "ends_on": debut}], fenetre=0)
+        self.assertIn("absent", str(ctx.exception))
+        self.assertEqual(frappe.db.get_value(T.TACHE, tache, "custom_choix_du_staff"), self.taches[tache]["employe"])
+
+    def test_seul_l_absent_a_des_taches(self):
+        import frappe
+        for nom in self.du_present:
+            frappe.db.set_value("Tache de travail", nom, "status", "Cancelled", update_modified=False)
+        p = self._proposer([self.a, self.b])
+        self.assertEqual(p["employes"], [])
+        self.assertIn("absent", p["message"])
+
+
+class TestTechnicienSansTache(_Journee):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b = self.emps[:2]
+        self.techniciens = {self.a, self.b}
+        # A porte 11 h 15 d'installations : sa journée ne tient pas. B n'a rien.
+        for k, heure in enumerate(("09:00", "10:15", "11:30", "13:30", "14:45", "16:00", "17:15", "18:30", "19:45")):
+            self._tache("I%d" % k, self.a, heure, (EST, OUEST, NORD)[k % 3], "Installation")
+
+    def test_il_est_propose_decoche(self):
+        ligne = {e["employe"]: e for e in T.employes_du_jour(self.JOUR)}
+        self.assertTrue(ligne[self.b]["sans_tache"])
+        self.assertEqual((ligne[self.b]["taches"], ligne[self.b]["exclu"]), (0, False))
+        self.assertFalse(ligne[self.a]["sans_tache"])
+
+    def test_coche_il_recoit_des_taches(self):
+        p = self._proposer([self.a, self.b])
+        self._invariants(p, attendues=list(self.taches))
+        recues = [a for e in p["employes"] if e["employe"] == self.b for a in e["apres"]["arrets"]]
+        self.assertTrue(recues, "le technicien libre n'a rien reçu")
+        self.assertTrue(all(a["deplace"] and a["de"] == self.a for a in recues))
+
+    def test_decoche_il_reste_hors_du_calcul(self):
+        p = self._proposer([self.a])
+        self.assertEqual([e["employe"] for e in p["employes"]], [self.a])
+        self._invariants(p, attendues=list(self.taches))
+
+
+class TestJourneeEnCours(_Journee):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b = self.emps[:2]
+        self.techniciens = {self.a, self.b}
+        self._journee_au_hasard([self.a, self.b], 51)
+
+    def test_rien_ne_bouge_ni_n_est_propose_avant_maintenant(self):
+        self.minute = 11 * 60 + 2                      # il est 11:02 → rien avant 11:35
+        p = self._proposer([self.a, self.b])
+        self._invariants(p, attendues=list(self.taches), plancher=11 * 60 + 35)
+        self.assertEqual(p["maintenant"], "11:02")
+        self.assertTrue(any("Journée en cours" in m and "11:35" in m for m in p["avertissements"]), p["avertissements"])
+
+    def test_avec_une_limite_d_une_heure(self):
+        self.minute = 13 * 60 + 40
+        p = self._proposer([self.a, self.b], 60)
+        self._invariants(p, attendues=list(self.taches), plancher=14 * 60 + 10)
+
+    def test_une_journee_passee_ne_se_reorganise_pas(self):
+        self.minute = 24 * 60
+        p = self._proposer([self.a, self.b])
+        self.assertEqual((p["employes"], p["applicable"]), ([], False))
+        self.assertIn("passée", p["message"])
+
+    def test_en_fin_de_journee_plus_rien_ne_peut_bouger(self):
+        self.minute = 17 * 60
+        p = self._proposer([self.a, self.b])
+        self._invariants(p, attendues=list(self.taches), plancher=17 * 60 + 30)
+        self.assertEqual(p["deplacees"] + p["decalees"], 0)
+        self.assertIn("Aucune tâche ne peut bouger", p["rien"])
+
+
+class TestRienAOptimiser(_Journee):
+    def test_aucune_tache_ce_jour_la(self):
+        self.techniciens = set(self.emps[:2])
+        p = self._proposer(self.emps[:2])
+        self.assertEqual(p["employes"], [])
+        self.assertTrue(p["message"])
+
+    def test_tout_est_epingle(self):
+        a, b = self.emps[:2]
+        self.techniciens = {a, b}
+        for k, (e, heure, lieu) in enumerate(((a, "09:00", EST), (a, "10:30", OUEST), (b, "09:00", OUEST), (b, "10:30", EST))):
+            self._tache("P%d" % k, e, heure, lieu, heure_fixe=1, employe_fixe=1)
+        p = self._proposer([a, b])
+        self._invariants(p, attendues=list(self.taches))
+        self.assertEqual(p["deplacees"] + p["decalees"], 0)
+        self.assertIn("Aucune tâche ne peut bouger", p["rien"])
+
+    def test_une_journee_deja_dans_le_bon_ordre(self):
+        a = self.emps[0]
+        self.techniciens = {a}
+        self.cfg.update(pause=None, marge=0, rangement=0)
+        self._tache("S", a, "09:00", EST)
+        p = self._proposer([a], 60)
+        self._invariants(p, attendues=list(self.taches))
+        if p["deplacees"] + p["decalees"] == 0:
+            self.assertIn("Rien à changer", p["rien"])
+        else:
+            self.assertIsNone(p["rien"])
+
+
+class TestTacheLongueEtPause(_Journee):
+    def test_une_installation_de_quatre_heures_ne_fige_plus_la_journee(self):
+        a, b = self.emps[:2]
+        self.techniciens = {a, b}
+        longue = self._tache("L", a, "09:00", NORD, "Installation", fin="13:00")       # à cheval sur la pause, quoi qu'on fasse
+        # B zigzague : est, ouest, est — l'ordre à changer saute aux yeux.
+        self._tache("B1", b, "09:00", EST)
+        self._tache("B2", b, "10:30", OUEST)
+        self._tache("B3", b, "14:00", (EST[0] + 0.004, EST[1] + 0.004))
+        self._tache("A2", a, "15:30", OUEST)
+        # Limite ± 1 h : 09:00 ± 1 h ne laisse aucune heure où 4 h tiennent hors de la pause — elle reste à 09:00, chez A,
+        # et le reste de la journée s'organise autour (avant : plus rien ne bougeait, sans un mot).
+        p = self._proposer([a, b], 60)
+        self._invariants(p, attendues=list(self.taches))
+        arret = next(x for x in self._arrets(p) if x["tache"] == longue)
+        self.assertEqual((arret["debut"], arret["employe"], arret["service"]), ("09:00", a, 240))
+        self.assertGreater(p["deplacees"] + p["decalees"], 0, "la tâche longue a figé toute la journée")
+
+    def test_en_heures_libres_elle_peut_passer_apres_la_pause(self):
+        a = self.emps[0]
+        self.techniciens = {a}
+        longue = self._tache("L", a, "09:00", NORD, "Installation", fin="13:00")
+        self._tache("A1", a, "14:00", EST)
+        p = self._proposer([a])
+        self._invariants(p, attendues=list(self.taches))
+        arret = next(x for x in self._arrets(p) if x["tache"] == longue)
+        # soit elle garde 09:00 (à cheval sur la pause, comme aujourd'hui), soit elle commence après la pause
+        self.assertTrue(arret["debut"] == "09:00" or _mn(arret["debut"]) >= 13 * 60 + 30, arret["debut"])
+
+
+class TestRenfortDuChefDecoche(_Journee):
+    def test_le_renfort_reste_pris_a_l_heure_de_l_equipe(self):
+        a, b, chef = self.emps[:3]
+        self.techniciens = {a, b}
+        equipe = self._tache("EQ", chef, "10:00", NORD, "Installation", fin="12:00")
+        self._tache("A1", a, "09:00", EST)
+        self._tache("A2", a, "10:15", OUEST)
+        self._tache("A3", a, "11:15", EST)
+        self._tache("B1", b, "09:00", OUEST)
+        from customization_app import renfort as RF
+        with patch.object(RF, "renforts_des_taches", side_effect=lambda taches: {equipe: [b]} if equipe in taches else {}):
+            p = self._proposer([a, b])                 # le chef n'est pas coché
+        self.assertEqual([e["employe"] for e in p["employes"]], sorted([a, b]))
+        chez_b = next(e for e in p["employes"] if e["employe"] == b)["apres"]["arrets"]
+        renfort = [x for x in chez_b if x.get("renfort_de")]
+        self.assertEqual([(x["tache"], x["debut"], x["fixe"]) for x in renfort], [(equipe, "10:00", True)])
+        self._invariants(p)
+        # Rien d'autre chez B entre 10:00 et 12:00.
+        for x in chez_b:
+            if not x.get("renfort_de"):
+                self.assertFalse(10 * 60 - x["service"] < _mn(x["debut"]) < 12 * 60, "%s posée sur le renfort" % x["client"])
+
+
+class TestCorrectionOsrm(_Journee):
+    def test_le_repli_a_vol_d_oiseau_n_est_pas_corrige_une_seconde_fois(self):
+        a = self.emps[0]
+        self.techniciens = {a}
+        self.cfg.update(pause=None)
+        self._tache("X", a, "09:00", EST, heure_fixe=1, employe_fixe=1)
+        self._tache("Y", a, "11:00", OUEST, heure_fixe=1, employe_fixe=1)
+        p1 = self._proposer([a])
+        self.cfg.update(coef=1.3)
+        p2 = self._proposer([a])
+        self.assertNotEqual(p1["source"], "osrm")             # sans réseau : le repli
+        self.assertEqual(p1["total"]["avant_min"], p2["total"]["avant_min"])
+        self.assertGreater(p1["total"]["avant_min"], 0)

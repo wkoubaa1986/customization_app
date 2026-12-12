@@ -32,7 +32,7 @@ from frappe.utils import add_to_date, cint, flt, get_datetime, getdate
 CONFIG = "Config Optimisation Tournees"
 TACHE = "Tache de travail"
 TYPES_MOBILES_DEFAUT = ("Entretien", "Réparation", "Installation", "Visite", "Livraison")
-TYPES_HORS_JOURNEE = ("Jour de récupération",)
+TYPES_HORS_JOURNEE = ("Jour de récupération", "Congé")     # des absences, pas des étapes
 OSRM_DEFAUT = "https://router.project-osrm.org"
 # Dépassement de la fin de journée (12/10/2026) : plutôt que de laisser des tâches « gardées telles quelles » faute de
 # place, l'employé peut finir jusqu'à N minutes plus tard. Chaque minute en plus coûte COUT_DEPASSEMENT (contre 1 par
@@ -46,6 +46,7 @@ DEPOT_DEFAUT = (36.8700, 10.1950)        # Soukra, à défaut du lien du réglag
 VITESSE_KMH = 30.0                       # repli à vol d'oiseau
 ROLES = ("System Manager", "Responsable magasin", "Appels")   # Appels = le poste de Salma, qui planifie la journée (16/10/2026 : elle ne voyait pas le bouton)
 PAS_MIN = 5                              # les heures proposées tombent sur 5 min
+PREAVIS_MIN = 30                         # le jour même : rien ne bouge ni n'est proposé à moins de 30 min de maintenant
 # Temps standard par type (celui de api.DUREE_INTERVENTION) : la durée retenue est ce standard, sauf si la tâche
 # planifie nettement plus (décision utilisateur 02/10/2026 : un « 15 min » ne raccourcit pas un entretien).
 DUREE_TYPE = {"Entretien": 30, "Installation": 75, "Réparation": 75, "Livraison": 30, "Visite": 120, "Autre": 60}
@@ -649,6 +650,15 @@ def fusionner_intervalles(intervalles: list) -> list:
     return out
 
 
+def pause_ferme_tout(fenetre, service, pause) -> bool:
+    """La règle « pas d'intervention à cheval sur la pause » ne laisse-t-elle AUCUNE heure possible dans la fenêtre ?
+    PURE. Une installation de 4 h (09:00–13:00) ne tient ni avant ni après une pause 12:30–13:30 : retirer la pause
+    de ses heures vidait son domaine, le modèle devenait insoluble et PLUS RIEN ne bougeait dans la journée, sans un
+    mot (12/12/2026 ; Tache-08371, 09152, 09340)."""
+    bas, haut = max(cint(pause[0]) - cint(service) + 1, cint(fenetre[0])), cint(pause[1]) - 1
+    return bas <= cint(fenetre[0]) and haut >= cint(fenetre[1])
+
+
 def resoudre(minutes: list, arrets: list, nb_vehicules: int, debut: int, fin: int, equilibre: int = 1,
              limite_s: int = 5, premiere: int | None = None, depots: list | None = None,
              marge: int = 0, pause: tuple | None = None, occupations: dict | None = None,
@@ -738,7 +748,11 @@ def resoudre(minutes: list, arrets: list, nb_vehicules: int, debut: int, fin: in
             routing.ActiveVar(idx).SetValue(0)
         else:
             temps.CumulVar(idx).SetRange(cint(fen[0]), cint(fen[1]))
-        if pause and not a.get("fixe_pause") and not impossible:
+        if pause and not a.get("fixe_pause") and not impossible and pause_ferme_tout(fen, a.get("service"), pause):
+            # Trop longue pour tenir avant ou après la pause : elle reste de côté (elle gardera son heure) au lieu de
+            # rendre le problème insoluble pour toute la journée.
+            routing.ActiveVar(idx).SetValue(0)
+        elif pause and not a.get("fixe_pause") and not impossible:
             # Pas d'intervention à cheval sur la pause : elle finit avant, ou commence après.
             temps.CumulVar(idx).RemoveInterval(max(cint(pause[0]) - cint(a.get("service")) + 1, cint(fen[0])), cint(pause[1]) - 1)
         if a.get("vehicule") is not None:
@@ -777,14 +791,18 @@ def resoudre(minutes: list, arrets: list, nb_vehicules: int, debut: int, fin: in
 HEURE_FIXE, EMPLOYE_FIXE = "custom_tournee_fixe", "custom_employe_fixe"
 
 
-def arrets_renfort(arrets: list, equipes: dict, points: list) -> list:
+def arrets_renfort(arrets: list, equipes: dict, points: list, presents=None, hors_calcul=()) -> list:
     """🤝 Les arrêts des renforts (08/12/2026) : pour chaque tâche d'équipe, un arrêt FIXE (même lieu, même heure, même
     durée) dans la tournée de chaque renfort qui a déjà ses propres arrêts ce jour-là — un renfort hors du calcul ne
     devient pas un véhicule. `points` reçoit le lieu de chaque arrêt ajouté. Jamais réécrit : ni déplacé, ni décalé,
-    il ne part pas dans le plan appliqué. PURE (hors `points`)."""
-    presents = {a["employe"] for a in arrets}
+    il ne part pas dans le plan appliqué. PURE (hors `points`).
+    `presents` : qui est dans le calcul (par défaut ceux qui ont un arrêt) — un technicien sans tâche à lui, mais coché,
+    en fait partie. `hors_calcul` : les tâches d'équipe dont le CHEF n'est pas dans le calcul (décoché, exclu, absent,
+    sans position) — son renfort y est quand même à cette heure-là (12/12/2026 : Badis en renfort de Jamel décoché
+    était envoyé chez un client à la même heure)."""
+    presents = {a["employe"] for a in arrets} if presents is None else set(presents)
     out = []
-    for a in [a for a in arrets if equipes.get(a["tache"])]:
+    for a in [a for a in list(arrets) + list(hors_calcul) if equipes.get(a["tache"])]:
         for emp in equipes[a["tache"]]:
             if not emp or emp == a["employe"] or emp not in presents:
                 continue
@@ -825,6 +843,101 @@ def chevauchements(arrets: list) -> list:
                 if b["debut"] < a["debut"] + a["service"]:
                     out.append((a, b))
     return out
+
+
+def chevauchements_proposes(employes: list) -> list:
+    """Dans la PROPOSITION ([{employe, nom, apres: {arrets}}]), les paires d'arrêts d'un même employé qui se
+    recouvrent et dont l'un au moins a bougé (heure ou employé) : ce que le plan créerait. Deux tâches qui se
+    chevauchaient déjà et que le plan ne touche pas ne sont pas de son fait. PURE.
+    → [{"employe", "nom", "a": arrêt, "b": arrêt}] (a commence avant b)."""
+    out = []
+    for e in employes:
+        liste = sorted(e["apres"]["arrets"], key=lambda a: (_minutes(a["debut"], 0), a["tache"]))
+        for i, a in enumerate(liste):
+            fin_a = _minutes(a["debut"], 0) + cint(a["service"])
+            for b in liste[i + 1:]:
+                if _minutes(b["debut"], 0) >= fin_a:
+                    break
+                if a["tache"] == b["tache"]:
+                    continue
+                if any(x.get("deplace") or x.get("decale") for x in (a, b)):
+                    out.append({"employe": e["employe"], "nom": e.get("nom") or e["employe"], "a": a, "b": b})
+    return out
+
+
+def retablir_chevauchements(employes: list, recalculer, tours: int = 6):
+    """Remet à leur heure et chez leur employé d'origine les tâches que la proposition ferait chevaucher une autre,
+    puis fait recalculer les trajets ; recommence tant qu'il en reste (au plus `tours` fois).
+    → (tâches rétablies, dernier recalage, chevauchements restants). PURE (`recalculer` injecté).
+
+    12/12/2026 : rien ne relisait le plan final. Les tâches gardées à leur heure (sans place, limite stricte) reviennent
+    dans la liste sans leurs trajets, et le recalage des heures (Google) ne protège pas la tâche fixe qui suit : une
+    tâche pouvait être proposée sur une autre, et « Appliquer » restait offert."""
+    par_emp = {e["employe"]: e for e in employes}
+    retablis, dernier = {}, None
+    for _tour in range(tours):
+        conflits = chevauchements_proposes(employes)
+        if not conflits:
+            break
+        a_remettre = {}
+        for c in conflits:
+            # Celle qui a bougé cède ; si les deux ont bougé, celle qui s'est le plus éloignée de son heure.
+            bouges = [x for x in (c["a"], c["b"]) if (x.get("deplace") or x.get("decale")) and x["tache"] not in retablis]
+            if bouges:
+                x = max(bouges, key=lambda x: (bool(x.get("deplace")), abs(cint(x.get("ecart_min")))))
+                a_remettre[x["tache"]] = x
+        if not a_remettre:
+            break
+        for a in a_remettre.values():
+            origine = par_emp.get(a["de"])
+            if origine is None:
+                continue
+            for e in employes:
+                if a in e["apres"]["arrets"]:
+                    e["apres"]["arrets"].remove(a)
+            retablis[a["tache"]] = {"tache": a["tache"], "client": a["client"], "employe": origine["nom"],
+                                    "motif": "chevauchement évité"}
+            jour = str(a.get("starts_on") or "")[:10]
+            a.update(employe=a["de"], debut_min=a["original_min"], debut=_hm(a["original_min"]),
+                     fin=_hm(a["original_min"] + cint(a["service"])),
+                     starts_on="%s %s:00" % (jour, _hm(a["original_min"])),
+                     ends_on="%s %s:00" % (jour, _hm(a["original_min"] + cint(a["service"]))),
+                     mobile=False, fixe=True, non_place=True,
+                     deplace=False, decale=False, ecart_min=0, fenetre=(a["original_min"], a["original_min"]),
+                     motif_non_place="chevauchement évité")
+            origine["apres"]["arrets"].append(a)
+        for e in employes:
+            e["apres"]["arrets"].sort(key=lambda a: (a["debut_min"], a["tache"]))
+        dernier = recalculer(employes)
+    return list(retablis.values()), dernier, chevauchements_proposes(employes)
+
+
+def tous_les_techniciens() -> list:
+    """Les employés actifs dont le compte porte le rôle « Technicien » — ceux entre qui une tâche peut changer de main."""
+    return frappe.db.sql_list("""select distinct e.name
+        from tabEmployee e join tabUser u on u.name=e.user_id and u.enabled=1
+        join `tabHas Role` r on r.parent=u.name and r.parenttype='User' and r.role='Technicien'
+        where e.status='Active' order by e.employee_name""")
+
+
+def absents_du_jour(jour, employes) -> set:
+    """Qui ne travaille pas ce jour-là — LA règle du portail de rendez-vous (`portail_rdv_planning.absents`) : congé
+    approuvé, ou tâche « toute la journée » sans client (récupération, congé posé au calendrier)."""
+    from customization_app import portail_rdv_planning as PL
+
+    return {e for e, _jour in PL.absents(sorted({e for e in employes if e}), jour, jour)}
+
+
+def minute_courante(jour, maintenant=None):
+    """Où en est-on de cette journée ? None : elle est à venir ; la minute actuelle : c'est aujourd'hui ; 24 h : elle
+    est passée. PURE si `maintenant` est donné."""
+    maintenant = maintenant or frappe.utils.now_datetime()
+    jour = getdate(jour)
+    if jour > maintenant.date():
+        return None
+    if jour < maintenant.date():
+        return 24 * 60
+    return maintenant.hour * 60 + maintenant.minute
 
 
 def _hm(minutes: int) -> str:
@@ -949,13 +1062,20 @@ def employes_du_jour(date):
     noms = {e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", [r.employe for r in rows] or [""]]}, fields=["name", "employee_name"])}
     detail = _taches_par_employe(jour, cfg)
     techniciens = employes_techniciens([r.employe for r in rows])
-    out = [{"employe": r.employe, "nom": noms.get(r.employe, r.employe), "taches": cint(r.n), "mobiles": cint(r.mobiles),
-            "technicien": r.employe in techniciens,
-            "exclu": r.employe in cfg["exclus"], "domicile": r.employe in cfg["departs"],
-            "debut": _hm(cfg["horaires"].get(r.employe, (cfg["debut"], cfg["fin"]))[0]),
-            "fin": _hm(cfg["horaires"].get(r.employe, (cfg["debut"], cfg["fin"]))[1]),
-            "horaire_propre": r.employe in cfg["horaires"], "liste": detail.get(r.employe, [])} for r in rows]
-    out.sort(key=lambda e: (e["exclu"], e["nom"]))
+    # Un technicien SANS tâche ce jour-là était invisible : impossible de lui confier celles d'un collègue surchargé
+    # (12/12/2026). Il est proposé, décoché ; un absent (congé, récupération) est montré, décoché, et le reste.
+    avec = {r.employe for r in rows}
+    sans = [e for e in tous_les_techniciens() if e not in avec and e not in cfg["exclus"]]
+    noms.update({e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", sans or [""]]}, fields=["name", "employee_name"])})
+    absents_jour = absents_du_jour(jour, avec | set(sans))
+    lignes = [(r.employe, cint(r.n), cint(r.mobiles)) for r in rows] + [(e, 0, 0) for e in sans if e not in absents_jour]
+    out = [{"employe": e, "nom": noms.get(e, e), "taches": n, "mobiles": mobiles,
+            "technicien": e in techniciens or not n,
+            "exclu": e in cfg["exclus"], "absent": e in absents_jour, "sans_tache": not n, "domicile": e in cfg["departs"],
+            "debut": _hm(cfg["horaires"].get(e, (cfg["debut"], cfg["fin"]))[0]),
+            "fin": _hm(cfg["horaires"].get(e, (cfg["debut"], cfg["fin"]))[1]),
+            "horaire_propre": e in cfg["horaires"], "liste": detail.get(e, [])} for e, n, mobiles in lignes]
+    out.sort(key=lambda e: (e["exclu"] or e["absent"], e["sans_tache"], e["nom"]))
     return out
 
 
@@ -1054,6 +1174,13 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     `depassement` : minutes permises après la fin de journée pour ce calcul (vide = réglage)."""
     _superviseur()
     jour = getdate(date)
+    # L'heure qu'il est (12/12/2026) : une journée passée ne se réorganise pas ; le jour même, ce qui a commencé ou
+    # commence dans moins de PREAVIS_MIN reste tel quel et rien n'est proposé avant.
+    maintenant = minute_courante(jour)
+    if maintenant is not None and maintenant >= 24 * 60:
+        return {"date": str(jour), "employes": [], "deplacees": 0, "decalees": 0, "conservees_sans_position": [],
+                "applicable": False, "message": _("Cette journée est passée : il n’y a plus rien à optimiser.")}
+    plancher = None if maintenant is None else int(math.ceil((maintenant + PREAVIS_MIN) / PAS_MIN) * PAS_MIN)
     cfg = config()
     # Choix de l'écran : qui entre dans l'optimisation, et d'où il part (« magasin » / « domicile »).
     brut = frappe.parse_json(employes) if isinstance(employes, str) else (employes or [])
@@ -1073,6 +1200,24 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     centres = _centres_secteurs()
     base = jour.strftime("%Y-%m-%d")
     points, arrets, avert = [cfg["depot"]], [], []
+    # Absents (congé approuvé, récupération ou congé posé au calendrier — LA règle du portail de rendez-vous) : AUCUNE
+    # tâche ne leur est jamais confiée (12/12/2026 : celles d'un collègue leur étaient données). Hors du calcul par
+    # défaut ; coché exprès à l'écran (il travaille quand même : la récupération notée n'est pas toujours la bonne),
+    # l'absent garde SES tâches, remises dans le bon ordre, et rien d'autre — ni reçu, ni donné.
+    absents_jour = absents_du_jour(jour, {t.custom_choix_du_staff for t in taches} | set(choix))
+    absents_coches = absents_jour & set(choix)
+    if absents_jour:
+        cfg = dict(cfg, exclus=set(cfg["exclus"]) | (absents_jour - absents_coches))
+        for e in sorted(absents_jour):
+            n = sum(1 for t in taches if t.custom_choix_du_staff == e and t.status == "Open"
+                    and t.custom_type_dintervention not in TYPES_HORS_JOURNEE)
+            nom = frappe.db.get_value("Employee", e, "employee_name") or e
+            if e in absents_coches:
+                avert.append(_("{0} est noté absent ce jour-là (congé ou récupération) : coché, il garde ses tâches ; aucune ne lui est confiée ni retirée.").format(nom))
+            elif n:
+                avert.append(_("{0} est absent ce jour-là (congé ou récupération) : ses {1} tâche(s) ouverte(s) restent à son nom, à confier à quelqu’un d’autre à la main.").format(nom, n))
+    # Techniciens cochés qui n'ont AUCUNE tâche ce jour-là : ils entrent dans le calcul pour en recevoir.
+    libres = {e for e in employes_techniciens(list(choix)) if e not in cfg["exclus"] and e not in absents_jour} if choix else set()
     controle_position = controle_localisation_actif()
     candidates = [t for t in taches if t.custom_type_dintervention not in TYPES_HORS_JOURNEE
                   and t.custom_choix_du_staff not in cfg["exclus"]]
@@ -1089,17 +1234,37 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
     # 🤝 Renfort (08/12/2026) : une tâche d'équipe ne bouge pas (ses renforts la suivent à CETTE heure), et chaque renfort
     # présent dans le calcul y a un arrêt fixe dans SA tournée — aucune autre tâche ne se pose sur ce créneau.
     from customization_app import renfort as RF
-    equipes = RF.renforts_des_taches([t.name for t in candidates])
+    equipes = RF.renforts_des_taches([t.name for t in taches if t.custom_type_dintervention not in TYPES_HORS_JOURNEE])
+    hors_calcul, trop_proches = [], 0
+
+    def _arret(t, pos, mobile, noeud):
+        debut = get_datetime(t.starts_on)
+        dmin = debut.hour * 60 + debut.minute
+        return {"noeud": noeud, "tache": t.name, "client": t.nom_client or t.custom_client or "", "type": t.custom_type_dintervention,
+                "employe": t.custom_choix_du_staff, "debut": dmin, "debut_exact": dmin + debut.second / 60,
+                "service": _duree(t), "mobile": mobile, "statut": t.status,
+                "heure_fixe": bool(cint(t.get(HEURE_FIXE))), "employe_fixe": bool(cint(t.get(EMPLOYE_FIXE))),
+                "position": pos[2], "lat": pos[0], "lng": pos[1], "adresse": t.details_adresse or "", "secteur": t.secteur or ""}
+
     for t in taches:
-        if t.custom_type_dintervention in TYPES_HORS_JOURNEE or t.custom_choix_du_staff in cfg["exclus"] or t.custom_choix_du_staff in sans_position:
+        if t.custom_type_dintervention in TYPES_HORS_JOURNEE:
+            continue
+        if t.custom_choix_du_staff in cfg["exclus"] or t.custom_choix_du_staff in sans_position:
+            # Le chef d'équipe n'est pas dans le calcul (décoché, exclu, absent, sans position) : sa tâche ne bouge pas,
+            # mais son renfort y est à cette heure-là — il lui faut son arrêt fixe.
+            if equipes.get(t.name):
+                pos = positions.get(t.name) or coordonnees_tache(t, centres) or (cfg["depot"][0], cfg["depot"][1], "dépôt")
+                hors_calcul.append(_arret(t, pos, False, None))
             continue
         debut = get_datetime(t.starts_on)
         dmin = debut.hour * 60 + debut.minute
-        service = _duree(t)
         heure_fixe, employe_fixe = bool(cint(t.get(HEURE_FIXE))), bool(cint(t.get(EMPLOYE_FIXE)))
         mobile = (t.custom_type_dintervention in cfg["types"] and t.status == "Open" and not (heure_fixe and employe_fixe)
                   and not (t.custom_type_dintervention == "Réparation" and (t.dans_local or "") == "Oui")
                   and not equipes.get(t.name))
+        if mobile and plancher is not None and dmin < plancher:
+            mobile = False            # déjà commencée, ou trop proche pour prévenir qui que ce soit
+            trop_proches += 1
         pos = positions[t.name]
         if pos and position_estimee(pos[2]):
             estimees.append({"tache": t.name, "client": t.nom_client or t.custom_client or "", "source": pos[2]})
@@ -1117,18 +1282,21 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                     else _("d’après une ancienne approximation de l’adresse"))
             avert.append(_("{0} ({1}) : position approchée {2}").format(t.name, t.nom_client or t.custom_client or "", d_ou))
         points.append((pos[0], pos[1]))
-        arrets.append({"noeud": len(points) - 1, "tache": t.name, "client": t.nom_client or t.custom_client or "", "type": t.custom_type_dintervention,
-                       "employe": t.custom_choix_du_staff, "debut": dmin, "debut_exact": dmin + debut.second / 60,
-                       "service": service, "mobile": mobile, "statut": t.status,
-                       "heure_fixe": heure_fixe, "employe_fixe": employe_fixe,
-                       "position": pos[2], "lat": pos[0], "lng": pos[1], "adresse": t.details_adresse or "", "secteur": t.secteur or ""})
-    arrets.extend(arrets_renfort(arrets, equipes, points))
-    employes = sorted({a["employe"] for a in arrets})
+        arrets.append(_arret(t, pos, mobile, len(points) - 1))
+    if plancher is not None:
+        avert.append(_("Journée en cours (il est {0}) : rien n’est proposé avant {1}{2}.").format(
+            _hm(maintenant), _hm(plancher),
+            _(", et {0} tâche(s) déjà commencée(s) ou trop proche(s) restent telles quelles").format(trop_proches) if trop_proches else ""))
+    arrets.extend(arrets_renfort(arrets, equipes, points, presents={a["employe"] for a in arrets} | libres, hors_calcul=hors_calcul))
+    if not any(a["mobile"] for a in arrets):
+        libres = set()                # personne à qui donner quoi que ce soit : pas de tournée vide à l'écran
+    employes = sorted({a["employe"] for a in arrets} | libres)
     if not employes:
         return {"date": str(jour), "employes": [], "deplacees": 0, "decalees": 0, "conservees_sans_position": conservees,
-                "message": avert[0] if conservees else _("Aucun employé n’a de tâche de terrain ce jour-là.")}
-    noms = {e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", employes]}, fields=["name", "employee_name"])}
-    techniciens = employes_techniciens(employes)
+                "applicable": False,
+                "message": avert[0] if avert and (conservees or absents_jour) else _("Aucun employé n’a de tâche de terrain ce jour-là.")}
+    noms = {e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", sorted(set(employes) | {a["renfort_de"] for a in arrets if a.get("renfort_de")})]}, fields=["name", "employee_name"])}
+    techniciens = employes_techniciens(employes) - absents_jour          # un absent ne reçoit ni ne donne rien
     vehicules_techniciens = [v for v, e in enumerate(employes) if e in techniciens]
     for a, b in chevauchements(arrets):
         avert.append(_("{0} : {1} ({2}) et {3} ({4}) se chevauchent déjà dans le planning actuel").format(
@@ -1166,7 +1334,9 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             mn_brut, km, source = matrice(points, cfg["osrm"])
     # OSRM sous-estime les trajets à Tunis (≈ ×1,3 mesuré avec Google le 05/10/2026) : l'ordre est choisi sur des temps
     # corrigés par le rapport Google / OSRM appris à chaque calcul ; les heures, elles, viennent de Google (recalage).
-    mn = [[int(round(x * cfg["coef"])) for x in ligne] for ligne in mn_brut] if cfg["coef"] != 1 else mn_brut
+    # ⚠️ Seulement sur des temps OSRM : le repli à vol d'oiseau (OSRM injoignable) a déjà sa propre vitesse moyenne — le
+    # corriger une 2e fois allongeait tous les trajets de 30 % et faisait déborder des journées qui tenaient (12/12/2026).
+    mn = [[int(round(x * cfg["coef"])) for x in ligne] for ligne in mn_brut] if cfg["coef"] != 1 and source == "osrm" else mn_brut
     # Journée de CHAQUE employé : réglage global, puis ses horaires du réglage, puis ceux saisis dans la fenêtre.
     # Elle ne coupe jamais son travail déjà planifié (une tâche fixe plus tôt l'avance, une tâche qui finit
     # après l'étend, retour compris) — sinon le moteur laisserait des tâches de côté au lieu de les placer.
@@ -1210,9 +1380,12 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                     "vehicules": vehicules_techniciens, "fixe_pause": True}
         # La fenêtre demandée est une limite stricte. Arrondir ses bornes vers
         # l'intérieur évite que l'arrondi final à 5 min dépasse la borne supérieure.
-        fen = None if not fenetre else (
-            int(math.ceil(max(cfg["premiere"], a["debut_exact"] - fenetre) / PAS_MIN) * PAS_MIN),
-            int(math.floor(min(fin_j + max(deps), a["debut_exact"] + fenetre) / PAS_MIN) * PAS_MIN))
+        bas = max(cfg["premiere"], plancher or 0)                # le jour même : jamais avant maintenant + préavis
+        if fenetre:
+            fen = (int(math.ceil(max(bas, a["debut_exact"] - fenetre) / PAS_MIN) * PAS_MIN),
+                   int(math.floor(min(fin_j + max(deps), a["debut_exact"] + fenetre) / PAS_MIN) * PAS_MIN))
+        else:
+            fen = (bas, fin_j + max(deps)) if plancher is not None else None
         a["fenetre"] = fen
         return {"service": a["service"], "fenetre": fen, "vehicule": vehicule, "vehicules": vehicules_techniciens}
 
@@ -1433,18 +1606,19 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             out, non_places, total, recalage, avert_calcul = out2, non_places2, total2, recalage2, avert2
             recalage["second_tour"] = True
             mn_ap = mn_ap2
-    retablis, dernier_recalage = retablir_limite_horaire(out, fenetre, _recaler)
-    if retablis:
+    def _apres_repli(retablis, dernier_recalage, drapeau):
+        """Un repli (limite horaire, chevauchement) a rendu des tâches à leur heure et à leur employé : le recalage et
+        les bilans de distance / temps suivent l'ordre effectivement affiché."""
+        nonlocal recalage, non_places
         second_tour = recalage.get("second_tour")
+        gardes = {k: recalage[k] for k in ("limite_horaire_appliquee", "chevauchements_evites") if recalage.get(k)}
         recalage = dernier_recalage
         recalage.pop("mesures", None)
+        recalage.update(gardes)
         if second_tour:
             recalage["second_tour"] = True
-        recalage["limite_horaire_appliquee"] = True
+        recalage[drapeau] = True
         non_places = list({a["tache"]: a for a in non_places + retablis}.values())
-        avert_calcul.append(_("Limite stricte de ± {0} minutes : {1} rendez-vous gardé(s) à leur heure et chez leur employé initiaux après le recalcul des trajets.").format(fenetre, len(retablis)))
-        # Le repli peut rendre une tâche à un autre employé : actualiser les bilans
-        # de distance/temps de la matrice dans l'ordre effectivement affiché.
         for e in out:
             ordre = [e["depot_noeud"]] + [a["noeud"] for a in e["apres"]["arrets"]] + [e["depot_noeud"]]
             e["apres"]["minutes"] = sum(mn_ap[i][j] for i, j in zip(ordre, ordre[1:]))
@@ -1452,6 +1626,27 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             e["apres"]["interventions"] = sum(a["service"] for a in e["apres"]["arrets"])
         total["apres_min"] = sum(e["apres"]["minutes"] for e in out)
         total["apres_km"] = round(sum(e["apres"]["km"] for e in out), 1)
+
+    retablis, dernier_recalage = retablir_limite_horaire(out, fenetre, _recaler)
+    if retablis:
+        _apres_repli(retablis, dernier_recalage, "limite_horaire_appliquee")
+        avert_calcul.append(_("Limite stricte de ± {0} minutes : {1} rendez-vous gardé(s) à leur heure et chez leur employé initiaux après le recalcul des trajets.").format(fenetre, len(retablis)))
+    # LE PLAN EST RELU AVANT D'ÊTRE MONTRÉ (12/12/2026) : une tâche que le plan poserait sur une autre revient à son heure
+    # et à son employé ; s'il en reste malgré tout, le plan n'est pas applicable — on le dit, et « Appliquer » disparaît.
+    evites, dernier_recalage, restants = retablir_chevauchements(out, _recaler)
+    if evites:
+        _apres_repli(evites, dernier_recalage, "chevauchements_evites")
+        avert_calcul.append(_("{0} tâche(s) gardée(s) à leur heure et chez leur employé : les déplacer les aurait posées sur une autre tâche.").format(len(evites)))
+    dans_le_passe = [a for e in out for a in e["apres"]["arrets"] if plancher is not None and (a["deplace"] or a["decale"])
+                     and _minutes(a["debut"], 0) < plancher]
+    motifs = []
+    for c in restants:
+        motifs.append(_("{0} : {1} ({2}–{3}) et {4} ({5}–{6}) se chevaucheraient").format(
+            c["nom"], c["a"]["client"], c["a"]["debut"], c["a"]["fin"], c["b"]["client"], c["b"]["debut"], c["b"]["fin"]))
+    for a in dans_le_passe:
+        motifs.append(_("{0} serait placée à {1}, avant {2}").format(a["client"], a["debut"], _hm(plancher)))
+    if motifs:
+        avert_calcul.insert(0, _("⛔ Cette proposition ne peut pas être appliquée : {0}. Relancez le calcul, ou corrigez le planning à la main.").format(" ; ".join(motifs)))
     recalage["nouveaux_appels"] = nouveaux_appels
     avert.extend(avert_calcul)
     for e in out:
@@ -1461,14 +1656,26 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
         h["depassement_autorise"] = e["depassement_autorise"]
         e["apres"]["charge"] = charge_travail(e["apres"]["arrets"], h.get("trajets", e["apres"]["minutes"]),
                                                 cfg["marge"], cfg["rangement"])
+    deplacees = sum(1 for e in out for a in e["apres"]["arrets"] if a["deplace"])
+    decalees = sum(1 for e in out for a in e["apres"]["arrets"] if a["decale"] and not a["deplace"])
+    # Rien à changer : le dire en clair plutôt que de montrer deux colonnes identiques.
+    rien = None
+    if not deplacees and not decalees:
+        rien = (_("Aucune tâche ne peut bouger ce jour-là (heures fixes, tâches en cours ou terminées, équipes) : la journée reste telle quelle.")
+                if not any(mobiles_depart.values())
+                else _("Rien à changer : la journée est déjà dans le meilleur ordre trouvé avec ces réglages."))
     return {"date": str(jour), "employes": out, "depot": cfg["depot"], "source": source, "recalage": recalage,
             "depassement": dep_calcul,
             "equilibrage": {"techniciens": sorted(techniciens), "actif": len(techniciens) > 1 and cfg["equilibre"] > 0,
                             "critere": "interventions + trajets + stationnement + rangement"},
             "rangement": cfg["rangement"], "coef": cfg["coef"],
             "total": total,
-            "deplacees": sum(1 for e in out for a in e["apres"]["arrets"] if a["deplace"]),
-            "decalees": sum(1 for e in out for a in e["apres"]["arrets"] if a["decale"] and not a["deplace"]),
+            "applicable": not motifs, "non_applicable": motifs,
+            "maintenant": _hm(maintenant) if maintenant is not None else None,
+            "absents": sorted(absents_jour),
+            "rien": rien,
+            "deplacees": deplacees,
+            "decalees": decalees,
             "non_places": non_places, "avertissements": avert, "positions_estimees": estimees, "conservees_sans_position": conservees,
             "journee": [_hm(debut_j), _hm(fin_j)], "premiere": _hm(cfg["premiere"]),
             "fenetre": fenetre, "marge": cfg["marge"], "pause": [_hm(cfg["pause"][0]), _hm(cfg["pause"][1])] if cfg["pause"] else None,
@@ -1545,6 +1752,83 @@ def verifier_redistribution(doc, ligne, techniciens):
         frappe.throw(_("{0} : redistribution autorisée uniquement entre employés ayant le rôle Technicien. Relancez le calcul.").format(doc.name))
 
 
+def chevauchements_du_plan(occupations: list) -> list:
+    """Ce que le plan, une fois écrit, ferait se chevaucher. `occupations` : la journée APRÈS le plan,
+    [{tache, client, employe, debut, fin, bouge, employe_avant, debut_avant, fin_avant}] (dates-heures).
+    Une paire compte si l'une des deux tâches bouge, sauf si elles se recouvraient déjà chez le même employé (le plan
+    n'y est pour rien). PURE. → [(a, b)] (a commence avant b)."""
+    out, par_emp = [], {}
+    for o in occupations:
+        par_emp.setdefault(o["employe"], []).append(o)
+    for liste in par_emp.values():
+        liste = sorted(liste, key=lambda o: (o["debut"], o["tache"]))
+        for i, a in enumerate(liste):
+            for b in liste[i + 1:]:
+                if b["debut"] >= a["fin"]:
+                    break
+                if a["tache"] == b["tache"] or not (a["bouge"] or b["bouge"]):
+                    continue
+                deja = (a["employe_avant"] == b["employe_avant"]
+                        and a["debut_avant"] < b["fin_avant"] and b["debut_avant"] < a["fin_avant"])
+                if not deja:
+                    out.append((a, b))
+    return out
+
+
+def occupations_apres_plan(date, plan) -> list:
+    """La journée telle qu'elle serait une fois le plan écrit : chaque tâche (et l'arrêt de chacun de ses renforts) chez
+    son employé à son heure — celles du plan aux valeurs du plan (une épingle l'emporte), les autres telles quelles."""
+    from datetime import timedelta
+    from customization_app import renfort as RF
+
+    jour, cfg = getdate(date), config()
+    lignes = {p["tache"]: p for p in plan}
+    taches = frappe.get_all(TACHE, filters={"starts_on": ["between", ["%s 00:00:00" % jour, "%s 23:59:59" % jour]],
+                                           "status": ["!=", "Cancelled"], "custom_choix_du_staff": ["is", "set"]},
+                            fields=["name", "custom_choix_du_staff", "custom_type_dintervention", "starts_on", "ends_on", "temps",
+                                    "status", "custom_client", "nom_client", "select_address", "google_map", "secteur",
+                                    *_champs_epingles()], limit_page_length=0)
+    equipes = RF.renforts_des_taches([t.name for t in taches])
+    out = []
+    for t in taches:
+        if t.custom_type_dintervention in TYPES_HORS_JOURNEE:
+            continue
+        d = get_datetime(t.starts_on)
+        f = d + timedelta(minutes=_duree(t))
+        if not (t.select_address or t.google_map or t.secteur) and not (cfg["debut"] - 60 <= d.hour * 60 + d.minute <= cfg["fin"] + 60):
+            continue                    # une tâche sans lieu, hors journée (« Autre » à minuit) : pas une étape
+        emp, nd, nf = t.custom_choix_du_staff, d, f
+        p = lignes.get(t.name)
+        if p and t.status == "Open":
+            if not cint(t.get(EMPLOYE_FIXE)):
+                emp = p.get("employe") or emp
+            if not cint(t.get(HEURE_FIXE)):
+                nd, nf = get_datetime(p["starts_on"]), get_datetime(p["ends_on"])
+        ligne = {"tache": t.name, "client": t.nom_client or t.custom_client or t.name, "employe": emp, "debut": nd, "fin": nf,
+                 "bouge": emp != t.custom_choix_du_staff or nd != d,
+                 "employe_avant": t.custom_choix_du_staff, "debut_avant": d, "fin_avant": f}
+        out.append(ligne)
+        for renfort in equipes.get(t.name) or []:
+            if renfort and renfort not in (emp, t.custom_choix_du_staff):
+                out.append(dict(ligne, employe=renfort, employe_avant=renfort, bouge=nd != d))
+    return out
+
+
+def verifier_chevauchements_application(date, plan):
+    """Dernier contrôle avant d'écrire (12/12/2026) : le plan ne pose aucune tâche sur une autre — y compris sur un
+    rendez-vous pris PENDANT que la fenêtre était ouverte, ou sur l'arrêt d'un renfort."""
+    conflits = chevauchements_du_plan(occupations_apres_plan(date, plan))
+    if not conflits:
+        return
+    noms = {}
+    lignes = []
+    for a, b in conflits[:5]:
+        nom = noms.setdefault(a["employe"], frappe.db.get_value("Employee", a["employe"], "employee_name") or a["employe"])
+        lignes.append(_("{0} : {1} ({2}–{3}) et {4} ({5}–{6})").format(
+            nom, a["client"], str(a["debut"])[11:16], str(a["fin"])[11:16], b["client"], str(b["debut"])[11:16], str(b["fin"])[11:16]))
+    frappe.throw(_("Cette proposition ferait se chevaucher des tâches : {0}. Le planning a peut-être changé depuis le calcul — relancez-le. Aucune modification n’a été appliquée.").format(" ; ".join(lignes)))
+
+
 @frappe.whitelist(methods=["POST"])
 def appliquer(date, plan, prevenir=0, fenetre=None):
     """Écrit la proposition : employé, heures de chaque tâche listée. plan : [{tache, employe, starts_on, ends_on, prevenir}].
@@ -1569,6 +1853,12 @@ def appliquer(date, plan, prevenir=0, fenetre=None):
         doc = documents[ligne["tache"]]
         verifier_limite_application(doc, ligne, date, limite_horaire)
         verifier_redistribution(doc, ligne, techniciens)
+    # Jamais chez un absent, jamais sur une autre tâche (12/12/2026).
+    cibles = {p.get("employe") for p in transferts if p.get("employe")}
+    for e in sorted(absents_du_jour(date, cibles)):
+        frappe.throw(_("{0} est absent ce jour-là : aucune tâche ne peut lui être confiée. Relancez le calcul. Aucune modification n’a été appliquée.").format(
+            frappe.db.get_value("Employee", e, "employee_name") or e))
+    verifier_chevauchements_application(date, plan)
     if controle_localisation_actif():
         cfg_position = config()
         centres_position = _centres_secteurs()

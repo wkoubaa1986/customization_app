@@ -501,10 +501,14 @@ class TestJournee(unittest.TestCase):
         with self.assertRaises(frappe.ValidationError):
             T.appliquer(self.JOUR, plan[:1], fenetre=60)
         self.assertEqual(frappe.db.get_value(T.TACHE, self.taches["A"], "starts_on"), avant["A"])
-        # Exactement +2 h reste autorisé.
+        # Exactement +2 h reste autorisé… mais pas SUR une autre tâche : C est à 11:00 chez le même employé (12/12/2026).
         plan[0].update(starts_on=self.JOUR + " 11:00:00", ends_on=self.JOUR + " 11:30:00")
-        r = T.appliquer(self.JOUR, plan[:1], fenetre=120)
-        self.assertEqual(r["modifiees"], [self.taches["A"]])
+        with self.assertRaises(frappe.ValidationError):
+            T.appliquer(self.JOUR, plan[:1], fenetre=120)
+        self.assertEqual(frappe.db.get_value(T.TACHE, self.taches["A"], "starts_on"), avant["A"])
+        plan[1].update(starts_on=self.JOUR + " 12:00:00", ends_on=self.JOUR + " 12:30:00")
+        r = T.appliquer(self.JOUR, plan, fenetre=120)
+        self.assertEqual(sorted(r["modifiees"]), sorted([self.taches["A"], self.taches["C"]]))
 
     def _epingler(self, code, heure=0, employe=0):
         import frappe

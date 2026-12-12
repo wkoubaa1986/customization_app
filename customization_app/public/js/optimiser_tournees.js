@@ -224,6 +224,8 @@
         <button type="button" class="btn btn-xs btn-default" id="opt-carte-btn" title="Les tournées proposées sur une carte : une couleur par employé, chaque étape avec sa lettre Google et le nom du client">🗺️ Carte de la journée</button></div>
       <div id="opt-carte" style="display:none;height:460px;border-radius:10px;margin:0 0 10px;border:1px solid #e2e8f0"></div>
       ${p.non_places.length ? `<div style="color:#b91c1c;font-size:12.5px;margin-bottom:6px">⏸ ${p.non_places.length} tâche(s) n’ont pas de place dans la tournée : elles restent à leur heure et chez leur employé (marquées ⏸), et leur créneau est réservé (rien d’autre dessus). Causes possibles : journée trop chargée pour les employés cochés, deux rendez-vous à la même heure${p.fenetre ? `, fenêtre ± ${p.fenetre} min trop étroite` : ""}. Essayez : cocher un employé de plus, augmenter le dépassement permis${p.fenetre ? ", élargir la fenêtre" : ""}.</div>` : ""}
+      ${p.applicable === false && (p.non_applicable || []).length ? `<div style="color:#b91c1c;font-size:12.5px;font-weight:600;margin-bottom:6px">⛔ Proposition non applicable : le bouton « Appliquer » est retiré.</div>` : ""}
+      ${p.rien ? `<div style="background:#f1f5f9;border-radius:8px;padding:8px 10px;font-size:12.5px;margin-bottom:6px">✅ ${esc(p.rien)}</div>` : ""}
       ${p.avertissements.length ? `<div style="color:#b45309;font-size:12px;margin-bottom:6px">${p.avertissements.map(esc).join("<br>")}</div>` : ""}
       <div class="text-muted" style="font-size:11.5px;margin-bottom:8px">📌 fixe (heure et employé fixes, type non déplaçable, réparation au local, terminée) · ⏸ pas de place, gardée telle quelle · 🕘 heure fixe · 👤 employé fixe · 🟨 change d’employé · 🟦 change d’heure · ≈ position approchée</div>
       ${blocNotifications(p)}
@@ -286,7 +288,7 @@
           description: "Si tout ne tient pas, la journée peut finir jusqu’à autant plus tard (seulement si nécessaire). 0 = fin stricte ; une fin saisie pour un employé reste stricte." },
         { fieldtype: "Column Break" },
         { fieldtype: "HTML", fieldname: "aide", options: `<div style="margin-top:26px;display:flex;gap:12px;align-items:flex-start">
-          <div class="text-muted" style="font-size:12px;flex:1">Seuls les employés qui ont des tâches ce jour-là participent. La redistribution se fait uniquement entre employés ayant le rôle Technicien ; les autres gardent leurs tâches. L’équilibrage porte sur les interventions, trajets, stationnement et rangement, hors attente et pause. « Heure fixe » garde l’heure ; « Employé fixe » garde l’employé. Le planning change uniquement après « Appliquer ».</div>
+          <div class="text-muted" style="font-size:12px;flex:1">Les employés qui ont des tâches ce jour-là participent ; un technicien sans tâche est proposé décoché (cochez-le pour lui en confier), un employé noté absent aussi (il ne reçoit jamais rien). La redistribution se fait uniquement entre employés ayant le rôle Technicien ; les autres gardent leurs tâches. L’équilibrage porte sur les interventions, trajets, stationnement et rangement, hors attente et pause. « Heure fixe » garde l’heure ; « Employé fixe » garde l’employé. Le planning change uniquement après « Appliquer ».</div>
           <a class="btn btn-default btn-xs" href="/app/config-optimisation-tournees" target="_blank" title="Magasin, heures, pause, stationnement, heures de pointe, types, exclus, domiciles" style="white-space:nowrap">⚙️ Réglages</a></div>` },
         { fieldtype: "Section Break", label: "Employés du jour" },
         { fieldtype: "HTML", fieldname: "employes" },
@@ -333,7 +335,7 @@
           $(ev.currentTarget).text($m.is(":visible") ? "▾ masquer les messages" : "▸ voir les messages");
         });
         const n = proposition.deplacees + proposition.decalees;
-        if (n) {
+        if (n && proposition.applicable !== false) {
           d.set_secondary_action_label(`✅ Appliquer (${n} tâche(s))`);
           d.get_secondary_btn().prop("disabled", false);
           d.set_secondary_action(() => {
@@ -395,7 +397,7 @@
       if (ferme || demande !== chargementId || d.get_value("date") !== date) return;
       d.fields_dict.employes.$wrapper.html(liste.length ? `<div class="text-muted" style="font-size:12px;margin-bottom:4px">Cochez qui entre dans l’optimisation et d’où chacun part et revient. Un employé décoché garde ses tâches telles quelles.</div>
         ${liste.map((e) => `<div data-emp="${esc(e.employe)}" style="display:flex;align-items:center;gap:10px;padding:4px 0;border-bottom:1px solid #f1f5f9">
-          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.exclu ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.taches} tâche(s), ${e.mobiles} déplaçable(s)${e.exclu ? " · exclu par le réglage" : ""}</span></label>
+          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.exclu || e.absent || e.sans_tache ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? "aucune tâche ce jour-là — cochez pour lui en confier" : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.exclu ? " · exclu par le réglage" : ""}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même : il garde ses tâches, n’en reçoit aucune" : ""}</span></label>
           <span class="text-muted" style="font-size:11.5px">${e.technicien ? "Technicien · redistribution possible" : "Parcours individuel"}</span>
           <select class="form-control input-xs" style="width:auto;height:26px;padding:0 6px;font-size:12px">
             <option value="magasin">🏬 Départ et retour : Magasin</option>
