@@ -925,6 +925,34 @@ def _promesse_actuelle(t):
     return bornes, _hors_promesse(bornes, debut, debut + _duree_exacte(t))
 
 
+# ── Pas de passage du matin à l'après-midi, ni l'inverse (Wassim, 12/12/2026) ──────────────────────────────────────────
+# « Quand il optimise, il ne change pas les tâches du matin au soir, et vice versa. » Une visite promise reste déjà dans sa
+# demi-journée (_promesse). Une visite SANS promesse (posée au calendrier) garde la demi-journée de son heure actuelle :
+# commencée avant la fin de travail du matin = matin, et elle finit au plus tard à cette fin (ou à sa fin actuelle si
+# elle est plus tardive) ; sinon après-midi (une visite posée dans la pause en fait partie), et elle ne commence pas
+# avant le début de l'après-midi.
+
+def limites_demi_journees():
+    """(fin de travail du matin, début de l'après-midi) en minutes, d'après le portail RDV ; None si illisible."""
+    try:
+        fenetres = PL.fenetres_travail()
+        fin_matin, debut_apres_midi = _minutes(fenetres["matin"][1], 0), _minutes(fenetres["apres_midi"][0], 0)
+    except Exception:
+        return None
+    return (fin_matin, debut_apres_midi) if fin_matin and debut_apres_midi else None
+
+
+def demi_journee_actuelle(debut: int, fin: int, limites):
+    """Bornes (début au plus tôt, fin au plus tard, en minutes) qui gardent une visite dans la demi-journée de son heure
+    actuelle — mêmes bornes que _promesse, lues par _hors_promesse. None sans limites."""
+    if not limites:
+        return None
+    fin_matin, debut_apres_midi = limites
+    if debut < fin_matin:
+        return (0, max(fin_matin, fin))
+    return (debut_apres_midi, 24 * 60)
+
+
 # ── Demi-journée libre tant que l'heure n'est pas annoncée (Wassim, 12/12/2026) ─────────────────────────────────────
 # Le client de l'app RDV n'a reçu que « matin » ou « après-midi » (« Nous vous confirmerons l'heure exacte la veille ») :
 # jusqu'au rappel de la veille (rappel_rdv, 20 h), toute sa demi-journée est permise, sans la limite ± minutes de l'écran.
@@ -1542,6 +1570,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                             order_by="starts_on asc", limit_page_length=0)
     par_nom = {t.name: t for t in taches}
     annoncees = heures_annoncees(list(par_nom), jour)
+    limites_demi = limites_demi_journees()
     if choix:
         cfg = dict(cfg, departs={e: p for e, p in cfg["departs"].items() if choix.get(e) == "domicile"})
     centres = _centres_secteurs()
@@ -1612,6 +1641,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                 "employe": t.custom_choix_du_staff, "debut": dmin,
                 "debut_exact": dmin + (debut.second + debut.microsecond / 1e6) / 60,
                 "service": _duree(t), "mobile": mobile, "statut": t.status, "promesse": promesse,
+                "demi_gardee": None if promesse else demi_journee_actuelle(dmin, dmin + _duree(t), limites_demi),
                 "heure_fixe": bool(cint(t.get(HEURE_FIXE))), "employe_fixe": bool(cint(t.get(EMPLOYE_FIXE))),
                 "demi_journee_libre": demi_journee_libre(t, annoncees),
                 "position": pos[2], "lat": pos[0], "lng": pos[1], "adresse": t.details_adresse or "", "secteur": t.secteur or ""}
@@ -1783,6 +1813,9 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             if a["promesse"]:
                 bas = max(bas, a["promesse"][0])
                 haut = min(haut, a["promesse"][1] - a["service"])
+            elif a.get("demi_gardee"):
+                bas = max(bas, a["demi_gardee"][0])
+                haut = min(haut, a["demi_gardee"][1] - a["service"])
             fen = (math.ceil(bas / PAS_MIN) * PAS_MIN, math.floor(haut / PAS_MIN) * PAS_MIN)
             if fen[0] > fen[1]:
                 return _noeud_fixe(a)
@@ -1980,7 +2013,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                               "position": a["position"], "lat": a["lat"], "lng": a["lng"], "adresse": a["adresse"],
                               "noeud": n, "mobile": a["mobile"], "service": a["service"], "debut_min": deb, "original_min": a["debut"],
                               "renfort_de": noms.get(a["renfort_de"], a["renfort_de"]) if a.get("renfort_de") else None,
-                              "promesse": a["promesse"],
+                              "promesse": a["promesse"], "demi_gardee": a.get("demi_gardee"),
                               "fenetre": a.get("fenetres_remplacants", {}).get(v, a.get("fenetre")) if a["mobile"] else None,
                               "demi_journee_libre": bool(a.get("demi_journee_libre"))})
             out.append({"employe": e, "nom": noms.get(e, e), "technicien": e in techniciens,
@@ -2125,6 +2158,8 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             a.update(starts_on=str(debut), ends_on=str(fin))
             if (a["decale"] or a["deplace"]) and (debut.date() != jour or _hors_promesse(a["promesse"], debut, fin)):
                 motifs.append(_("{0} sortirait du jour ou de la demi-journée promise").format(a["client"] or a["tache"]))
+            elif (a["decale"] or a["deplace"]) and _hors_promesse(a.get("demi_gardee"), debut, fin):
+                motifs.append(_("{0} changerait de demi-journée (matin / après-midi)").format(a["client"] or a["tache"]))
             elif (a["decale"] or a["deplace"]) and _hors_plages(cfg, debut, fin):
                 motifs.append(_("{0} sortirait des plages du portail RDV").format(a["client"] or a["tache"]))
     for c in restants:
@@ -2204,7 +2239,7 @@ def retablir_limite_horaire(employes, fenetre, recalculer):
         for e in employes:
             for a in e["apres"]["arrets"]:
                 debut = _minutes(a["debut"], 0)
-                bornes = a.get("promesse")
+                bornes = a.get("promesse") or a.get("demi_gardee")
                 if ((fenetre and not a.get("demi_journee_libre") and abs(debut - a["original_min"]) > fenetre)
                         or (a.get("hors_fenetre") and (a.get("decale") or a.get("deplace")))
                         or (bornes and (a.get("decale") or a.get("deplace"))
@@ -2363,6 +2398,22 @@ def _ligne_application(doc, ligne, jour, limite, maintenant):
     return dict(ligne, employe=employe, starts_on=debut, ends_on=fin)
 
 
+def verifier_demi_journee_application(doc, ligne, limites=None):
+    """Une visite sans demi-journée promise garde, à l'écriture aussi, la demi-journée de son heure en base (Wassim,
+    12/12/2026). `ligne` = une ligne de _ligne_application."""
+    if _promesse(doc):
+        return
+    ancien = get_datetime(doc.starts_on)
+    debut = get_datetime(ligne["starts_on"])
+    if debut == ancien:
+        return
+    a0 = ancien.hour * 60 + ancien.minute
+    gardee = demi_journee_actuelle(a0, a0 + math.ceil(_duree_exacte(doc).total_seconds() / 60),
+                                   limites if limites is not None else limites_demi_journees())
+    if _hors_promesse(gardee, debut, get_datetime(ligne["ends_on"])):
+        frappe.throw(_("{0} : la visite doit rester le matin ou l’après-midi, comme prévu. Recalculez la journée.").format(doc.name))
+
+
 @frappe.whitelist(methods=["POST"])
 def appliquer(date, plan, prevenir=0, fenetre=None, calcule_le=None, version_journee=None):
     """Écrit la proposition : employé, heures de chaque tâche listée. plan : [{tache, employe, starts_on, ends_on, prevenir}].
@@ -2419,6 +2470,9 @@ def appliquer(date, plan, prevenir=0, fenetre=None, calcule_le=None, version_jou
     for ligne in plan:
         if _hors_plages(horaires, ligne["starts_on"], ligne["ends_on"]):
             frappe.throw(_("{0} sortirait des plages du portail RDV. Recalculez la journée.").format(ligne["tache"]))
+    limites_demi = limites_demi_journees()
+    for ligne in plan:
+        verifier_demi_journee_application(documents[ligne["tache"]], ligne, limites_demi)
     verifier_chevauchements_application(date, plan)
     if controle_localisation_actif():
         centres_position = _centres_secteurs()

@@ -1590,3 +1590,57 @@ class TestCorrectionOsrm(_Journee):
         self.assertNotEqual(p1["source"], "osrm")             # sans réseau : le repli
         self.assertEqual(p1["total"]["avant_min"], p2["total"]["avant_min"])
         self.assertGreater(p1["total"]["avant_min"], 0)
+
+
+class TestDemiJourneeGardee(_Journee):
+    """Wassim, 12/12/2026 : « quand il optimise, il ne change pas les tâches du matin au soir, et vice versa ».
+    Banc : matin 09:30–12:30 (travail jusqu'à 12:45), après-midi 13:30–18:15, aucune limite ± minutes."""
+
+    def _ligne(self, nom, heure):
+        return {"tache": nom, "employe": self.emps[0], "starts_on": "%s %s:00" % (self.JOUR, heure)}
+
+    def test_bornes(self):
+        limites = (12 * 60 + 45, 13 * 60 + 30)
+        self.assertEqual(T.demi_journee_actuelle(12 * 60, 12 * 60 + 30, limites), (0, 12 * 60 + 45))
+        self.assertEqual(T.demi_journee_actuelle(12 * 60 + 40, 13 * 60 + 10, limites), (0, 13 * 60 + 10))
+        self.assertEqual(T.demi_journee_actuelle(13 * 60 + 30, 14 * 60, limites), (13 * 60 + 30, 24 * 60))
+        self.assertIsNone(T.demi_journee_actuelle(600, 630, None))
+
+    def _scenario(self):
+        a = self.emps[0]
+        self.techniciens = {a}
+        # Une journée creuse : sans la règle, le solveur tasse tout au plus tôt — l'après-midi passerait le matin.
+        matin = self._tache("MATIN", a, "11:00", fin="11:30", lieu=EST)
+        apres = [self._tache("APM%d" % i, a, h, fin=f, lieu=lieu)
+                 for i, (h, f, lieu) in enumerate((("14:00", "14:30", EST), ("15:00", "15:30", NORD), ("16:00", "16:30", OUEST)))]
+        return a, matin, apres
+
+    def test_sans_la_regle_le_solveur_changerait_de_demi_journee(self):
+        a, matin, apres = self._scenario()
+        with patch.object(T, "limites_demi_journees", return_value=None):
+            p = self._proposer([a])
+        debuts = {x["tache"]: x["debut"] for x in self._arrets(p)}
+        self.assertTrue(any(debuts[n] < "13:30" for n in apres), debuts)
+
+    def test_aucune_visite_ne_change_de_demi_journee(self):
+        a, matin, apres = self._scenario()
+        p = self._proposer([a])
+        self._invariants(p, [matin, *apres])
+        self.assertTrue(p["applicable"], p.get("non_applicable"))
+        debuts = {x["tache"]: (x["debut"], x["fin"]) for x in self._arrets(p)}
+        self.assertLessEqual(debuts[matin][1], "12:45")
+        for n in apres:
+            self.assertGreaterEqual(debuts[n][0], "13:30", debuts)
+
+    def test_appliquer_refuse_un_passage_force(self):
+        import frappe
+        a, matin, apres = self._scenario()
+        p = self._proposer([a])
+        for nom, heure in ((apres[0], "11:45"), (matin, "14:00")):
+            with self.subTest(nom=nom), self.assertRaisesRegex(frappe.ValidationError, "le matin ou l’après-midi"):
+                T.appliquer(self.JOUR, [self._ligne(nom, heure)], fenetre=0,
+                            calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+            self.assertEqual(str(frappe.db.get_value(T.TACHE, nom, "starts_on"))[11:16], self.taches[nom]["heure"])
+        doc = frappe.get_doc(T.TACHE, matin)
+        ligne = T._ligne_application(doc, self._ligne(matin, "10:00"), T.getdate(self.JOUR), 0, None)
+        self.assertIsNone(T.verifier_demi_journee_application(doc, ligne))

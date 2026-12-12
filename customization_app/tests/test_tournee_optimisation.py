@@ -535,6 +535,10 @@ class TestJournee(unittest.TestCase):
         # Les deux visites tiennent dans les plages du portail, mais pas le retour
         # avant la fin propre de 17:00. Le dernier recours peut décaler ce retour.
         T.config = lambda: dict(cfg, marge=210, horaires={self.e1: (480, 1020)})
+        # 12/12/2026 (Wassim) : une visite ne passe plus du matin à l'après-midi. C part donc de l'après-midi : avec
+        # 3 h 30 de marge, A le matin et C l'après-midi tiennent, mais le retour déborde 17:00.
+        frappe.db.set_value("Tache de travail", self.taches["C"], {"starts_on": "%s 13:30:00" % self.JOUR,
+                                                                    "ends_on": "%s 14:00:00" % self.JOUR}, update_modified=False)
         p = T.proposer(self.JOUR, fenetre=0, employes=[{"employe": self.e1, "depart": "magasin"}], depassement=0)
         self.assertEqual(p["non_places"], [], p["avertissements"])
         self.assertTrue(any("trop chargée" in w for w in p["avertissements"]), p["avertissements"])
