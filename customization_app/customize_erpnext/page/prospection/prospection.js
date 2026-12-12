@@ -100,8 +100,9 @@
 						<div class="pr-saisies"></div>
 						<div class="pr-bar">${bouton("ajouter", "+ Saisir une personne")}
 							<label>Importer un Excel<input class="form-control" type="file" name="fichier" accept=".xlsx"></label></div>
-						<small>Première feuille .xlsx, 2 Mo maximum. En-têtes conseillés — Nom, Société, Téléphone, Ville, Activité.
-						Un téléphone tunisien par ligne. Ajoutez un nom ou une société pour un nouveau prospect.</small>
+						<small>Première feuille .xlsx, 2 Mo maximum. Colonnes conseillées — Nom de client, Contact, Mobile, Fixe,
+						E-mail, Adresse, Ville, Activité. Pour chaque prospect, indiquez un nom et au moins un numéro tunisien.
+						Séparez les numéros par une barre / ou utilisez plusieurs colonnes (Tél 2, Tél 3…). Les mobiles apparaissent en premier.</small>
 					</div>
 					<div class="pr-bar between pr-submit"><b class="pr-compte"></b>${bouton("apercu", "Vérifier la liste", true)}</div>
 				</section><section class="pr-apercu" hidden></section>`;
@@ -150,10 +151,11 @@
 		}
 
 		ajouter() {
-			const champs = {nom: "Nom", societe: "Société", telephone: "Téléphone", ville: "Ville", activite: "Activité"};
+			const champs = {nom: "Nom du contact", societe: "Client ou société", telephone: "Téléphones",
+				email: "E-mail", adresse: "Adresse", ville: "Ville", activite: "Activité"};
 			this.el(".pr-saisies").insertAdjacentHTML("beforeend", `<div class="pr-grid pr-manuel">
 				${Object.entries(champs).map(([k, label]) => `<label>${label}<input class="form-control" name="${k}"
-					type="${k === "telephone" ? "tel" : "text"}" maxlength="140"></label>`).join("")}
+					type="${k === "telephone" ? "tel" : k === "email" ? "email" : "text"}" maxlength="140"></label>`).join("")}
 				${bouton("retirer", "Retirer")}</div>`);
 			this.el(".pr-manuel:last-child input").focus();
 		}
@@ -183,7 +185,8 @@
 				<small>Aucune fiche enregistrée pour le moment. Seules les lignes retenues seront ajoutées.</small>
 				${d.refuses.length ? `<div class="pr-list pr-error">${d.refuses.map(r => `<div>${texte([r.source, r.motif])}</div>`).join("")}</div>` : ""}
 				<div class="pr-list">${d.lignes.map(l => `<div class="pr-row"><span><b>${texte([l.nom, l.societe])}</b>
-					· ${esc(l.action)}<small>${texte([l.source, l.telephones, l.ville, l.activite])}</small></span></div>`).join("")}</div></div>
+					· ${esc(l.action)}<small>${texte([l.source, ...l.telephones.split("\n"), l.email, l.adresse, l.ville, l.activite])}</small>
+					${l.avertissement ? `<small class="pr-error">${esc(l.avertissement)}</small>` : ""}</span></div>`).join("")}</div></div>
 				<div class="pr-bar between pr-submit">${bouton("modifier", "Modifier la liste")}
 				${d.lignes.length ? bouton("creer", "Créer la tâche", true) : ""}</div>`;
 			this.root.scrollIntoView();
@@ -251,7 +254,9 @@
 			this.el(".pr-carte").innerHTML = `<div class="lae-card">
 				<div class="lae-lab">${l.client ? "Client" : "Prospect"} · ${index + 1} sur ${d.lignes.length}</div>
 				<div class="lae-nom">${esc(l.nom || l.societe)}</div>
-				<div class="lae-lieu">${texte([l.societe !== l.nom && l.societe, l.ville, l.activite])}</div>
+				<div class="lae-lieu">${texte([l.nom && l.societe !== l.nom && l.societe, l.activite])}</div>
+				<div class="lae-lieu">${texte([l.adresse, l.ville])}</div>
+				${l.email ? `<div class="lae-lieu">${esc(l.email)}</div>` : ""}
 				<div class="lae-tels">${window.carte_appel.tels(l.telephones)}</div>
 				${l.contacts ? `<div class="lae-lieu pr-note">${esc(l.contacts)}</div>` : ""}
 				${dernier ? `<div class="lae-dire pr-note">Dernier appel · ${texte([quand(dernier.appele_le),

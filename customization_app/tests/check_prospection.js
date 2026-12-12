@@ -15,9 +15,10 @@ Object.defineProperty(w.HTMLElement.prototype, "dataset", {get() {
 	return new Proxy({}, {get: (_, k) => this.getAttribute("data-" + k)});
 }});
 Object.defineProperty(w.HTMLSelectElement.prototype, "value", {
-	get() { return this.choix ?? this.querySelector("option").value; },
+	get() { return this.choix ?? this.querySelector("option")?.getAttribute("value") ?? ""; },
 	set(v) { this.choix = v; }
 });
+$.valHooks.select.get = select => select.value;
 w.HTMLElement.prototype.scrollIntoView = () => {};
 w.HTMLElement.prototype.focus = () => {};
 w.NodeList.prototype.forEach = Array.prototype.forEach;
@@ -25,15 +26,20 @@ global.FileReader = class {
 	readAsDataURL(f) { this.result = "data:;base64," + f; this.onload(); }
 };
 const frappe = global.frappe = w.frappe = {
-	pages: {prospection: {}}, templates: {}, user_roles: ["Responsable B2B"],
+	pages: {prospection: {}, "clients-b2b": {}}, templates: {}, user_roles: ["Responsable B2B"],
+	user: {has_role: role => frappe.user_roles.includes(role)},
 	ui: {make_app_page() {}, form: {on() {}}},
 	utils: {escape_html: v => $("<span>").text(v).html().replace(/"/g, "&quot;")},
 	datetime: {get_today: () => "2026-12-12"},
-	render_template: name => frappe.templates[name],
 	set_route: (nom, opts) => { frappe.route_options = opts; },
 	show_alert() {},
 	msgprint: msg => { throw new Error(msg); },
 	call: async ({method, args}) => {
+		if (method === "customization_app.clients_b2b.tableau") {
+			return {message: {lignes: [{client: "C", nom: "Fictif"}, {client: "D", nom: "Autre"}]}};
+		}
+		if (["clients_b2b.badges_paiement", "relances_pro.etat", "relances_pro.demandes"]
+			.includes(method.replace("customization_app.", ""))) return {message: {}};
 		const donnees = Object.fromEntries(Object.entries(args).map(([k, v]) =>
 			[k, typeof v === "object" ? JSON.stringify(v) : v]));
 		console.log(JSON.stringify([method.split(".").pop(), donnees]));
@@ -43,28 +49,47 @@ const frappe = global.frappe = w.frappe = {
 
 (async () => {
 	const {template, fichier} = await lire();
+	require("../../../frappe/frappe/public/js/frappe/microtemplate.js");
 	new Function("frappe", template)(frappe);
 	require("../public/js/carte_appel.js");
 	require("../public/js/prospection.js");
+	require("../customize_erpnext/page/clients_b2b/clients_b2b.js");
 	require("../customize_erpnext/page/prospection/prospection.js");
 	const wrapper = el("main"), page = frappe.pages.prospection;
-	page.on_page_load(wrapper);
-	const vue = wrapper.prospection;
 	const attendre = async s => {
 		for (let i=0; i<100 && !el(s); i++) await new Promise(resolve => setTimeout(resolve, 10));
 		assert.ok(el(s), s);
 	};
-	w.aw_prospection.preparer(["C"]);
+	frappe.pages["clients-b2b"].on_page_load(wrapper);
+	await attendre(".b2b-coche");
+	const bouton = el("#b2b-panel-activite #b2b-prospection");
+	assert.ok(bouton.disabled);
+	const cocher = (client, etat) => $(`.b2b-coche[data-client="${client}"]`).prop("checked", etat).trigger("change");
+	cocher("C", true);
+	cocher("D", true);
+	assert.match(bouton.textContent, /Prospection \(2\)/);
+	cocher("D", false);
+	cocher("C", false);
+	assert.ok(bouton.disabled);
+	cocher("C", true);
+	assert.ok(el(".rep-prospection").disabled);
+	bouton.click();
+	page.on_page_load(wrapper);
+	const vue = wrapper.prospection;
 	page.on_page_show(wrapper);
 	await attendre(".pr-fiches input");
 	assert.ok(el(".pr-fiches input").checked);
+	assert.equal(vue.selection.size, 1);
 	valeur("employe", "E");
 	vue.ajouter();
 	valeur("nom", "Exemple");
 	valeur("telephone", "99000000");
+	valeur("email", "invalide");
 	el('[name="fichier"]').files = [fichier];
 	await vue.apercu();
 	assert.match(el(".pr-error").textContent, /ligne 3/);
+	assert.match(el(".pr-apercu").textContent, /E-mail invalide ignoré/);
+	assert.match(el(".pr-apercu").textContent, /info@example.org/);
 	vue.modifier();
 	await vue.apercu();
 	await vue.creer();
@@ -81,9 +106,15 @@ const frappe = global.frappe = w.frappe = {
 	valeur("note", "<b>Essai</b>");
 	await vue.noter();
 	assert.equal(el(".lae-nom").textContent, "Exemple");
+	assert.doesNotMatch(el(".lae-card").textContent, /invalide/);
 	choisir("Ne répond pas");
 	await vue.noter();
-	assert.ok(el('a[href="tel:45000000"]'));
+	assert.deepEqual(Array.from(document.querySelectorAll("a.lae-tel"), a => a.getAttribute("href")),
+		["tel:45000000", "tel:99000001", "tel:31000000"]);
+	assert.equal(el(".lae-nom").textContent, "Contact Test");
+	for (const texte of ["Entreprise", "Rue <test>", "info@example.org"]) {
+		assert.ok(el(".lae-card").textContent.includes(texte));
+	}
 	choisir("Faux numéro");
 	await vue.noter();
 	assert.match(el('[name="rapport"]').value, /125,150 DT/);

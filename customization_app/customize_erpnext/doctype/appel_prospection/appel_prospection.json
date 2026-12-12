@@ -15,6 +15,8 @@
   "ville",
   "activite",
   "telephones",
+  "email",
+  "adresse",
   "contacts",
   "appele_le",
   "appele_par",
@@ -82,6 +84,17 @@
    "reqd": 1
   },
   {
+   "fieldname": "email",
+   "fieldtype": "Data",
+   "label": "E-mail",
+   "options": "Email"
+  },
+  {
+   "fieldname": "adresse",
+   "fieldtype": "Small Text",
+   "label": "Adresse"
+  },
+  {
    "fieldname": "contacts",
    "fieldtype": "Small Text",
    "label": "Contacts"
@@ -138,7 +151,7 @@
   }
  ],
  "links": [],
- "modified": "2026-12-12 22:45:00.000000",
+ "modified": "2026-12-12 23:03:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Appel Prospection",

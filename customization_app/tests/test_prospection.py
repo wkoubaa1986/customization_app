@@ -13,6 +13,12 @@ from customization_app import prospection as P
 
 
 class TestVerdict(unittest.TestCase):
+	def test_gabarit_compatible_avec_le_desk(self):
+		html = (Path(__file__).parents[1] / "customize_erpnext/page/prospection/prospection.html").read_text()
+		for balise in ("{%", "%}", "{{", "}}", "'"):
+			with self.subTest(balise=balise):
+				self.assertNotIn(balise, html)
+
 	def test_qualification(self):
 		r = P.verdict("Oui", "Intéressé", "123,450", '["Filtres", "Entretien", "Filtres"]', " essai ")
 		self.assertEqual((r["ca_possible"], r["ca_renseigne"], r["note"]), (123.45, 1, "essai"))

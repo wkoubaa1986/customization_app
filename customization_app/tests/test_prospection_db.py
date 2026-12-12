@@ -33,6 +33,9 @@ class Document(frappe._dict):
 			self.lead_name = " ".join(filter(None, (self.first_name, self.middle_name, self.last_name))) or self.company_name
 		table = self.base.tables[self.doctype]
 		self.name = self.name or str(len(table) + 1)
+		if self.doctype == P.APPEL and self.name not in table:
+			self.base.sql_db.execute("insert into `tabAppel Prospection` values (?,?,?,?,?)",
+			                         (self.name, len(table), self.lead, self.telephones, self.adresse))
 		table[self.name] = frappe._dict({k: v for k, v in self.items() if k not in ("base", "flags")})
 		return self
 
@@ -51,10 +54,13 @@ class TestParcours(unittest.TestCase):
 		self.addCleanup(self.sql_db.close)
 		self.sql_db.row_factory = sqlite3.Row
 		self.sql_db.executescript("""
+			create table `tabAppel Prospection`(name,creation,lead,telephones,adresse);
 			create table tabEmployee(name,employee_name,user_id,status);
 			insert into tabEmployee values ('E','Test','U','Active');
+			insert into tabEmployee values ('P','Partenaire','UP','Active');
 			create table tabUser(name,enabled,user_type);
 			insert into tabUser values ('U',1,'System User');
+			insert into tabUser values ('UP',1,'System User');
 			create table `tabDynamic Link`(link_name,parent,parenttype,link_doctype);
 			insert into `tabDynamic Link` values ('C','K','Contact','Customer');
 			create table tabContact(name,full_name,mobile_no,phone,is_primary_contact);
@@ -75,6 +81,7 @@ class TestParcours(unittest.TestCase):
 		       now_datetime=lambda: datetime(2026, 12, 12, 15, len(self.tables[P.APPEL])))
 		lancer(P.B2B, _=str, _geo_par_client=lambda noms: {"C": {"secteur": "Nord"}},
 		       _champs_badge_paiement=lambda: ["custom_badge_paiement"])
+		lancer(P.PC, employes_partenaires=lambda: {"P"})
 
 	def erreur(self, message, exc=frappe.ValidationError):
 		raise exc(message)
@@ -90,6 +97,10 @@ class TestParcours(unittest.TestCase):
 	def exists(self, type_, nom):
 		self.assertEqual(type_, "Industry Type")
 		return False
+
+	def get_single_value(self, type_, champ):
+		self.assertEqual((type_, champ), ("CRM Settings", "allow_lead_duplication_based_on_emails"))
+		return 0
 
 	def sql(self, requete, as_dict=False):
 		return [(frappe._dict(l) if as_dict else tuple(l)) for l in self.sql_db.execute(requete)]
@@ -122,7 +133,7 @@ class TestParcours(unittest.TestCase):
 		self.assertEqual(P.accueil()["taches"][0].name, t)
 		self.roles = []
 		manuel, client, prospect = P.ouvrir(t)["lignes"]
-		self.assertEqual(client.telephones.splitlines(), ["71000000", "22000000", "55000000"])
+		self.assertEqual(client.telephones.splitlines(), ["55000000", "22000000", "71000000"])
 		self.assertIn("Contact fictif · 55000000", client.contacts)
 		P.noter(t, client.name, "Oui", "Très intéressé", "1234,5", ["Filtres"], note="<test>")
 		P.noter(t, manuel.name, "Faux numéro")
@@ -153,6 +164,63 @@ class TestParcours(unittest.TestCase):
 		P.noter(t2, ligne.name, "Ne répond pas")
 		self.assertFalse(any(f["rappel"] for f in P.choix()["fiches"]))
 		self.assertIn("1/1", P.cloturer(t2)["rapport"])
+
+	def test_partenaire_exclu_des_choix_de_la_creation_et_de_la_reaffectation(self):
+		self.assertEqual(P.choix()["employes"], {"E": "Test"})
+		selection = [["client", "C"]]
+		with self.assertRaises(frappe.ValidationError):
+			P.creer("P", "2026-12-12 10:15", "75", P.apercu(selection)["empreinte"], selection)
+		self.assertFalse(self.tables[P.TACHE])
+		doc = self.doc(P.TACHE, self.creer(selection=selection))
+		doc.custom_choix_du_staff = "P"
+		with self.assertRaises(frappe.ValidationError):
+			P.verifier_tache(doc)
+
+	def test_coordonnees_du_lead_et_reimport_par_le_troisieme_numero(self):
+		f = excel(["Client", "Contact", "Fixe", "Mobile", "Tél 2", "Email", "Adresse"],
+		          ["Entreprise", "Contact Test", "31000000", "92000000 / 49000000", 73000000,
+		           "info@example.org", "Rue des tests"])
+		t = self.creer(fichier=f)
+		l, = P.ouvrir(t)["lignes"]
+		self.assertEqual((l.email, l.adresse), ("info@example.org", "Rue des tests"))
+		self.assertEqual(l.telephones.splitlines(), ["92000000", "49000000", "31000000", "73000000"])
+		doc = self.tables["Lead"][l.lead]
+		self.assertEqual((doc.lead_name, doc.company_name), ("Contact Test", "Entreprise"))
+		self.assertEqual((doc.mobile_no, doc.phone, doc.email_id), ("92000000", "31000000", l.email))
+		for numero in ("49000000", "73000000"):
+			t2 = self.creer(saisie=[dict(telephone=numero, email="invalide")])
+			n, = P.ouvrir(t2)["lignes"]
+			self.assertEqual((n.lead, n.email, n.adresse), (l.lead, l.email, l.adresse))
+			self.assertCountEqual(n.telephones.splitlines(), l.telephones.splitlines())
+		self.creer(saisie=[dict(telephone="73000000", email="test@example.org")])
+		self.assertEqual(self.tables["Lead"][l.lead].email_id, "test@example.org")
+		self.assertEqual(len(self.tables["Lead"]), 1)
+
+	def test_client_reconnu_par_le_fixe_sans_modifier_sa_fiche(self):
+		f = excel(["Client", "Contact", "Mobile", "Fixe", "Mail", "Adresse"],
+		          ["Fictif", "Personne", "92000000", "71000000", "test@example.org", "Rue des tests"])
+		avant = self.tables["Customer"]["C"].copy()
+		l, = P.ouvrir(self.creer(fichier=f))["lignes"]
+		self.assertEqual((l.client, l.nom, l.email, l.adresse), ("C", "Fictif", "test@example.org", "Rue des tests"))
+		self.assertIn("Personne", l.contacts)
+		self.assertEqual(l.telephones.splitlines(), ["92000000", "22000000", "55000000", "71000000"])
+		self.assertEqual(avant, self.tables["Customer"]["C"])
+		self.assertFalse(self.tables["Lead"])
+
+	def test_email_partage_ne_bloque_pas_le_lot_si_le_crm_impose_son_unicite(self):
+		f = excel(["Client", "Tél", "Mail"], ["Entreprise A", 92000000, "info@example.org"],
+		          ["Entreprise B", 94000000, "Info@example.org"])
+		a, b = P.apercu(fichier=f)["lignes"]
+		self.assertFalse(a["avertissement"])
+		self.assertIn("déjà utilisé", b["avertissement"])
+		t = self.creer(fichier=f)
+		a, b = P.ouvrir(t)["lignes"]
+		self.assertEqual(self.tables["Lead"][a.lead].email_id, "info@example.org")
+		self.assertEqual(b.email, "Info@example.org")
+		self.assertFalse(self.tables["Lead"][b.lead].email_id)
+		with patch.object(self, "get_single_value", return_value=1):
+			self.creer(fichier=f)
+		self.assertEqual(self.tables["Lead"][b.lead].email_id, "Info@example.org")
 
 	def test_controles_employe_et_liste(self):
 		t1 = self.creer(selection=[["client", "C"]])

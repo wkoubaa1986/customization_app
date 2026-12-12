@@ -10,18 +10,24 @@ from collections import defaultdict
 from io import BytesIO
 from zipfile import ZipFile
 
+from frappe.utils import EMAIL_MATCH_PATTERN, validate_email_address
+
 MAX_LIGNES = 500
 MAX_OCTETS = 2 * 1024 * 1024
 COLONNES = {
-	"nom": ("nom", "contact", "nom contact", "nom du contact", "nom complet", "nom et prenom", "nom prenom",
-	        "prenom nom", "prospect", "client", "name"),
+	"nom": ("nom", "nom complet", "nom et prenom", "nom prenom", "prenom nom", "prospect", "name"),
+	"contact": ("contact", "nom contact", "nom du contact", "personne a contacter"),
+	"client": ("client", "nom de client", "nom du client", "nom client"),
 	"prenom": ("prenom", "first name"),
 	"societe": ("societe", "entreprise", "raison sociale", "enseigne", "company"),
-	"telephone": ("telephone", "tel", "tel 1", "telephone 1", "mobile", "gsm", "numero", "numero de telephone",
-	              "n tel", "n telephone", "n de telephone", "telephone mobile", "tel mobile", "portable", "fixe", "phone", "whatsapp"),
+	"telephone": ("telephone", "tel", "mobile", "gsm", "numero", "portable", "fixe", "phone", "whatsapp",
+	              "telephone mobile", "tel mobile", "telephone fixe", "tel fixe"),
+	"email": ("e mail", "email", "mail", "courriel", "adresse mail", "adresse e mail", "adresse email"),
+	"adresse": ("adresse", "adresse postale", "adresse client", "adresse du client", "address"),
 	"ville": ("ville", "localite", "gouvernorat", "city"),
 	"activite": ("activite", "secteur", "secteur d activite", "domaine", "metier"),
 }
+_NUMERO = r"(?:(?:\+|00)?216)?([2-9][0-9]{7})"
 
 
 def numeros(*valeurs):
@@ -30,17 +36,28 @@ def numeros(*valeurs):
 	for valeur in valeurs:
 		for brut in re.split(r"[,;/|\n\r]+", str(valeur or "")):
 			chiffres = re.sub(r"[\s.()\-]", "", brut)
-			m = re.fullmatch(r"(?:(?:\+|00)?216)?([2-9][0-9]{7})", chiffres)
+			m = re.fullmatch(_NUMERO, chiffres)
 			if m:
 				out[m[1]] = None
-			elif re.fullmatch(r"(?:[2-9][0-9]{7}){2}", chiffres):
-				out[chiffres[:8]] = out[chiffres[8:]] = None
+			elif paire := re.fullmatch(_NUMERO + _NUMERO, chiffres):
+				out[paire[1]] = out[paire[2]] = None
 	return list(out)
+
+
+def est_mobile(numero):
+	return numero[0] in "2459"
+
+
+def mobiles_d_abord(numeros):
+	return sorted(dict.fromkeys(numeros), key=est_mobile, reverse=True)
 
 
 def _colonne(titre):
 	texte = unicodedata.normalize("NFKD", str(titre or "")).encode("ascii", "ignore").decode()
 	cle = re.sub("[^a-z0-9]+", " ", texte.lower()).strip()
+	telephone = re.sub(r"^(?:n|numero) (?:de )?", "", cle)
+	if re.sub(r" *\d+$", "", telephone) in COLONNES["telephone"]:
+		return "telephone"
 	return next((k for k, alias in COLONNES.items() if cle in alias), None)
 
 
@@ -74,20 +91,59 @@ def lire_excel(fichier):
 		if not any(v is not None for v in valeurs):
 			continue
 		ligne = {"source": f"Excel · ligne {i}"}
+		telephones = []
 		for champ, valeur in zip(champs, valeurs):
-			if champ and valeur is not None and not ligne.get(champ):
-				ligne[champ] = str(valeur).strip()
+			if not champ or valeur is None:
+				continue
+			texte = str(valeur).strip()
+			if champ == "telephone":
+				telephones.append(texte)
+			elif texte and not ligne.get(champ):
+				ligne[champ] = texte
+		ligne["telephone"] = "\n".join(telephones)
+		if "contact" in ligne:
+			ligne["nom"] = ligne["contact"]
 		if ligne.get("prenom"):
 			ligne["nom"] = (ligne.pop("prenom") + " " + ligne.get("nom", "")).strip()
+		if "client" in ligne:
+			champ = "societe" if ligne.get("nom") else "nom"
+			ligne.setdefault(champ, ligne.pop("client"))
 		out.append(ligne)
 	return out
 
 
 def _nettoyer(ligne):
-	return {k: " ".join(str(ligne.get(k) or "").split()) for k in ("nom", "societe", "ville", "activite")}
+	return {k: " ".join(str(ligne.get(k) or "").split())
+	        for k in ("nom", "societe", "ville", "activite", "email", "adresse")}
 
 
-def preparer(clients, prospects, selection, saisie, fichier=None):
+def _coordonnees(fiche, saisie, type_, telephones):
+	"""Séparer les informations de la carte des champs à écrire sur le prospect."""
+	donnees = _nettoyer(fiche)
+	contacts = fiche.get("contacts", "")
+	if saisie is None:
+		return donnees, contacts, {}, ""
+	apport = {k: v for k, v in _nettoyer(saisie).items() if v}
+	avertissement = ""
+	email = apport.get("email")
+	if email and (len(email) > 140 or not EMAIL_MATCH_PATTERN.fullmatch(email) or validate_email_address(email) != email):
+		del apport["email"]
+		avertissement = "E-mail invalide ignoré."
+	if type_ == "client":
+		# La fiche client reste la référence. Un simple « Nom » dans Excel n’est pas un contact.
+		donnees.update({k: v for k, v in apport.items() if k in ("email", "adresse")})
+		if saisie.get("contact") or "source" not in saisie:
+			if apport.get("nom") and apport["nom"] != donnees["nom"]:
+				contacts = "\n".join(filter(None, (apport["nom"], contacts)))
+		return donnees, contacts, {}, avertissement
+	donnees.update(apport)
+	maj = {k: v for k, v in apport.items() if k != "adresse"}
+	if set(telephones).difference(fiche.get("numeros", [])):
+		maj["telephones"] = telephones
+	return donnees, contacts, maj, avertissement
+
+
+def preparer(clients, prospects, selection, saisie, fichier=None, *, email_unique=True):
 	"""Les identifiants choisis sont relus dans l’annuaire. Un numéro ambigu ne modifie aucune fiche."""
 	entrees = [(f"Sélection · {i}", ref, None) for i, ref in enumerate(selection, 1)]
 	entrees += [(f"Saisie · ligne {i}", None, l) for i, l in enumerate(saisie, 1)]
@@ -96,9 +152,15 @@ def preparer(clients, prospects, selection, saisie, fichier=None):
 	if not 1 <= len(entrees) <= MAX_LIGNES:
 		raise ValueError(f"Choisissez entre 1 et {MAX_LIGNES} personnes par liste.")
 
-	index = defaultdict(set)
+	index, exclus = defaultdict(set), set()
+	emails = {}
+	if email_unique:
+		emails = {p["email"].casefold(): nom for nom, p in prospects.items() if p.get("email")}
 	for type_, fiches in (("client", clients), ("lead", prospects)):
 		for nom, fiche in fiches.items():
+			if fiche.get("exclu"):
+				exclus.update(fiche["numeros"])
+				continue
 			for tel in fiche["numeros"]:
 				index[tel].add((type_, nom))
 
@@ -120,12 +182,7 @@ def preparer(clients, prospects, selection, saisie, fichier=None):
 		if not numeros_ligne:
 			refuser("Téléphone tunisien absent ou invalide.")
 			continue
-		tel = numeros_ligne[0]
-		if ref is None and len(numeros_ligne) > 1:
-			refuser("Indiquez un seul téléphone par prospect.")
-			continue
 		if ref is None or type_ == "lead":
-			# Un Lead peut avoir un fixe et un mobile. Vérifier les deux avant de le rappeler.
 			matches = set().union(*(index[num] for num in numeros_ligne))
 			connus = [n for typ, n in matches if typ == "client"]
 			if len(connus) > 1 or (not connus and ref is None and len(matches) > 1):
@@ -136,31 +193,39 @@ def preparer(clients, prospects, selection, saisie, fichier=None):
 			elif ref is None:
 				type_, nom = next(iter(matches), ("lead", None))
 			fiche = (clients if type_ == "client" else prospects).get(nom, {})
-		if fiche.get("exclu"):
+		# Une fiche exclue ne concurrence pas la fiche active, mais ne doit pas renaître en Lead.
+		if fiche.get("exclu") or (not nom and not exclus.isdisjoint(numeros_ligne)):
 			refuser("Fiche désactivée, convertie ou à ne pas contacter.")
 			continue
+		telephones = fiche.get("numeros", [])
+		if saisie is not None:
+			telephones = mobiles_d_abord([*numeros_ligne, *telephones])
 		# Deux clients cochés explicitement peuvent partager un standard. Ne perdre aucune des
 		# deux fiches, mais jamais déduire laquelle rappeler depuis un numéro Excel ambigu.
-		if (nom and (type_, nom) in vus) or (ref is None and tel in appeles):
+		if (nom and (type_, nom) in vus) or (ref is None and not appeles.isdisjoint(telephones)):
 			refuser("Doublon dans cette liste.")
 			continue
-		donnees = _nettoyer(fiche)
-		maj = {}
-		if saisie is not None and type_ == "lead":
-			maj = {k: v for k, v in _nettoyer(saisie).items() if v}
-			donnees.update(maj)
+		donnees, contacts, maj, avertissement = _coordonnees(fiche, saisie, type_, telephones)
 		if not donnees["nom"] and not donnees["societe"]:
 			refuser("Ajoutez le nom ou la société.")
 			continue
-		if any(len(v) > 140 for v in donnees.values()):
+		if any(len(v) > 140 for k, v in donnees.items() if k != "adresse"):
 			refuser("Champ trop long (140 caractères maximum).")
 			continue
-		telephones = fiche.get("numeros") or [tel]
+		# L’identité vient des téléphones. Une boîte commune ne fusionne pas deux personnes
+		# et ne doit pas faire échouer tout le lot si le CRM impose l’unicité sur Lead.
+		if email_unique and "email" in maj:
+			email = maj["email"].casefold()
+			if email in emails and (not nom or emails[email] != nom):
+				del maj["email"]
+				avertissement = "E-mail déjà utilisé par un autre prospect. Conservé sur cet appel uniquement."
+			else:
+				emails[email] = nom
 		action = "Client" if type_ == "client" else (
 			"Nouveau prospect" if not nom else "Prospect à mettre à jour" if maj else "Prospect")
 		lignes.append(dict(donnees, source=source, client=nom if type_ == "client" else None,
 		                   lead=nom if type_ == "lead" else None, telephones="\n".join(telephones),
-		                   contacts=fiche.get("contacts", ""), action=action, maj=maj))
+		                   contacts=contacts, action=action, maj=maj, avertissement=avertissement))
 		vus.add((type_, nom))
 		appeles.update(telephones)
 	bilan = {"lignes": lignes, "refuses": refuses}

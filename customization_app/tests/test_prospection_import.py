@@ -30,6 +30,57 @@ class TestImport(unittest.TestCase):
 		                 ["71000000", "50000000", "21600000", "90000000"])
 		self.assertFalse(I.numeros(None, "+33 12345678", "2000000", "00000000", "2222ABCD"))
 
+	def test_colonnes_client_contact_coordonnees_et_mobiles_en_premier(self):
+		f = excel(["Nom de client", "Contact", "N° tél", "Fixe", "Tél 2", "Mobile", "E-mail", "Adresse"],
+		          ["Boutique", "Test", "73 000 000 / +216 45 000 000", 31000000, "55000000;99000000",
+		           "00216 45 000 000", "test@example.org", "Rue A\nBâtiment B"],
+		          [None, "Seul", "71000001"], ["Enseigne", None, "70000000"])
+		l, contact, client = self.preparer(fichier=f)["lignes"]
+		self.assertEqual((l["societe"], l["nom"], l["email"], l["adresse"]),
+		                 ("Boutique", "Test", "test@example.org", "Rue A Bâtiment B"))
+		self.assertEqual(l["telephones"].splitlines(), ["45000000", "55000000", "99000000", "73000000", "31000000"])
+		self.assertEqual((contact["nom"], contact["societe"]), ("Seul", ""))
+		self.assertEqual((client["nom"], client["societe"]), ("Enseigne", ""))
+
+	def test_variantes_de_colonnes_et_ordre_inverse(self):
+		for titre in ("email", "Mail", "Courriel"):
+			f = excel(["Contact", "Client", "Numéro tel", "Téléphone2", titre],
+			          ["Test", "Entreprise", "71222333 +216 25 000 000", 25000000, "info@example.org"])
+			l, = self.preparer(fichier=f)["lignes"]
+			self.assertEqual((l["nom"], l["societe"], l["telephones"], l["maj"]["email"]),
+			                 ("Test", "Entreprise", "25000000\n71222333", "info@example.org"))
+
+	def test_email_invalide_ignore_sans_perdre_le_precedent(self):
+		self.leads["L"]["email"] = "ancien@example.org"
+		for email in ("test@", "a@b", "a@b.tn;", "deux@ex.org, trois@ex.org", "x" * 141 + "@example.org"):
+			f = excel(["Client", "GSM", "E-mail"], ["Saisie", "21600000", email], ["Nouveau", "25555555", email])
+			b = self.preparer(fichier=f)
+			self.assertFalse(b["refuses"])
+			self.assertEqual([l["email"] for l in b["lignes"]], ["ancien@example.org", ""])
+			for l in b["lignes"]:
+				self.assertNotIn("email", l["maj"])
+				self.assertIn("invalide", l["avertissement"])
+
+	def test_doublon_sur_numero_secondaire_et_deux_fiches_actives(self):
+		self.clients["C2"] = dict(nom="Deuxième", numeros=["73555111"])
+		f = excel(["Client", "Mobile", "Fixe"], ["Premier", "25000000", "73000000"],
+		          ["Doublon", "45000000", "73000000"], ["Ambigu", "22111000", "73555111"])
+		b = self.preparer(fichier=f)
+		self.assertEqual(len(b["lignes"]), 1)
+		self.assertIn("Doublon", b["refuses"][0]["motif"])
+		self.assertIn("partagé", b["refuses"][1]["motif"])
+
+	def test_fiches_exclues_ne_rendent_pas_un_numero_ambigu(self):
+		self.clients["C2"] = dict(nom="Désactivé", numeros=["71000000", "21600000"], exclu=True)
+		self.leads["L2"] = dict(nom="Converti", numeros=["21600000"], exclu=True)
+		f = excel(["Client", "Mobile", "Fixe"], ["Premier", "25000000", "71000000"], ["Second", "21600000"])
+		c, l = self.preparer(fichier=f)["lignes"]
+		self.assertEqual(c["client"], "C")
+		self.assertEqual(c["telephones"], "25000000\n22111000\n71000000")
+		self.assertEqual(l["lead"], "L")
+		self.clients["C"]["exclu"] = True
+		self.assertIn("désactivée", self.preparer(fichier=f)["refuses"][0]["motif"])
+
 	def test_classeur_fiche_contact_doublon_refus_et_maj(self):
 		f = excel(["NOM", "Prénom", "Société", "Tél.", "Localité", "Activité"],
 		          ["Faux", "", "Autre", "+216 22 111 000"], ["Bis", "", "", 71000000],
@@ -38,7 +89,7 @@ class TestImport(unittest.TestCase):
 		b = self.preparer(fichier=f)
 		c, l, n = b["lignes"]
 		self.assertEqual((c["nom"], c["client"], c["telephones"], c["contacts"], c["maj"]),
-		                 ("Magasin", "C", "71000000\n22111000", "Ali · 22111000", {}))
+		                 ("Magasin", "C", "22111000\n71000000", "Ali · 22111000", {}))
 		self.assertEqual((l["lead"], l["nom"], l["ville"], l["activite"]), ("L", "Sana Test", "Nabeul", "Artisanat"))
 		self.assertNotIn("ville", l["maj"])
 		self.assertEqual((n["lead"], n["societe"], n["telephones"]), (None, "Boutique", "44111000"))
@@ -84,7 +135,7 @@ class TestImport(unittest.TestCase):
 		self.assertEqual(len(b["refuses"]), 2)
 
 	def test_refus_justifies(self):
-		b = self.preparer(saisie=[dict(telephone="99111000"), dict(nom="Y", telephone="99000000/71000000"),
+		b = self.preparer(saisie=[dict(telephone="99111000"), dict(nom="Y", telephone="+33 12345678"),
 		                          dict(nom="Y" * 141, telephone="99111000")])
 		self.assertFalse(b["lignes"])
 		self.assertEqual(len(b["refuses"]), 3)

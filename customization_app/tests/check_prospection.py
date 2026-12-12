@@ -17,13 +17,17 @@ class TestEcran(unittest.TestCase):
 		base.setUp()
 		self.addCleanup(base.doCleanups)
 		tests = Path(__file__).resolve().parent
-		html = (tests.parent / "customize_erpnext/page/prospection/prospection.html").read_text()
-		f = excel(["Société", "Tél."], ["Entreprise", "45000000"], ["Refus", None])
+		pages = tests.parent / "customize_erpnext/page"
+		template = "".join(html_to_js_template(f"{nom}.html", (pages / nom / f"{nom}.html").read_text())
+		                   for nom in ("clients_b2b", "prospection"))
+		f = excel(["Client", "Contact", "Fixe", "Mobile", "Adresse", "Courriel"],
+		          ["Entreprise", "Contact Test", "31000000", "45000000 / 99000001", "Rue <test>", "info@example.org"],
+		          ["Refus", None])
 		with subprocess.Popen(["node", str(tests / "check_prospection.js")], text=True,
 		                      stdin=subprocess.PIPE, stdout=subprocess.PIPE) as node:
 			def repondre(obj):
 				print(json.dumps(obj, default=str), file=node.stdin, flush=True)
-			repondre(dict(template=html_to_js_template("prospection.html", html), fichier=f))
+			repondre(dict(template=template, fichier=f))
 			for ligne in node.stdout:
 				methode, args = json.loads(ligne)
 				self.assertIn(methode, ("choix", "apercu", "creer", "ouvrir", "noter", "cloturer", "accueil"))

@@ -402,6 +402,9 @@ class ClientsB2B {
       this.rendre_liste();
     });
     this.$root.find("#b2b-planifier").on("click", () => this.planifier([...this.selection]));
+    this.$root.find("#b2b-prospection").on("click", () => {
+      if (this.selection.size) window.aw_prospection.preparer([...this.selection]);
+    });
     // Maj + clic : coche (ou décoche) toute la plage entre la dernière case cliquée et celle-ci, dans l'ordre affiché.
     this.derniere_coche = null;
     this.$root.on("click", "input.b2b-coche", (e) => {
@@ -503,10 +506,11 @@ class ClientsB2B {
   maj_selection() {
     const n = this.selection.size;
     this.$root.find("#b2b-planifier").prop("disabled", !n).text(n ? `🧭 Mettre en tournée (${n})` : "🧭 Mettre en tournée");
+    this.$root.find("#b2b-prospection").prop("disabled", !n).text(n ? `📞 Prospection (${n})` : "📞 Prospection");
     this.$root.find("#b2b-lot-commercial").prop("disabled", !n).text(n ? `👤 Commercial (${n})` : "👤 Commercial");
     this.$root.find("#b2b-lot-message").prop("hidden", !(this.envoi || {}).peut).prop("disabled", !n).text(n ? `✉️ SMS / e-mail (${n})` : "✉️ SMS / e-mail");
     this.$root.find("#b2b-lot-vider").prop("hidden", !n);
-    this.$root.find("#b2b-selection").text(n ? "" : "cochez des clients (Maj + clic = toute une plage) pour une tournée, un commercial ou un message");
+    this.$root.find("#b2b-selection").text(n ? "" : "cochez des clients (Maj + clic = toute une plage) pour une tournée, une prospection, un commercial ou un message");
     // Les cases « tout cocher » suivent les lignes (utile après un Maj + clic, qui ne redessine pas le tableau).
     const cases = this.$root.find("#b2b-liste input.b2b-coche").get();
     this.$root.find("#b2b-coche-tout").prop("checked", cases.length > 0 && cases.every((c) => c.checked));

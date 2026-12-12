@@ -12,6 +12,7 @@ from frappe.utils import cint, get_datetime, now_datetime, nowdate
 
 from customization_app.api import DUREE_INTERVENTION
 from customization_app import clients_b2b as B2B
+from customization_app import partenaire_clients as PC
 from customization_app import prospection_import as I
 
 TACHE = "Tache de travail"
@@ -21,7 +22,7 @@ JOIGNABLE = ("Oui", "Ne répond pas", "Faux numéro")
 INTERETS = ("Pas intéressé", "À rappeler", "Intéressé", "Très intéressé")
 PRODUITS = ("Osmoseurs", "Adoucisseurs", "Filtres", "Entretien", "Autres")
 _RESULTAT = ["joignable", "interet", "ca_renseigne", "ca_possible", "produits", "note", "date_rappel", "appele_le"]
-_IDENTITE = ["nom", "societe", "ville", "activite", "telephones", "contacts"]
+_IDENTITE = ["nom", "societe", "ville", "activite", "telephones", "email", "adresse", "contacts"]
 _ACTION = object()  # Distinguer une action du service d’une sauvegarde du formulaire.
 
 
@@ -34,10 +35,12 @@ def _employe():
 
 
 def _equipe():
-	return dict(frappe.db.sql("""
+	partenaires = PC.employes_partenaires()
+	employes = frappe.db.sql("""
 		select e.name, e.employee_name from tabEmployee e join tabUser u on u.name = e.user_id
 		where e.status = 'Active' and u.enabled = 1 and u.user_type = 'System User'
-		order by e.employee_name"""))
+		order by e.employee_name""")
+	return {ref: nom for ref, nom in employes if ref not in partenaires}
 
 
 def _nom(valeur):
@@ -117,11 +120,24 @@ def _annuaire(verrouiller=False):
 
 	# Lecture courante à la confirmation d’un import pour ne pas créer deux Lead simultanément.
 	for l in frappe.db.get_values("Lead", {}, ["name", "lead_name", "company_name", "city", "industry",
-	                                         "mobile_no", "phone", "disabled", "status"],
+	                                         "mobile_no", "phone", "email_id", "disabled", "status"],
 	                              as_dict=True, order_by="name", for_update=verrouiller):
 		prospects[l.name] = dict(nom=l.lead_name, societe=l.company_name, ville=l.city, activite=l.industry,
-		                         numeros=I.numeros(l.mobile_no, l.phone),
+		                         numeros=I.mobiles_d_abord(I.numeros(l.mobile_no, l.phone)), email=l.email_id,
 		                         exclu=l.disabled or l.status in ("Converted", "Do Not Contact"))
+	# Lead ne porte qu’un mobile et un fixe. Retrouver aussi un prospect par son troisième
+	# numéro, même si sa dernière liste n’a pas encore été appelée. Aucun document Address.
+	if prospects:
+		for ligne in frappe.db.sql("""
+			select `lead`, telephones, adresse from (
+				select `lead`, telephones, adresse,
+				       row_number() over (partition by `lead` order by creation desc, name desc) as rang
+				from `tabAppel Prospection` where `lead` is not null and `lead` != ''
+			) dernier where rang = 1""", as_dict=True):
+			p = prospects.get(ligne.lead)
+			if p:
+				p["adresse"] = ligne.adresse
+				p["numeros"] = I.mobiles_d_abord([*p["numeros"], *I.numeros(ligne.telephones)])
 	return clients, prospects
 
 
@@ -198,7 +214,9 @@ def _preparer(selection, saisie, fichier, confirmer=False):
 		       or not isinstance(ref[1], str) for ref in selection) or any(not isinstance(l, dict) for l in saisie):
 			raise ValueError("Liste de personnes invalide.")
 		clients, leads = _annuaire(verrouiller=bool(confirmer and (saisie or fichier)))
-		return I.preparer(clients, leads, selection, saisie, fichier)
+		email_unique = bool(saisie or fichier) and not cint(
+			frappe.db.get_single_value("CRM Settings", "allow_lead_duplication_based_on_emails"))
+		return I.preparer(clients, leads, selection, saisie, fichier, email_unique=email_unique)
 	except ValueError as exc:
 		frappe.throw(str(exc))
 
@@ -215,13 +233,18 @@ def _prospect(ligne):
 	if ligne["lead"]:
 		doc = frappe.get_doc("Lead", ligne["lead"], for_update=True)
 	else:
-		doc = frappe.get_doc({"doctype": "Lead", "mobile_no": ligne["telephones"]})
+		doc = frappe.get_doc({"doctype": "Lead"})
 	maj = ligne["maj"]
+	if "telephones" in maj:
+		for numero in maj["telephones"]:
+			champ = "mobile_no" if I.est_mobile(numero) else "phone"
+			if not doc.get(champ):
+				doc.set(champ, numero)
 	if "nom" in maj and maj["nom"] != doc.get("lead_name"):
 		from erpnext.selling.doctype.customer.customer import parse_full_name
 
 		doc.first_name, doc.middle_name, doc.last_name = parse_full_name(maj["nom"])
-	for source, champ in (("societe", "company_name"), ("ville", "city")):
+	for source, champ in (("societe", "company_name"), ("ville", "city"), ("email", "email_id")):
 		if source in maj:
 			doc.set(champ, maj[source])
 	# L’activité libre reste sur l’appel, seule une industrie existante peut être liée sur Lead.
