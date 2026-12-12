@@ -12,8 +12,7 @@
 [hidden]{display:none!important}
 body{margin:0;background:#edf5f5;color:#103644;font:16px/1.45 system-ui,sans-serif}
 main{width:min(100%,520px);margin:auto;padding:24px 16px 40px}
-header{display:flex;align-items:center;gap:10px;font-size:19px;letter-spacing:-.4px;font-weight:750;margin:0 6px 21px}
-header svg{width:29px;height:34px}
+.rdv-logo{text-align:center;margin-bottom:6px}
 section{padding:24px;background:white;border-radius:22px;border:1px solid #d5e7e8;box-shadow:0 8px 26px #15333809}
 h1{font-size:clamp(23px,6.6vw,29px);letter-spacing:-.7px;line-height:1.16;margin:9px 0 12px}
 p{margin:10px 0 16px}
@@ -42,7 +41,10 @@ footer{padding:18px 6px}
 </head>
 <body>
 <main>
-<header><svg viewBox="0 0 32 38" aria-hidden="true"><path fill="#007668" d="M16 0C11 9 2 17 2 24a14 14 0 0 0 28 0C30 17 21 9 16 0"/><path stroke="white" fill="none" stroke-width="3" stroke-linecap="round" d="M9 24a7 7 0 0 0 7 7"/></svg>Aqua World &amp; Servicing</header>
+<header class="rdv-logo">
+  <img src="/files/Logo-AquaWorld-2.png" alt="Aqua World &amp; Servicing"
+       style="max-width:320px;width:88%;height:auto">
+</header>
 <div id="test" hidden>Essai sur le DEV · Aucune position enregistrée</div>
 <section>
 <div id="attente" role="status">Vérification du lien…</div>
