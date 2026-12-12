@@ -265,6 +265,7 @@
 				</div>
 				<div class="pr-meter"><div style="width:${100 * b.appeles / (b.total || 1)}%"></div></div>
 				<p class="pr-bilan">${esc(b.texte)}</p>
+				${!d.modifiable && d.statut === "Open" ? `<p class="alert alert-info">Lecture seule : seul ${esc(d.employe)} note les appels de cette liste, depuis son compte. Vous suivez ici son avancement.</p>` : ""}
 				<div class="pr-carte"></div>
 				${fini && d.modifiable ? `<div class="pr-panel">
 					<label>Compte rendu<textarea name="rapport" class="form-control" rows="3" maxlength="2000">${esc(b.texte)}</textarea></label>
