@@ -1681,16 +1681,19 @@
           employe: jeton_agent ? employe_fixe || null : null }, null);
       if (mien !== jeton_grille) return;
       if (res.hors_secteur) { apres_choix_adresse(); return; }
-      if (res.trop_long) {
-        // Machine dont l’intervention dépasse une demi-journée : elle ne se réserve pas en ligne, et on le dit.
-        rendre_choix_employe([]);
-        zone.innerHTML = `<div class="rdv-vide">Cette intervention demande environ <b>${echapper(res.trop_long)}</b> :
-             plus d’une demi-journée, elle ne se réserve pas en ligne —
+      if (res.refus) {
+        // Intervention plus longue qu’une demi-journée, ou appareil qui ne se réserve pas en ligne : on le dit.
+        // Le choix du technicien reste au magasin : un technicien imposé passe outre le réglage des appareils.
+        rendre_choix_employe(res.employes);
+        zone.innerHTML = `<div class="rdv-vide">${echapper(res.refus)} —
              {% if tel_commercial %}appelez-nous au <a href="tel:{{ tel_commercial | replace(' ', '') }}"
                style="font-weight:600">{{ tel_commercial }}</a>{% else %}appelez-nous{% endif %}
              {% if whatsapp %} ou écrivez-nous sur <a href="https://wa.me/216{{ whatsapp }}"
                target="_blank" rel="noopener" style="font-weight:600">WhatsApp</a>{% endif %},
-             nous l’organisons avec vous.</div>`;
+             nous l’organisons avec vous.</div>`
+          + (jeton_agent && res.refus_appareil
+            ? `<div class="rdv-vide" style="margin-top:6px">Magasin : choisissez le technicien ci-dessus pour
+                 réserver quand même avec lui.</div>` : "");
         return;
       }
       rendre_choix_employe(res.employes);

@@ -11,7 +11,8 @@
   "column_break_duree",
   "installation",
   "entretien",
-  "reparation"
+  "reparation",
+  "en_ligne"
  ],
  "fields": [
   {
@@ -60,11 +61,20 @@
    "label": "Réparation (min)",
    "in_list_view": 1,
    "columns": 1
+  },
+  {
+   "default": "0",
+   "description": "Coché : l'installation, l'entretien et la réparation de cette machine se réservent dans l'app de rendez-vous. Décoché : l'app dit au client d'appeler (un technicien imposé par le magasin passe outre). Un client dont la machine n'est pas connue peut réserver. Aucune case cochée = toutes les machines.",
+   "fieldname": "en_ligne",
+   "fieldtype": "Check",
+   "label": "RDV en ligne",
+   "in_list_view": 1,
+   "columns": 1
   }
  ],
  "istable": 1,
  "links": [],
- "modified": "2026-12-08 15:00:00.000000",
+ "modified": "2026-12-12 13:10:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Installation Duree",

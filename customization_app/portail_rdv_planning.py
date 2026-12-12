@@ -105,6 +105,26 @@ def promesse_de(starts_on):
     return PROMESSES["matin" if quand.strftime("%H:%M:%S") < fenetres()["apres_midi"][0] else "apres_midi"]
 
 
+# Les machines dont l'intervention se réserve dans l'app (12/12/2026) — sa consigne : « pour le moment ils seront que
+# sur les installations, entretiens et réparations domestiques », sans les adoucisseurs. Réglé là où sont ses temps de
+# main d'œuvre : « Règles d'installation » > Durée par machine, colonne « RDV en ligne ».
+def machines_en_ligne():
+    """{catégorie: réservable} lu dans « Règles d'installation » > Durée par machine, colonne « RDV en ligne » (le
+    réglage central des machines, 12/12/2026) — ou None si aucune case n'est cochée (aucune restriction)."""
+    from customization_app import duree_tache
+    reglage = {l["categorie"]: bool(l.get("en_ligne")) for l in duree_tache.reglage()["lignes"] if l["categorie"]}
+    return reglage if any(reglage.values()) else None
+
+
+def machines_refusees(categories, reglage="lire"):
+    """Les machines de `categories` qui ne se réservent pas en ligne : décochées, ou absentes des durées. Aucune case
+    cochée : aucune refusée. PURE si `reglage` est donné."""
+    reglage = machines_en_ligne() if reglage == "lire" else reglage
+    if not reglage:
+        return []
+    return [c for c in (categories or []) if not reglage.get(c)]
+
+
 def fenetres_libellees():
     """« 09:30 – 12:30 » par demi-journée, pour l'affichage des boutons."""
     return {demi: "%s – %s" % (d[:5], f[:5]) for demi, (d, f) in fenetres().items()}

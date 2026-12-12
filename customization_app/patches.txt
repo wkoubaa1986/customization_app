@@ -267,3 +267,5 @@ customization_app.patches.pertes_existantes_classees
 customization_app.patches.profil_facture_30_ambassades
 # Portail de rendez-vous : réglage « les premiers de la liste seulement », demi-journée promise des rendez-vous à venir (12/12/2026).
 customization_app.patches.portail_rdv_premiers_de_la_liste
+# Portail de rendez-vous : « Règles d'installation » > Durée par machine, colonne « RDV en ligne » — le domestique sans les adoucisseurs (12/12/2026).
+customization_app.patches.portail_rdv_machines_en_ligne

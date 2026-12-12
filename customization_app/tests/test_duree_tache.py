@@ -222,3 +222,31 @@ class TestDureePourRdv(unittest.TestCase):
             raise ValueError("réglage illisible")
         with mock.patch.object(DT, "calculer", casse):
             self.assertIsNone(DT.pour_rdv("C", "Entretien"))
+
+
+class TestMachinePourRdv(unittest.TestCase):
+    """Le portail reçoit la durée ET les machines en jeu (colonne « RDV en ligne » des durées, 12/12/2026)."""
+
+    def test_case_en_ligne_lue_ou_par_defaut(self):
+        self.assertTrue(DT.ligne("X", (), (), 1, 1, 1, 1)["en_ligne"])
+        self.assertFalse(DT.ligne("Osmoseur domestique", (), (), 1, 1, 1, 0)["en_ligne"])
+        self.assertTrue(DT.ligne("Osmoseur domestique", (), (), 1, 1, 1)["en_ligne"])    # ligne par défaut
+        self.assertFalse(DT.ligne("Adoucisseur monobloc", (), (), 1, 1, 1)["en_ligne"])
+
+    def test_categories_transmises(self):
+        from unittest import mock
+        r = {"minutes": 105, "journee": False, "depasse": False, "total": 105, "detail": "",
+             "categories": ['Osmoseur commercial 20"']}
+        with mock.patch.object(DT, "calculer", lambda *a, **k: r):
+            self.assertEqual(DT.machine_pour_rdv("C", "Entretien"),
+                             {"minutes": 105, "categories": ['Osmoseur commercial 20"']})
+
+    def test_sans_machine_ni_erreur(self):
+        from unittest import mock
+        with mock.patch.object(DT, "calculer", lambda *a, **k: None):
+            self.assertEqual(DT.machine_pour_rdv("C", "Entretien"), {"minutes": None, "categories": []})
+
+        def casse(*a, **k):
+            raise ValueError("x")
+        with mock.patch.object(DT, "calculer", casse):
+            self.assertEqual(DT.machine_pour_rdv("C", "Entretien"), {"minutes": None, "categories": []})

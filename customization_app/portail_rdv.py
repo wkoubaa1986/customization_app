@@ -944,11 +944,17 @@ def assistant(jeton, question, historique=None):
     return demander(jeton, question, historique)
 
 
-def _duree_machine(client, type_intervention, commande=None):
-    """08/12/2026 : la durée de la MACHINE du client (adoucisseur, osmoseur commercial…) quand elle tient dans une
-    demi-journée ; None = celle du type (duree_tache.pour_rdv, ne lève jamais)."""
+def _machine_rdv(client, type_intervention, commande=None):
+    """La machine du rendez-vous : (durée, catégories). Durée None = celle du type ; catégories : les lignes de
+    « Règles d'installation » > Durée par machine (duree_tache.machine_pour_rdv, ne lève jamais)."""
     from customization_app import duree_tache
-    return duree_tache.pour_rdv(client, type_intervention, commande)
+    m = duree_tache.machine_pour_rdv(client, type_intervention, commande)
+    return m["minutes"], m["categories"]
+
+
+def _duree_machine(client, type_intervention, commande=None):
+    """08/12/2026 : la durée de la MACHINE du client (adoucisseur, osmoseur commercial…) ; None = celle du type."""
+    return _machine_rdv(client, type_intervention, commande)[0]
 
 
 def _trop_long(planning, duree):
@@ -960,13 +966,27 @@ def _trop_long(planning, duree):
     return texte_duree(cint(duree))
 
 
-def _refuser_trop_long(config, planning, duree):
+def _refus_en_ligne(planning, duree, categories=(), employe_fixe=None):
+    """Pourquoi ce rendez-vous ne se réserve pas dans l'app, en une phrase — ou None.
+    - plus long que la plus longue demi-journée (12/12/2026) ;
+    - une machine dont la case « RDV en ligne » n'est pas cochée dans « Règles d'installation » > Durée par machine
+      (12/12/2026 : le domestique sans les adoucisseurs, pour le moment) — sauf technicien imposé par le magasin :
+      c'est une décision humaine, pour CE technicien."""
     long = _trop_long(planning, duree)
     if long:
+        return _("Cette intervention demande environ {0} : plus d'une demi-journée, elle ne se réserve pas en "
+                 "ligne").format(long)
+    refusees = [] if employe_fixe else planning.machines_refusees(categories)
+    if refusees:
+        return _("{0} : cet appareil ne se réserve pas en ligne").format(" + ".join(refusees))
+    return None
+
+
+def _refuser_en_ligne(config, motif):
+    if motif:
         tel = config.get("tel_support") or config.get("tel_commercial")
-        frappe.throw(_("Cette intervention demande environ {0} : plus d'une demi-journée, elle ne se réserve pas en "
-                       "ligne. {1}").format(long, _("Appelez-nous au {0} pour l'organiser.").format(tel) if tel
-                                            else _("Appelez-nous pour l'organiser.")))
+        frappe.throw("%s. %s" % (motif, _("Appelez-nous au {0} pour l'organiser.").format(tel) if tel
+                                 else _("Appelez-nous pour l'organiser.")))
 
 
 def _commande_du_client(session, commande):
@@ -1017,15 +1037,18 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
     employe = _employe_fixe_de(doc) if doc else _options_magasin(session, config, contexte, employe)[0]
     magasin = {"employes": _employes_fixables(config, contexte), "employe": employe or ""} \
         if session.get("agent") and not hors else {}
-    # La durée de la MACHINE prime (12/12/2026) ; plus longue qu'une demi-journée, l'écran le dit au lieu de montrer
-    # une grille vide — ou pire, de réserver 75 min pour une intervention de 6 h.
-    duree = None if hors else _duree_machine(
+    # La durée de la MACHINE prime (12/12/2026) ; plus longue qu'une demi-journée, ou machine décochée dans « Machines
+    # réservables en ligne », l'écran le dit au lieu de montrer une grille vide — ou pire, de réserver 75 min pour une
+    # intervention de 6 h. Un rendez-vous existant qu'on DÉPLACE a déjà été accepté : seule la durée compte.
+    duree, categories = (None, []) if hors else _machine_rdv(
         doc.get("custom_client") if doc else session["client"], type_intervention,
         doc.get("commande_client") if doc else _commande_du_client(session, commande))
-    trop_long = _trop_long(planning, duree)
+    refus = _refus_en_ligne(planning, duree, [] if doc else categories, employe)
     return {
         **magasin,
-        "trop_long": trop_long or "",
+        "refus": refus or "",
+        # Refus pour l'APPAREIL (pas pour la durée) : le magasin peut passer outre en imposant un technicien.
+        "refus_appareil": bool(refus) and not _trop_long(planning, duree),
         "secteur": secteur or "",
         "hors_secteur": hors,
         # Zone partenaire : le délai minimum est plus long, l'écran le dit.
@@ -1037,7 +1060,7 @@ def disponibilites(jeton, adresse=None, type_intervention=None, tache=None, empl
         # Type pas encore ouvert : l'écran l'annonce au lieu de laisser une
         # grille vide sans explication.
         "ouvert_le": _ouverture_a_annoncer(config, contexte, type_intervention),
-        "jours": [] if hors or trop_long else planning.disponibilites(
+        "jours": [] if hors or refus else planning.disponibilites(
             config, secteur, type_intervention, exclure=exclure, contexte=contexte, gouvernorat=gouvernorat,
             employe=employe, duree=duree),
     }
@@ -1100,7 +1123,7 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
     if hors_zone:
         demi_journee = "matin"
     duree_machine = None if hors_zone else _duree_machine(doc.get("custom_client"), type_i, doc.get("commande_client"))
-    _refuser_trop_long(config, planning, duree_machine)
+    _refuser_en_ligne(config, _refus_en_ligne(planning, duree_machine))     # déjà accepté : la durée seule compte
     # Sous verrou comme la réservation : deux clients peuvent viser le même
     # créneau au même instant (l'un en réservant, l'autre en déplaçant).
     with _verrou_placement():
@@ -1487,8 +1510,9 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
     # sérialise les placements du portail ; ils durent quelques millisecondes.
     # La durée de la machine prime sur celle du type (12/12/2026) : c'est elle que la grille a montrée, c'est elle
     # qu'on réserve — plus de repli silencieux sur 75 min quand elle ne tient pas.
-    duree_machine = None if hors_zone else _duree_machine(session["client"], type_intervention, commande or None)
-    _refuser_trop_long(config, planning, duree_machine)
+    duree_machine, categories = (None, []) if hors_zone else _machine_rdv(session["client"], type_intervention,
+                                                                          commande or None)
+    _refuser_en_ligne(config, _refus_en_ligne(planning, duree_machine, categories, employe_fixe))
     with _verrou_placement():
         employe, starts_on, duree = planning.placer_hors_zone(config, jour, type_intervention) if hors_zone \
             else planning.placer(

@@ -95,7 +95,7 @@
    "fieldname": "section_durees",
    "fieldtype": "Section Break",
    "label": "Durées des interventions",
-   "description": "Le temps chez le client, sans le trajet (les 30 min de battement s'ajoutent). Posé sur la tâche à sa création, et quand sa commande change tant que la durée n'a pas été retouchée. Installation : la machine la plus longue entière, chaque autre machine en plus pour la part ci-dessous. Entretien / réparation : la machine du client (celle qui donne la main d'œuvre). 420 min et plus = la journée entière."
+   "description": "Le temps chez le client, sans le trajet (les 30 min de battement s'ajoutent). Posé sur la tâche à sa création, et quand sa commande change tant que la durée n'a pas été retouchée. Installation : la machine la plus longue entière, chaque autre machine en plus pour la part ci-dessous. Entretien / réparation : la machine du client (celle qui donne la main d'œuvre). 420 min et plus = la journée entière. Colonne « RDV en ligne » : les machines que l'app de rendez-vous accepte (installation, entretien, réparation) ; les autres, le client appelle."
   },
   {
    "fieldname": "part_machine_en_plus",
@@ -144,7 +144,7 @@
  "index_web_pages_for_search": 0,
  "issingle": 1,
  "links": [],
- "modified": "2026-12-08 15:00:00.000000",
+ "modified": "2026-12-12 13:10:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Regles Installation",

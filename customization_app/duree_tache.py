@@ -64,6 +64,14 @@ DEFAUT = (
     ("UV toute la maison", ("Filtres UV",), (), 180, 45, 45),
 )
 
+# Colonne « RDV en ligne » (12/12/2026) : ce que l'app de rendez-vous accepte, pour le moment. Sa consigne :
+# « installation, entretien et réparation domestiques », et « je ne veux pas les adoucisseurs maintenant ».
+EN_LIGNE_DEFAUT = (
+    "Osmoseur domestique", "Osmoseur commercial 10\"", "Bi-osmose 10\"", "Mini fontaine osmosée",
+    "Filtre à disque ou à tamis", "Porte-filtre 10\" double ou triple", "Porte-filtre 20\" ou BIG",
+    "Porte-filtre 5\" ou 10\" simple", "UV sur osmoseur",
+)
+
 
 # --------------------------------------------------------------------------- pur
 
@@ -73,10 +81,12 @@ def _lignes_texte(texte) -> tuple:
     return tuple(x.strip() for x in str(texte or "").splitlines() if x.strip())
 
 
-def ligne(categorie, groupes, motifs, installation, entretien, reparation) -> dict:
-    """Une ligne de réglage, normalisée. PURE."""
-    return {"categorie": str(categorie or "").strip(), "groupes": _lignes_texte(groupes), "motifs": _lignes_texte(motifs),
-            "installation": cint(installation), "entretien": cint(entretien), "reparation": cint(reparation)}
+def ligne(categorie, groupes, motifs, installation, entretien, reparation, en_ligne=None) -> dict:
+    """Une ligne de réglage, normalisée. `en_ligne` absent (lignes par défaut) : EN_LIGNE_DEFAUT. PURE."""
+    categorie = str(categorie or "").strip()
+    return {"categorie": categorie, "groupes": _lignes_texte(groupes), "motifs": _lignes_texte(motifs),
+            "installation": cint(installation), "entretien": cint(entretien), "reparation": cint(reparation),
+            "en_ligne": categorie in EN_LIGNE_DEFAUT if en_ligne is None else bool(cint(en_ligne))}
 
 
 def categorie_de(item_code: str, item_group: str | None, lignes: list) -> dict | None:
@@ -155,7 +165,8 @@ def reglage() -> dict:
     lignes, part = [], PART_DEFAUT
     try:
         doc = frappe.get_cached_doc("Regles Installation")
-        lignes = [ligne(r.categorie, r.groupes, r.motifs, r.installation, r.entretien, r.reparation)
+        lignes = [ligne(r.categorie, r.groupes, r.motifs, r.installation, r.entretien, r.reparation,
+                        r.get("en_ligne") or 0)
                   for r in (doc.get("durees") or []) if r.categorie]
         if doc.get("part_machine_en_plus") is not None and str(doc.get("part_machine_en_plus")) != "":
             part = flt(doc.get("part_machine_en_plus"))
@@ -175,7 +186,8 @@ def poser_defauts():
         l = ligne(*d)
         doc.append("durees", {"categorie": l["categorie"], "groupes": "\n".join(l["groupes"]),
                               "motifs": "\n".join(l["motifs"]), "installation": l["installation"],
-                              "entretien": l["entretien"], "reparation": l["reparation"]})
+                              "entretien": l["entretien"], "reparation": l["reparation"],
+                              "en_ligne": int(l["en_ligne"])})
     if doc.get("part_machine_en_plus") in (None, ""):
         doc.part_machine_en_plus = PART_DEFAUT
     doc.flags.ignore_permissions = True
@@ -251,6 +263,7 @@ def calculer(type_intervention: str | None, client: str | None, commande: str | 
         if r:
             r["detail"] = "%s — %s" % (r["detail"], source)
             r["source"] = source
+            r["categories"] = sorted({l["categorie"] for _m, l, _q in machines})
         return r
     machines = _machines(_articles("Sales Order Item", _commandes_du_client(client)), regles_ic, reg["lignes"])
     choix = choisir_machine([(m, l["categorie"], l[service]) for m, l, _q in machines], EP.PRIORITE_MACHINES)
@@ -258,8 +271,22 @@ def calculer(type_intervention: str | None, client: str | None, commande: str | 
         return None
     minutes = arrondir(choix[2])
     return {"minutes": min(minutes, JOURNEE), "journee": minutes >= JOURNEE, "depasse": minutes > JOURNEE,
-            "total": minutes, "source": _("machine du client"),
+            "total": minutes, "source": _("machine du client"), "categories": [choix[1]],
             "detail": _("{0} : {1} ({2})").format(choix[1], texte_duree(minutes), _("machine du client"))}
+
+
+def machine_pour_rdv(client: str | None, type_intervention: str | None, commande: str | None = None) -> dict:
+    """Ce que le portail /rdv doit savoir de la machine : {minutes, categories}. `minutes` None = aucune machine
+    connue (la durée du type) ; `categories` : les lignes de « Durées des interventions » en jeu (toutes celles de la
+    commande pour une installation, la machine retenue pour un entretien ou une réparation) — le réglage « Machines
+    réservables en ligne » s'y applique. Ne lève jamais."""
+    try:
+        r = calculer(type_intervention, client, commande)
+    except Exception:
+        return {"minutes": None, "categories": []}
+    if not r:
+        return {"minutes": None, "categories": []}
+    return {"minutes": cint(r["minutes"]) or None, "categories": list(r.get("categories") or [])}
 
 
 def pour_rdv(client: str | None, type_intervention: str | None, commande: str | None = None) -> int | None:
