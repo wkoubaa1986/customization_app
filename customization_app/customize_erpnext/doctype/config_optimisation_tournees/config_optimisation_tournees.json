@@ -222,7 +222,7 @@
    "fieldtype": "Small Text",
    "label": "Types d’intervention déplaçables (un par ligne)",
    "default": "Entretien\nRéparation\nInstallation\nVisite\nLivraison",
-   "description": "Une réparation dans les locaux d’Aquaworld et une tâche épinglée (« Heure et employé fixes ») ne bougent jamais."
+   "description": "Les formations, les constructions, les réparations dans les locaux d’Aquaworld et les tâches épinglées (« Heure et employé fixes ») restent fixes, même si leur type figure dans cette liste."
   },
   {
    "fieldname": "col_regles",

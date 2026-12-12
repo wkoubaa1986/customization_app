@@ -339,11 +339,13 @@ def _nb_actifs(config, liste):
     return min(nb, len(liste)) if nb else len(liste)
 
 
-def _taches_periode(employes, debut, fin, exclure=None):
+def _taches_periode(employes, debut, fin, exclure=None, *, distinguer_atelier=False):
     """{(employe, date): {"matin": [durées], "apres_midi": [durées],
     "secteurs": {"matin": set, "apres_midi": set}}} en UNE requête.
     `exclure` : nom d'une tâche à IGNORER — celle qu'on est en train de
-    déplacer ne doit pas compter contre son propre nouveau créneau."""
+    déplacer ne doit pas compter contre son propre nouveau créneau.
+    `distinguer_atelier` : pour les tournées, une journée de formation ou de construction
+    permet de céder des visites. Pour les réservations, elle reste une absence."""
     if not employes:
         return {}
     from customization_app import renfort
@@ -397,7 +399,10 @@ def _taches_periode(employes, debut, fin, exclure=None):
             entree["jour_entier"] = True
             # « Toute la journée » SANS client = une ABSENCE posée en tâche (récupération, congé) : il ne sort pas,
             # son suivant de la liste prend sa place — comme pour un congé approuvé (`absents`).
-            if not sorti:
+            if distinguer_atelier and l.type_i in TYPES_APPRENTISSAGE:
+                # Ne jamais effacer une récupération également posée ce jour-là.
+                entree["atelier_jour_entier"] = True
+            elif not sorti:
                 entree["absent"] = True
             continue
         fin_reelle = l.ends_on or (l.starts_on + datetime.timedelta(

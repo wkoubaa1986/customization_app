@@ -104,6 +104,28 @@ class TestPlusCode(unittest.TestCase):
             self.assertIsNone(T.coordonnees_plus_code(u), u)
 
 
+class TestTypesAtelier(unittest.TestCase):
+    def test_types_enregistres_sans_reactiver_les_types_par_defaut(self):
+        from unittest.mock import Mock, patch
+        import frappe
+
+        with patch.object(frappe, "db", Mock()) as db:
+            db.exists.side_effect = lambda dt, nom: nom == T.CONFIG
+            db.sql.return_value = [(1,)]
+            for types, attendus in (("Formation\nConstruction", []), ("Construction\nEntretien", ["Entretien"])):
+                db.get_single_value.side_effect = lambda dt, champ: types if champ == "types_mobiles" else None
+                self.assertEqual(T.config()["types"], attendus)
+
+    def test_le_reglage_ne_peut_pas_rendre_un_atelier_mobile(self):
+        cfg = {"types": ["Formation", "Construction", "Entretien"]}
+        for type_ in ("Formation", "Construction"):
+            t = dict(custom_type_dintervention=type_, select_address="Magasin", secteur="Centre")
+            self.assertNotIn(type_, T.TYPES_HORS_JOURNEE)
+            self.assertFalse(T.intervention_terrain(t, cfg))
+            self.assertFalse(T._visite_rdv(t))
+        self.assertTrue(T.intervention_terrain(dict(custom_type_dintervention="Entretien"), cfg))
+
+
 class TestDurees(unittest.TestCase):
     def test_le_creneau_prime_sur_le_type_et_le_champ_temps(self):
         d = T.duree_retenue

@@ -19,10 +19,11 @@
     const n = e.visites_apres ?? e.visites;
     const avant = n === e.visites ? "" : `${esc(e.visites)} → `;
     return `<span data-opt-plafond class="${n >= e.plafond_interventions ? "text-warning" : "text-muted"}"
-      style="font-size:12px;white-space:nowrap" title="Plafond quotidien du portail RDV, visites fixes et renforts compris">${avant}<b>${esc(n)} / ${esc(e.plafond_interventions)} ${e.plafond_interventions === 1 && n <= 1 ? "intervention" : "interventions"}</b></span>`;
+      style="font-size:12px;white-space:nowrap" title="Plafond quotidien du portail RDV, visites fixes et renforts chez les clients compris. Formations et constructions exclues.">${avant}<b>${esc(n)} / ${esc(e.plafond_interventions)} ${e.plafond_interventions === 1 && n <= 1 ? "intervention" : "interventions"}</b></span>`;
   }
   function modeTechnicien(e) {
     if (!e.technicien || e.absent) return "Parcours individuel";
+    if (e.atelier_jour_entier) return "Atelier toute la journée · peut céder des visites, n’en reçoit aucune";
     if (!auPlafond(e)) return "Technicien · redistribution possible";
     return e.visites > e.plafond_interventions ? "Plafond dépassé · peut céder, ne reçoit rien" : "Plafond atteint · aucune visite supplémentaire";
   }
@@ -195,7 +196,11 @@
       : a.fixe ? pastille("📌 fixe", "Type non déplaçable, réparation au local ou tâche terminée : elle ne bouge pas", "#475569", "#e2e8f0")
       : a.heure_fixe ? pastille("🕘 heure fixe", "L’heure promise est gardée ; le changement d’employé reste réservé aux transferts entre techniciens", "#9a3412", "#ffedd5")
       : a.employe_fixe ? pastille("👤 employé fixe", "« Employé fixe » coché sur la tâche : le technicien est gardé, l’heure peut bouger", "#1e40af", "#dbeafe") : "");
-    const ligneAvant = (a) => `<div style="font-size:12.5px;padding:2px 0;${a.fixe ? "color:#64748b" : ""}">${esc(a.debut)}–${esc(a.fin)} · ${lienTache(a.tache, esc(a.client))} <span class="text-muted">${esc(a.type)}</span>${epingles(a)}</div>`;
+    const libelleArret = (a, gras) => {
+      const nom = esc(a.client || a.type || a.tache);
+      return lienTache(a.tache, gras ? `<b>${nom}</b>` : nom) + (a.client ? ` <span class="text-muted">${esc(a.type)}</span>` : "");
+    };
+    const ligneAvant = (a) => `<div style="font-size:12.5px;padding:2px 0;${a.fixe ? "color:#64748b" : ""}">${esc(a.debut)}–${esc(a.fin)} · ${libelleArret(a, false)}${epingles(a)}</div>`;
     // Le trajet qui MÈNE à l'arrêt (🚗 Google, ≈ OSRM corrigé), puis ce qui cloche : retard sur une heure fixe, attente.
     const trajetAvant = (a) => a.trajet == null ? "" : `<span class="text-muted" style="font-size:11px">${a.trajet_source === "sur place" ? "📍 sur place" : `${a.trajet_source === "google" ? "🚗" : "≈"} ${duree(a.trajet)}${a.trajet_km ? ` · ${a.trajet_km} km` : ""}`} → </span>`;
     const heureTenue = (a) => (a.non_place ? `l’heure gardée (${esc(a.ancien_debut || a.debut)})` : a.heure_fixe ? "l’heure fixe" : "l’heure du rendez-vous");
@@ -203,12 +208,12 @@
       + (a.hors_fenetre ? `<span style="color:#b91c1c;font-size:11px;font-weight:600"> ⚠️ hors de sa fenêtre</span>` : "")
       + (a.attente >= 15 ? `<span class="text-muted" style="font-size:11px"> ⏳ ${duree(a.attente)} d’attente avant</span>` : "");
     const ligneApres = (a, lettre = "") => `<div style="font-size:12.5px;padding:2px 0;${a.deplace ? "background:#fef3c7;border-radius:4px" : a.decale ? "background:#eff6ff;border-radius:4px" : ""}${a.fixe ? ";color:#64748b" : ""}">
-        ${lettre}${trajetAvant(a)}${esc(a.debut)}–${esc(a.fin)} · ${lienTache(a.tache, `<b>${esc(a.client)}</b>`)} <span class="text-muted">${esc(a.type)}</span>${epingles(a)}${marques(a)}
+        ${lettre}${trajetAvant(a)}${esc(a.debut)}–${esc(a.fin)} · ${libelleArret(a, true)}${epingles(a)}${marques(a)}
         ${a.deplace ? `<span style="color:#b45309;font-size:11px"> ↔ venait de ${esc(a.de_nom)}</span>` : ""}${a.decale ? `<span style="color:#1d4ed8;font-size:11px"> ⏱ était à ${esc(a.ancien_debut)} (${decalage(a.ecart_min)})</span>` : ""}${a.non_place ? `<span style="color:#b91c1c;font-size:11px"> ⏸ pas de place dans la tournée : gardée telle quelle (même employé, même heure)</span>` : ""}${a.renfort_de ? `<span style="color:#7c3aed;font-size:11px"> 🤝 en renfort de ${esc(a.renfort_de)} : créneau gardé</span>` : ""}
         ${positionEstimee(a.position) ? `<span style="color:#b91c1c;font-size:11px"> ≈ position estimée</span>` : ""}</div>`;
     const cartes = p.employes.map((e, i) => { const it = itineraires(e.depart_point || p.depot, e.apres.arrets), coul = COULEURS[i % COULEURS.length]; return `<div style="border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:10px">
         <div style="display:flex;justify-content:space-between;flex-wrap:wrap;gap:6px">
-          <b>👤 ${esc(e.nom)}</b> <span class="text-muted" data-opt-mode style="font-size:11.5px">${e.technicien ? (e.equilibrage_charge ? "Technicien · équilibrage de charge" : "Technicien") : "Parcours individuel · tâches conservées"}</span>
+          <b>👤 ${esc(e.nom)}</b> <span class="text-muted" data-opt-mode style="font-size:11.5px">${e.atelier_jour_entier ? modeTechnicien(e) : e.technicien ? (e.equilibrage_charge ? "Technicien · équilibrage de charge" : "Technicien") : "Parcours individuel · tâches conservées"}</span>
           ${compteurInterventions(e)}
           <span class="text-muted" style="font-size:11.5px">départ ${esc(e.depart)} · journée ${esc((e.journee || [])[0] || "")}–${esc((e.journee || [])[1] || "")}</span>
           <span style="font-size:12.5px">${e.avant.km} km · ${e.avant.minutes} min → <b>${e.apres.km} km · ${e.apres.minutes} min</b>
@@ -421,7 +426,7 @@
         ${liste.map((e) => `<div data-emp="${esc(e.employe)}" style="display:flex;align-items:center;gap:10px;padding:4px 0;border-bottom:1px solid #f1f5f9">
           ${horsCalcul(e) ? `<label class="text-muted" style="margin:0;display:flex;align-items:center;gap:6px"><input type="checkbox" disabled> <b>${esc(e.nom)}</b>
             <span>${e.taches} tâche(s)${e.hors_rdv ? " · hors app RDV" : ""}${e.exclu ? " · exclu par le réglage" : ""}</span></label>` : `
-          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.absent || e.sans_tache ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? (auPlafond(e) ? "aucune tâche à son nom" : "aucune tâche à son nom — cochez pour lui en confier") : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même, il garde ses tâches et n’en reçoit aucune" : ""}</span></label>
+          <label style="margin:0;display:flex;align-items:center;gap:6px;min-width:220px"><input type="checkbox" ${e.absent || e.sans_tache ? "" : "checked"}> <b>${esc(e.nom)}</b> <span class="text-muted" style="font-size:11.5px">${e.sans_tache ? (auPlafond(e) || e.atelier_jour_entier ? "aucune tâche à son nom" : "aucune tâche à son nom — cochez pour lui en confier") : `${e.taches} tâche(s), ${e.mobiles} déplaçable(s)`}${e.absent ? " · 🏖️ noté absent (congé ou récupération) — cochez s’il travaille quand même, il garde ses tâches et n’en reçoit aucune" : ""}</span></label>
           ${compteurInterventions(e)}
           <span class="text-muted" style="font-size:11.5px">${modeTechnicien(e)}</span>
           <select class="form-control input-xs" style="width:auto;height:26px;padding:0 6px;font-size:12px">

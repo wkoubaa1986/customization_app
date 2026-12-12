@@ -244,6 +244,15 @@ class TestCalendriersPortail(unittest.TestCase):
                            employe_dimanche="E", employe_defaut="F")
         self.assertEqual(liste, {"A", "B", "C", "E"})
 
+    def test_le_suivant_qui_remplace_les_deux_premiers_est_optimisable(self):
+        jour = datetime.date(2027, 3, 17)
+        liste = ["A", "B", "C", "D"]
+        pris = {(e, jour): {"pris": {"apres_midi"}} for e in ("A", "B", "D")}
+        sortants = T.PL._sortants({"nb_employes": 2}, liste, pris, jour, set(), "apres_midi")
+        libres = [e for e in sortants if not T.PL._pris(pris.get((e, jour)), "apres_midi")]
+        self.assertEqual(libres, ["C"])
+        self.assertIn(libres[0], self._lire(liste, nb_employes=2))
+
     def test_liste_vide_meme_repli_que_le_portail(self):
         self.assertEqual(self._lire([], employe_defaut="A", employe_dimanche="B"), {"A", "B"})
         self.assertEqual(self._lire([], employe_dimanche="B"), {"B"})
@@ -469,6 +478,136 @@ class TestPerimetrePortail(_Journee):
         with self.assertRaisesRegex(frappe.ValidationError, "tâche d’équipe"):
             T.appliquer(self.JOUR, [dict(tache=nom, starts_on=self.JOUR + " 11:00:00")], fenetre=0,
                         calcule_le=str(instant), version_journee=version)
+
+
+class TestAtelier(_Journee):
+    def setUp(self):
+        super().setUp()
+        self.a, self.b, self.remplacant, self.chef = self.emps
+        self.techniciens = set(self.emps)
+        self.plafonds.update({e: 3 for e in self.emps})
+        # Des entretiens de 30 min, indépendamment des machines du client du site.
+        self._poser(patch("customization_app.duree_tache.calculer", return_value=None))
+
+    def _atelier(self, type_, duree, apprenants):
+        import frappe
+        from customization_app import formations
+
+        with patch("customization_app.construction_machine.equipe", return_value=(self.chef, [])), \
+                patch.object(formations, "getdate", side_effect=lambda d=None: T.getdate(d or self.JOUR)):
+            nom = formations.demander(type_, self.JOUR, duree, self.chef, apprenants, sujet="Essai atelier")["tache"]
+        heure = str(frappe.db.get_value(T.TACHE, nom, "starts_on"))[11:16]
+        self.taches[nom] = dict(code=type_, employe=self.chef, heure=heure, heure_fixe=True, employe_fixe=True)
+        return nom
+
+    def _appliquer(self, p, plan):
+        return T.appliquer(self.JOUR, plan, fenetre=0, calcule_le=p["calcule_le"], version_journee=p["version_journee"])
+
+    def test_formation_meneur_et_renforts_cedent_au_remplacant(self):
+        import frappe
+        visite_chef = self._tache("CHEF", self.chef, "14:30", heure_fixe=1)
+        visite_a = self._tache("A", self.a, "16:00", heure_fixe=1)
+        self._tache("RDV", self.remplacant, "17:15", heure_fixe=1, employe_fixe=1)
+        seance = self._atelier("Formation", "Après-midi", [self.a, self.b])
+        lignes = {e["employe"]: e for e in T.employes_du_jour(self.JOUR)}
+        for e, n in ((self.a, 1), (self.b, 0), (self.chef, 1)):
+            self.assertEqual(lignes[e]["visites"], n)
+            bloc, = [t for t in lignes[e]["liste"] if t["tache"] == seance]
+            self.assertFalse(bloc["mobile"])
+        p = self._proposer(self.emps)
+        self._invariants(p, self.taches)
+        blocs = [a for a in self._arrets(p) if a["tache"] == seance]
+        self.assertCountEqual([a["employe"] for a in blocs], [self.a, self.b, self.chef])
+        for bloc in blocs:
+            self.assertEqual((bloc["debut"], bloc["fin"], bloc["fixe"]), ("13:30", "18:15", True))
+        plan = self._plan(p)
+        self.assertEqual({a["tache"]: a["employe"] for a in plan},
+                         {visite_chef: self.remplacant, visite_a: self.remplacant})
+        for e in (self.chef, self.a, self.b):
+            with self.subTest(cible=e), self.assertRaisesRegex(frappe.ValidationError, "chevaucher"):
+                visite = visite_chef if e == self.a else visite_a
+                self._appliquer(p, [dict(tache=visite, employe=e, starts_on=self.JOUR + " 15:00:00")])
+        self.assertCountEqual(self._appliquer(p, plan)["modifiees"], [visite_chef, visite_a])
+        self.assertEqual({e["employe"]: e["visites"] for e in T.employes_du_jour(self.JOUR)},
+                         {self.chef: 0, self.a: 0, self.b: 0, self.remplacant: 3})
+
+    def test_construction_du_matin_chef_hors_rdv_renfort_disponible_apres(self):
+        self.rdv.remove(self.chef)
+        seance = self._atelier("Construction", "Matin", [self.a])
+        matin = self._tache("AM", self.a, "10:30", heure_fixe=1)
+        soir = self._tache("PM", self.remplacant, "15:00", heure_fixe=1)
+        self.cfg["horaires"][self.remplacant] = (540, 780)
+        p = self._proposer([self.a, self.remplacant])
+        self._invariants(p, [matin, soir])
+        bloc, = [a for a in self._arrets(p) if a["tache"] == seance]
+        self.assertEqual((bloc["employe"], bloc["debut"], bloc["fin"], bloc["fixe"]), (self.a, "09:30", "12:30", True))
+        self.assertEqual({a["tache"]: a["employe"] for a in self._plan(p)}, {matin: self.remplacant, soir: self.a})
+        self.assertEqual(next(e for e in p["employes"] if e["employe"] == self.a)["visites"], 1)
+
+    def test_journee_entiere_peut_ceder_sans_recevoir(self):
+        import frappe
+        self._atelier("Formation", "Journée entière", [self.a, self.b])
+        jour = T.getdate(self.JOUR)
+        # Le portail de réservation continue à les remplacer toute la journée.
+        self.assertEqual(T.PL.absents(self.emps, jour, jour), {(e, jour) for e in (self.a, self.b, self.chef)})
+        matin = self._tache("AM", self.a, "10:30", heure_fixe=1)
+        soir = self._tache("PM", self.chef, "15:00", heure_fixe=1)
+        autre = self._tache("AUTRE", self.remplacant, "17:00", heure_fixe=1)
+        p = self._proposer(self.emps)
+        self._invariants(p, self.taches)
+        self.assertEqual({e["employe"] for e in p["employes"] if e["atelier_jour_entier"]}, {self.a, self.b, self.chef})
+        self.assertFalse(p["equilibrage"]["actif"])
+        plan = self._plan(p)
+        self.assertEqual({a["tache"]: a["employe"] for a in plan}, {matin: self.remplacant, soir: self.remplacant})
+        for e in (self.chef, self.a, self.b):
+            with self.subTest(cible=e), self.assertRaises(frappe.ValidationError):
+                self._appliquer(p, [dict(tache=autre, employe=e, starts_on=self.JOUR + " 17:00:00")])
+        self.assertCountEqual(self._appliquer(p, plan)["modifiees"], [matin, soir])
+
+    def test_jour_entier_prime_sur_les_heures_saisies_meme_a_l_application(self):
+        import frappe
+        self._tache("ATELIER", self.chef, "10:00", type_="Construction", lieu=None, fin="12:00",
+                    toute_la_journée=1, renfort=[{"employe": self.a, "apprenant": 1}])
+        visite = self._tache("PM", self.a, "15:00")
+        p = self._proposer([self.chef, self.a, self.remplacant])
+        self._invariants(p, self.taches)
+        self.assertEqual([(t["tache"], t["employe"]) for t in self._plan(p)], [(visite, self.remplacant)])
+        for cible in (self.chef, self.a):
+            with self.subTest(cible=cible), self.assertRaisesRegex(frappe.ValidationError, "formation ou de construction"):
+                self._appliquer(p, [dict(tache=visite, employe=cible, starts_on=self.JOUR + " 16:00:00")])
+
+    def test_journee_entiere_ne_masque_ni_recuperation_ni_conge_approuve(self):
+        self._atelier("Construction", "Journée entière", [self.a, self.b])
+        self._absent(self.a)
+        self._tache("A", self.a, "10:30")
+        self._tache("B", self.b, "14:00")
+        with patch.object(T.PL, "_jours_conges", return_value={(self.b, T.getdate(self.JOUR))}):
+            lignes = {e["employe"]: e for e in T.employes_du_jour(self.JOUR)}
+        self.assertTrue(lignes[self.a]["absent"])
+        self.assertTrue(lignes[self.b]["absent"])
+        self.assertFalse(lignes[self.chef]["absent"])
+
+    def test_sans_remplacant_le_conflit_existant_est_signale_sans_nouveau_deplacement(self):
+        self._atelier("Formation", "Journée entière", [self.a])
+        self._tache("AM", self.a, "10:30")
+        p = self._proposer([self.a, self.chef])
+        self.assertEqual(self._plan(p), [])
+        self.assertTrue(any("Formation" in m and "chevauchent déjà" in m for m in p["avertissements"]))
+
+    def test_atelier_sans_renfort_meme_avec_position_et_type_regle_mobile(self):
+        import frappe
+        self.cfg["types"].extend(T.PL.TYPES_APPRENTISSAGE)
+        for type_, heure in (("Formation", "10:00"), ("Construction", "14:00")):
+            self._tache(type_, self.chef, heure, type_=type_)
+        ligne = next(e for e in T.employes_du_jour(self.JOUR) if e["employe"] == self.chef)
+        self.assertEqual((ligne["mobiles"], ligne["visites"]), (0, 0))
+        p = self._proposer(self.emps)
+        self._invariants(p, self.taches)
+        self.assertTrue(all(a["fixe"] for a in self._arrets(p)))
+        for nom in self.taches:
+            for cible in (self.chef, self.a):
+                with self.subTest(tache=nom, cible=cible), self.assertRaisesRegex(frappe.ValidationError, "garder"):
+                    self._appliquer(p, [dict(tache=nom, employe=cible, starts_on=self.JOUR + " 16:00:00")])
 
 
 class TestPlafondsInterventions(_Journee):
