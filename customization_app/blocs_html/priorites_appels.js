@@ -3,6 +3,30 @@
 const $q = (sel) => root_element.querySelector(sel);
 const esc = (s) => frappe.utils.escape_html(String(s == null ? "" : s));
 const nb = (v) => (v == null ? "—" : v);
+const surDev = Number(frappe.boot?.developer_mode) === 1;
+const exemple = surDev && new URLSearchParams(window.location.search).get("exemple_entretiens") === "1";
+
+// Le lien de démonstration ouvre une liste isolée, sans lecture des appels ni écriture de verdict.
+function recommencerExemple() {
+  const jour = frappe.datetime.get_today();
+  const samedi = new Date(jour + "T12:00:00").getDay() === 6;
+  const date = frappe.datetime.add_days(jour, samedi ? 2 : 1).slice(0, 10);
+  root_element.__entretiens = [
+    {client:"Inès M.", telephone:"XX XXX 001", date:date + " 14:00", demande:true},
+    {client:"Yassine B.", telephone:"XX XXX 002", date:date + " 10:00"},
+    {client:"Leïla G.", telephone:"XX XXX 003", date:date + " 16:00", verdict:"Ne répond pas"}
+  ];
+  afficherExemple();
+}
+
+function afficherExemple() {
+  $q(".pa-resume").textContent = "Exemple sur le DEV · Clients fictifs, aucune modification enregistrée.";
+  $q(".pa-actions").innerHTML =
+    `<button class="pa-btn" data-act="entretiens">📞 Entretiens à confirmer · ${root_element.__entretiens.length}</button>` +
+    '<button class="pa-btn" data-act="recommencer">Recommencer</button>' +
+    '<button class="pa-btn" data-act="quitter">Quitter l’exemple</button>';
+  if (dialogue) afficherEntretiens();
+}
 
 function ouvrir(f) {
   frappe.route_options = Object.assign({}, f.options || {});
@@ -25,7 +49,8 @@ async function charger() {
     (suivante ? ` — 👉 à faire maintenant : <b>${esc(suivante.libelle)}</b>` : p.entretiens?.length ? " — des entretiens restent à confirmer" : " — ✅ toutes les files sont vides");
   root_element.__entretiens = p.entretiens;
   $q(".pa-actions").innerHTML =
-    (p.entretiens ? `<button class="pa-btn" data-act="entretiens">📞 Entretiens à confirmer · ${p.entretiens.length}</button>` : "") +
+    (p.entretiens ? `<button class="pa-btn" data-act="entretiens">📞 Entretiens à confirmer · ${p.entretiens.length}</button>`
+      : surDev ? '<button class="pa-btn" data-act="exemple">Exemple · Entretiens à confirmer</button>' : "") +
     (p.tableau ? `<button class="pa-btn" data-act="tableau">📊 Tableau des appels</button>` : "") +
     `<button class="pa-btn" data-act="maj">↻ Actualiser</button>`;
   $q(".pa-files").innerHTML = p.files.map((f, i) => `
@@ -51,22 +76,29 @@ function afficherEntretiens() {
   const verdicts = ["Confirmé", "À déplacer", "Annule", "Ne répond pas"];
   const zone = dialogue.fields_dict.liste.$wrapper;
   window.carte_appel?.style();
-  const numeros = tel => tel && window.carte_appel ? window.carte_appel.tels(tel)
+  const numeros = tel => !exemple && tel && window.carte_appel ? window.carte_appel.tels(tel)
     : `<strong style="font-size:21px;white-space:pre-line">${esc(tel || "Téléphone manquant")}</strong>`;
   const carte = (l, i) => `<article style="border-top:1px solid var(--border-color);padding:14px 0">
     ${l.demande ? '<strong class="text-warning">Le client demande à changer la date</strong><br>' : ""}
     <div class="lae-tels">${numeros(l.telephone)}</div>
     <div>${esc(l.client)} · ${esc(frappe.datetime.str_to_user(l.date.slice(0,10)))} à ${esc(l.date.slice(11))}
-      · <a target="_blank" rel="noopener" href="/app/tache-de-travail/${encodeURIComponent(l.tache)}">Ouvrir la tâche ↗</a></div>
+      ${exemple ? "" : `· <a target="_blank" rel="noopener" href="/app/tache-de-travail/${encodeURIComponent(l.tache)}">Ouvrir la tâche ↗</a>`}</div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">${verdicts.map(v =>
       `<button type="button" class="btn btn-sm ${v === l.verdict ? "btn-primary" : "btn-default"}"
         data-ligne="${i}" data-verdict="${v}" aria-pressed="${v === l.verdict}">${v === l.verdict ? "✓ " : ""}${v}</button>`).join("")}</div>
-    ${["Annule","À déplacer"].includes(l.verdict) ? "<small>Ouvrez la tâche pour modifier ou annuler ce rendez-vous.</small>" : ""}
+    ${!exemple && ["Annule","À déplacer"].includes(l.verdict) ? "<small>Ouvrez la tâche pour modifier ou annuler ce rendez-vous.</small>" : ""}
   </article>`;
-  zone.html(lignes.length ? `<p>Un résultat par appel. Seul « Confirmé » retire la ligne. Les rendez-vous restent au calendrier.</p>${lignes.map(carte).join("")}`
-    : "<p>Aucun entretien à confirmer aujourd’hui.</p>");
+  const notice = exemple ? '<div class="alert alert-info"><b>Exemple sur le DEV</b> · Clients fictifs. Aucun appel, SMS ou enregistrement.</div>' : "";
+  zone.html(notice + (lignes.length ? `<p>Un résultat par appel. Seul « Confirmé » retire la ligne. Les rendez-vous restent au calendrier.</p>${lignes.map(carte).join("")}`
+    : "<p>Aucun entretien à confirmer aujourd’hui.</p>"));
   zone.find("[data-verdict]").on("click", async function () {
     const l = lignes[Number(this.dataset.ligne)];
+    if (exemple) {
+      l.verdict = this.dataset.verdict;
+      if (l.verdict === "Confirmé") lignes.splice(Number(this.dataset.ligne), 1);
+      afficherExemple();
+      return;
+    }
     zone.find("button").prop("disabled", true);
     try {
       await frappe.call({ method: "customization_app.confirmation_entretien.noter_appel", freeze: true,
@@ -76,11 +108,15 @@ function afficherEntretiens() {
 }
 
 function ouvrirEntretiens() {
-  dialogue = new frappe.ui.Dialog({ title:"Appels de confirmation du jour",
+  dialogue = new frappe.ui.Dialog({ title:exemple ? "Entretiens à confirmer" : "Appels de confirmation du jour",
     fields:[{fieldtype:"HTML",fieldname:"liste"}], onhide:() => { dialogue=null; } });
+  if (exemple) {
+    dialogue.set_secondary_action(recommencerExemple);
+    dialogue.set_secondary_action_label("Recommencer");
+  }
   afficherEntretiens();
   dialogue.show();
-  charger();
+  if (!exemple) charger();
 }
 
 root_element.addEventListener("click", (ev) => {
@@ -88,13 +124,21 @@ root_element.addEventListener("click", (ev) => {
   if (!b) return;
   if (b.dataset.ouvrir !== undefined) ouvrir(root_element.__files[+b.dataset.ouvrir]);
   else if (b.dataset.act === "entretiens") ouvrirEntretiens();
+  else if (b.dataset.act === "exemple" && surDev) window.location.assign("/app/appels?exemple_entretiens=1");
+  else if (b.dataset.act === "recommencer" && exemple) recommencerExemple();
+  else if (b.dataset.act === "quitter" && exemple) window.location.assign("/app/appels");
   else if (b.dataset.act === "maj") charger();
   else if (b.dataset.act === "tableau") frappe.set_route("tableau-appels");
 });
 
-charger();
-// Actualisation toutes les 2 minutes tant que le bloc est affiché.
-const minuterie = setInterval(() => {
-  if (!root_element.host || !root_element.host.isConnected) return clearInterval(minuterie);
-  if (document.visibilityState === "visible") charger();
-}, 120000);
+if (exemple) {
+  recommencerExemple();
+  ouvrirEntretiens();
+} else {
+  charger();
+  // Actualisation toutes les 2 minutes tant que le bloc est affiché.
+  const minuterie = setInterval(() => {
+    if (!root_element.host || !root_element.host.isConnected) return clearInterval(minuterie);
+    if (document.visibilityState === "visible") charger();
+  }, 120000);
+}
