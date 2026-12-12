@@ -221,6 +221,23 @@ class TestCablage(unittest.TestCase):
         self.assertIn("Request Leave,Demander un congé", self._lire("translations", "fr.csv"))
         self.assertIn("Leave Allocation", src)
 
+    def test_collegue_qui_voit_tout_reste_sans_restriction(self):
+        """11/12/2026 : coché dans « Son calendrier est visible par », Wassim (aucune permission sur Employé = voit tout)
+        a reçu sa première permission et ne voyait plus que le nouvel employé. Celui qui voit tout n'en reçoit plus."""
+        from unittest import mock
+        with mock.patch.object(A, "frappe") as f:
+            f.db.exists.return_value = None
+            self.assertTrue(A.voit_tout("direction@x.tn"))
+            f.db.exists.assert_called_with("User Permission", {"user": "direction@x.tn", "allow": "Employee"})
+            f.db.exists.return_value = "perm-1"
+            self.assertFalse(A.voit_tout("technicien@x.tn"))
+        self.assertFalse(A.voit_tout(None))
+        src = inspect.getsource(A.creer_technicien)
+        self.assertIn("voit_tout(u)", src)
+        self.assertIn("if u not in deja_tout", src)
+        # Le nouvel employé, lui, garde sa liste : sa fiche crée déjà sa propre permission.
+        self.assertIn("_permission_employe(email, e) for e in voit_calendrier_de", src)
+
     def test_couleur_du_calendrier(self):
         """La couleur se choisit à l'arrivée et vaut pour tout employé : la fiche passe avant le barème."""
         from customization_app import api, sous_traitant as ST

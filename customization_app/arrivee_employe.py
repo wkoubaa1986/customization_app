@@ -153,6 +153,13 @@ def _seuil_stock(entrepot: str, journal: list[str]):
     journal.append(_("seuil de réapprovisionnement {0} posé sur {1}").format(SEUIL_DEFAUT, entrepot))
 
 
+def voit_tout(user: str | None) -> bool:
+    """Un compte SANS aucune permission utilisateur sur Employé voit tous les employés (la direction). Lui en ajouter
+    une le restreint à ce seul employé : coché dans « Son calendrier est visible par » à l'arrivée de HR-EMP-00016
+    (11/12/2026), Wassim ne voyait plus que lui, puis « Pas permis » sur Config Optimisation Tournees."""
+    return bool(user) and not frappe.db.exists("User Permission", {"user": user, "allow": "Employee"})
+
+
 def _permission_employe(user: str | None, employe: str) -> int:
     """La permission utilisateur « Employé = employe » pour `user`, si elle manque. -> 1 si créée."""
     if not user or not frappe.db.exists("User", user) or frappe.db.exists(
@@ -277,9 +284,15 @@ def creer_technicien(nom, email, mot_de_passe, telephone=None, date_entree=None,
     # Qui voit le calendrier de qui = les « permissions utilisateur » sur Employé (mécanisme standard d'ERPNext,
     # tenu à la main depuis 2023 : chaque utilisateur porte la liste des employés dont il voit les documents —
     # tâches, présences, fiches de paie). La fiche crée déjà la sienne (`create_user_permission`).
-    n = sum(_permission_employe(frappe.db.get_value("Employee", e, "user_id"), emp.name) for e in calendrier_visible_par)
+    # Un collègue qui voit déjà tout (aucune permission sur Employé) n'en reçoit pas : elle le restreindrait.
+    collegues = [u for u in (frappe.db.get_value("Employee", e, "user_id") for e in calendrier_visible_par) if u]
+    deja_tout = [u for u in collegues if voit_tout(u)]
+    n = sum(_permission_employe(u, emp.name) for u in collegues if u not in deja_tout)
     if n:
         journal.append(_("son calendrier est visible par {0} employé(s)").format(n))
+    if deja_tout:
+        journal.append(_("déjà tous les calendriers, rien à ajouter pour : {0}").format(
+            ", ".join(frappe.utils.get_fullname(u) or u for u in deja_tout)))
     m = sum(_permission_employe(email, e) for e in voit_calendrier_de if e != emp.name)
     if m:
         journal.append(_("il voit le calendrier de {0} employé(s)").format(m))
