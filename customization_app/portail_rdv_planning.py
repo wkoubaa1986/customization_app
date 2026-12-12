@@ -180,6 +180,42 @@ def _liste_employes(config):
     return liste
 
 
+# PLAFOND D'INTERVENTIONS PAR JOUR ET PAR TECHNICIEN (Wassim, 12/12/2026 : « limiter le nombre d'interventions par jour
+# afin de donner le temps aux techniciens de faire leur montée en compétence, par technicien »). Réglé dans Config
+# Portail RDV > Employés disponibles, colonne « Interventions par jour (max) » ; vide ou 0 = sans limite.
+# Compte TOUT ce que le technicien a chez un client ce jour-là (tâches posées à la main et renforts compris) : arrivé à
+# son plafond, l'app ne lui réserve plus rien — client, assistant ou magasin (« Employé fixe » compris). Une tâche posée
+# à la main dans le calendrier n'est pas bloquée, mais elle compte.
+CHAMP_PLAFOND = "max_interventions"
+
+
+def plafonds_interventions():
+    """{employé: plafond} des techniciens qui en ont un. Lu UNE fois par requête. Vide tant que la colonne n'existe
+    pas (avant le migrate)."""
+    memo = getattr(frappe.local, "rdv_plafonds", None)
+    if memo is not None:
+        return memo
+    out = {}
+    if frappe.db.has_column("Portail RDV Employe", CHAMP_PLAFOND):
+        for l in frappe.get_all(
+                "Portail RDV Employe", filters={"parent": "Config Portail RDV", "parenttype": "Config Portail RDV"},
+                fields=["employe", CHAMP_PLAFOND]):
+            if l.employe and cint(l.get(CHAMP_PLAFOND)) > 0:
+                out[l.employe] = cint(l.get(CHAMP_PLAFOND))
+    frappe.local.rdv_plafonds = out
+    return out
+
+
+def _fermer_complets(taches, plafonds):
+    """Marque « complet » la journée d'un technicien arrivé à son plafond d'interventions. PURE.
+    `taches` : le résultat de `_taches_periode` (modifié sur place et rendu)."""
+    for (employe, _jour), entree in (taches or {}).items():
+        plafond = cint((plafonds or {}).get(employe))
+        if plafond and cint(entree.get("visites")) >= plafond:
+            entree["complet"] = True
+    return taches
+
+
 def delai_standard(config):
     """Le délai minimum avant un rendez-vous, en jours (config, 1 par défaut :
     réservable dès demain)."""
@@ -336,6 +372,7 @@ def _taches_periode(employes, debut, fin, exclure=None):
         sorti = bool(l.adresse or l.secteur) or l.type_i in DUREES
         if sorti:
             entree["sorti"] = True
+            entree["visites"] = cint(entree.get("visites")) + 1     # pour le plafond par technicien
         # Zone partenaire : UN gouvernorat par JOURNÉE (Sousse OU Monastir OU Mahdia — demande 03/10/2026).
         if l.gouvernorat:
             entree["gouvernorats"].add(_gouvernorat_normalise(l.gouvernorat))
@@ -662,9 +699,9 @@ def _demi_faisable(entree, jour, demi, secteur, duree, config=None, gouvernorat=
     entree = entree or {"matin": [], "apres_midi": [],
                         "secteurs": {"matin": set(), "apres_midi": set()},
                         "gouvernorats": set(), "jour_entier": False}
-    # Journée entière prise (récupération, formation, congé posé en tâche) :
+    # Journée entière prise (récupération, formation, congé posé en tâche), ou plafond d'interventions atteint :
     # rien ne se réserve ce jour-là chez cet employé.
-    if entree.get("jour_entier"):
+    if entree.get("jour_entier") or entree.get("complet"):
         return None
     if gouvernorat:
         deja = entree.get("gouvernorats") or set()
@@ -706,7 +743,7 @@ def _employe_bloque_jour(entree, jour):
     """Plus de place nulle part sur la journée (même pour 30 min) — ou journée
     entière prise (jour de récupération)."""
     entree = entree or {"matin": [], "apres_midi": []}
-    if entree.get("jour_entier"):
+    if entree.get("jour_entier") or entree.get("complet"):
         return True
     return all(_premier_creneau(entree.get(d) or [], jour, d, min(DUREES.values())) is None
                for d in DEMIS)
@@ -730,7 +767,7 @@ def _a_de_la_place(entree, jour, demi=None, duree=None):
     place seule : les règles de secteur se vérifient ensuite (`_demi_faisable`). Sans `demi` : n'importe où dans la
     journée, pour l'intervention la plus courte."""
     entree = entree or {}
-    if entree.get("jour_entier"):
+    if entree.get("jour_entier") or entree.get("complet"):
         return False
     if demi not in DEMIS:
         return not _employe_bloque_jour(entree, jour)
@@ -858,7 +895,7 @@ def disponibilites(config, secteur, type_intervention, horizon=HORIZON_PLANNING,
     dimanche_inclus = [] if contexte else ([config.get("employe_dimanche")]
                                            if config.get("employe_dimanche") else [])
     tout_le_monde = list(dict.fromkeys(liste + dimanche_inclus))
-    taches = _taches_periode(tout_le_monde, debut, fin, exclure=exclure)
+    taches = _fermer_complets(_taches_periode(tout_le_monde, debut, fin, exclure=exclure), plafonds_interventions())
     conges = _jours_conges(tout_le_monde, debut, fin)
     lointains = _jours_secteurs_lointains(debut, fin)
 
@@ -926,7 +963,7 @@ def _candidats(config, jour, demi, secteur, contexte, employe, exclure, duree=No
     liste = [employe] if employe else (contexte["employes"] if contexte else _liste_employes(config))
     tout_le_monde = liste + ([] if contexte or employe else ([config.get("employe_dimanche")]
                                                              if config.get("employe_dimanche") else []))
-    taches = _taches_periode(tout_le_monde, jour, jour, exclure=exclure)
+    taches = _fermer_complets(_taches_periode(tout_le_monde, jour, jour, exclure=exclure), plafonds_interventions())
     conges = _jours_conges(tout_le_monde, jour, jour)
     lointains = {} if contexte else _jours_secteurs_lointains(jour, jour)
     if not contexte and not _quota_lointain_ok(lointains, jour, secteur):

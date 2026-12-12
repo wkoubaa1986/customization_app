@@ -414,6 +414,7 @@ class _Banc:
             sorti = bool(t["secteur"]) or t["type"] in PL.DUREES
             if sorti:
                 e["sorti"] = True
+                e["visites"] = e.get("visites", 0) + 1
             if t["jour_entier"]:
                 e["jour_entier"] = True
                 if not sorti:
@@ -445,6 +446,7 @@ class _Banc:
                                                                 and debut <= c[1] <= fin}),
                 mock.patch.object(PL, "_taches_periode", self._taches_periode),
                 mock.patch.object(PL, "_jours_secteurs_lointains", self._lointains),
+                mock.patch.object(PL, "plafonds_interventions", lambda: dict(getattr(self, "plafonds", {}))),
                 mock.patch.object(PL, "fenetres", lambda: FENETRES)]
 
     def placer(self, jour, demi, secteur, type_i):
@@ -822,3 +824,89 @@ class TestDepassementDuMatin(unittest.TestCase):
             # Le technicien finit à 13:15 : son après-midi s'ouvre après le battement, à 13:45.
             debut = PL._premier_creneau(entree["apres_midi"], self.JOUR, "apres_midi", 30)
         self.assertEqual(debut, d((13, 45)))
+
+
+class TestPlafondParTechnicien(unittest.TestCase):
+    """Wassim, 12/12/2026 : « limiter le nombre d'interventions par jour […] par technicien » (montée en compétence).
+    Arrivé à son plafond, l'app ne réserve plus rien à ce technicien ce jour-là ; les autres ne sont pas touchés."""
+
+    JOUR = _dt.date(2027, 1, 5)                  # un mardi
+
+    def _banc(self, nb=1, plafond="", plafonds=None):
+        banc = _Banc(nb, plafond=plafond)
+        banc.plafonds = plafonds or {}
+        return banc
+
+    def test_sans_plafond_la_demi_journee_se_remplit(self):
+        with self._banc() as banc:
+            self.assertEqual([banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien") for _ in range(4)],
+                             [True, True, True, False])            # 09:30, 10:30, 11:30 ; le 4e ne tient plus
+
+    def test_arrive_a_son_plafond_plus_rien_ce_jour_la(self):
+        with self._banc(plafonds={"Badis": 2}) as banc:
+            self.assertTrue(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))
+            self.assertTrue(banc.placer(self.JOUR, "apres_midi", "Secteur 2", "Entretien"))
+            self.assertFalse(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))        # il reste de la place…
+            self.assertFalse(banc.placer(self.JOUR, "apres_midi", "Secteur 2", "Entretien"))   # …mais plus de droit
+            self.assertTrue(banc.placer(self.JOUR + _dt.timedelta(days=1), "matin", "Secteur 2", "Entretien"))
+            self.assertEqual({t["employe"] for t in banc.taches}, {"Badis"})
+
+    def test_la_grille_ferme_le_jour_complet(self):
+        with self._banc(plafonds={"Badis": 1}) as banc:
+            self.assertTrue(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))
+            with mock.patch.object(PL, "premier_jour", lambda *a: self.JOUR), \
+                    mock.patch.object(PL, "getdate", lambda *a: a[0] if a else self.JOUR), \
+                    mock.patch.object(PL, "voisins_ouverts", lambda *a: set()):
+                jours = PL.disponibilites(banc.config, "Secteur 2", "Entretien", horizon=1)
+        self.assertEqual((jours[0]["matin"], jours[0]["apres_midi"]), (False, False))
+        self.assertEqual((jours[1]["matin"], jours[1]["apres_midi"]), (True, True))
+
+    def test_premiers_de_la_liste_seulement_le_complet_ferme_sa_place(self):
+        """À 2 techniciens : Badis à son plafond, Amine continue ; Sadok (3e) ne sort pas."""
+        with self._banc(nb=2, plafond=PL.MODE_PREMIERS, plafonds={"Badis": 1}) as banc:
+            for _ in range(3):
+                self.assertTrue(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))
+            self.assertEqual([t["employe"] for t in banc.taches], ["Badis", "Amine", "Amine"])
+
+    def test_passer_au_suivant_le_complet_est_remplace(self):
+        """À 1 technicien avec « passer au suivant » : Badis à son plafond, le suivant de la liste prend la suite."""
+        with self._banc(nb=1, plafond=PL.MODE_SUIVANTS, plafonds={"Badis": 1, "Amine": 1}) as banc:
+            for _ in range(3):
+                self.assertTrue(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))
+            self.assertEqual([t["employe"] for t in banc.taches], ["Badis", "Amine", "Sadok"])
+
+    def test_une_tache_posee_a_la_main_compte_une_reunion_non(self):
+        d = lambda h: _dt.datetime.combine(self.JOUR, _dt.time(h, 0))
+        with self._banc(plafonds={"Badis": 2}) as banc:
+            banc.taches.append({"employe": "Badis", "debut": d(15), "fin": d(16), "secteur": "Secteur 2",
+                                "type": "Réparation", "jour_entier": False, "moteur": False})       # posée à la main
+            banc.taches.append({"employe": "Badis", "debut": d(8), "fin": d(9), "secteur": None,
+                                "type": "Autre", "jour_entier": False, "moteur": False})            # réunion au magasin
+            self.assertTrue(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))       # 1 + 1 = 2
+            self.assertFalse(banc.placer(self.JOUR, "matin", "Secteur 2", "Entretien"))
+
+    def test_fermer_complets_est_pure(self):
+        cle = ("Badis", self.JOUR)
+        taches = PL._fermer_complets({cle: dict(_entree(), visites=2), ("Amine", self.JOUR): dict(_entree(), visites=5)},
+                                     {"Badis": 2})
+        self.assertTrue(taches[cle].get("complet"))
+        self.assertFalse(taches[("Amine", self.JOUR)].get("complet"))       # pas de plafond pour lui
+        self.assertIsNone(PL._demi_faisable(taches[cle], self.JOUR, "matin", "Secteur 2", 30))
+        self.assertTrue(PL._employe_bloque_jour(taches[cle], self.JOUR))
+        self.assertFalse(PL._a_de_la_place(taches[cle], self.JOUR, "matin", 30))
+        self.assertEqual(PL._fermer_complets({cle: _entree()}, {})[cle].get("complet"), None)
+
+    def test_les_vraies_lignes_comptent_les_visites(self):
+        import frappe
+        from customization_app import renfort
+        d = lambda h, m=0: _dt.datetime.combine(self.JOUR, _dt.time(h, m))
+        base = {"employe": "Badis", "jour_entier": 0, "gouvernorat": None}
+        lignes = [dict(base, name="T1", starts_on=d(10), ends_on=d(10, 30), type_i="Entretien", secteur="Secteur 2", adresse="A"),
+                  dict(base, name="T2", starts_on=d(15), ends_on=d(16, 15), type_i="Installation", secteur="Secteur 2", adresse="B"),
+                  dict(base, name="T3", starts_on=d(8, 45), ends_on=d(9, 15), type_i="Autre", secteur=None, adresse=None)]
+        with mock.patch.object(PL, "fenetres", lambda: FENETRES), mock.patch.object(renfort, "actif", lambda: False), \
+                mock.patch.object(frappe, "db", mock.Mock(sql=lambda *a, **k: [frappe._dict(l) for l in lignes])):
+            entree = PL._taches_periode(["Badis"], self.JOUR, self.JOUR)[("Badis", self.JOUR)]
+            sans_t2 = PL._taches_periode(["Badis"], self.JOUR, self.JOUR, exclure="T2")[("Badis", self.JOUR)]
+        self.assertEqual(entree["visites"], 2)                   # la vérification de stock ne compte pas
+        self.assertEqual(sans_t2["visites"], 1)                  # la tâche qu'on déplace ne compte pas contre elle-même
