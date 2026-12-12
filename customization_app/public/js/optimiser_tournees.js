@@ -14,6 +14,8 @@
   const ROLES = ["System Manager", "Responsable magasin", "Appels"];   // même liste que tournee_optimisation.ROLES
   const API = "customization_app.tournee_optimisation.";
   const positionEstimee = source => ["secteur", "grossière", "Google Maps estimé", "texte estimé"].includes(source);
+  // Rendez-vous de l'app RDV dont l'heure n'est pas encore annoncée : toute leur demi-journée (12/12/2026).
+  const libresDemiJournee = p => (p.employes || []).reduce((n, e) => n + e.apres.arrets.filter(a => a.demi_journee_libre).length, 0);
   const positionsConservees = p => (p.conservees_sans_position || []).length ? `<div class="alert alert-warning" data-opt-conservees>
     <b>Tâches conservées dans leur planning actuel</b><p>Une position reste introuvable dans leur tournée. Aucun nouvel arrêt n’y est ajouté.</p>
     ${(p.conservees_sans_position || []).map(a => `<div>${lienTache(a.tache, esc(a.client || a.tache))}</div>`).join("")}</div>` : "";
@@ -218,7 +220,7 @@
       </div>` : ""}${positionsConservees(p)}<div style="font-size:13px;margin-bottom:8px">
         <b>${t.avant_km} km · ${t.avant_min} min</b> de route aujourd’hui → <b>${t.apres_km} km · ${t.apres_min} min</b>
         <span style="color:${gain > 0 ? "#15803d" : "#b45309"};font-weight:700"> (${gain > 0 ? "−" : "+"}${Math.abs(gain)} min)</span>
-        · ${p.deplacees} tâche(s) changent d’employé · ${p.decalees} changent d’heure · départ ${esc(p.journee[0])}, visites dès ${esc(p.premiere)}, retour ${esc(p.journee[1])}${p.pause ? `, pause ${esc(p.pause[0])}–${esc(p.pause[1])}` : ""} · stationnement ${p.marge} min + rangement ${p.rangement} min par arrêt${(p.pointes || []).length ? ` · pointes ${p.pointes.map(esc).join(", ")}` : ""} · ${p.fenetre ? `déplacement maximal ± ${p.fenetre} min (strict)` : "heures libres"} · ${p.depassement ? `dépassement de la fin de journée permis jusqu’à ${duree(p.depassement)}` : "fin de journée stricte"} (<a href="/app/config-optimisation-tournees">réglages</a>)
+        · ${p.deplacees} tâche(s) changent d’employé · ${p.decalees} changent d’heure · départ ${esc(p.journee[0])}, visites dès ${esc(p.premiere)}, retour ${esc(p.journee[1])}${p.pause ? `, pause ${esc(p.pause[0])}–${esc(p.pause[1])}` : ""} · stationnement ${p.marge} min + rangement ${p.rangement} min par arrêt${(p.pointes || []).length ? ` · pointes ${p.pointes.map(esc).join(", ")}` : ""} · ${p.fenetre ? `déplacement maximal ± ${p.fenetre} min (strict)` : "heures libres"}${p.fenetre && libresDemiJournee(p) ? `, sauf ${libresDemiJournee(p)} rendez-vous de l’app RDV sans heure annoncée : toute leur demi-journée` : ""} · ${p.depassement ? `dépassement de la fin de journée permis jusqu’à ${duree(p.depassement)}` : "fin de journée stricte"} (<a href="/app/config-optimisation-tournees">réglages</a>)
         · distances : ${esc(p.source)}</div>
       <div style="margin-bottom:8px;display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         ${blocRecalage(p)}
@@ -285,7 +287,7 @@
       fields: [
         { fieldtype: "Date", fieldname: "date", label: "Jour", default: dateAffichee(), reqd: 1 },
         { fieldtype: "Check", fieldname: "proche", label: "Limiter le déplacement des rendez-vous", default: 1,
-          description: "Chaque rendez-vous peut avancer ou reculer de la durée ci-dessous au maximum. Même sans limite, il reste dans la demi-journée promise au client." },
+          description: "Chaque rendez-vous peut avancer ou reculer de la durée ci-dessous au maximum. Même sans limite, il reste dans la demi-journée promise au client. Un rendez-vous de l’app RDV dont l’heure n’est pas encore annoncée (rappel de la veille, 20 h) peut se placer partout dans sa demi-journée." },
         { fieldtype: "Int", fieldname: "fenetre", label: "Déplacement maximal (± minutes)", default: 60 },
         { fieldtype: "Int", fieldname: "depassement", label: "Dépassement autorisé de la fin de journée (min)", default: 60,
           description: "Si tout ne tient pas, la journée peut finir jusqu’à autant plus tard (seulement si nécessaire). 0 = fin stricte ; une fin saisie pour un employé reste stricte." },

@@ -889,6 +889,34 @@ def _promesse_actuelle(t):
     return bornes, _hors_promesse(bornes, debut, debut + _duree_exacte(t))
 
 
+# ── Demi-journée libre tant que l'heure n'est pas annoncée (Wassim, 12/12/2026) ─────────────────────────────────────
+# Le client de l'app RDV n'a reçu que « matin » ou « après-midi » (« Nous vous confirmerons l'heure exacte la veille ») :
+# jusqu'au rappel de la veille (rappel_rdv, 20 h), toute sa demi-journée est permise, sans la limite ± minutes de l'écran.
+# Une fois l'heure annoncée (« vers HH:MM ») ou fixée par le magasin, la limite de l'écran revient.
+
+def heures_annoncees(noms, jour) -> set:
+    """Les tâches dont le client a déjà reçu l'heure : trace « Rappel SMS » de rappel_rdv posée sur la tâche depuis la
+    veille du jour (un rappel envoyé avant un changement de date ne compte pas)."""
+    noms = [n for n in noms or [] if n]
+    if not noms:
+        return set()
+    return set(frappe.get_all("Comment", filters={
+        "reference_doctype": TACHE, "reference_name": ["in", noms], "comment_type": "Info",
+        "content": ["like", "%Rappel SMS%"], "creation": [">=", "%s 00:00:00" % (getdate(jour) - timedelta(days=1))]},
+        pluck="reference_name", limit_page_length=0))
+
+
+def demi_journee_libre(t, annoncees=None) -> bool:
+    """Vrai : la tâche peut se placer partout dans sa demi-journée promise. Jamais pour une heure fixe, une tâche sans
+    demi-journée promise (créée au calendrier) ou une promesse illisible."""
+    bornes = _promesse(t)
+    if not bornes or bornes[0] >= bornes[1] or cint(t.get(HEURE_FIXE)):
+        return False
+    if annoncees is None:
+        annoncees = heures_annoncees([t.name], getdate(t.starts_on))
+    return t.name not in annoncees
+
+
 def _version_journee(jour, calcule_le, verrouiller=False):
     """Inclut les tâches annulées, sans technicien, exclues et hors plan.
 
@@ -1304,6 +1332,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                                     *_champs_epingles()],
                             order_by="starts_on asc", limit_page_length=0)
     par_nom = {t.name: t for t in taches}
+    annoncees = heures_annoncees(list(par_nom), jour)
     if choix:
         cfg = dict(cfg, departs={e: p for e, p in cfg["departs"].items() if choix.get(e) == "domicile"})
     centres = _centres_secteurs()
@@ -1370,6 +1399,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                 "debut_exact": dmin + (debut.second + debut.microsecond / 1e6) / 60,
                 "service": _duree(t), "mobile": mobile, "statut": t.status, "promesse": promesse,
                 "heure_fixe": bool(cint(t.get(HEURE_FIXE))), "employe_fixe": bool(cint(t.get(EMPLOYE_FIXE))),
+                "demi_journee_libre": demi_journee_libre(t, annoncees),
                 "position": pos[2], "lat": pos[0], "lng": pos[1], "adresse": t.details_adresse or "", "secteur": t.secteur or ""}
 
     for t in taches:
@@ -1512,7 +1542,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
         # l'intérieur évite que l'arrondi final à 5 min dépasse la borne supérieure.
         bas = max(cfg["premiere"], plancher or 0)                # le jour même : jamais avant maintenant + préavis
         haut = fin_j + max(deps)
-        if fenetre:
+        if fenetre and not a["demi_journee_libre"]:              # heure pas encore annoncée : la demi-journée suffit
             bas = max(bas, a["debut_exact"] - fenetre)
             haut = min(haut, a["debut_exact"] + fenetre)
         if a["promesse"]:
@@ -1704,7 +1734,8 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                               "position": a["position"], "lat": a["lat"], "lng": a["lng"], "adresse": a["adresse"],
                               "noeud": n, "mobile": a["mobile"], "service": a["service"], "debut_min": deb, "original_min": a["debut"],
                               "renfort_de": noms.get(a["renfort_de"], a["renfort_de"]) if a.get("renfort_de") else None,
-                              "promesse": a["promesse"], "fenetre": a.get("fenetre") if a["mobile"] else None})
+                              "promesse": a["promesse"], "fenetre": a.get("fenetre") if a["mobile"] else None,
+                              "demi_journee_libre": bool(a.get("demi_journee_libre"))})
             out.append({"employe": e, "nom": noms.get(e, e), "technicien": e in techniciens,
                         "equilibrage_charge": e in techniciens and len(techniciens) > 1 and cfg["equilibre"] > 0, "depart": "domicile" if dep else "Magasin", "depart_point": points[dep],
                         "depot_noeud": dep, "journee_min": [debuts[v], fins[v]], "depassement_autorise": deps[v],
@@ -1898,7 +1929,7 @@ def retablir_limite_horaire(employes, fenetre, recalculer):
             for a in e["apres"]["arrets"]:
                 debut = _minutes(a["debut"], 0)
                 bornes = a.get("promesse")
-                if ((fenetre and abs(debut - a["original_min"]) > fenetre)
+                if ((fenetre and not a.get("demi_journee_libre") and abs(debut - a["original_min"]) > fenetre)
                         or (bornes and (a.get("decale") or a.get("deplace"))
                             and (debut < bornes[0] or debut + a["service"] > bornes[1]))):
                     depassements.append((e, a))
@@ -1929,6 +1960,10 @@ def verifier_limite_application(doc, ligne, date, fenetre):
     debut = get_datetime(ligne["starts_on"])
     if getdate(debut) != getdate(date):
         frappe.throw(_("{0} : le rendez-vous doit rester le jour sélectionné.").format(doc.name))
+    # Heure pas encore annoncée au client : seule la demi-journée promise compte (contrôlée par _ligne_application).
+    # Relu ICI, à l'application : un rappel parti depuis le calcul remet la limite.
+    if fenetre and demi_journee_libre(doc):
+        return
     if fenetre and abs((debut - get_datetime(doc.starts_on)).total_seconds()) > fenetre * 60:
         frappe.throw(_("{0} : déplacement supérieur à ± {1} minutes. Relancez le calcul avec la limite demandée.").format(doc.name, fenetre))
 
