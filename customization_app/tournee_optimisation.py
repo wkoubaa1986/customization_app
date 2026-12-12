@@ -1282,6 +1282,14 @@ def employes_du_jour(date):
     autorises = rdv - cfg["exclus"]
     horaires = _horaires_rdv()
     detail = _taches_par_employe(jour, dict(cfg, **horaires), autorises)
+    # Affichage seul. Ni le solveur ni l’application ne dépendent de la réponse du client.
+    from customization_app.confirmation_entretien import etats
+
+    confirmations = etats({t["tache"] for lignes in detail.values() for t in lignes if t["type"] == "Entretien"})
+    for lignes in detail.values():
+        for t in lignes:
+            if t["tache"] in confirmations:
+                t["confirmation"] = confirmations[t["tache"]]
     techniciens = employes_techniciens(autorises)
     # Seul un technicien du portail peut recevoir une première tâche. Il est proposé décoché.
     avec = {r.employe for r in rows}

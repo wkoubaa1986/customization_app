@@ -655,6 +655,18 @@
     }
     rendre_bandeau_agent();
     montrer("etape-rdv");
+    // Depuis /position, après l’identification habituelle, uniquement parmi les RDV de cette séance.
+    const jourEntretien = new URLSearchParams(location.hash.slice(1)).get("entretien");
+    if (!jeton_agent && jourEntretien) {
+      const rdvs = (seance.rendez_vous || []).filter(r => r.modifiable && r.type === "Entretien"
+        && (r.date || "").slice(0, 10) === jourEntretien);
+      document.querySelector('[data-onglet="panneau-historique"]').click();
+      if (rdvs.length === 1) {
+        const bouton = Array.from($("panneau-historique").querySelectorAll("[data-move]"))
+          .find(b => b.getAttribute("data-move") === rdvs[0].tache);
+        if (bouton) { bouton.click(); bouton.scrollIntoView({block:"center"}); }
+      }
+    }
   }
 
   // ── Mode magasin : l'employé réserve à la place du client, sans OTP ───────

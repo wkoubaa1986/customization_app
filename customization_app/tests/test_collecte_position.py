@@ -142,6 +142,7 @@ class TestCollecte(unittest.TestCase):
                 patch.object(C, "now_datetime", return_value=datetime.datetime(2026, 12, 12, 19, 45)), \
                 patch.object(C, "_preparer", side_effect=[("D1", "a" * 22), ("D2", "b" * 22)]):
             db.get_single_value.return_value = "1"
+            db.get_value.return_value = None
             C._envoyer(c)
             self.assertEqual(db.set_value.call_args.args[2]["etat_sms"], "Envoyé")
             envoi.side_effect = TimeoutError()
@@ -150,7 +151,7 @@ class TestCollecte(unittest.TestCase):
                     patch.object(C.liens, "relire_repere", return_value=None) as lire:
                 C._envoyer(dict(c, client="B", numero="20000001", secteur="Centre", lien="https://maps.app.goo.gl/Essai123"))
                 lire.assert_called_once()
-            db.set_value.assert_called_with(C.DEMANDE, "D2", "etat_sms", "À contrôler")
+            db.set_value.assert_called_with(C.DEMANDE, "D2", {"etat_sms": "À contrôler"})
             self.assertEqual(envoi.call_count, 2)
             for appel, numero, lettre in zip(envoi.call_args_list, ("20000000", "20000001"), ("a", "b")):
                 self.assertEqual(appel.args[0], numero)

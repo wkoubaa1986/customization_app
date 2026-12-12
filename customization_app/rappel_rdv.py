@@ -102,7 +102,7 @@ def _technicien(tache):
     """(nom, téléphone) pris sur la FICHE EMPLOYÉ — jamais sur le texte libre."""
     if not tache.get("custom_choix_du_staff"):
         return "", ""
-    e = frappe.db.get_value("Employee", tache["custom_choix_du_staff"],
+    e = frappe.db.get_value("Employee", tache.get("custom_choix_du_staff"),
                             ["employee_name", "cell_number"], as_dict=True) or {}
     numeros = _numeros(e.get("cell_number"))
     return (e.get("employee_name") or "").strip(), (numeros[0] if numeros else "")
@@ -136,7 +136,7 @@ def _valeurs(tache, T):
     nom, tel = _technicien(tache)
     return {"nom_client": tache.get("nom_client") or tache.get("custom_client") or "",
             "type": tache.get("custom_type_dintervention") or "rendez-vous",
-            "date": _jour(tache["starts_on"]) if tache.get("starts_on") else "",
+            "date": _jour(tache.get("starts_on")) if tache.get("starts_on") else "",
             "heure": _heure(tache.get("starts_on")),
             "avertissement": T["avertissement_horaire"],
             # « Nom - téléphone » ; sans employé la ligne entière disparaît (règle de rendu).
@@ -170,7 +170,7 @@ def message_aramex(tache, bordereau, T=None):
 def _taches(filtres):
     return frappe.get_all(
         DOCTYPE_TACHE, filters=filtres,
-        fields=["name", "status", "commande_client", "custom_client", "nom_client",
+        fields=["name", "creation", "status", "commande_client", "custom_client", "nom_client",
                 "custom_choix_du_staff", "custom_type_dintervention", "starts_on",
                 "ends_on", "dans_local"],
         order_by="starts_on asc", limit_page_length=0)
@@ -251,14 +251,14 @@ def _deja_envoye(tache, jour):
     été envoyé, à qui, et quand.
     """
     return bool(frappe.db.exists("Comment", {
-        "reference_doctype": DOCTYPE_TACHE, "reference_name": tache["name"],
+        "reference_doctype": DOCTYPE_TACHE, "reference_name": tache.get("name"),
         "comment_type": "Info", "content": ["like", "%%Rappel SMS%%%s%%" % jour]}))
 
 
 def _tracer(tache, jour, texte, numeros, simule):
     frappe.get_doc({
         "doctype": "Comment", "comment_type": "Info",
-        "reference_doctype": DOCTYPE_TACHE, "reference_name": tache["name"],
+        "reference_doctype": DOCTYPE_TACHE, "reference_name": tache.get("name"),
         "content": _("📲 Rappel SMS du {0}{1} — {2}<br>{3}").format(
             jour, " (SIMULÉ, dev)" if simule else "", ", ".join(numeros),
             frappe.utils.escape_html(texte)),
@@ -273,7 +273,7 @@ def _envoyer(numero, texte):
     envoyer_sms_verifie(numero, texte, tentatives=2)
 
 
-def _traiter(tache, jour, aramex, envoyer, resultat):
+def _traiter(tache, jour, aramex, envoyer, resultat, confirmation=None):
     """UN rendez-vous, de bout en bout. Ne lève jamais.
 
     C'est ici que se joue la solidité : chaque motif d'abandon est nommé et
@@ -283,19 +283,27 @@ def _traiter(tache, jour, aramex, envoyer, resultat):
         resultat["sautes"].append({"tache": tache["name"], "motif": motif})
 
     try:
-        if _deja_envoye(tache, jour):
-            return sauter("rappel déjà envoyé aujourd'hui")
+        if confirmation:
+            from customization_app import confirmation_entretien as entretien
 
-        texte, motif = preparer(tache, aramex=aramex)
-        if motif:
-            return sauter(motif)
+            if entretien.traiter(tache, confirmation, getdate(jour), envoyer, resultat):
+                return
+            texte = entretien.message(tache, veille=True)
+        else:
+            if _deja_envoye(tache, jour):
+                return sauter("rappel déjà envoyé aujourd'hui")
+            texte, motif = preparer(tache, aramex=aramex)
+            if motif:
+                return sauter(motif)
 
         numeros = _numeros(frappe.db.get_value(
             "Customer", tache["custom_client"], "custom_liste_telephone"))
         if not numeros:
             return sauter("aucun numéro mobile exploitable")
 
-        simule = simulation()
+        if confirmation:
+            numeros = numeros[:1]
+        simule = resultat["simulation"]
         # ⚠️ L'APERÇU N'ÉCRIT RIEN — NI SMS, NI TRACE. Tracer un envoi qui n'a
         # pas eu lieu ferait sauter le rendez-vous au vrai passage de 20 h, au
         # motif qu'il aurait « déjà été envoyé » : le client ne recevrait rien
@@ -305,6 +313,11 @@ def _traiter(tache, jour, aramex, envoyer, resultat):
                 for numero in numeros:
                     _envoyer(numero, texte)
             _tracer(tache, jour, texte, numeros, simule)
+            if not aramex:
+                from customization_app.historique_client import tracer_rdv
+
+                tracer_rdv(tache.custom_client, tache.starts_on, "SMS", "Rappel du rendez-vous",
+                           "Simulation" if simule else "Envoyé")
             frappe.db.commit()
         resultat["envoyes"].append({"tache": tache["name"],
                                     "client": tache.get("nom_client")
@@ -313,13 +326,15 @@ def _traiter(tache, jour, aramex, envoyer, resultat):
                                     "message": texte})
     except Exception as e:
         # Le SEUL endroit où une exception est absorbée, et elle est nommée.
-        frappe.db.rollback()
-        frappe.log_error(frappe.get_traceback(), "Rappel RDV %s" % tache["name"][:60])
-        resultat["echecs"].append({"tache": tache["name"],
-                                   "erreur": "%s : %s" % (type(e).__name__, str(e)[:160])})
+        # Les erreurs de passerelle peuvent contenir le lien, y compris dans une URL.
+        erreur = type(e).__name__ if confirmation else "%s : %s" % (type(e).__name__, str(e)[:160])
+        if envoyer:
+            frappe.db.rollback()
+            frappe.log_error(erreur if confirmation else frappe.get_traceback(), "Rappel RDV %s" % tache["name"][:60])
+        resultat["echecs"].append({"tache": tache["name"], "erreur": erreur})
 
 
-def executer(envoyer: bool = True) -> dict:
+def executer(envoyer: bool = True, confirmation=None) -> dict:
     """Le passage du soir. -> compte rendu {envoyes, sautes, echecs}.
 
     `envoyer=False` : tout est calculé et rendu, RIEN ne part ni ne se trace —
@@ -329,14 +344,42 @@ def executer(envoyer: bool = True) -> dict:
     resultat = {"jour": jour, "envoyes": [], "sautes": [], "echecs": [],
                 "simulation": simulation()}
 
-    for tache in rendez_vous_de_demain():
-        _traiter(tache, jour, False, envoyer, resultat)
+    from customization_app import confirmation_entretien as entretien
+
+    demain = rendez_vous_de_demain()
+    try:
+        cfg = confirmation or entretien.reglages()
+    except Exception as exc:
+        # Un réglage de confirmation invalide ne doit pas priver les clients du rappel ordinaire.
+        resultat["echecs"].append({"tache": "Config Portail RDV", "erreur": type(exc).__name__})
+        cfg = entretien.reglages({})
+    if cfg.actif:
+        resultat["simulation"] = resultat["simulation"] or entretien.gps._dev()
+        # Priorité aux autres types s’il y a aussi un entretien pour le même client.
+        demain = sorted(demain, key=entretien.eligible)
+    # La veille passe avant les sollicitations plus lointaines. Une seule demande
+    # de présence par client ce soir, même si le cron est rejoué.
+    vus = set()
+    for tache in demain:
+        concerne = cfg.actif and entretien.eligible(tache)
+        if concerne and tache.custom_client in vus:
+            resultat["sautes"].append(dict(tache=tache.name, motif="Autre rappel ce soir", confirmation=True))
+            continue
+        vus.add(tache.custom_client)
+        _traiter(tache, jour, False, envoyer, resultat, cfg if concerne else None)
     for tache in remises_aramex_du_jour():
         _traiter(tache, jour, True, envoyer, resultat)
+    if cfg.actif:
+        for tache in entretien.candidats(cfg, getdate(jour)):
+            if tache.custom_client in vus:
+                resultat["sautes"].append(dict(tache=tache.name, motif="Autre rappel ce soir", confirmation=True))
+                continue
+            vus.add(tache.custom_client)
+            _traiter(tache, jour, False, envoyer, resultat, cfg)
 
     resultat["resume"] = "%d envoyé(s), %d sauté(s), %d échec(s)" % (
         len(resultat["envoyes"]), len(resultat["sautes"]), len(resultat["echecs"]))
-    if resultat["echecs"]:
+    if envoyer and resultat["echecs"]:
         # Un échec ne bloque plus rien — raison de plus pour qu'il se VOIE.
         frappe.log_error(frappe.as_json(resultat["echecs"])[:2000],
                          "Rappel RDV : %d échec(s)" % len(resultat["echecs"]))

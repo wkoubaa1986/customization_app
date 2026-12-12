@@ -33,12 +33,13 @@ from frappe import _
 RENVOIS = (
     ("Appelle Client", "tache_de_travail"),
     ("Message Client GPS", "tache"),
+    ("Demande Position Client", "tache"),
     ("Tournee Commerciale", "tache_de_travail"),
     ("Visite Commerciale", "tache_relance"),
 )
 
 #: Journaux techniques : le lien est vidé sans commentaire (un par SMS serait du bruit).
-SANS_TRACE = {"Message Client GPS"}
+SANS_TRACE = {"Message Client GPS", "Demande Position Client"}
 
 
 def on_trash_tache(doc, method=None):

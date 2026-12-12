@@ -268,6 +268,15 @@ def annoter(evenements: list) -> list:
         reprises = reparation_osmoseur.reprises_des_taches(annulees)
     except Exception:
         frappe.log_error(frappe.get_traceback(), "calendrier_equipe : machines reprises")
+    try:
+        from customization_app.confirmation_entretien import etats
+
+        confirmations = etats(ouvertes)
+        for ev in evenements:
+            if ev["name"] in confirmations:
+                ev["confirmation"] = confirmations[ev["name"]]
+    except Exception:
+        frappe.log_error(frappe.get_traceback(), "calendrier_equipe · confirmation des entretiens")
     return poser_annotations(evenements, etapes, reprises)
 
 

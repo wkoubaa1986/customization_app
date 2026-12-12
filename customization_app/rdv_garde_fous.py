@@ -164,7 +164,10 @@ def suivre_promesse(doc):
 
 
 def avertir(doc, method=None):
+    from customization_app.confirmation_entretien import avant_enregistrement
+
     suivre_promesse(doc)
+    avant_enregistrement(doc)
     msg = controler(doc)
     if msg:
         frappe.msgprint(msg, indicator="orange", alert=True)

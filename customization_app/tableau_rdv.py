@@ -145,12 +145,12 @@ def _bornes(du, au):
 def _lignes(du, au, base: str) -> list:
     """Les rendez-vous dont la date retenue (`base`) tombe entre `du` et `au` inclus."""
     colonne = BASES[base]      # liste blanche : jamais une valeur venue de l'écran dans la requête
-    return [{"date": str(r.jour)[:10], "auteur": r.owner, "app": r.app, "sujet": r.subject, "type": r.type_i,
+    return [{"tache": r.name, "date": str(r.jour)[:10], "auteur": r.owner, "app": r.app, "sujet": r.subject, "type": r.type_i,
              # Une intervention fermée parce que le technicien est reparti avec la machine (23/11/2026) n'est pas un
              # rendez-vous annulé : la machine suit son dossier dans Réparation osmoseurs.
              "annule": r.status == "Cancelled" and r.raison != RAISON_REPRISE}
             for r in frappe.db.sql(
-                """SELECT t.{c} AS jour, t.owner, IFNULL(t.custom_reservation_app, 0) AS app, t.subject, t.status,
+                """SELECT t.name, t.{c} AS jour, t.owner, IFNULL(t.custom_reservation_app, 0) AS app, t.subject, t.status,
                           t.raison_annulation AS raison,
                           t.custom_type_dintervention AS type_i
                    FROM `tabTache de travail` t
@@ -174,7 +174,11 @@ def get_tableau(du=None, au=None, base="prise", pas=None):
     du, au = _bornes(du, au)
     pas = pas if pas in PAS else pas_auto(du, au)
 
-    resultat = agreger(_lignes(du, au, base), du, au, pas)
+    from customization_app.confirmation_entretien import etats
+
+    lignes = _lignes(du, au, base)
+    confirmations = etats([l["tache"] for l in lignes if l["type"] == "Entretien"])
+    resultat = agreger(lignes, du, au, pas)
     duree = (au - du).days + 1
     avant_au = add_days(du, -1)
     avant_du = add_days(avant_au, -(duree - 1))
@@ -187,6 +191,7 @@ def get_tableau(du=None, au=None, base="prise", pas=None):
         "totaux": resultat["totaux"], "annules": resultat["annules"],
         "avant": dict(avant, du=str(avant_du), au=str(avant_au)),
         "periodes": resultat["periodes"],
+        "confirmations": [{"tache": t, "etat": confirmations[t]} for t in sorted(confirmations)],
         "utilisateurs": _triees(resultat["utilisateurs"], "user", noms),
         "types": _triees(resultat["types"], "type"),
         "hors": list(HC.TYPES_HORS_CLIENT),

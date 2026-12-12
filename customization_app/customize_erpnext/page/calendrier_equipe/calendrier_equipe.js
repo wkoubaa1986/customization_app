@@ -168,6 +168,7 @@ function ce_fiche(p, debut, fin, journee) {
     rubrique("📝", "Sujet", p.subject);
     if (reprise) rubrique("🔧", "Machine reprise", `Dossier ${reprise.dossier} — ${reprise.etat || ""}\n(un clic ouvre le dossier de réparation)`, true);
     else rubrique("⛔", "Annulation", p.raison_annulation);
+    if (p.confirmation) rubrique("📅", "Présence", p.confirmation);
     // Vérification de stock : la tâche ne devient verte qu'à l'accord de l'employé et du responsable.
     if (p.verification) rubrique("🧾", "Vérification", `${p.verification.verification} — ${p.verification.etape}\nTerminée (verte) quand les deux ont accepté les quantités`, true);
     if (p.rapport_visite && p.rapport_visite.trim() !== RAPPORT_VIDE) rubrique("📋", "Rapport", p.rapport_visite);
@@ -708,7 +709,7 @@ class CalendrierEquipe {
     const heure = info.event.allDay ? "" : `<span class="ce-ev-h">${debut}–${moment(info.event.end).format("HH:mm")}</span> `;
     if (p.genre === "tache" && p.client) {
       const type = p.custom_type_dintervention || "", icone = (this.ctx.icones || {})[type] || "";
-      const genre = ce_esc((icone + " " + type).trim());
+      const genre = ce_esc((icone + " " + type).trim()) + (p.confirmation ? " · " + ce_esc(p.confirmation) : "");
       const reprise = ce_reprise(p);
       const etat = (p.renfort ? "🤝 " : "") + (p.statut === "Completed" ? "✓ " : reprise ? "🔧 " : p.statut === "Cancelled" ? "✕ " : "");
       const equipe = p.renfort ? `🤝 avec ${ce_esc(p.renfort.chef_nom)}` : p.renforts && p.renforts.length ? `🤝 + ${ce_esc(p.renforts.join(", "))}` : "";

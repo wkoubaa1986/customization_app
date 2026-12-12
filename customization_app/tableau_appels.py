@@ -480,7 +480,12 @@ def get_priorites():
         files.append({"rang": len(files) + 1, "cle": cle, "libelle": libelle, "reste": reste.get(cle), "fait": case.get(cle, 0),
                       "rdv": case.get("rdv_" + cle, 0), "route": route, "options": options, "suivante": cle == suivante})
     autres = [{"cle": c, "libelle": l, "fait": case.get(c, 0)} for c, l in AUTRES if case.get(c)]
-    return {"jour": jour, "files": files, "autres": autres, "total": case.get("total", 0), "rdv": case.get("rdv", 0),
+    from customization_app import confirmation_entretien as entretien
+
+    cfg = entretien.reglages()
+    return {"jour": jour, "files": files, "autres": autres,
+            "entretiens": entretien.liste_appels(cfg, getdate(jour)) if cfg.actif else None,
+            "total": case.get("total", 0), "rdv": case.get("rdv", 0),
             "rdv_liste": case.get("rdv_liste", 0), "rdv_hors": case.get("rdv_hors", 0), "suivante": suivante,
             "tableau": _supervise()}
 

@@ -6,7 +6,7 @@
  "naming_rule": "Expression",
  "engine": "InnoDB",
  "creation": "2026-12-12 14:24:00.000000",
- "modified": "2026-12-12 14:41:00.000000",
+ "modified": "2026-12-12 20:45:00.000000",
  "owner": "Administrator",
  "modified_by": "Administrator",
  "sort_field": "creation",
@@ -31,6 +31,8 @@
   "motif",
   "empreinte",
   "contexte",
+  "contexte_rdv",
+  "soir_rdv",
   "cle_demande"
  ],
  "fields": [
@@ -100,7 +102,7 @@
    "fieldtype": "Select",
    "label": "Position",
    "read_only": 1,
-   "options": "En attente\nConfirmée\nÀ vérifier",
+   "options": "En attente\nConfirmée\nÀ vérifier\nNon demandée",
    "in_list_view": 1
   },
   {
@@ -152,6 +154,21 @@
    "read_only": 1,
    "hidden": 1,
    "reqd": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "contexte_rdv",
+   "fieldtype": "Data",
+   "label": "Empreinte de l’entretien",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1
+  },
+  {
+   "fieldname": "soir_rdv",
+   "fieldtype": "Date",
+   "label": "Dernier SMS de confirmation réservé le",
+   "read_only": 1,
    "no_copy": 1
   },
   {

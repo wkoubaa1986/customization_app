@@ -40,7 +40,8 @@ AUTOMATIQUES = ("SMS d'annulation", "SMS d’annulation", "BL consolidé", "📨
                 "🔁", "🗺️", "🗺", "📅", "🔔", "🗄️", "❌ Commande ")
 # Commentaires de la fiche client repris dans le journal de l'échéancier : lassitude (⏸️ / ✅), et depuis le 26/11/2026 les
 # annulations d'échéancier (🗄️ nuit, 🧹 héritage, ↩️ machine rendue / revenue, ❌ commande annulée).
-JOURNAL_ECHEANCIER = ("⏸️", "✅", "🗄️", "🧹", "↩️", "❌")
+CONTACT_RDV = "📅 RDV · "
+JOURNAL_ECHEANCIER = ("⏸️", "✅", "🗄️", "🧹", "↩️", "❌", CONTACT_RDV)
 APPELS = ("📵", "📞")
 RELANCES = ("[RELANCE-PAIEMENT]", "[RELANCE-RAS]")
 CHAMPS_LISTE = ("a_été_appelé", "resume_appel", "reponse_client", "intéressé_par_le_service_dentretien",
@@ -261,9 +262,35 @@ def _appels_des_listes(client: str) -> list:
     return out
 
 
+def tracer_rdv(client, visite, moyen, objet, resultat):
+    """Trace de service sur la fiche client, indépendante des relances de maintenance.
+
+    Ni texte du SMS, ni numéro, ni lien. Une ligne par geste, conservée si la tâche est supprimée.
+    """
+    contenu = f"{CONTACT_RDV}{moyen} · {objet} du {getdate(visite):%d/%m/%Y} · {resultat}"
+    frappe.get_doc(dict(doctype="Comment", comment_type="Info", reference_doctype="Customer",
+                        reference_name=client, content=contenu)).insert(ignore_permissions=True)
+
+
+def _contacts_rdv(client):
+    lignes = frappe.get_all("Comment", filters={"reference_doctype": "Customer", "reference_name": client,
+                            "comment_type": "Info", "content": ["like", CONTACT_RDV + "%"]},
+                            fields=["creation", "owner", "content"], limit_page_length=0)
+    out = []
+    for c in lignes:
+        contenu = texte(c.content)
+        if not contenu.startswith(CONTACT_RDV):
+            continue
+        moyen, _, detail = contenu[len(CONTACT_RDV):].partition(" · ")
+        out.append({"date": str(c.creation), "genre": "rdv", "moyen": moyen, "par": c.owner,
+                    "source": "", "doctype": "Customer", "titre": moyen + " · Rendez-vous", "texte": detail,
+                    "date_source": "commentaire", "date_estimee": False})
+    return out
+
+
 def _commentaires(client: str, commandes: list, taches: list) -> list:
     cibles = [("Customer", [client]), ("Sales Order", commandes), ("Tache de travail", taches)]
-    out = []
+    out = _contacts_rdv(client)
     for doctype, noms in cibles:
         if not noms:
             continue

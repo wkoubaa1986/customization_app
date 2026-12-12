@@ -25,6 +25,12 @@
   "subject",
   "toute_la_journée",
   "demi_journee_promise",
+  "confirmation_entretien",
+  "confirmation_le",
+  "confirmation_par",
+  "confirmation_moyen",
+  "deplacement_demande_le",
+  "cycle_entretien",
   "recontacte",
   "recontacte_le",
   "recontacte_par",
@@ -177,6 +183,56 @@
    "label": "Demi-journée promise au client",
    "no_copy": 1,
    "options": "\nMatin\nAprès-midi"
+  },
+  {
+   "fieldname": "confirmation_entretien",
+   "fieldtype": "Select",
+   "label": "Réponse pour l’entretien",
+   "read_only": 1,
+   "no_copy": 1,
+   "options": "\nConfirmé\nÀ déplacer\nAnnule\nNe répond pas",
+   "depends_on": "eval:doc.confirmation_entretien"
+  },
+  {
+   "fieldname": "confirmation_le",
+   "fieldtype": "Datetime",
+   "label": "Réponse le",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.confirmation_entretien"
+  },
+  {
+   "fieldname": "confirmation_par",
+   "fieldtype": "Data",
+   "label": "Réponse enregistrée par",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.confirmation_entretien"
+  },
+  {
+   "fieldname": "confirmation_moyen",
+   "fieldtype": "Data",
+   "label": "Moyen de confirmation",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.confirmation_entretien"
+  },
+  {
+   "fieldname": "deplacement_demande_le",
+   "fieldtype": "Datetime",
+   "label": "Changement demandé par le client le",
+   "read_only": 1,
+   "no_copy": 1,
+   "depends_on": "eval:doc.deplacement_demande_le"
+  },
+  {
+   "fieldname": "cycle_entretien",
+   "fieldtype": "Data",
+   "label": "Version du rendez-vous",
+   "read_only": 1,
+   "no_copy": 1,
+   "hidden": 1,
+   "print_hide": 1
   },
   {
    "fieldname": "recontacte",
@@ -445,7 +501,7 @@
    "link_fieldname": "tache_de_travail"
   }
  ],
- "modified": "2026-12-12 12:30:00.000000",
+ "modified": "2026-12-12 20:45:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Tache de travail",

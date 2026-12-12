@@ -27,6 +27,11 @@
   "section_collecte_position",
   "collecte_position_active",
   "collecte_position_jours",
+  "section_confirmation_entretien",
+  "confirmation_entretien_active",
+  "confirmation_premier_jours",
+  "confirmation_second_jours",
+  "confirmation_appels_jours",
   "section_employes",
   "employes_disponibles",
   "section_horaires",
@@ -88,6 +93,41 @@
    "fieldtype": "Select",
    "label": "Jours avant la visite",
    "options": "1\n2\n3\n4\n5\n6\n7"
+  },
+  {
+   "fieldname": "section_confirmation_entretien",
+   "fieldtype": "Section Break",
+   "label": "Confirmation des entretiens"
+  },
+  {
+   "fieldname": "confirmation_entretien_active",
+   "fieldtype": "Check",
+   "label": "Demander la confirmation des entretiens",
+   "default": "0",
+   "description": "Entretiens à domicile pris plus de trois jours à l’avance. Les SMS partent à 20 h. Un seul lien permet aussi de préciser la position si la collecte est active. Aucun envoi sur le DEV."
+  },
+  {
+   "fieldname": "confirmation_premier_jours",
+   "fieldtype": "Select",
+   "label": "Premier SMS · jours avant la visite",
+   "default": "3",
+   "options": "2\n3\n4\n5\n6\n7"
+  },
+  {
+   "fieldname": "confirmation_second_jours",
+   "fieldtype": "Select",
+   "label": "Relance sans confirmation · jours avant la visite",
+   "default": "1",
+   "options": "1\n2\n3\n4\n5\n6",
+   "description": "À un jour, le lien est joint au rappel habituel de la veille."
+  },
+  {
+   "fieldname": "confirmation_appels_jours",
+   "fieldtype": "Select",
+   "label": "Liste d’appels · jours avant la visite",
+   "default": "1",
+   "options": "1\n2\n3\n4\n5\n6\n7",
+   "description": "La liste apparaît dans l’onglet Appels. Si elle tombe un dimanche, elle est avancée au samedi."
   },
   {
    "fieldname": "section_employes",
@@ -326,7 +366,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 17:48:55.000000",
+ "modified": "2026-12-12 20:45:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Portail RDV",

@@ -184,6 +184,18 @@ def _selection(jour, lignes=None):
     return _filtrer(resultat, deja, _conflits(lignes)), erreurs
 
 
+def _priorite_du_soir(lignes):
+    from customization_app import confirmation_entretien as entretien
+
+    cfg = entretien.reglages()
+    if not cfg.actif:
+        return
+    reserves = entretien.clients_du_soir(cfg, now_datetime().date(), rappels.rendez_vous_de_demain())
+    for ligne in lignes:
+        if not ligne["motif"] and ligne["client"] in reserves:
+            ligne["motif"] = "Priorité au rappel du soir"
+
+
 def _filtrer(lignes, deja, conflits):
     """Un SMS ne doit pas laisser un destinataire deviner laquelle de ses adresses corriger."""
     retenus = set(deja)
@@ -206,6 +218,7 @@ def apercu(jours=None):
     jour = now_datetime().date() + timedelta(days=_delai(jours))
     visites = _visites(jour)
     lignes, erreurs = _selection(jour, visites)
+    _priorite_du_soir(lignes)
     # L'aperçu ne contacte jamais Google et ne corrige jamais de fiche.
     centres = tournee._centres_secteurs()
     for c in lignes:
@@ -273,7 +286,12 @@ def _preparer(c):
     if not controle:
         return None
     t, _, source = controle
-    code = secrets.token_urlsafe(16)
+    from customization_app import confirmation_entretien as entretien
+
+    # Si le magasin a déjà proposé le GPS, la relance reprendra le même lien.
+    # Le droit de répondre pour la présence n’est ouvert qu’au passage de 20 h.
+    code = (entretien.code_pour(t, c["numero"]) if entretien.eligible(t) and entretien.reglages().actif
+            else secrets.token_urlsafe(16))
     d = frappe.get_doc(dict(doctype=DEMANDE, tache=t.name, client=t.custom_client, adresse=t.select_address or None,
         visite=getdate(t.starts_on), origine=source, expire_le=t.starts_on, empreinte=_hash(code),
         contexte=c["contexte"], cle_demande=c["cle"], etat_sms="Préparé", etat_position="En attente"))
@@ -312,9 +330,9 @@ def _envoyer(c):
     try:
         envoyer_sms_verifie(c["numero"], texte, tentatives=1)
     except Exception:
-        frappe.db.set_value(DEMANDE, nom, "etat_sms", "À contrôler")
+        confirmation_envoyee(nom, False)
     else:
-        frappe.db.set_value(DEMANDE, nom, {"etat_sms": "Envoyé", "envoye_le": now_datetime()})
+        confirmation_envoyee(nom, True)
     frappe.db.commit()
 
 
@@ -324,6 +342,7 @@ def cron():
         return
     jour = now_datetime().date() + timedelta(days=_delai(frappe.db.get_single_value(CONFIG, "collecte_position_jours")))
     lignes, erreurs = _selection(jour)
+    _priorite_du_soir(lignes)
     for c in lignes:
         if c["motif"]:
             continue
@@ -336,38 +355,87 @@ def cron():
         frappe.log_error(", ".join(erreurs), "Collecte de position à vérifier")
 
 
-def _ouvrir(code, verrou=False):
+def _invitation(code, verrou=False):
     if not isinstance(code, str) or not re.fullmatch(r"[A-Za-z0-9_-]{22}", code):
         return None
-    d = frappe.db.get_value(DEMANDE, {"empreinte": _hash(code)},
-        ["name", "tache", "client", "adresse", "contexte", "visite", "expire_le", "recu_le", "etat_sms"],
-        as_dict=True, for_update=verrou)
-    if not d or d.recu_le or get_datetime(d.expire_le) <= now_datetime():
+    ref = frappe.db.get_value(DEMANDE, {"empreinte": _hash(code)}, ["name", "tache"], as_dict=True)
+    if not ref or not ref.tache:
         return None
-    # La restauration d'une sauvegarde de production ne rend aucun SMS réel utilisable sur le DEV.
+    # Même ordre de verrouillage qu’à 20 h. Un clic pendant la relance doit
+    # relire la demande et le téléphone courants sans bloquer l’envoi en sens inverse.
+    t = frappe.get_doc(TACHE, ref.tache, for_update=verrou)
+    if not t.custom_client:
+        return None
+    numero = _mobile(t.custom_client, verrou)
+    d = frappe.get_doc(DEMANDE, ref.name, for_update=verrou)
+    # La restauration d’une sauvegarde de production ne rend aucun SMS réel utilisable sur le DEV.
     etats = ("Simulation",) if _dev() else ("Envoyé", "À contrôler")
-    if d.etat_sms not in etats:
+    if (d.tache != t.name or d.empreinte != _hash(code) or d.etat_sms not in etats
+            or get_datetime(d.expire_le) <= now_datetime()):
         return None
-    t = frappe.get_doc(TACHE, d.tache, for_update=verrou)
     if (t.custom_client != d.client or (t.select_address or "") != (d.adresse or "")
-            or getdate(t.starts_on) != getdate(d.visite)):
+            or not t.starts_on or getdate(t.starts_on) != getdate(d.visite)
+            or get_datetime(t.starts_on) <= now_datetime()):
+        return None
+    if not numero or t.custom_client in _conflits(_visites(d.visite)):
+        return None
+    if d.get("contexte_rdv"):
+        from customization_app import confirmation_entretien as entretien
+
+        if not entretien.valide(d, t, numero):
+            return None
+    elif d.recu_le:
+        return None
+    return d, t, numero
+
+
+def _position(invitation, verrou=False):
+    d, t, numero = invitation
+    if d.recu_le or d.etat_position != "En attente":
         return None
     lieu = _lieu(t, tournee._centres_secteurs(), verrou)
     if not lieu:
         return None
     a, _ = lieu
-    if d.contexte != _contexte(t, a, _mobile(t.custom_client, verrou)) or t.custom_client in _conflits(_visites(d.visite)):
+    if d.contexte != _contexte(t, a, numero):
         return None
     return d, t, a
+
+
+def _ouvrir(code, verrou=False):
+    invitation = _invitation(code, verrou)
+    return _position(invitation, verrou) if invitation else None
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
 @rate_limit(limit=60, seconds=600)
 def etat(code=None):
-    ouvert = _ouvrir(code)
-    if not ouvert:
+    invitation = _invitation(code)
+    if not invitation:
         return {"erreur": INVALIDE}
-    return {"jour": getdate(ouvert[0].visite).strftime("%d/%m"), "precision_max": PRECISION_MAX}
+    d, t, _ = invitation
+    position = bool(_position(invitation))
+    reponse = {"jour": getdate(d.visite).strftime("%d/%m"), "precision_max": PRECISION_MAX}
+    if d.get("contexte_rdv"):
+        from customization_app import confirmation_entretien as entretien
+
+        cfg = entretien.reglages()
+        if cfg.actif:
+            return dict(reponse, entretien=True, visite=str(getdate(d.visite)), position=position,
+                        plage=entretien.annonce(t), magasin=cfg.magasin, confirme=entretien.etat(t) == entretien.CONFIRME,
+                        deplacer=bool(t.deplacement_demande_le))
+    return reponse if position else {"erreur": INVALIDE}
+
+
+@frappe.whitelist(allow_guest=True, methods=["POST"])
+@rate_limit(limit=30, seconds=600)
+def repondre_entretien(code=None, action=None):
+    from customization_app import confirmation_entretien as entretien
+
+    invitation = _invitation(code, verrou=True)
+    if not invitation or not invitation[0].get("contexte_rdv") or not entretien.reglages().actif:
+        return {"erreur": INVALIDE}
+    return entretien.repondre(invitation[1], action)
 
 
 def _point(latitude, longitude, methode, precision):
@@ -409,6 +477,10 @@ def confirmer(code=None, latitude=None, longitude=None, methode=None, precision=
     frappe.db.set_value(DEMANDE, d.name, dict(point=lien, methode=methode,
         precision_m=float(precision) if methode == "gps" else 0, recu_le=now_datetime(),
         etat_position="À vérifier" if motif else "Confirmée", motif=motif))
+    from customization_app.historique_client import tracer_rdv
+
+    tracer_rdv(t.custom_client, t.starts_on, "Lien SMS", "Position pour le rendez-vous",
+               "À vérifier" if motif else "Confirmée")
     return {"ok": True, "a_verifier": bool(motif)}
 
 
@@ -446,7 +518,7 @@ def preparer_avec_confirmation(tache, numero):
     return nom, f"{base}/position#{code}"
 
 
-def confirmation_envoyee(demande, envoye):
+def confirmation_envoyee(demande, envoye, objet="Position pour le rendez-vous"):
     """Sur le DEV, aucun SMS ne part : la demande reste une simulation, seul état que /position y accepte."""
     if _dev():
         etat = {"etat_sms": "Simulation"}
@@ -455,3 +527,10 @@ def confirmation_envoyee(demande, envoye):
     else:
         etat = {"etat_sms": "À contrôler"}
     frappe.db.set_value(DEMANDE, demande, etat)
+    from customization_app.historique_client import tracer_rdv
+
+    d = frappe.db.get_value(DEMANDE, demande, ["client", "visite", "etat_position"], as_dict=True)
+    if d:
+        if d.etat_position == "En attente" and not objet.startswith("Position"):
+            objet = "Position et " + objet.lower()
+        tracer_rdv(d.client, d.visite, "SMS", objet, etat["etat_sms"])

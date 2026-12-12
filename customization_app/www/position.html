@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="strict-origin">
-<title>Mon point d’intervention · Aqua World</title>
+<title>Mon rendez-vous · Aqua World</title>
 <link rel="stylesheet" href="/assets/frappe/js/lib/leaflet/leaflet.css">
 <style>
 *{box-sizing:border-box}
@@ -13,6 +13,11 @@
 body{margin:0;background:#edf5f5;color:#103644;font:16px/1.45 system-ui,sans-serif}
 main{width:min(100%,520px);margin:auto;padding:24px 16px 40px}
 .rdv-logo{text-align:center;margin-bottom:6px}
+section+section{margin-top:14px}
+#entretien a{color:#006b62;font-weight:650;display:block;padding:9px 0}
+#reponse{color:#006b62;font-weight:650}
+#entretien-date{font-weight:700;color:#006962}
+#formulaire h2{font-size:23px;margin:6px 0}
 section{padding:24px;background:white;border-radius:22px;border:1px solid #d5e7e8;box-shadow:0 8px 26px #15333809}
 h1{font-size:clamp(23px,6.6vw,29px);letter-spacing:-.7px;line-height:1.16;margin:9px 0 12px}
 p{margin:10px 0 16px}
@@ -45,12 +50,28 @@ footer{padding:18px 6px}
   <img src="/files/Logo-AquaWorld-2.png" alt="Aqua World &amp; Servicing"
        style="max-width:320px;width:88%;height:auto">
 </header>
-<div id="test" hidden>Essai sur le DEV · Aucune position enregistrée</div>
-<section>
+<div id="test" hidden>Essai sur le DEV · Rien ne sera enregistré</div>
+<section id="entretien" hidden>
+<span id="entretien-date"></span>
+<h1>Votre entretien Aqua World</h1>
+<div id="actions">
+<p>Pourrez-vous accueillir notre technicien&nbsp;?</p>
+<button type="button" class="principal" id="presence">Je confirme</button>
+<button type="button" id="changer">Je veux changer la date</button>
+</div>
+<div role="status" id="reponse"></div>
+<div id="modification" hidden>
+<p>Votre rendez-vous est maintenu tant que vous n’avez pas choisi une autre date.</p>
+<a id="deplacer" href="/rdv">Choisir une autre date dans Mes RDV →</a>
+<small>Identifiez-vous avec votre téléphone pour accéder à vos rendez-vous.</small>
+</div>
+<a id="magasin" hidden></a>
+</section>
+<section id="lieu">
 <div id="attente" role="status">Vérification du lien…</div>
 <div id="formulaire" hidden>
 <span id="date"></span>
-<h1>Où se trouve l’entrée&nbsp;?</h1>
+<h2>Où se trouve l’entrée&nbsp;?</h2>
 <p>Indiquez le point où notre technicien doit vous retrouver.</p>
 <button type="button" class="principal" id="gps">Je suis sur place · Utiliser mon GPS</button>
 <button type="button" id="manuel">Choisir un point sur la carte</button>
@@ -68,10 +89,10 @@ footer{padding:18px 6px}
 </div>
 <small>En confirmant, vous transmettez ce point à Aqua World pour guider nos techniciens et le conserver avec votre adresse. Votre rendez-vous reste inchangé.</small>
 </div>
-<div id="fini" hidden role="status"><b>Merci, point reçu.</b><p id="suite"></p>Vous pouvez fermer cette page.</div>
+<div id="fini" hidden role="status"><b>Merci, point reçu.</b><p id="suite"></p></div>
 <noscript>Activez JavaScript pour indiquer le lieu de votre intervention.</noscript>
 </section>
-<footer><small>Ce lien est personnel et utilisable une seule fois. La carte utilise les fonds de carte OpenStreetMap.</small></footer>
+<footer><small>Ce lien est personnel. Ne le partagez pas.<span id="fond-carte"> La carte utilise les fonds de carte OpenStreetMap.</span></small></footer>
 </main>
 <script>window.frappe = {};</script>
 <!-- csrf_token -->
@@ -81,7 +102,7 @@ footer{padding:18px 6px}
 "use strict";
 const el = id => document.getElementById(id);
 const code = location.hash.slice(1);
-const essai = {{ essai_dev | tojson }} && code === "essai";
+const essai = {{ essai_dev | tojson }} && ["essai", "essai-entretien"].includes(code);
 if (code && !essai) history.replaceState(null, "", location.pathname);
 let carte, repere, choix, veille, delai, precisionMax = 150, envoi = false;
 const dire = texte => { el("statut").textContent = texte; };
@@ -198,15 +219,47 @@ el("confirmer").onclick=async()=>{
     } catch (_) { dire("Connexion interrompue. Vérifiez votre connexion puis réessayez."); }
     finally { envoi=false; el("formulaire").inert=false; }
 };
+function afficherReponse(confirme, deplacer) {
+    el("actions").hidden = confirme || deplacer;
+    el("modification").hidden = !deplacer || confirme;
+    el("reponse").textContent = confirme ? "Merci, votre présence est confirmée."
+      : deplacer ? "Votre demande de changement a été transmise au magasin." : "";
+}
+async function repondre(action) {
+    el("actions").inert=true;
+    el("reponse").textContent="Enregistrement…";
+    try {
+        const r=essai ? {ok:true, confirme:action==="confirmer"} : await api("repondre_entretien",{action});
+        if (!r.ok) { el("reponse").textContent=r.erreur; return; }
+        afficherReponse(r.confirme, !r.confirme);
+    } catch (_) { el("reponse").textContent="Connexion interrompue. Réessayez dans un instant."; }
+    finally { el("actions").inert=false; }
+}
+el("presence").onclick=()=>repondre("confirmer");
+el("changer").onclick=()=>repondre("deplacer");
 (async()=>{
     try {
-        const r=essai ? {jour:"Essai",precision_max:150} : await api("etat");
+        const r=essai ? {jour:"Essai",precision_max:150,entretien:code==="essai-entretien",position:true,
+                         plage:"matin 10h-13h"} : await api("etat");
         if (r.erreur) { el("attente").textContent=r.erreur; return; }
         el("test").hidden=!essai;
         el("date").textContent=essai ? "Votre intervention" : "Intervention du "+r.jour;
         precisionMax=r.precision_max;
         el("attente").hidden=true;
-        el("formulaire").hidden=false;
+        if (r.entretien) {
+            el("entretien").hidden=false;
+            el("entretien-date").textContent=r.jour+" · "+r.plage;
+            el("date").hidden=true;
+            el("lieu").hidden=el("fond-carte").hidden=!r.position;
+            if (r.magasin) {
+                el("magasin").hidden=false;
+                el("magasin").textContent="Appeler le magasin · "+r.magasin;
+                el("magasin").href="tel:"+r.magasin.replace(/[^+0-9]/g,"");
+            }
+            if (!essai) el("deplacer").href="/rdv#entretien="+r.visite;
+            afficherReponse(r.confirme,r.deplacer);
+        }
+        el("formulaire").hidden=el("lieu").hidden;
     } catch (_) { el("attente").textContent="Page indisponible. Rouvrez le lien de votre SMS dans un instant."; }
 })();
 })();

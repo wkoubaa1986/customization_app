@@ -393,7 +393,7 @@
     const ligneTaches = (liste) => liste.length ? `<table style="width:100%;font-size:12px;border-collapse:collapse">${liste.map((t) => `
         <tr style="${t.mobile ? "" : "color:#94a3b8"}">
           <td style="padding:1px 8px 1px 0;white-space:nowrap">${esc(t.debut)}${t.fin ? "–" + esc(t.fin) : ""}</td>
-          <td style="padding:1px 8px 1px 0;white-space:nowrap">${lienTache(t.tache, esc(t.type))}</td>
+          <td style="padding:1px 8px 1px 0;white-space:nowrap">${lienTache(t.tache, esc(t.type))}${t.confirmation ? " · " + esc(t.confirmation) : ""}</td>
           <td style="padding:1px 8px 1px 0">${lienTache(t.tache, `<b>${esc(t.client)}</b>`)}</td>
           <td style="padding:1px 8px 1px 0">${esc(t.adresse)}${t.secteur ? ` <span class="text-muted">· ${esc(t.secteur)}</span>` : ""}${positionEstimee(t.position) ? ' <span title="Position estimée automatiquement">≈</span>' : ""}</td>
           <td style="padding:1px 0;white-space:nowrap;text-align:right">${t.mobile ? (t.contrainte ? esc(t.contrainte) : "🔀 déplaçable") : esc(t.motif)}</td>

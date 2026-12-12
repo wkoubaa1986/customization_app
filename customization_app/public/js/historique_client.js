@@ -729,14 +729,16 @@
   }
 
   function correspond_filtre(evenement, filtre) {
-    return filtre === "tout" || evenement.categorie === filtre || (filtre === "atelier" && evenement.atelier);
+    return filtre === "tout" || evenement.categorie === filtre || (filtre === "atelier" && evenement.atelier)
+      || (filtre === "appels" && evenement.appel_rdv);
   }
 
   function evenements(h) {
     const resultat = (h.appels || []).filter((a) => a.genre !== "liste").map((a, i) => ({
       cle: `appel-${i}`, date: a.date || "", categorie: a.genre === "appel" ? "appels" : "notes",
-      icone: a.genre === "appel" ? "☎" : "≡", titre: a.titre || "Commentaire", texte: a.texte || "", auteur: a.par || "",
-      badge: a.date_estimee ? "Date indicative" : a.genre === "appel" ? "Appel" : a.genre === "relance" ? "Relance" : "Note",
+      appel_rdv: a.genre === "rdv" && a.moyen === "Appel",
+      icone: a.genre === "rdv" ? "📅" : a.genre === "appel" ? "☎" : "≡", titre: a.titre || "Commentaire", texte: a.texte || "", auteur: a.par || "",
+      badge: a.genre === "rdv" ? "Rendez-vous" : a.date_estimee ? "Date indicative" : a.genre === "appel" ? "Appel" : a.genre === "relance" ? "Relance" : "Note",
       couleur: a.date_estimee ? "hc-b" : "hc-a", date_libelle: a.date_estimee ? "Date de la liste" : "",
       details: `${a.detail ? `<p>${esc(a.detail)}</p>` : ""}${a.historique_partiel ? '<p class="m">Historique partiel : certaines tentatives ou modifications ne sont pas documentées.</p>' : ""}
         <p>Source : ${a.source ? lien(a.doctype || "Liste Appelle Entretien", a.source) : lien("Customer", (h.client || {}).name)}</p>`

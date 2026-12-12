@@ -12,6 +12,9 @@ class ConfigPortailRDV(Document):
     et corrige les noms de gouvernorats saisis à la main."""
 
     def validate(self):
+        from customization_app.confirmation_entretien import reglages
+
+        reglages(self)
         self._corriger_gouvernorats()
         self._secteurs_voisins()
 
