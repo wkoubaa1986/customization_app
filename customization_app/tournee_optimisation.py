@@ -1140,15 +1140,12 @@ def _bilan_transferts(limites, transferts):
     """Relit les changements effectifs (tâche d'origine, destination) avant affichage ou écriture."""
     recues, cedees, refus = Counter(), Counter(), set()
     for t, cible in transferts:
-        origine = t.custom_choix_du_staff
-        for e in (origine, cible):
-            if e in limites and limites[e].depasse:
-                refus.add(e)    # déjà au-dessus : aucun échange, même à compte constant
         if _visite_rdv(t):
             recues[cible] += 1
-            cedees[origine] += 1
-            if cible in limites and recues[cible] > limites[cible].places:
-                refus.add(cible)
+            cedees[t.custom_choix_du_staff] += 1
+        limite = limites.get(cible)
+        if limite and (limite.depasse or recues[cible] > limite.places):
+            refus.add(cible)
     return recues, cedees, refus
 
 
@@ -1573,10 +1570,9 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
                 "message": avert[0] if avert and (conservees or absents_jour) else _("Aucune tournée à optimiser pour les employés du portail RDV retenus ce jour-là.")}
     noms = {e.name: e.employee_name for e in frappe.get_all("Employee", filters={"name": ["in", sorted(set(employes) | {a["renfort_de"] for a in arrets if a.get("renfort_de")})]}, fields=["name", "employee_name"])}
     techniciens = employes_techniciens(employes) - absents_jour          # un absent ne reçoit ni ne donne rien
-    # Au-dessus du plafond, les heures restent optimisables mais l'employé garde toutes ses tâches.
-    # Au plafond, il peut encore céder une visite, sans en recevoir en échange.
+    # Même au-dessus du plafond, un technicien participe à l'équilibrage et peut céder
+    # des visites. Ses places restent à zéro pendant tout le calcul, sans cession imposée.
     depasses = {e for e in techniciens if e in limites and limites[e].depasse}
-    techniciens -= depasses
     places_interventions = {v: limites[e].places for v, e in enumerate(employes) if e in techniciens and e in limites}
     vehicules_techniciens = [v for v, e in enumerate(employes) if e in techniciens]
     for a, b in chevauchements(arrets):
@@ -1662,11 +1658,16 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
         origine = employes.index(a["employe"])
         vehicule = origine if a["employe_fixe"] or a["employe"] not in techniciens else None
         origine_visite = origine if _visite_rdv(par_nom[a["tache"]]) else None
+        vehicules = vehicules_techniciens
+        if origine_visite is None and depasses:
+            # Même une tâche mobile hors décompte ne doit pas être confiée à un
+            # technicien déjà au-dessus du plafond. Il peut garder les siennes.
+            vehicules = [v for v in vehicules_techniciens if v == origine or employes[v] not in depasses]
         if a["heure_fixe"]:
             # « Heure fixe » : l'heure promise ; redistribution entre techniciens seulement.
             a["fenetre"] = (a["debut"], a["debut"])
             return {"service": a["service"], "fenetre": a["fenetre"], "vehicule": vehicule,
-                    "vehicules": vehicules_techniciens, "origine_visite": origine_visite, "fixe_pause": True}
+                    "vehicules": vehicules, "origine_visite": origine_visite, "fixe_pause": True}
         # La fenêtre demandée est une limite stricte. Arrondir ses bornes vers
         # l'intérieur évite que l'arrondi final à 5 min dépasse la borne supérieure.
         bas = max(cfg["premiere"], plancher or 0)                # le jour même : jamais avant maintenant + préavis
@@ -1682,7 +1683,7 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             return _noeud_fixe(a)
         a["fenetre"] = fen
         return {"service": a["service"], "fenetre": fen, "vehicule": vehicule,
-                "vehicules": vehicules_techniciens, "origine_visite": origine_visite}
+                "vehicules": vehicules, "origine_visite": origine_visite}
 
     par_noeud = {a["noeud"]: a for a in arrets}
     # L'état de départ de chaque calcul. Les passes figent les tâches qu'elles n'arrivent pas à placer (mobile=False).
@@ -1986,8 +1987,10 @@ def proposer(date, fenetre=None, employes=None, depassement=None):
             if emp in refus:
                 motifs.append(_("{0} : transfert incompatible avec le plafond journalier de {1}").format(e["nom"], limite.maximum))
             elif emp in depasses:
-                avert_calcul.append(_("{0} dépasse déjà son plafond ({1} / {2} interventions). Ses tâches sont conservées sans transfert.").format(
-                    e["nom"], limite.visites, limite.maximum))
+                suite = (_("La proposition ramène son total à {0} sans lui ajouter de visite.").format(e["visites_apres"])
+                         if cedees[emp] else _("Aucune visite n’est cédée ni reçue."))
+                avert_calcul.append(_("{0} dépasse déjà son plafond ({1} / {2} interventions). {3}").format(
+                    e["nom"], limite.visites, limite.maximum, suite))
             elif (emp in techniciens and recues[emp] == limite.places
                   and nb_transferables - transferables[emp] > recues[emp]):
                 avert_calcul.append(_("{0} : le plafond journalier de {1} empêche tout autre transfert de visite vers ce technicien.").format(

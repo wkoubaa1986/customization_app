@@ -143,6 +143,19 @@ class TestPointes(unittest.TestCase):
 
 
 class TestSolveur(unittest.TestCase):
+    def test_equilibrage_avec_un_donneur_sans_place_et_un_receveur_plafonne(self):
+        # Le donneur reste dans l'équilibrage. Son collègue a aussi 15 min
+        # de charge fixe hors tournée pour départager les deux répartitions à 3 et 4.
+        for avant, apres in (((6, 4), (5, 5)), ((7, 0), (4, 3))):
+            with self.subTest(avant=avant):
+                arrets = [{"service": 30, "origine_visite": v} for v, n in enumerate(avant) for _ in range(n)]
+                taille = len(arrets) + 1
+                sol = T.resoudre([[0] * taille for _ in range(taille)], arrets, 2, 540, 1080,
+                                 places_interventions={0: 0, 1: 5 - avant[1]}, charges_fixes=[0, 15], limite_s=0.2)
+                self.assertEqual(sol["non_places"], [])
+                self.assertEqual(tuple(map(len, sol["routes"])), apres)
+                self.assertTrue(all(arrets[n - 1]["origine_visite"] == 0 for n, _ in sol["routes"][0]))
+
     def test_plafond_sur_les_visites_recues_seulement(self):
         # Le véhicule 0 est le seul disponible. Une visite à lui, une réunion et une
         # visite d'un collègue doivent tenir, la deuxième visite reçue est interdite.

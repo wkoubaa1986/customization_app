@@ -24,7 +24,7 @@
   function modeTechnicien(e) {
     if (!e.technicien || e.absent) return "Parcours individuel";
     if (!auPlafond(e)) return "Technicien · redistribution possible";
-    return e.visites > e.plafond_interventions ? "Plafond dépassé · tâches conservées" : "Plafond atteint · aucune visite supplémentaire";
+    return e.visites > e.plafond_interventions ? "Plafond dépassé · peut céder, ne reçoit rien" : "Plafond atteint · aucune visite supplémentaire";
   }
   const positionEstimee = source => ["secteur", "grossière", "Google Maps estimé", "texte estimé"].includes(source);
   // Rendez-vous de l'app RDV dont l'heure n'est pas encore annoncée : toute leur demi-journée (12/12/2026).
