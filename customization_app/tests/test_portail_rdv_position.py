@@ -303,12 +303,30 @@ class TestLienAvecConfirmation(unittest.TestCase):
 
     def test_sms_avec_lien_deux_segments_au_plus(self):
         from customization_app.modeles_sms import analyser
-        texte = ("Aqua World : votre rendez-vous %s du %s (%s) est enregistré. Nous vous confirmerons l'heure exacte "
-                 "la veille." % ("Installation", "15/12/2026", "après-midi")) + P.TEXTE_LIEN_POSITION % self.URL
-        a = analyser(texte)
-        self.assertIn("la veille.\nPour que le technicien", texte)          # le lien sur sa propre ligne
-        self.assertLessEqual(a["segments"], 2, a)
-        self.assertFalse(a.get("unicode"), a)                              # alphabet GSM : pas de SMS facturé triple
+        from customization_app import portail_rdv_planning as PL
+        # Le plus long : Installation, l'après-midi. Plages de Wassim (13h-18h, 12/12) et une demi-heure (13h30-18h).
+        # Deux bornes à la demi-heure (« 13h30-18h15 », la prod au 12/12) : 307 caractères = 3 SMS, d'où ce test.
+        for apres_midi, attendu in ((("13:00:00", "18:00:00"), "(après-midi 13h-18h) est enregistré"),
+                                    (("13:30:00", "18:00:00"), "(après-midi 13h30-18h) est enregistré")):
+            with mock.patch.object(PL, "fenetres", return_value={"matin": ("10:00:00", "13:00:00"),
+                                                                 "apres_midi": apres_midi}):
+                quand = P.demi_journee_annoncee("apres_midi")
+            texte = ("Aqua World : votre rendez-vous %s du %s (%s) est enregistré. Nous vous confirmerons l'heure "
+                     "exacte la veille." % ("Installation", "15/12/2026", quand)) + P.TEXTE_LIEN_POSITION % self.URL
+            a = analyser(texte)
+            self.assertIn(attendu, texte)
+            self.assertIn("la veille.\nPour que le technicien", texte)          # le lien sur sa propre ligne
+            self.assertLessEqual(a["segments"], 2, a)
+            self.assertFalse(a.get("unicode"), a)                              # alphabet GSM : pas de SMS facturé triple
+
+    def test_demi_journee_annoncee_avec_ses_heures(self):
+        from customization_app import portail_rdv_planning as PL
+        with mock.patch.object(PL, "fenetres", return_value={"matin": ("10:00:00", "13:00:00"),
+                                                             "apres_midi": ("13:00:00", "18:00:00")}):
+            self.assertEqual(P.demi_journee_annoncee("matin"), "matin 10h-13h")
+            self.assertEqual(P.demi_journee_annoncee("apres_midi"), "après-midi 13h-18h")
+            self.assertEqual(P.demi_journee_annoncee("matin", hors_zone=True), "journée réservée")
+        self.assertEqual(P._heure_courte("09:05:00"), "9h05")
 
     def test_prevenir_dit_si_le_sms_est_parti(self):
         with mock.patch.object(P, "_envoyer_email"):

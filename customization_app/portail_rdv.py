@@ -628,6 +628,26 @@ def _prevenir(session, sms, sujet, corps_html):
 TEXTE_LIEN_POSITION = "\nPour que le technicien vous trouve du premier coup, indiquez l'entrée de chez vous ici : %s"
 
 
+def _heure_courte(heure):
+    """« 13:00:00 » → « 13h », « 13:30:00 » → « 13h30 » : l'heure telle qu'on la dit au client."""
+    h, m = int(str(heure)[:2]), int(str(heure)[3:5])
+    return "%dh%s" % (h, "%02d" % m if m else "")
+
+
+def demi_journee_annoncee(demi_journee, hors_zone=False):
+    """Ce que le CLIENT lit de sa demi-journée : « matin 10h-13h », « après-midi 13h-18h » (Wassim, 12/12/2026 :
+    « on montre le message pour les plages de rendez-vous »). Les heures sont celles des boutons de l'app
+    (Config Portail RDV, fenetres()) : une seule source, le client attend dans la plage qu'il a choisie et l'heure
+    exacte vient la veille. Hors zone : la journée du technicien, sans plage. Les commentaires internes gardent
+    « (matin) » / « (après-midi) » : le tableau des RDV et l'assistant les lisent."""
+    from customization_app import portail_rdv_planning as planning
+    if hors_zone:
+        return _("journée réservée")
+    cle = "matin" if demi_journee == "matin" else "apres_midi"
+    debut, fin = planning.fenetres()[cle]
+    return "%s %s-%s" % (_("matin") if cle == "matin" else _("après-midi"), _heure_courte(debut), _heure_courte(fin))
+
+
 def _position_par_sms(client, telephone):
     """Le lien partira-t-il avec la confirmation ? (collecte active, un seul mobile au dossier = celui de la séance)"""
     try:
@@ -1423,20 +1443,21 @@ def deplacer_rdv(jeton, tache, date, demi_journee):
     }).insert(ignore_permissions=True)
     frappe.db.commit()
 
+    annonce = demi_journee_annoncee(demi_journee, hors_zone)
     _prevenir(
         session,
         "Aqua World : votre rendez-vous %s est déplacé au %s (%s). "
         "Nous vous confirmerons l'heure exacte la veille." % (
-            type_i, jour.strftime("%d/%m/%Y"), libelle_demi),
+            type_i, jour.strftime("%d/%m/%Y"), annonce),
         "Votre rendez-vous %s est déplacé" % type_i,
         _corps_email("Votre rendez-vous a été déplacé 🔁", [
             "Intervention : <b>%s</b>" % frappe.utils.escape_html(type_i),
             "Ancienne date : %s" % frappe.utils.escape_html(str(ancien)),
-            "Nouvelle date : <b>%s</b> — %s" % (jour.strftime("%d/%m/%Y"), libelle_demi),
+            "Nouvelle date : <b>%s</b> — %s" % (jour.strftime("%d/%m/%Y"), annonce),
         ]))
 
     _rdv_au_site(session)
-    return {"tache": doc.name, "date": str(jour), "demi_journee": libelle_demi,
+    return {"tache": doc.name, "date": str(jour), "demi_journee": annonce,
             "type": type_i}
 
 
@@ -1857,7 +1878,8 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
     # l'heure » alors qu'on vient de la lui donner au téléphone le ferait douter de son rendez-vous.
     # « VERS », jamais « à » (décision du 19/11/2026) : même fixe, une heure garde sa part d'aléa sur la route,
     # et le rappel de la veille dit lui aussi « vers … horaire indicatif ».
-    quand = "vers %s" % starts_on.strftime("%H:%M") if heure_fixe else libelle_demi
+    annonce = demi_journee_annoncee(demi_journee, hors_zone)
+    quand = "vers %s" % starts_on.strftime("%H:%M") if heure_fixe else annonce
     lien_position = _lien_position_confirmation(session, tache.name)
     envoye = _prevenir(
         session,
@@ -1877,7 +1899,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
 
     _lien_position_envoye(lien_position, envoye)
     _rdv_au_site(session)
-    retour = {"tache": tache.name, "date": str(jour), "demi_journee": libelle_demi,
+    retour = {"tache": tache.name, "date": str(jour), "demi_journee": annonce,
               "type": type_intervention, "origine": _lier_origine(session, tache.name)}
     if session.get("agent"):
         # Le magasin voit ce que l'app a décidé : qui, à quelle heure, et ce qui est épinglé.
