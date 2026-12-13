@@ -1,0 +1,158 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "hash",
+ "creation": "2026-12-13 12:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "requete",
+  "mode",
+  "source",
+  "nb_resultats",
+  "col_1",
+  "duree_ms",
+  "visiteur",
+  "corrections",
+  "sec_resultats",
+  "resultats",
+  "description_photo",
+  "sec_clic",
+  "clic_sku",
+  "clic_rang",
+  "clic_le"
+ ],
+ "fields": [
+  {
+   "fieldname": "requete",
+   "fieldtype": "Data",
+   "label": "Recherche",
+   "length": 200,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "mode",
+   "fieldtype": "Select",
+   "label": "Mode",
+   "options": "Suggestions\nPage\nPhoto",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "source",
+   "fieldtype": "Select",
+   "label": "Moteur",
+   "options": "IA\nSecours ERPNext",
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "nb_resultats",
+   "fieldtype": "Int",
+   "label": "Résultats",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "duree_ms",
+   "fieldtype": "Int",
+   "label": "Durée (ms)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "visiteur",
+   "fieldtype": "Data",
+   "label": "Visiteur (empreinte)",
+   "length": 64,
+   "read_only": 1
+  },
+  {
+   "fieldname": "corrections",
+   "fieldtype": "Small Text",
+   "label": "Fautes corrigées",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_resultats",
+   "fieldtype": "Section Break",
+   "label": "Résultats"
+  },
+  {
+   "fieldname": "resultats",
+   "fieldtype": "Small Text",
+   "label": "Premiers articles (dans l'ordre)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "description_photo",
+   "fieldtype": "Small Text",
+   "label": "Ce que la photo montre (lu par l'IA)",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_clic",
+   "fieldtype": "Section Break",
+   "label": "Choix du visiteur"
+  },
+  {
+   "fieldname": "clic_sku",
+   "fieldtype": "Data",
+   "label": "Article choisi",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "clic_rang",
+   "fieldtype": "Int",
+   "label": "Rang de l'article choisi",
+   "read_only": 1
+  },
+  {
+   "fieldname": "clic_le",
+   "fieldtype": "Datetime",
+   "label": "Choisi le",
+   "read_only": 1
+  }
+ ],
+ "in_create": 1,
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-13 12:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Recherche Site",
+ "naming_rule": "Random",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "export": 1,
+   "print": 1,
+   "read": 1,
+   "report": 1,
+   "role": "System Manager",
+   "share": 1,
+   "write": 1
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "export": 1,
+   "role": "Sales Manager"
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "requete"
+}
