@@ -99,6 +99,7 @@ class TestRechercher(unittest.TestCase):
         # délai court et pas de « hors service » sur une lenteur : la fiche B2B ne doit pas en pâtir
         _, kwargs = ia.call_args
         self.assertEqual((kwargs["timeout"], kwargs["lenteur_est_panne"]), (RS.DELAIS_IA["suggest"], False))
+        self.assertTrue(kwargs["website_only"])                     # n° 22 : le moteur ne classe que le site
         self.assertEqual(ia.call_args[0][1], 25)                     # 10 demandés → 25 au moteur
 
     def test_service_indisponible_secours_erpnext(self):
@@ -129,6 +130,42 @@ class TestRechercher(unittest.TestCase):
             m = rechercher(q=" a ")
         ia.assert_not_called()
         self.assertEqual((m["total"], m["search_id"]), (0, None))
+
+
+rechercher_photo = inspect.unwrap(RS.rechercher_photo)
+
+
+class TestPhoto(unittest.TestCase):
+    """Travail n° 23 : la famille reconnue (`image_type` du service) est rendue au site sous `photo_type`."""
+
+    def setUp(self):
+        for p in (
+            patch.object(frappe, "conf", frappe._dict({RS.CLE_CONF: "cle"})),
+            patch.object(frappe, "get_request_header", return_value="cle"),
+            patch.object(RS, "articles_du_site", side_effect=lambda codes: {c: SITE[c] for c in codes if c in SITE}),
+            patch.object(RS, "_quota_photos_atteint", return_value=False),
+            patch.object(CC, "_fichier_photo", return_value=(b"jpeg", "p.jpg", "image/jpeg")),
+        ):
+            p.start()
+        self.journal = patch.object(RS, "_journal", return_value="ph1").start()
+
+    def tearDown(self):
+        patch.stopall()
+
+    def test_type_reconnu_rendu_et_journalise(self):
+        detail = {"resultats": IA, "description": "noir, 3 robinets", "type": "fontaine à eau"}
+        with patch.object(CC, "chercher_product_search_photo_detail", return_value=detail) as ps:
+            m = rechercher_photo()
+        self.assertEqual((m["ok"], m["photo_type"], m["photo_description"]), (True, "fontaine à eau", "noir, 3 robinets"))
+        self.assertTrue(ps.call_args.kwargs["website_only"])
+        self.assertEqual(self.journal.call_args.kwargs["description_photo"], "fontaine à eau — noir, 3 robinets")
+
+    def test_service_sans_type_comme_avant(self):
+        detail = {"resultats": IA, "description": "pompe bleue", "type": None}
+        with patch.object(CC, "chercher_product_search_photo_detail", return_value=detail):
+            m = rechercher_photo()
+        self.assertIsNone(m["photo_type"])
+        self.assertEqual(self.journal.call_args.kwargs["description_photo"], "pompe bleue")
 
 
 class TestMoteurPartage(unittest.TestCase):
@@ -167,6 +204,35 @@ class TestMoteurPartage(unittest.TestCase):
         with patch.object(requests, "post", side_effect=requests.ConnectTimeout("mort")):
             self.assertIsNone(CC.chercher_product_search("x", 10, timeout=0.9, lenteur_est_panne=False))
         self.hs.assert_called_once()
+
+    def test_website_only_seulement_pour_le_site(self):
+        with patch.object(requests, "post", return_value=self._reponse()) as post:
+            CC._appeler_product_search("x", 10, None)                         # fiche client B2B
+            self.assertNotIn("website_only", post.call_args.kwargs["json"])
+            CC.chercher_product_search("x", 10, website_only=True)             # site
+            self.assertIs(post.call_args.kwargs["json"]["website_only"], True)
+
+    def _reponse_photo(self, corps):
+        r = MagicMock(status_code=200)
+        r.raise_for_status.return_value = None
+        r.json.return_value = corps
+        return r
+
+    def test_photo_detail_type_et_ancienne_forme(self):
+        corps = {"results": [{"item_code": "FF-5-Mini-75GPD"}], "auto_description": "fontaine", "image_type": "fontaine à eau"}
+        with patch.object(requests, "post", return_value=self._reponse_photo(corps)) as post:
+            d = CC.chercher_product_search_photo_detail(b"x", "p.jpg", "image/jpeg", None, 10, None, website_only=True)
+            self.assertEqual((d["type"], d["description"]), ("fontaine à eau", "fontaine"))
+            self.assertEqual(post.call_args.kwargs["data"]["website_only"], "true")
+            # la fiche client B2B garde son couple (résultats, description), sans website_only
+            res, desc = CC.chercher_product_search_photo(b"x", "p.jpg", "image/jpeg", None, 10, None)
+            self.assertEqual(([r["item_code"] for r in res], desc), (["FF-5-Mini-75GPD"], "fontaine"))
+            self.assertNotIn("website_only", post.call_args.kwargs["data"])
+
+    def test_photo_service_sans_image_type(self):
+        corps = {"results": [], "auto_description": "pompe"}
+        with patch.object(requests, "post", return_value=self._reponse_photo(corps)):
+            self.assertIsNone(CC.chercher_product_search_photo_detail(b"x", "p.jpg", "image/jpeg", None, 10, None)["type"])
 
     def test_lenteur_pour_la_fiche_client_hors_service_comme_avant(self):
         with patch.object(requests, "post", side_effect=requests.ReadTimeout("lent")):

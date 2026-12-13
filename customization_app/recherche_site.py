@@ -170,7 +170,8 @@ def rechercher(q=None, mode="suggest", limit=None, visitor=None):
         return _reponse(q, mode, "ia", [], debut, search_id=None, engine_available=True, corrections={})
     # On demande plus que `nombre` : une partie des réponses n'est pas en vente sur le site.
     demande = min(50, nombre * 2 + 5)
-    ia = CC.chercher_product_search(q, demande, None, timeout=DELAIS_IA[mode], lenteur_est_panne=False)
+    ia = CC.chercher_product_search(q, demande, None, timeout=DELAIS_IA[mode], lenteur_est_panne=False,
+                                    website_only=True)
     resultats = classer(ia or [], articles_du_site(CC._codes(ia or [])), nombre)
     source, corrections = "ia", {}
     if not resultats:
@@ -209,18 +210,21 @@ def rechercher_photo(q=None, limit=None, visitor=None):
     q = nettoyer(q) or None
     nombre = limite(limit, "suggest")
     try:
-        entrees, description = CC.chercher_product_search_photo(octets, nom, type_mime, q, min(50, nombre * 2 + 5),
-                                                                None)
+        detail = CC.chercher_product_search_photo_detail(octets, nom, type_mime, q, min(50, nombre * 2 + 5), None,
+                                                         website_only=True)
     except frappe.ValidationError as e:
         illisible = str(e) == _(CC.MSG_PHOTO_ILLISIBLE)
         return _refus(422 if illisible else 503, "photo_illisible" if illisible else "photo_indisponible", str(e))
+    entrees, description, type_photo = detail["resultats"], detail["description"], detail.get("type")
     resultats = classer(entrees, articles_du_site(CC._codes(entrees)), nombre)
     search_id = _journal(requete=(q or description or "photo")[:LONGUEUR_MAX], mode="Photo", source="IA",
                          nb_resultats=len(resultats), resultats=", ".join(r["sku"] for r in resultats[:10]),
-                         description_photo=description, duree_ms=int((time.monotonic() - debut) * 1000),
-                         visiteur=(visitor or "")[:64] or None)
+                         description_photo=" — ".join(x for x in (type_photo, description) if x) or None,
+                         duree_ms=int((time.monotonic() - debut) * 1000), visiteur=(visitor or "")[:64] or None)
+    # photo_type (travail n° 23) : la famille reconnue, à afficher au client (« Nous avons reconnu : une fontaine à
+    # eau ») à la place de la liste de mots ; None tant que product-search ne la donne pas.
     return _reponse(q, "photo", "photo", resultats, debut, search_id=search_id, engine_available=True,
-                    corrections={}, photo_description=description)
+                    corrections={}, photo_description=description, photo_type=type_photo)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
