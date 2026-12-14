@@ -13,6 +13,7 @@ from werkzeug.local import LocalProxy
 
 from customization_app import assistant_articles as R
 from customization_app import mcp_chatgpt as M
+from customization_app import assistant_medias as P, assistant_documents_produit as F
 from customization_app import mcp_dev
 from customization_app import assistant_editeur_articles as E
 from customization_app import assistant_structure_articles as S
@@ -39,7 +40,8 @@ OUTILS_GARANTIES = {
          "exclusions": ["string", "Ce qui est exclu"], "conditions": ["string", "Conditions de garantie"]},
         True, ["cible_type", "cible", "duree_mois", "actif"]),
 }
-OUTILS_COPIE = {**OUTILS_METIER, **OUTILS_GARANTIES}
+OUTILS_MEDIAS = {**P.OUTILS, **F.OUTILS}
+OUTILS_COPIE = {**OUTILS_METIER, **OUTILS_GARANTIES, **OUTILS_MEDIAS}
 OUTILS = {**OUTILS_COPIE, **T.OUTILS}
 
 
@@ -52,7 +54,7 @@ def liste():
     for outil in outils:
         ecriture = OUTILS[outil["name"]][2]
         outil["annotations"] = {"readOnlyHint": not ecriture, "destructiveHint": bool(ecriture),
-                                "openWorldHint": outil["name"] == "image_article"}
+                                "openWorldHint": outil["name"] in {"image_article", "ajouter_images_article", "generer_fiches_techniques", "lancer_document_produit"}}
         if mode_sessions and outil["name"] in T.OUTILS_NON_TRANSFERABLES:
             outil["description"] += " En session, cet outil signale la migration distincte requise pour un changement de schéma."
         if mode_sessions and outil["name"] in OUTILS_COPIE:
@@ -103,7 +105,7 @@ Les outils de tarifs et promotions utilisent le rôle Assistant Articles et les 
 
 def _catalogue():
     if T.enabled():
-        return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS + "\n" + T.INSTRUCTIONS,
+        return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS + "\n" + P.INSTRUCTIONS + "\n" + F.INSTRUCTIONS + "\n" + T.INSTRUCTIONS,
                 "outils": OUTILS, "liste": liste, "resources": UI.resources, "read_resource": UI.read}
     if mcp_dev.actif():
         return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS,

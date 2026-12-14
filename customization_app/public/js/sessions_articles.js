@@ -85,6 +85,11 @@ frappe.ready(() => {
     $("as-error").textContent = session.message || "";
     $("as-approval").textContent = session.valide_par ? `Lot validé par ${session.valide_par}.` : "La publication exige la validation de ce lot par un responsable connecté.";
     $("as-actions").replaceChildren();
+    if (session.peut_purger) button("Purger maintenant", async () => {
+      if (confirm("Supprimer la base et les fichiers de cette copie ? La session et son reçu seront conservés.")) {
+        await frappe.call({method: "customization_app.sessions_articles.purge.maintenant", args: {session: session.session}});
+      }
+    });
     if (session.url_dev) {
       const a = document.createElement("a"); a.textContent = "Ouvrir la copie ERPNext"; a.href = session.url_dev;
       a.target = "_blank"; a.rel = "noopener"; a.className = "btn btn-default"; $("as-actions").append(a);
@@ -151,6 +156,15 @@ frappe.ready(() => {
     }
     $("as-files").hidden = Boolean(unit);
     $("as-files").textContent = session.revue ? `${session.revue.files?.length || 0} fichier(s) vérifiés dans le lot.` : "Préparez la revue pour afficher les différences.";
+    if (session.revue?.files?.length) {
+      const fichiers = document.createElement("ul");
+      for (const {url, size} of session.revue.files) {
+        const ligne = document.createElement("li");
+        ligne.textContent = `${url} · ${size.toLocaleString("fr-FR")} octets`;
+        fichiers.append(ligne);
+      }
+      $("as-files").append(fichiers);
+    }
     clearTimeout(timer);
     if (["Preparation", "Publication"].includes(session.etat)) timer = setTimeout(refresh, 6000);
   }
@@ -175,6 +189,23 @@ frappe.ready(() => {
       history.replaceState(null, "", "?session=" + encodeURIComponent(selected)); show(""); await refresh();
     } catch (e) { show(e.message || "Création impossible."); }
     finally { busy = false; }
+  };
+  const orphans = $("as-orphans");
+  if (orphans) orphans.ontoggle = async () => {
+    if (!orphans.open) return;
+    const list = orphans.querySelector("ul");
+    try {
+      const result = await frappe.call({method: "customization_app.sessions_articles.purge.orphelines"});
+      list.replaceChildren();
+      for (const copy of result.message) {
+        const li = document.createElement("li");
+        const base = copy.octets_base_estimes == null ? "taille de base indisponible" :
+          `base estimée à ${copy.octets_base_estimes.toLocaleString("fr-FR")} octets`;
+        li.textContent = `${copy.site} · ${copy.date} UTC · fichiers ${copy.octets_fichiers.toLocaleString("fr-FR")} octets · ${base}`;
+        list.append(li);
+      }
+      if (!result.message.length) list.textContent = "Aucune copie sans session connue.";
+    } catch { list.textContent = "Lecture de l’inventaire impossible."; }
   };
   call("mes_sessions_articles").then(sessions => {
     const select = document.createElement("select"); select.className = "form-control";

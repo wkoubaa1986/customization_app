@@ -5,7 +5,7 @@ Cette extension ajoute au MCP Articles un espace de travail isolé par session. 
 ## Parcours utilisateur
 
 1. ChatGPT appelle `ouvrir_session_articles` une fois par travail. Une clé `demande` permet de reprendre le même appel sans créer deux copies.
-2. Le worker crée une nouvelle base MariaDB et copie les fichiers de la source à cet instant. L'état passe de `Preparation` à `Ouverte`. La date de copie et le nom de la source restent visibles.
+2. Le worker crée une nouvelle base MariaDB et y importe les données métier et les fichiers du catalogue. L'état passe de `Preparation` à `Ouverte`. La date de copie et le nom de la source restent visibles.
 3. Les outils métier exigent l'identifiant `session`. Le renommage du code, les champs, tables, prix et promotions restent dans cette copie. Le lien « Ouvrir la copie ERPNext » donne accès au Desk avec les droits de l'utilisateur copiés depuis la source.
 4. `preparer_revue_articles` fige les écritures. La page `/sessions-articles` affiche les changements avant/après et les renommages. Une carte MCP Apps fournit également l'état et les liens dans les hôtes compatibles.
 5. Un compte ERPNext humain avec le rôle `System Manager` valide l'empreinte exacte du lot depuis la page de revue. Les comptes techniques du connecteur ne peuvent pas approuver ; aucun outil MCP d'approbation n'est exposé.
@@ -32,17 +32,17 @@ Les champs et les lignes retrouvent les valeurs constatées sur la source avant 
 ## Garanties et périmètre
 
 - Contrôle des droits sur chaque session, partage explicite, lien navigateur temporaire à usage unique.
-- Copie SQL transactionnelle fraîche, base dédiée, fichiers indépendants (reflinks si disponibles, jamais de hardlinks).
-- Scheduler et intégrations de la copie neutralisés : sessions et jetons copiés supprimés, secrets d'intégration effacés, comptes API désactivés, e-mails, webhooks et WooCommerce désactivés. Les appels `requests` sortants sont bloqués, sauf téléchargement d'image par l'outil prévu.
+- Copie SQL transactionnelle fraîche, base dédiée, fichiers indépendants sélectionnés depuis la base restaurée.
+- Scheduler et intégrations de la copie neutralisés : sessions et jetons copiés supprimés, secrets d'intégration effacés, comptes API désactivés, e-mails, webhooks et WooCommerce désactivés. L’outil image dispose de son téléchargement dédié. Le worker Documents produit utilise un client HTTPS limité au fournisseur configuré.
 - Gel côté MCP et côté sauvegarde native dans le Desk. Toute reprise annule l'approbation précédente.
 - Comparaison entre la copie initiale, le lot proposé et la source actuelle. Un changement concurrent sur le même champ ou la même table enfant bloque le lot ; un changement indépendant reste conservé. Une fiche supprimée puis recréée est aussi détectée.
 - Contrôle du schéma, des collisions de noms, des identités des fiches et des empreintes des fichiers.
 - Transaction unique pour les documents et le reçu de publication. Nettoyage des nouveaux fichiers en cas d'échec. Les hooks qui tentent un commit intermédiaire sont refusés. Les hooks WooCommerce inspectés programment leurs synchronisations après commit.
 - Reçu persistant : une réponse perdue peut être reprise sans réappliquer le lot. Tant que le résultat cible est incertain, l'état reste `Publication` et la copie ne peut pas être rouverte ou abandonnée.
 
-Documents transférables : `Item`, `Item Price`, `Pricing Rule`, `Product Bundle`, `UOM`, `Brand`, `Item Group`, `Item Attribute`, `Price List`, et nouvelles pièces jointes `File` attachées aux articles. Les nouveaux documents sont ordonnés selon leurs dépendances.
+Documents transférables : `Item`, `Item Price`, `Pricing Rule`, `Product Bundle`, `UOM`, `Brand`, `Item Group`, `Item Attribute`, `Price List`, `Garantie Produit`, `Dossier Produit` avec ses tables, `Document Produit` et nouvelles pièces jointes `File` de ces dossiers, versions ou articles. Les nouveaux documents sont ordonnés selon leurs dépendances.
 
-Dans une publication ordinaire, les suppressions, fusions, modifications de schéma/Custom Fields et déplacements de pièces jointes existantes sont exclus. Les stocks, factures, règlements et écritures comptables ne sont pas publiés. Les autres outils de médias/documents du catalogue DEV ne sont pas intégrés à ces lots. Les références de fichiers doivent être des URL locales explicites ; les images uniquement enfouies dans du HTML ne sont pas découvertes automatiquement.
+Dans une publication ordinaire, les suppressions, fusions, modifications de schéma/Custom Fields et déplacements de pièces jointes existantes sont exclus. Les stocks, factures, règlements et écritures comptables ne sont pas publiés. Les références de fichiers doivent être des URL locales explicites ; les images uniquement enfouies dans du HTML ne sont pas découvertes automatiquement.
 
 La copie contient les données réelles de la source et reste destinée à des utilisateurs internes autorisés. L'isolation porte sur la base et les fichiers du site : ce n'est pas un conteneur dédié ni une frontière de sécurité contre du code serveur malveillant. Les applications et leurs versions doivent être identiques entre source et copies. Pour l'isolation réseau complète, appliquer aussi une politique réseau au déploiement.
 
@@ -50,23 +50,23 @@ La copie contient les données réelles de la source et reste destinée à des u
 
 Le provisionneur et le processus de publication utilisent le Python du bench et des chemins locaux. Le déploiement recommandé place le coordinateur et les copies dans le bench de la source. `source_bench` permet un autre bench accessible par le système de fichiers ; ce paramètre ne lance pas de commande SSH et ne rend pas un serveur distant accessible automatiquement.
 
-Prérequis : worker Frappe `long`, Redis, clients `mariadb` et `mariadb-dump`, `cp --reflink=auto`, `du`, droits locaux de création de sites, et compte MariaDB de provisionnement. Ce dernier doit pouvoir créer des bases/utilisateurs et importer la copie. Le dump utilise les identifiants de lecture de la source.
+Prérequis : worker Frappe `long`, Redis, clients `mariadb` et `mariadb-dump`, droits locaux de création de sites, et compte MariaDB de provisionnement. Ce dernier doit pouvoir créer et supprimer les bases et utilisateurs des copies, importer les données et vérifier l’identité de chaque base. Le dump utilise les identifiants de lecture de la source.
 
 Installer les trois DocTypes sur le coordinateur et la source **avant** d'ouvrir une copie : `Session Articles MCP`, `Publication Articles MCP`, `Renommage Session Articles`. Utiliser le processus habituel de migration du dépôt après revue de ses autres patches. Pour une recette limitée, les trois schémas peuvent être synchronisés via `frappe.reload_doc('customize_erpnext', 'doctype', ...)` avec les noms de dossiers correspondants. Le transfert de fichiers utilise le support `File.flags.copy_from_existing_file` présent dans ce bench ; déployer également cette version de Frappe sur la cible si elle en diffère.
 
-Exemple à adapter dans le `site_config.json` du coordinateur :
+Exemple pour la recette sur le coordinateur DEV local.
 
 ```json
 {
   "articles_sessions": {
     "enabled": true,
-    "source_site": "aquaworldservicing.opssync.pro",
-    "source_label": "Production Aqua World",
+    "source_site": "mysite.localhost",
+    "source_label": "DEV Aqua World",
     "db_admin_file": "/chemin/prive/articles-db-admin.json",
-    "site_suffix": ".sessions.exemple.fr",
-    "url_template": "https://{site}",
+    "site_suffix": ".localhost",
+    "url_template": "http://{site}:8000",
     "max_sessions_per_user": 3,
-    "minimum_free_bytes": 42949672960
+    "minimum_free_bytes": 0
   }
 }
 ```
@@ -97,9 +97,25 @@ Construire/servir les assets Frappe et redémarrer web/worker selon la procédur
 
 ## Exploitation
 
-La préparation est asynchrone et peut durer plusieurs minutes. Une copie complète consomme une base et des fichiers par session. Un contrôle estime l'espace nécessaire avant la copie ; il ne remplace pas la surveillance du volume MariaDB, notamment s'il est distant. Le quota par utilisateur limite les sessions actives. Éviter de multiplier les préparations simultanées sur une petite machine.
+### Contenu et mesure de la copie
 
-Les copies publiées ou abandonnées sont conservées pour inspection ; **la purge automatique n'est pas implémentée**. Prévoir une rétention et une suppression administrative des sites de copie et de leurs bases, en conservant les sessions et reçus sur le coordinateur/source. Ne supprimer aucune copie en état `Preparation`, `Ouverte`, `En revue`, `Approuvee` ou `Publication`. Une préparation interrompue peut laisser une copie partielle : la fermer puis la faire nettoyer par l'administrateur avant de recommencer.
+Le dump MariaDB conserve le schéma de toutes les tables. Les tables métier sont importées dans une seule transaction de lecture, y compris factures, lignes, écritures GL, mouvements de stock et séries. Le provisionneur utilise `mariadb-dump --ignore-table-data` pour les journaux et archives. Les commentaires des types du catalogue et de leurs pièces sont importés dans une deuxième lecture filtrée. Le réglage facultatif `articles_sessions.empty_tables` remplace la liste des journaux vidés. Les noms admissibles sont ceux de `JOURNAUX` dans `copie_allegee.py`. Une liste vide conserve ces journaux. Le filtre des commentaires s’applique toujours.
+
+Le manifeste rassemble les rattachements File et les champs Attach et Attach Image du catalogue, dont les photos d’articles, sources et illustrations de dossiers, PDF privés, marques, en-têtes et designs d’emballage. Une référence locale déjà absente est comptée. Les métadonnées File restent disponibles pour le renommage. La copie désindexe les empreintes des fichiers omis pour qu’un nouvel ajout puisse fournir ses propres octets. La publication exige le contenu de chaque fichier retenu dans la revue.
+
+Après l’ouverture, lire `private/articles-session/mesures.json` dans le nouveau site. Additionner `octets_base_estimes`, `octets_fichiers` et `octets_instantane` pour estimer l’occupation et relever `duree_secondes`, `fichiers` et `fichiers_absents`. Le champ base est l’estimation données + index de MariaDB. Le contrôle initial d’espace tient compte du dump temporaire, de la restauration et d’une marge. `minimum_free_bytes` permet d’imposer un plancher supplémentaire.
+
+### Photos et Documents produit
+
+Dans une nouvelle copie, `ajouter_images_article` et `definir_image_principale` préparent les photos. `preparer_dossier_produit`, `generer_fiches_techniques`, `corriger_document_produit` et `lancer_document_produit` utilisent les droits et les validations du studio. Suivre le dossier avec `suivre_documents_produit`. La revue attend la fin des traitements et donne le nom et la taille des fichiers. Les opérations portent sur les versions, leurs tables et leurs pièces privées. `telecharger_document_produit` renvoie le PDF de la copie pour relecture. Le reçu permet de contrôler ses octets à l’annulation.
+
+Pour une génération IA autorisée, renseigner dans `articles_sessions` le nom DNS exact du fournisseur dans `document_ai_host` et le chemin absolu d’un fichier privé (0600) contenant uniquement la clé dédiée dans `document_ai_key_file`. Le worker sait appeler un fournisseur compatible OpenAI Chat Completions en HTTPS sur le port 443, au chemin `/v1/chat/completions`. La requête et chaque destination sont contrôlées dans le client du traitement. Seul le chemin de la clé est transmis à la copie. Le suivi de consommation natif s’effectue dans sa base. L’aperçu, la correction d’une version et la composition locale de son PDF fonctionnent sans fournisseur. La publication transfère les octets déjà relus et n’engage aucun nouvel appel IA.
+
+### Rétention
+
+Le réglage `articles_sessions.retention_days` indique le nombre entier de jours de conservation. En attendant la décision de Wassim sur le défaut proposé de sept jours, l’absence de réglage suspend la purge. Le job quotidien et le bouton **Purger maintenant** appliquent le même filtre strict. Une session publiée se calcule depuis `published_at` (date de modification pour un ancien reçu sans ce champ). Une session abandonnée se calcule depuis sa dernière modification. Le bouton s’affiche pour un System Manager sur une session éligible. La base et le répertoire de la copie sont supprimés après contrôle d’identité. Le registre de sessions et les reçus restent consultables, y compris pour préparer une annulation.
+
+Sur `/sessions-articles`, un System Manager peut déplier **Copies sans session connue** pour lire leur nom, la date de modification du répertoire en UTC et le volume de ses fichiers. L’estimation de la base s’ajoute si le serveur du provisionneur peut la fournir. Cet inventaire est en lecture seule. La tâche de purge part exclusivement des sessions terminales enregistrées.
 
 Après une coupure de worker en état `Publication`, relancer le même outil avec la même empreinte, ou utiliser la fonction administrative `customization_app.sessions_articles.worker.recuperer_publications`. Le reçu source résout une publication déjà commise. En cas de conflit explicite avec la production, repartir d'une copie fraîche pour reprendre les changements concernés ; cette version ne propose pas de rebase automatique.
 

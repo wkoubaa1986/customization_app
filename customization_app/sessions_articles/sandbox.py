@@ -57,10 +57,25 @@ def before_job(**kwargs):
     if active():
         isolate_http()
         lock()
+        if kwargs.get("method") in {"aquaworld_ia.documents_produit.traitement.executer",
+                                   "customization_app.assistant_documents_produit.executer_lot"}:
+            frappe.throw("Lancer le traitement depuis un outil Documents produit de la session.", frappe.PermissionError)
 
 
 def isolate_http():
     import requests
+    import httpx
+    # Le SDK IA utilise HTTPX. La seule exception est le client privé construit
+    # par le worker Documents produit, dont chaque destination est vérifiée.
+    for cls in (httpx.Client, httpx.AsyncClient):
+        send = cls.send
+        if not getattr(send, "_articles_isolation", False):
+            def guarded(client, *args, _send=send, **kwargs):
+                if active() and not getattr(client, "_articles_document_client", False):
+                    raise frappe.PermissionError("Appel externe désactivé dans la copie Articles.")
+                return _send(client, *args, **kwargs)
+            guarded._articles_isolation = True
+            cls.send = guarded
     original = requests.sessions.Session.request
     if getattr(original, "_articles_isolation", False):
         return
@@ -77,6 +92,8 @@ def guard_document(doc, method=None, *args, **kwargs):
         return
     if doc.doctype in plan.DOCTYPES or doc.doctype == "File":
         ensure_catalogue_open()
+        if doc.doctype == "Dossier Produit" and doc.etat_traitement == "En attente" and doc.has_value_changed("token_traitement") and not frappe.flags.articles_document_tool:
+            frappe.throw("Lancer le traitement depuis un outil Documents produit de la session.", frappe.PermissionError)
         if method == "on_trash" and frappe.flags.articles_withdraw_document != (doc.doctype, doc.name):
             frappe.throw("La suppression n'est pas transférable dans une session Articles. Désactiver l'article ou conserver la pièce jointe.")
         if doc.doctype == "File" and not doc.is_new():
@@ -84,6 +101,8 @@ def guard_document(doc, method=None, *args, **kwargs):
             fields = ("file_url", "is_private", "attached_to_doctype", "attached_to_name", "attached_to_field")
             if any(doc.get(field) != old.get(field) for field in fields):
                 frappe.throw("Ajouter une nouvelle pièce jointe au lieu de déplacer un fichier existant.")
+    elif doc.doctype in {"Journal IA", "Observation Photo Produit"} and frappe.flags.articles_document_job:
+        ensure_catalogue_open()
     elif doc.doctype == "Deleted Document" and frappe.flags.articles_withdraw_document:
         return
     elif doc.doctype not in {"Comment", "Version", "Activity Log", "Access Log", "Error Log", "User", "Sessions",

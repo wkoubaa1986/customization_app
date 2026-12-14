@@ -1,0 +1,65 @@
+"""Passage des seuls travaux Documents produit du MCP au worker de la copie."""
+import base64
+from contextlib import nullcontext
+from unittest.mock import patch
+
+import frappe
+
+from customization_app import assistant_documents_produit as documents, assistant_medias as photos
+from customization_app.mcp_fichiers import FichierMCP
+from . import fournisseur, sandbox
+
+LOT = "customization_app.assistant_documents_produit.executer_lot"
+NATIF = "aquaworld_ia.documents_produit.traitement.executer"
+WORKER = "customization_app.sessions_articles.medias.traiter"
+
+
+def appeler(nom, arguments):
+    from customization_app.mcp_chatgpt import executer
+    frappe.only_for(("Assistant Articles", "Item Manager", "System Manager"))
+    module = photos if nom in photos.OUTILS else documents
+    enqueue = frappe.enqueue
+
+    def programmer(method, **kwargs):
+        if method in {LOT, NATIF}:
+            return enqueue(WORKER, traitement=method, session=frappe.conf.articles_session_id, **kwargs)
+        return enqueue(method, **kwargs)
+
+    previous = frappe.flags.articles_document_tool
+    frappe.flags.articles_document_tool = True
+    try:
+        with patch.object(frappe, "enqueue", programmer):
+            result = executer(getattr(module, nom), arguments)
+    finally:
+        frappe.flags.articles_document_tool = previous
+    if isinstance(result, FichierMCP):
+        return {"informations": result.informations, "blob": base64.b64encode(result.contenu).decode("ascii")}
+    return result
+
+
+def fichier_mcp(result, session):
+    infos = dict(result["informations"], session=session, environnement="SESSION DEV")
+    return FichierMCP(base64.b64decode(result["blob"], validate=True), infos["nom_fichier"],
+                      infos["uri"], infos["mime_type"], infos)
+
+
+def traiter(traitement, session, **kwargs):
+    if not sandbox.active() or session != frappe.conf.articles_session_id or traitement not in {NATIF, LOT}:
+        raise ValueError("Traitement Documents produit hors de la copie attendue.")
+    sandbox.ensure_catalogue_open()
+    action = kwargs.get("action")
+    ia = traitement == LOT or action in {"fiche", "manuel", "les_deux", "traduire", "photos", "variantes"}
+    frappe.flags.articles_document_job = True
+    try:
+        with fournisseur.client_document(frappe.conf.get("articles_document_ai") or {}) if ia else nullcontext():
+            return frappe.get_attr(traitement)(**kwargs)
+    except Exception:
+        # Une erreur de configuration précède le suivi d'erreur du worker natif.
+        frappe.db.rollback()
+        name = kwargs.get("dossier") or kwargs.get("name")
+        if frappe.db.get_value("Dossier Produit", name, "token_traitement") == kwargs["token"]:
+            from aquaworld_ia.documents_produit.traitement import _progres
+            _progres(name, kwargs["token"], "Traitement interrompu. Vérifier la configuration IA de la copie.", 100, "Échec")
+        raise
+    finally:
+        frappe.flags.articles_document_job = False

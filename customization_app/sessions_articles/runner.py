@@ -35,7 +35,10 @@ def sanitize(args):
                          ("Email Account", "enable_incoming"), ("WooCommerce Server", "enable_sync")):
         if frappe.db.table_exists(table) and frappe.db.has_column(table, field):
             frappe.db.sql(f"update `tab{table}` set `{field}`=0")
-    # Les anciens comptes de service copiés ne doivent pas garder de clé d'accès à cette copie.
+    if frappe.db.table_exists("Dossier Produit"):
+        frappe.db.sql("update `tabDossier Produit` set etat_traitement=NULL, token_traitement=NULL where etat_traitement in ('En attente','En cours')")
+    # Les clés IA de la source ne doivent pas devenir utilisables dans la copie.
+    frappe.db.delete("Singles", {"doctype": "AI Settings", "field": "openai_api_key"})
     user = args["user"]
     if not frappe.db.exists("User", user):
         raise ValueError("Le propriétaire de la session n'existe pas dans la source.")
@@ -57,7 +60,7 @@ def sanitize(args):
 def changes_in_copy():
     sandbox.lock()
     base = json.loads((directory() / "base.json").read_text())
-    current = catalogue.snapshot()
+    current = catalogue.snapshot("Document Produit" in base["links"])
     events = [{"old": r.ancien_code, "new": r.nouveau_code} for r in frappe.get_all(
         "Renommage Session Articles", fields=["ancien_code", "nouveau_code"], order_by="creation asc, name asc")]
     return plan.build(base, current, events)
@@ -65,6 +68,9 @@ def changes_in_copy():
 
 def review():
     sandbox.lock()
+    if (frappe.conf.get("articles_session_medias") and frappe.db.table_exists("Dossier Produit")
+            and frappe.db.exists("Dossier Produit", {"etat_traitement": ["in", ["En attente", "En cours"]]})):
+        raise ValueError("Un Document produit est en préparation. Attendre la fin du traitement avant la revue.")
     saved = unites.copy_state()
     if saved:
         result = unites.copy_review(saved)
@@ -105,6 +111,8 @@ def withdraw(identifier):
         for op in remaining["operations"]:
             if (op["doctype"], op["name"]) == (dt, name) and field in op.get("changes", {}):
                 value = op["changes"][field]["after"]
+        if dt == "Document Produit":
+            doc.flags.document_produit_interne = True
         _set_values(doc, {field: value})
         doc.save()
     if changes_in_copy() != remaining:
@@ -115,12 +123,18 @@ def withdraw(identifier):
 def image_files(changes):
     """Fichiers référencés par les valeurs du lot ; empreinte vérifiée à la publication."""
     import hashlib
+    from .copie_allegee import chemin_fichier
+    if "Document Produit" in changes.get("links", {}):
+        for op in changes["operations"]:
+            if op["doctype"] == "File" and op["action"] == "create":
+                if not (op["after"].get("file_url") or "").startswith(("/files/", "/private/files/")):
+                    raise ValueError("Joindre le fichier local pour que la revue puisse vérifier son empreinte.")
     urls = selection.urls_in_plan(changes)
     root = Path(frappe.get_site_path()).resolve()
     result = []
     for url in sorted(urls):
-        path = (root / (url.lstrip("/") if url.startswith("/private/") else "public" + url)).resolve()
-        if not path.is_relative_to(root) or not path.is_file():
+        path = chemin_fichier(root, url)
+        if path is None or not path.is_file():
             raise ValueError("Un fichier du lot est absent ou hors du site : " + url)
         result.append({"url": url, "sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "size": path.stat().st_size})
     return result
@@ -196,11 +210,16 @@ def execute(args):
         if args["tool"] in M.OUTILS_GARANTIES:
             frappe.set_user(args["user"])
             return _warranty_tool(args["tool"], args["arguments"])
-        if args["tool"] not in M.OUTILS_METIER:
+        if args["tool"] not in M.OUTILS_COPIE:
             raise ValueError("Outil inconnu.")
-        if M.OUTILS_METIER[args["tool"]][2]:
+        if M.OUTILS_COPIE[args["tool"]][2]:
             sandbox.ensure_catalogue_open()
         frappe.set_user(args["user"])
+        if args["tool"] in M.OUTILS_MEDIAS:
+            if not frappe.conf.get("articles_session_medias"):
+                raise ValueError("Ouvrir une nouvelle copie avec Documents produit pour utiliser ces outils.")
+            from .medias import appeler
+            return appeler(args["tool"], args["arguments"])
         frappe.flags.articles_session_image = args["tool"] == "image_article"
         return M._appeler_direct(args["tool"], args["arguments"])
     raise ValueError("Opération interne inconnue.")

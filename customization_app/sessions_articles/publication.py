@@ -1,6 +1,8 @@
 """Publication transactionnelle sur la source, sous les droits du validateur humain."""
 from __future__ import annotations
 
+from contextlib import contextmanager
+import re
 import hashlib
 import json
 import copy
@@ -11,6 +13,7 @@ import frappe
 
 from . import annulation, catalogue, plan, references, selection, unites
 from .service import internal, TECHNIQUES
+from .copie_allegee import chemin_fichier
 
 RECEIPT = "Publication Articles MCP"
 
@@ -21,7 +24,7 @@ def _fail(message, **details):
 
 
 def _live(changes):
-    signature, links = catalogue.schema()
+    signature, links = catalogue.schema("Document Produit" in changes.get("links", {}))
     documents = {dt: {} for dt in plan.DOCTYPES}
     identities = {dt: {} for dt in plan.DOCTYPES}
     targets = {(o["doctype"], o["name"]) for o in changes["operations"]}
@@ -60,9 +63,9 @@ def _file_hashes(snapshot):
         url = doc.get("file_url") or ""
         if not url.startswith(("/files/", "/private/files/")):
             continue
-        path = (root / (url.lstrip("/") if url.startswith("/private/") else "public" + url)).resolve()
+        path = chemin_fichier(root, url)
         result[name] = None
-        if path.is_relative_to(root) and path.is_file():
+        if path is not None and path.is_file():
             with path.open("rb") as stream:
                 result[name] = hashlib.file_digest(stream, "sha256").hexdigest()
     return result
@@ -102,10 +105,21 @@ def inverse_review(session, original_hash, user):
     for name, expected in audit["blobs"].items():
         if actual_files.get(name) != expected:
             errors.append({"doctype": "File", "name": name, "reason": "contenu modifié"})
+    for entry in audit.get("fichiers_revus", []):
+        path = chemin_fichier(Path(frappe.get_site_path()), entry["url"])
+        if path is not None and path.is_file() and path.stat().st_size == entry["size"]:
+            with path.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() == entry["sha256"]:
+                    continue
+        errors.append({"doctype": "File", "name": entry["url"], "reason": "contenu modifié"})
     if errors:
         summary = ", ".join(f"{e.get('doctype', 'Schéma')} {e.get('name', '')}" for e in errors)
         _fail("Annulation refusée. Conflits avec le reçu : " + summary, conflits=errors)
+    media = annulation.media_obstacles(audit, lambda dt, name, projected: references.obstacle(
+        dt, name, audit.get("comments", {}).get(dt, {}).get(name), projected=projected))
     def obstacle(dt, name):
+        if (dt, name) in media:
+            return media[dt, name]
         return references.obstacle(dt, name, audit.get("comments", {}).get(dt, {}).get(name))
     changes, obstacles = annulation.build(audit, obstacle)
     conflicts = plan.conflicts(changes, live)
@@ -127,6 +141,74 @@ def _ordered_creations(operations):
             yield pending.pop(key)
 
 
+@contextmanager
+def _attachment_hooks(operations, comments):
+    """Les File nommés du lot assurent eux-mêmes le rattachement natif."""
+    from frappe.core.doctype.file import utils
+    from frappe.core.doctype.file.file import File
+    from frappe.model.document import Document
+    explicit = {(v.get("attached_to_doctype"), v.get("attached_to_name"), v.get("file_url"))
+                for op in operations if op["doctype"] == "File" and op["action"] == "create"
+                for v in [op["after"]]}
+    deleting = {(o["doctype"], o["name"]) for o in operations if o["action"] == "delete"}
+    native_attach, native_note = utils.attach_files_to_document, Document.add_comment
+    native_file_note = File.add_comment_in_reference_doc
+
+    def attach(doc, event):
+        managed = {df.fieldname: doc.get(df.fieldname) for df in doc.meta.fields
+                   if df.fieldtype in {"Attach", "Attach Image"}
+                   and (doc.doctype, doc.name, doc.get(df.fieldname)) in explicit}
+        try:
+            for field in managed:
+                doc.set(field, None)
+            native_attach(doc, event)
+        finally:
+            doc.update(managed)
+
+    def note(doc, *args, **kwargs):
+        record = native_note(doc, *args, **kwargs)
+        if record.comment_type == "Attachment" and doc.doctype in {"Document Produit", "Dossier Produit"}:
+            comments.setdefault(doc.doctype, {}).setdefault(doc.name, []).append(record.name)
+        return record
+
+    def file_note(doc, kind, value):
+        if kind != "Attachment Removed" or (doc.attached_to_doctype, doc.attached_to_name) not in deleting:
+            return native_file_note(doc, kind, value)
+
+    with patch.object(utils, "attach_files_to_document", attach), patch.object(Document, "add_comment", note), \
+            patch.object(File, "add_comment_in_reference_doc", file_note):
+        yield
+
+
+def _delete_media(ops):
+    deletes = [o for o in ops if o["action"] == "delete"]
+    if not any(o["doctype"] in {"Dossier Produit", "Document Produit"} for o in deletes):
+        return deletes
+    # Rompre uniquement les références Attach des documents explicitement
+    # destinés à disparaître. Elles sont restaurées au rollback en cas de refus.
+    for op in deletes:
+        if op["doctype"] == "Document Produit":
+            fields = {k: None for k in ("pdf", "source_latex", "archive_latex") if op["before"].get(k)}
+            if fields:
+                frappe.db.set_value(op["doctype"], op["name"], fields, update_modified=False)
+        elif op["doctype"] == "Dossier Produit":
+            for child in ("Dossier Produit Source", "Dossier Produit Image"):
+                frappe.db.delete(child, {"parenttype": "Dossier Produit", "parent": op["name"]})
+    order = _ordered_creations([dict(o, action="create", after=o["before"]) for o in deletes])
+    return list(reversed(list(order)))
+
+
+def _serie_produit(dt, name):
+    prefix = "DOC-P" if dt == "Document Produit" else "DPR"
+    match = re.fullmatch(rf"({prefix}-[0-9]{{4}}-)([0-9]{{5,}})", name)
+    if match:
+        # insert(set_name=...) conserve les liens de la copie. Réserver aussi ce
+        # numéro sur la source pour que sa prochaine création native reste libre.
+        frappe.db.sql("""INSERT INTO tabSeries (name, current) VALUES (%s, %s)
+                         ON DUPLICATE KEY UPDATE current=GREATEST(current, VALUES(current))""",
+                      (match[1], int(match[2])))
+
+
 def _copy_files(args, created):
     source = Path(args["session_directory"]).resolve()
     marker = json.loads((source / "site_config.json").read_text())
@@ -137,9 +219,8 @@ def _copy_files(args, created):
         url = entry["url"]
         if not url.startswith(("/files/", "/private/files/")):
             _fail("URL de pièce jointe non locale.")
-        relative = url.lstrip("/") if url.startswith("/private/") else "public" + url
-        original, target = (source / relative).resolve(), (root / relative).resolve()
-        if not original.is_relative_to(source) or not target.is_relative_to(root):
+        original, target = chemin_fichier(source, url), chemin_fichier(root, url)
+        if original is None or target is None:
             _fail("Pièce jointe hors du site.")
         content = original.read_bytes()
         if len(content) != entry["size"] or hashlib.sha256(content).hexdigest() != entry["sha256"]:
@@ -150,8 +231,8 @@ def _copy_files(args, created):
             continue
         target.parent.mkdir(parents=True, exist_ok=True)
         with target.open("xb") as output:
+            created.append((url, target))
             output.write(content)
-        created.append((url, target))
 
 
 def _set_values(doc, values):
@@ -270,6 +351,23 @@ def publish(args):
             _fail("Opération hors du catalogue autorisé.")
         if any(o["doctype"] == "File" and o["action"] != ("delete" if inverse else "create") for o in changes["operations"]):
             _fail("Une pièce jointe existante ne se déplace pas dans un lot.")
+        if not inverse:
+            verified_urls = {f["url"] for f in review.get("files", [])}
+            for op in changes["operations"]:
+                if op["doctype"] == "Document Produit":
+                    fields = op.get("after") or {k: v["after"] for k, v in op.get("changes", {}).items()}
+                    for field in ("pdf", "source_latex", "archive_latex"):
+                        if fields.get(field) and not fields[field].startswith("/private/files/"):
+                            _fail("Les documents générés doivent rester dans les fichiers privés du site.")
+                if op["doctype"] == "File":
+                    values = op["after"]
+                    if "Document Produit" in changes.get("links", {}) and values.get("file_url") not in verified_urls:
+                        _fail("L’empreinte de la nouvelle pièce jointe manque dans la revue.")
+                    if values.get("attached_to_doctype") not in catalogue.PIECES or not values.get("attached_to_name"):
+                        _fail("Rattachement de fichier hors du catalogue.")
+                    if values["attached_to_doctype"] == "Document Produit" and not (
+                            values.get("is_private") and values.get("file_url", "").startswith("/private/files/")):
+                        _fail("Les fichiers d’un Document produit doivent être privés.")
         before = _live(changes)
         conflicts = plan.conflicts(changes, before)
         if conflicts:
@@ -279,29 +377,45 @@ def publish(args):
             if not inverse:
                 _copy_files(args, created_files)
             comments = {}
-            targets = {"renames": changes["renames"], "operations": [
+            targets = {"links": changes.get("links", {}), "renames": changes["renames"], "operations": [
                 {"doctype": op["doctype"], "name": op["name"]} for op in changes["operations"]]}
             # Un hook qui tente un commit intermédiaire doit faire échouer le lot, pas le publier partiellement.
-            with patch.object(frappe.db, "commit", side_effect=RuntimeError("Commit intermédiaire interdit pendant la publication")):
+            with patch.object(frappe.db, "commit", side_effect=RuntimeError("Commit intermédiaire interdit pendant la publication")), \
+                    _attachment_hooks(changes["operations"], comments):
                 for rename in changes["renames"]:
                     frappe.rename_doc("Item", rename["old"], rename["new"], merge=False,
                                       show_alert=False, rebuild_search=False)
+                dossiers = []
                 for operation in list(_ordered_creations(changes["operations"])) + [o for o in changes["operations"] if o["action"] == "update"]:
                     dt, name = operation["doctype"], operation["name"]
                     new = operation["action"] == "create"
                     doc = frappe.new_doc(dt) if new else frappe.get_doc(dt, name, for_update=True)
                     doc.check_permission("create" if new else "write")
                     values = operation["after"] if new else {k: v["after"] for k, v in operation["changes"].items()}
+                    if dt == "Document Produit":
+                        doc.flags.document_produit_interne = True
+                    if new and dt in {"Document Produit", "Dossier Produit"}:
+                        _serie_produit(dt, name)
+                    if new and dt == "Dossier Produit":
+                        # Un dossier peut choisir un fichier du même lot. Sa
+                        # validation exige que le File soit déjà lisible.
+                        pieces = {k: values[k] for k in ("sources", "images") if values.get(k)}
+                        if pieces:
+                            dossiers.append((name, pieces))
+                            values = {k: v for k, v in values.items() if k not in pieces}
                     _set_values(doc, values)
                     if dt == "File" and new:
                         _prepare_attachment(doc)
                     doc.insert(set_name=name) if new else doc.save()
                     note = doc.add_comment("Comment", text="Publication de la session Articles " + args["session"])
                     if new:
-                        comments.setdefault(dt, {})[name] = note.name
-                for op in changes["operations"]:
-                    if op["action"] == "delete":
-                        references.delete_unreferenced(op["doctype"], op["name"], op.get("publication_comment"))
+                        comments.setdefault(dt, {}).setdefault(name, []).append(note.name)
+                for name, pieces in dossiers:
+                    dossier = frappe.get_doc("Dossier Produit", name, for_update=True)
+                    _set_values(dossier, pieces)
+                    dossier.save(ignore_version=True)
+                for op in _delete_media(changes["operations"]):
+                    references.delete_unreferenced(op["doctype"], op["name"], op.get("publication_comment"))
                 # Vérifier aussi les effets des hooks sur les autres documents du lot.
                 for operation in changes["operations"]:
                     if operation["action"] == "delete":
@@ -345,7 +459,7 @@ def publish(args):
                 else:
                     after = _live(targets)
                     stored["audit"] = dict(before=before, after=after, targets=targets, renames=changes["renames"],
-                                           blobs=_file_hashes(after), comments=comments)
+                                           blobs=_file_hashes(after), comments=comments, fichiers_revus=review.get("files", []))
                 _receipt(args, stored)
             if changes["renames"]:
                 frappe.enqueue("frappe.utils.global_search.rebuild_for_doctype", doctype="Item", enqueue_after_commit=True)

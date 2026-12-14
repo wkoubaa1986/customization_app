@@ -10,6 +10,12 @@
     <input name="titre" class="form-control" maxlength="140" required placeholder="Nom du travail à préparer" aria-label="Nom de la session">
     <button class="btn btn-primary" type="submit">Nouvelle session</button>
   </form>
+  {% if gestionnaire %}
+  <details id="as-orphans">
+    <summary>Copies sans session connue</summary>
+    <ul></ul>
+  </details>
+  {% endif %}
   <section id="as-detail" hidden>
     <h2 id="as-title"></h2>
     <p id="as-status"></p>
@@ -30,7 +36,7 @@
         <tbody></tbody>
       </table>
     </div>
-    <p id="as-files"></p>
+    <div id="as-files"></div>
   </section>
 </main>
 <script src="/assets/customization_app/js/sessions_articles.js"></script>

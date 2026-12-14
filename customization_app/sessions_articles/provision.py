@@ -10,8 +10,11 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+import time
 
 import pymysql
+
+from . import copie_allegee as copie
 
 
 def _json(path):
@@ -53,43 +56,68 @@ def run(args, **kwargs):
         raise RuntimeError("Échec du provisionnement : " + Path(args[0]).name + " (" + str(result.returncode) + ").")
 
 
-def check_capacity(root, source_root, source_site, source, cfg):
+def check_capacity(root, source, cfg):
     """Estimation conservatrice : dump, fichiers, base restaurée et marge d'indexation."""
     connection = pymysql.connect(host=source.get("db_host", "127.0.0.1"), port=int(source.get("db_port", 3306)),
                                  user=source.get("db_user", source["db_name"]), password=source["db_password"],
-                                 connect_timeout=15)
+                                 database=source["db_name"], connect_timeout=15)
     try:
         with connection.cursor() as cursor:
-            cursor.execute("select coalesce(sum(data_length + index_length), 0) from information_schema.tables where table_schema=%s",
-                           (source["db_name"],))
+            ignored = tuple(sorted(copie.journaux(cfg) | {"tabComment"}))
+            cursor.execute("""SELECT COALESCE(SUM(data_length + index_length), 0)
+                              FROM information_schema.tables WHERE table_schema=%s AND table_name NOT IN %s""",
+                           (source["db_name"], ignored))
             database_bytes = int(cursor.fetchone()[0])
+            cursor.execute("SELECT COALESCE(SUM(file_size), 0) FROM tabFile WHERE attached_to_doctype IN %s",
+                           (copie.CATALOGUE,))
+            file_bytes = int(cursor.fetchone()[0])
     finally:
         connection.close()
-    file_bytes = 0
-    for folder in ("public/files", "private/files"):
-        path = source_root / "sites" / source_site / folder
-        if path.exists():
-            result = subprocess.run(["du", "-sbL", str(path)], capture_output=True, text=True, check=True, timeout=120)
-            file_bytes += int(result.stdout.split()[0])
-    required = max(int(cfg.get("minimum_free_bytes", 20 * 1024 ** 3)),
-                   int(1.5 * (2 * database_bytes + file_bytes)) + 5 * 1024 ** 3)
+    required = max(int(cfg.get("minimum_free_bytes", 0)),
+                   int(1.5 * (2 * database_bytes + file_bytes)) + 2 * 1024 ** 3)
     if shutil.disk_usage(root).free < required:
         raise ValueError("Espace disque insuffisant : prévoir au moins " + str(round(required / 1024 ** 3, 1)) + " Gio libres pour cette copie.")
 
 
+def lire_admin(cfg):
+    admin_path = Path(cfg["db_admin_file"])
+    if admin_path.stat().st_mode & 0o077:
+        raise ValueError("Le fichier de provisionnement doit être privé (permissions 0600).")
+    return _json(admin_path)
+
+
+def nom_site(session, cfg):
+    site = "articles-" + session.lower() + cfg.get("site_suffix", ".localhost")
+    if not re.fullmatch(r"articles-as-[a-f0-9]{24}(?:\.[a-zA-Z0-9-]+)*", site):
+        raise ValueError("Suffixe des sites de session invalide.")
+    return site
+
+
+def site_interrompu(doc, cfg):
+    from .worker import bench
+    site = nom_site(doc.name, cfg)
+    path = bench() / "sites" / site
+    marker = path / "site_config.json"
+    if path.is_symlink() or marker.is_symlink() or not marker.is_file():
+        return None
+    values = _json(marker)
+    if values.get("articles_session_id") == doc.name and values.get("articles_session_source") == doc.site_source:
+        return site
+    return None
+
+
 def create(doc, cfg):
+    import frappe
     from .worker import bench, rpc
+    start = time.monotonic()
     root = bench()
     source_root = Path(cfg.get("source_bench") or root).resolve()
     source_site = cfg["source_site"]
     source = site_config(source_root, source_site)
-    admin_path = Path(cfg["db_admin_file"])
-    if admin_path.stat().st_mode & 0o077:
-        raise ValueError("Le fichier de provisionnement doit être privé (permissions 0600).")
-    admin = _json(admin_path)
-    site = "articles-" + doc.name.lower() + cfg.get("site_suffix", ".localhost")
-    if not re.fullmatch(r"articles-as-[a-f0-9]{24}(\.[a-zA-Z0-9.-]+)?", site):
-        raise ValueError("Suffixe des sites de session invalide.")
+    if source.get("articles_session_id"):
+        raise ValueError("La source configurée doit être le catalogue de référence.")
+    admin = lire_admin(cfg)
+    site = nom_site(doc.name, cfg)
     destination = root / "sites" / site
     if destination.exists():
         marker = _json(destination / "site_config.json")
@@ -98,10 +126,13 @@ def create(doc, cfg):
         # Un job perdu après la fin du provisionnement se reprend sans recréer sa base.
         if (destination / "private/articles-session/base.json").exists():
             status = rpc(site, "status", session=doc.name)
+            if marker.get("maintenance_mode"):
+                marker["maintenance_mode"] = 0
+                write_json(destination / "site_config.json", marker)
             return site, status["snapshot_at"]
         raise ValueError("Une préparation interrompue existe. Abandonner cette session et en ouvrir une nouvelle.")
     # Le quota est vérifié avant toute copie ; conserver une marge pour la base et ses index.
-    check_capacity(root, source_root, source_site, source, cfg)
+    check_capacity(root, source, cfg)
     destination.mkdir(mode=0o700)
     for folder in ("public/files", "private/files", "private/backups", "private/articles-session", "logs"):
         (destination / folder).mkdir(parents=True, exist_ok=True)
@@ -112,10 +143,12 @@ def create(doc, cfg):
                      "db_name": db_name, "db_password": db_password,
                      "developer_mode": 1, "pause_scheduler": 1, "disable_scheduler": 1,
                      "mute_emails": 1, "disable_email": 1, "server_script_enabled": source.get("server_script_enabled", 0),
-                     "maintenance_mode": 1, "articles_session_id": doc.name,
+                     "maintenance_mode": 1, "articles_session_medias": 1, "articles_session_id": doc.name,
                      "articles_session_source": source_site, "articles_session_snapshot_at": snapshot_at,
                      "articles_sessions": {"enabled": False}, "assistant_catalogue_dev": 0,
                      "host_name": cfg["url_template"].format(site=site)}
+    configuration["articles_document_ai"] = {key: cfg[key] for key in ("document_ai_host", "document_ai_key_file") if key in cfg}
+    configuration["articles_session_coordinator"] = frappe.local.site
     write_json(destination / "site_config.json", configuration)
     connection = pymysql.connect(host=admin["host"], port=admin.get("port", 3306), user=admin["user"], password=admin["password"], autocommit=True)
     try:
@@ -123,6 +156,12 @@ def create(doc, cfg):
             cursor.execute(f"CREATE DATABASE `{db_name}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
             cursor.execute(f"CREATE USER '{db_name}'@'%%' IDENTIFIED BY %s", (db_password,))
             cursor.execute(f"GRANT ALL PRIVILEGES ON `{db_name}`.* TO '{db_name}'@'%'")
+            # Cette preuve reste disponible même si l'import ou la désinfection
+            # échoue avant la création du miroir Session Articles MCP.
+            cursor.execute(f"CREATE TABLE `{db_name}`.__articles_copy_owner "
+                           "(session_id varchar(64) PRIMARY KEY, site varchar(255), coordinator varchar(255))")
+            cursor.execute(f"INSERT INTO `{db_name}`.__articles_copy_owner VALUES (%s,%s,%s)",
+                           (doc.name, site, frappe.local.site))
     finally:
         connection.close()
     work = destination / "private/articles-session"
@@ -130,19 +169,38 @@ def create(doc, cfg):
     target_client = client_config(admin, work)
     dump = work / "snapshot.sql"
     try:
+        common = ["mariadb-dump", "--defaults-extra-file=" + str(source_client), "--skip-ssl",
+                  "--single-transaction", "--quick", "--skip-lock-tables", "--skip-comments"]
+        database = source["db_name"]
+        ignored = sorted(copie.journaux(cfg) | {"tabComment"})
         with dump.open("wb") as stream:
-            run(["mariadb-dump", "--defaults-extra-file=" + str(source_client), "--skip-ssl",
-                 "--single-transaction", "--quick", "--skip-lock-tables", "--skip-comments", source["db_name"]],
+            run([*common, *["--ignore-table-data=" + database + "." + t for t in ignored], database],
                 stdout=stream, timeout=3600)
+            types = ", ".join("'" + t + "'" for t in copie.CATALOGUE)
+            where = ("reference_doctype IN (" + types + ") OR (reference_doctype='File' AND reference_name IN "
+                     "(SELECT name FROM tabFile WHERE attached_to_doctype IN (" + types + ")))")
+            run([*common, "--no-create-info", "--skip-triggers", "--where=" + where,
+                 database, "tabComment"], stdout=stream, timeout=300)
         with dump.open("rb") as stream:
             run(["mariadb", "--defaults-extra-file=" + str(target_client), "--skip-ssl", db_name],
                 stdin=stream, stdout=subprocess.DEVNULL, timeout=3600)
-        for folder in ("public/files", "private/files"):
-            original = source_root / "sites" / source_site / folder
-            if original.exists():
-                # Reflinks indépendants si le disque le permet. Jamais de hardlinks modifiables partagés.
-                run(["cp", "-aL", "--reflink=auto", str(original) + "/.", str(destination / folder)], timeout=3600)
+        restored = pymysql.connect(host=admin["host"], port=admin.get("port", 3306), user=db_name,
+                                   password=db_password, database=db_name)
+        try:
+            with restored.cursor() as cursor:
+                urls = copie.urls_catalogue(cursor)
+                mesures = copie.copier_fichiers(source_root / "sites" / source_site, destination, urls)
+                copie.desindexer_fichiers_absents(cursor, destination)
+                restored.commit()
+                cursor.execute("""SELECT COALESCE(SUM(data_length + index_length),0)
+                                  FROM information_schema.tables WHERE table_schema=DATABASE()""")
+                db_bytes = int(cursor.fetchone()[0])
+        finally:
+            restored.close()
         rpc(site, "sanitize", session=doc.name, user=doc.owner, snapshot_at=snapshot_at, timeout=1800)
+        mesures.update(octets_base_estimes=db_bytes, octets_instantane=(work / "base.json").stat().st_size,
+                       duree_secondes=round(time.monotonic() - start, 1))
+        write_json(work / "mesures.json", mesures)
         configuration["maintenance_mode"] = 0
         write_json(destination / "site_config.json", configuration)
         return site, snapshot_at

@@ -23,16 +23,16 @@ def actif():
 
 
 def liste():
-    from customization_app.mcp_articles import OUTILS_METIER
+    from customization_app.mcp_articles import OUTILS_COPIE
     mode_sessions = T.enabled()
     catalogue = {k: v for k, v in OUTILS.items() if k not in T.OUTILS_NON_TRANSFERABLES
-                 and not (k in set(C.OUTILS) | set(P.OUTILS) | set(F.OUTILS) and v[2] and k not in OUTILS_METIER)} if mode_sessions else {k: v for k, v in OUTILS.items() if k not in T.OUTILS}
+                 and not (k in C.OUTILS and v[2] and k not in OUTILS_COPIE)} if mode_sessions else {k: v for k, v in OUTILS.items() if k not in T.OUTILS}
     outils = V.avec_jeton(A.outils_mcp(catalogue))
     for outil in outils:
         ecriture = OUTILS[outil["name"]][2]
         outil["annotations"] = {"readOnlyHint": not ecriture, "destructiveHint": bool(ecriture),
                                 "openWorldHint": outil["name"] in {"image_article", "creer_rendez_vous", "ajouter_images_article", "generer_fiches_techniques", "lancer_document_produit"}}
-        if T.enabled() and outil["name"] in OUTILS_METIER and outil["name"] != "moi":
+        if mode_sessions and outil["name"] in OUTILS_COPIE and outil["name"] != "moi":
             outil["inputSchema"]["properties"]["session"] = {"type": "string", "description": "Session Articles isolée"}
             if outil["name"] not in D.OUTILS:
                 outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]
@@ -45,12 +45,12 @@ def appeler(nom, arguments):
         frappe.throw("Le catalogue combiné est réservé au site DEV configuré.")
     if nom not in OUTILS:
         frappe.throw("Outil inconnu.")
-    from customization_app.mcp_articles import OUTILS_METIER
-    if nom in T.OUTILS or (T.enabled() and nom in OUTILS_METIER and nom != "moi"):
+    from customization_app.mcp_articles import OUTILS_COPIE
+    if nom in T.OUTILS or (T.enabled() and nom in OUTILS_COPIE and nom != "moi"):
         return T.dispatch(nom, arguments)
     if nom in D.OUTILS:
         return executer(D.detecter_erreurs_catalogue, arguments)
-    if T.enabled() and nom in set(C.OUTILS) | set(P.OUTILS) | set(F.OUTILS) and OUTILS[nom][2]:
+    if T.enabled() and nom in C.OUTILS and OUTILS[nom][2]:
         frappe.throw("Cette écriture doit passer par le catalogue de la session Articles ; elle n'est pas encore transférable dans un lot.")
     if nom == "moi":
         identite = executer(A.moi, arguments)

@@ -111,6 +111,8 @@ class TestPlugin(unittest.TestCase):
             module = M.T if nom in M.T.OUTILS else C if nom in M.OUTILS_CATALOGUE else S if nom in S.OUTILS else E if nom in E.OUTILS else R
             if nom in M.OUTILS_GARANTIES:
                 module = garanties
+            elif nom in M.OUTILS_MEDIAS:
+                module = M.F if nom in M.F.OUTILS else M.P
             elif nom in M.D.OUTILS:
                 module = M.D
             signature = inspect.signature(getattr(module, nom))

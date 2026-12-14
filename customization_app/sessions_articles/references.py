@@ -7,8 +7,8 @@ from frappe.model.rename_doc import get_link_fields
 
 
 def outgoing(dt, values):
-    if dt == "File" and values.get("attached_to_doctype") == "Item" and values.get("attached_to_name"):
-        yield "Item", values["attached_to_name"]
+    if dt == "File" and values.get("attached_to_doctype") and values.get("attached_to_name"):
+        yield values["attached_to_doctype"], values["attached_to_name"]
     for df in frappe.get_meta(dt).fields:
         value = values.get(df.fieldname)
         if df.fieldtype == "Link" and value:
@@ -40,7 +40,7 @@ def _incoming(dt, name):
             yield ref, {field: url}
 
 
-def obstacle(dt, name, publication_comment=None, lock=False):
+def obstacle(dt, name, publication_comment=None, lock=False, projected=None):
     """Le commentaire de traçabilité du reçu est identifié à l'insertion. Toute autre référence bloque."""
     for ref, filters in _incoming(dt, name):
         meta = frappe.get_meta(ref)
@@ -51,10 +51,15 @@ def obstacle(dt, name, publication_comment=None, lock=False):
             if all(values.get(field) == value for field, value in filters.items()):
                 return ref
         elif all(frappe.db.has_column(ref, field) for field in filters):
+            excluded = {n for (t, n), previous in (projected or {}).items() if t == ref
+                        and (previous is None or any(previous.get(k) != v for k, v in filters.items()))}
             if ref == dt:
-                filters["name"] = ["!=", name]
+                excluded.add(name)
             if ref == "Comment" and publication_comment:
-                filters["name"] = ["!=", publication_comment]
+                excluded.update([publication_comment] if isinstance(publication_comment, str) else publication_comment)
+            if excluded:
+                filters = dict(filters, name=["!=", next(iter(excluded))] if len(excluded) == 1
+                               else ["not in", sorted(excluded)])
             found = frappe.db.get_value(ref, filters, "name", for_update=lock, order_by="name")
             if found:
                 return f"{ref} {found}"

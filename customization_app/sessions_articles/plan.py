@@ -6,7 +6,7 @@ import hashlib
 import json
 
 
-DOCTYPES = ("UOM", "Brand", "Item Group", "Item Attribute", "Price List", "Item", "Product Bundle", "Item Price", "Pricing Rule", "File", "Garantie Produit")
+DOCTYPES = ("UOM", "Brand", "Item Group", "Item Attribute", "Price List", "Item", "Product Bundle", "Item Price", "Pricing Rule", "File", "Garantie Produit", "Dossier Produit", "Document Produit")
 IGNORE = frozenset({"doctype", "creation", "modified", "modified_by", "owner", "docstatus", "idx",
                     "parent", "parenttype", "parentfield", "lft", "rgt", "old_parent", "__onload"})
 ITEM_CALCULES = frozenset({"valuation_rate", "last_purchase_rate", "total_projected_qty", "opening_stock"})
@@ -68,6 +68,8 @@ def renamed_snapshot(snapshot, renames):
         for doctype, records in docs.items():
             for doc in records.values():
                 for field in links.get(doctype, {}).get("fields", []):
+                    if doctype == "File" and field == "attached_to_name" and doc.get("attached_to_doctype") != "Item":
+                        continue
                     if doc.get(field) == old:
                         doc[field] = new
                 for table, fields in links.get(doctype, {}).get("tables", {}).items():

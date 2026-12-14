@@ -91,6 +91,22 @@ def select(changes, ids, references):
     missing = {(line["doctype"], line["name"]) for line in omitted if line["kind"] in {"create", "rename"}}
     absent_files = {line["after"]["file_url"] for line in omitted if line["kind"] == "create"
                     and line["doctype"] == "File" and line["after"].get("file_url")}
+    deleting = {(line["doctype"], line["name"]) for line in all_lines
+                if line["kind"] == "delete" and line["id"] in chosen}
+    if deleting:
+        deleting_urls = {line["before"]["file_url"] for line in all_lines if line["kind"] == "delete"
+                         and line["doctype"] == "File" and line["id"] in chosen and line["before"].get("file_url")}
+        for line in omitted:
+            dt, value = line["doctype"], line["before"]
+            if line["kind"] == "row":
+                value = {line["field"]: [value] if value else []}
+            elif line["kind"] == "field":
+                value = {line["field"]: value}
+            elif line["kind"] != "delete":
+                continue
+            if deleting.intersection(references(dt, value)) or deleting_urls.intersection(file_urls(value)):
+                raise ValueError(f"{dt} {line['name']} conserverait une référence à une suppression. "
+                                 "Garder aussi son annulation ou écarter la suppression.")
     for op in changes["operations"]:
         dt, name = op["doctype"], op["name"]
         kept = groups.get((dt, name, False))
@@ -132,8 +148,17 @@ def file_urls(value):
 
 
 def urls_in_plan(changes):
-    return {url for op in changes["operations"]
-            for url in file_urls(op.get("after") or {k: v["after"] for k, v in op.get("changes", {}).items()})}
+    urls = set()
+    legacy = "Document Produit" not in changes.get("links", {})
+    for op in changes["operations"]:
+        if op["action"] == "create":
+            urls.update(file_urls(op["after"]))
+        for values in op.get("changes", {}).values():
+            # Une ligne enfant ancienne peut référencer un fichier historique
+            # absent. Seules les références introduites par ce champ voyagent.
+            before = set() if legacy else set(file_urls(values["before"]))
+            urls.update(set(file_urls(values["after"])) - before)
+    return urls
 
 
 def project(result, ids):

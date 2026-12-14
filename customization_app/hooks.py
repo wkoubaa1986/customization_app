@@ -942,6 +942,7 @@ fixtures = [
 scheduler_events = {
     # Tâche lourde exécutée une fois par jour (heure gérée par Frappe)
     "daily_long": [
+        "customization_app.sessions_articles.purge.quotidienne",
         "customization_app.Maintenance.update_schedule.run_cron",
         # Optimisation des tournées : positions des adresses nouvelles (lien Google Maps, sinon texte).
         "customization_app.tournee_optimisation.geocodage_quotidien",

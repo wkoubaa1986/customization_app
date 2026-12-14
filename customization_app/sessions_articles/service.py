@@ -75,6 +75,9 @@ def view(doc, details=False):
               "message": doc.last_error or None,
               "peut_valider": frappe.session.user not in TECHNIQUES and "System Manager" in frappe.get_roles(),
               "peut_partager": frappe.session.user == doc.owner or "System Manager" in frappe.get_roles()}
+    if doc.site_session and doc.etat in TERMINES and "System Manager" in frappe.get_roles():
+        from .purge import retention, eligible
+        result["peut_purger"] = eligible(doc, retention(config()), now_datetime())
     if doc.site_session and doc.etat not in {"Preparation", "Erreur", "Abandonnee"}:
         result["url_dev"] = get_url("/api/method/customization_app.sessions_articles.service.ouvrir_dev?session=" + doc.name)
     if doc.review_json:
@@ -320,13 +323,19 @@ def reprendre_session_articles(session):
 @frappe.whitelist(methods=["POST"])
 def abandonner_session_articles(session):
     doc = load(session, lock=True)
+    if doc.etat == "Abandonnee":
+        return view(doc)
     if doc.etat == "Publication":
         frappe.throw("Attendre le résultat de la publication avant de fermer la session.")
     if doc.etat == "Publiee":
         frappe.throw("Cette session est déjà publiée.")
     if doc.site_session:
         call_worker(doc, "freeze", review_hash="abandonnee")
-    save(doc, etat="Abandonnee")
+    site = doc.site_session
+    if not site and doc.etat in {"Preparation", "Erreur"}:
+        from .provision import site_interrompu
+        site = site_interrompu(doc, config())
+    save(doc, etat="Abandonnee", site_session=site)
     return view(doc)
 
 
@@ -349,7 +358,7 @@ def ouvrir_dev(session):
     if frappe.session.user in TECHNIQUES:
         frappe.throw("Se connecter avec son compte ERPNext pour ouvrir la copie.", frappe.PermissionError)
     doc = load(session)
-    if doc.etat not in {"Ouverte", "En revue", "Approuvee", "Publiee"}:
+    if not doc.site_session or doc.etat not in {"Ouverte", "En revue", "Approuvee", "Publiee"}:
         frappe.throw("La copie n'est pas disponible.")
     result = call_worker(doc, "login", user=frappe.session.user)
     url = config()["url_template"].format(site=doc.site_session).rstrip("/")
@@ -383,6 +392,9 @@ def dispatch(nom, arguments):
     if writing and doc.etat != "Ouverte":
         frappe.throw("Cette session est en revue ou figée. Reprendre la session avant toute nouvelle modification.")
     result = call_worker(doc, "tool", tool=nom, arguments=args, user=frappe.session.user, writing=writing)
+    if nom == "telecharger_document_produit" and "blob" in result:
+        from .medias import fichier_mcp
+        return fichier_mcp(result, doc.name)
     if nom == "detecter_erreurs_catalogue":
         for anomalie in result["anomalies"]:
             proposition = anomalie["proposition"]

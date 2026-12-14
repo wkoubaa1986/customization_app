@@ -1,6 +1,7 @@
 """Orchestration hors requête web. Chaque site s'exécute dans son propre processus Frappe."""
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -48,22 +49,49 @@ def source_rpc(operation, **args):
     return rpc(cfg["source_site"], operation, bench_path=cfg.get("source_bench"), **args)
 
 
+@contextmanager
+def verrou_preparation(session):
+    # La création du site et la purge se déroulent hors de la transaction du
+    # coordinateur. Un abandon peut survenir pendant que le dump est en cours.
+    key = "articles-prep:" + session
+    acquired = frappe.db.sql("SELECT GET_LOCK(%s, 0)", (key,))[0][0] == 1
+    try:
+        yield acquired
+    finally:
+        if acquired:
+            frappe.db.sql("SELECT RELEASE_LOCK(%s)", (key,))
+
+
 def preparer(session):
-    from .provision import create
+    with verrou_preparation(session) as acquired:
+        if acquired:
+            _preparer(session)
+
+
+def _preparer(session):
+    from .provision import create, site_interrompu
     doc = frappe.get_doc(DT, session)
     if doc.etat != "Preparation":
         return
     try:
         site, snapshot_at = create(doc, config())
-        doc.reload()
+        doc = frappe.get_doc(DT, session, for_update=True)
         if doc.etat != "Preparation":
             rpc(site, "freeze", session=doc.name, review_hash="abandonnee")
+            if doc.etat == "Abandonnee":
+                save(doc, site_session=site, snapshot_at=snapshot_at)
+                frappe.db.commit()
             return
         save(doc, site_session=site, snapshot_at=snapshot_at, etat="Ouverte", last_error=None)
         frappe.db.commit()
     except Exception as exc:
         frappe.db.rollback()
-        doc.reload()
+        doc = frappe.get_doc(DT, session, for_update=True)
+        if doc.etat == "Abandonnee" and not doc.site_session:
+            site = site_interrompu(doc, config())
+            if site:
+                save(doc, site_session=site)
+                frappe.db.commit()
         if doc.etat == "Preparation":
             save(doc, etat="Erreur", last_error="Préparation interrompue : " + _message(exc))
             frappe.db.commit()

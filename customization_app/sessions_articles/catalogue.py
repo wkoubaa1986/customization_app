@@ -6,14 +6,20 @@ from frappe.model import data_fieldtypes, table_fields
 
 from . import plan
 
+PIECES = ("Item", "Document Produit", "Dossier Produit")
+SUIVI_DOSSIER = {"etat_traitement", "progression", "message_traitement", "token_traitement",
+                 "debut_traitement", "utilisateur_traitement"}
+
 FILE_FIELDS = {"file_name", "file_url", "is_private", "attached_to_doctype", "attached_to_name", "attached_to_field"}
 
 
-def schema():
+def schema(avec_medias=True):
     result, links = {}, {}
     for dt in plan.DOCTYPES:
+        if not avec_medias and dt in {"Dossier Produit", "Document Produit"}:
+            continue
         # Les copies ouvertes avant la migration gardent leur schéma de départ.
-        if dt == "Garantie Produit" and not frappe.db.exists("DocType", dt):
+        if dt in {"Garantie Produit", "Dossier Produit", "Document Produit"} and not frappe.db.exists("DocType", dt):
             continue
         meta = frappe.get_meta(dt)
         fields = []
@@ -40,6 +46,8 @@ def schema():
 def document(doc):
     values = {"name": doc.name}
     for df in doc.meta.fields:
+        if doc.doctype == "Dossier Produit" and df.fieldname in SUIVI_DOSSIER:
+            continue
         if doc.doctype == "File" and df.fieldname not in FILE_FIELDS:
             continue
         if df.fieldtype == "Password" or df.get("is_virtual"):
@@ -51,12 +59,12 @@ def document(doc):
     return plan.clean(json.loads(frappe.as_json(values)), doc.doctype)
 
 
-def snapshot():
-    fingerprint, links = schema()
+def snapshot(avec_medias=True):
+    fingerprint, links = schema(avec_medias)
     documents, identities = {}, {}
     for dt in links:
         documents[dt], identities[dt] = {}, {}
-        filters = {"attached_to_doctype": "Item", "is_folder": 0} if dt == "File" else {}
+        filters = {"attached_to_doctype": ["in", PIECES if avec_medias else ("Item",)], "is_folder": 0} if dt == "File" else {}
         for name in frappe.get_all(dt, filters=filters, pluck="name", order_by="name"):
             doc = frappe.get_doc(dt, name)
             documents[dt][name] = document(doc)
