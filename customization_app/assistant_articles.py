@@ -1219,7 +1219,6 @@ Prix de VENTE = TTC, prix d'ACHAT = HT. Les montants s'écrivent en DT avec troi
 ou négative, dis-le. Les listes de prix de vente : Vente standard (particuliers), Compte Pro, Pro Grand Rayon, Quincaillerie, Technicien.
 Pour modifier : fiche_article d'abord, puis modifier_article avec SEULEMENT les champs qui changent ; récapitule avant d'écrire.
 Désactiver demande un motif ; on ne supprime jamais et on ne touche pas au stock.
-Pour changer un code : utiliser renommer_article avec aperçu puis appliquer=1 et modifie_le, sous les permissions natives et sans fusion.
 Un article synchronisé avec le site web (sync_site_web) : préviens que nom et descriptions y repartiront la nuit suivante.
 Image : image_article avec l'URL publique d'une image (jamais une page). Pas d'image → pas de synchronisation au site web.
 Modèles et variantes : attributs_articles donne les attributs et leurs valeurs exactes. creer_modele (nouveau parent) ou rendre_modele

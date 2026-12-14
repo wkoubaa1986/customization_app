@@ -9,9 +9,11 @@ par `mcp_chatgpt.servir` avec ce catalogue-ci.
 from __future__ import annotations
 
 import frappe
+from werkzeug.local import LocalProxy
 
 from customization_app import assistant_articles as R
 from customization_app import mcp_chatgpt as M
+from customization_app import mcp_dev
 from customization_app import assistant_editeur_articles as E
 from customization_app import assistant_structure_articles as S
 from customization_app import assistant_catalogue as C
@@ -30,7 +32,9 @@ OUTILS = {**OUTILS_METIER, **T.OUTILS}
 
 def liste():
     mode_sessions = T.enabled()
-    catalogue = {k: v for k, v in OUTILS.items() if k not in T.OUTILS_NON_TRANSFERABLES} if mode_sessions else OUTILS_METIER
+    if not mode_sessions and not mcp_dev.actif():
+        return R.outils_mcp()
+    catalogue = OUTILS if mode_sessions else OUTILS_METIER
     outils = R.A.outils_mcp(catalogue)
     for outil in outils:
         ecriture = OUTILS[outil["name"]][2]
@@ -43,9 +47,13 @@ def liste():
 
 
 def _appeler(nom, arguments):
-    if T.enabled() or nom in T.OUTILS:
+    if nom not in CATALOGUE["outils"]:
+        raise M.ArgumentsInvalides("Outil inconnu.")
+    if T.enabled():
         return T.dispatch(nom, arguments)
-    return _appeler_direct(nom, arguments)
+    if mcp_dev.actif():
+        return _appeler_direct(nom, arguments)
+    return M.executer(getattr(R, nom), arguments)
 
 
 def _appeler_direct(nom, arguments):
@@ -74,8 +82,20 @@ L'éditeur de fiches et de définitions exige les permissions natives ; rapporte
 Les outils de tarifs et promotions utilisent le rôle Assistant Articles et les validations métier ERPNext.
 """ + E.INSTRUCTIONS + "\n" + S.INSTRUCTIONS + "\n" + C.INSTRUCTIONS_PROMOTIONS
 
-CATALOGUE = {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS + ("\n" + T.INSTRUCTIONS if T.enabled() else ""),
-             "outils": OUTILS, "liste": liste, "resources": UI.resources, "read_resource": UI.read}
+
+def _catalogue():
+    if T.enabled():
+        return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS + "\n" + T.INSTRUCTIONS,
+                "outils": OUTILS, "liste": liste, "resources": UI.resources, "read_resource": UI.read}
+    if mcp_dev.actif():
+        return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS,
+                "outils": OUTILS_METIER, "liste": liste}
+    return {"nom": NOM_SERVEUR, "version": "1.0.0", "instructions": lambda: R.INSTRUCTIONS,
+            "outils": R.OUTILS, "liste": R.outils_mcp}
+
+
+# Les workers servent plusieurs sites. Résoudre le catalogue dans le contexte de la requête.
+CATALOGUE = LocalProxy(_catalogue)
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST", "GET", "DELETE"])

@@ -154,7 +154,10 @@ class TestCatalogueSessions(unittest.TestCase):
                 self.assertIn("ouvrir_session_articles", tools)
                 self.assertIn("session", tools["renommer_article"]["inputSchema"]["required"])
                 self.assertNotIn("approuver", tools)
-                self.assertNotIn("creer_champ_article", tools)
+                if module is D:
+                    self.assertNotIn("creer_champ_article", tools)
+                else:
+                    self.assertIn("session", tools["creer_champ_article"]["inputSchema"]["required"])
         self.assertNotIn("session", M.OUTILS_METIER["renommer_article"][3])
 
     def test_aucun_repli_sur_ecriture_directe(self):

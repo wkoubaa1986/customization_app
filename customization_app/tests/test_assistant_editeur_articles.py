@@ -47,6 +47,7 @@ class TestEditeur(unittest.TestCase):
     def test_renommage_schema_et_routage_des_deux_catalogues(self):
         arguments = {"code": "ANCIEN", "nouveau_code": "NOUVEAU", "appliquer": 1,
                      "modifie_le": "2026-11-23 10:00:00", "motif": "Correction de référence"}
+        self.enterContext(patch.object(D, "actif", return_value=True))
         for catalogue, appeler in ((R, R._appeler), (D, D.appeler)):
             outil = next(t for t in catalogue.liste() if t["name"] == "renommer_article")
             self.assertEqual(outil["inputSchema"]["required"], ["code", "nouveau_code"])

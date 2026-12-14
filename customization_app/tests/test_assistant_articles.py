@@ -96,6 +96,9 @@ class TestRegles(unittest.TestCase):
 class TestPlugin(unittest.TestCase):
     """Le second serveur : son nom, ses outils, et rien de l'autre plugin."""
 
+    def setUp(self):
+        self.enterContext(patch.object(M.mcp_dev, "actif", return_value=True))
+
     def _appel(self, nom, arguments):
         if nom == "chercher_article":
             return [{"code": "FRP-1465", "texte": arguments.get("texte")}]
