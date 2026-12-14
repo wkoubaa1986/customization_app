@@ -278,3 +278,5 @@ customization_app.patches.etiquette_prospect
 customization_app.patches.resume_soir_optimisation
 # Visites (entretien / installation / réparation hors atelier) de Sadok confiées à Badis à partir du 14/12/2026 (Wassim).
 customization_app.patches.visites_sadok_vers_badis
+# Centre d’information : rôle de lecture et affectations de service validées.
+customization_app.patches.centre_information

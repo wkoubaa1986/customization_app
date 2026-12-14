@@ -168,6 +168,7 @@ permission_query_conditions = {
     "Payroll Entry": "customization_app.paie.pqc_reserve",
 }
 has_permission = {
+    "Garantie Produit": "customization_app.garanties.permission_document",
     "Conteneur Import Pilotage": "customization_app.pilotage_import_sources.has_permission",
     "Arrivage Import Pilotage": "customization_app.pilotage_import_sources.has_permission",
     "Activite Employe": "customization_app.suivi_activite.has_permission",

@@ -1,0 +1,56 @@
+{
+ "doctype": "DocType",
+ "name": "Centre Information",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "creation": "2026-12-14 13:33:00.000000",
+ "modified": "2026-12-14 13:33:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1
+  }
+ ],
+ "field_order": [
+  "contacts",
+  "paiements",
+  "retours",
+  "horaires",
+  "note_horaires"
+ ],
+ "fields": [
+  {
+   "fieldname": "contacts",
+   "fieldtype": "Table",
+   "label": "Contacts par service",
+   "options": "Contact Centre Information"
+  },
+  {
+   "fieldname": "paiements",
+   "fieldtype": "Table",
+   "label": "Moyens de paiement",
+   "options": "Paiement Centre Information"
+  },
+  {
+   "fieldname": "retours",
+   "fieldtype": "Table",
+   "label": "Retours",
+   "options": "Retour Centre Information"
+  },
+  {
+   "fieldname": "horaires",
+   "fieldtype": "Table",
+   "label": "Horaires",
+   "options": "Horaire Centre Information"
+  },
+  {
+   "fieldname": "note_horaires",
+   "fieldtype": "Small Text",
+   "label": "Note sur les horaires"
+  }
+ ],
+ "issingle": 1
+}

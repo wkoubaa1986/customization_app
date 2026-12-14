@@ -1,0 +1,42 @@
+{
+ "doctype": "DocType",
+ "name": "Horaire Centre Information",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "creation": "2026-12-14 13:33:00.000000",
+ "modified": "2026-12-14 13:33:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "permissions": [],
+ "field_order": [
+  "jour",
+  "ouverture",
+  "fermeture"
+ ],
+ "fields": [
+  {
+   "fieldname": "jour",
+   "fieldtype": "Select",
+   "label": "Jour",
+   "in_list_view": 1,
+   "reqd": 1,
+   "options": "\nLundi\nMardi\nMercredi\nJeudi\nVendredi\nSamedi\nDimanche"
+  },
+  {
+   "fieldname": "ouverture",
+   "fieldtype": "Time",
+   "label": "Ouverture",
+   "in_list_view": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "fermeture",
+   "fieldtype": "Time",
+   "label": "Fermeture",
+   "in_list_view": 1,
+   "reqd": 1
+  }
+ ],
+ "istable": 1,
+ "editable_grid": 1
+}

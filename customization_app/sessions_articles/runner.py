@@ -126,8 +126,27 @@ def image_files(changes):
     return result
 
 
+def _warranty_tool(tool, arguments):
+    from inspect import signature
+    from customization_app import garanties
+    from customization_app.centre_information import sans_numero_prive
+
+    frappe.only_for(("Assistant Articles", "Item Manager", "System Manager"))
+    fonction = {"voir_garantie": garanties.voir_garantie, "definir_garantie": garanties.definir_garantie}[tool]
+    try:
+        signature(fonction).bind(**arguments)
+    except TypeError:
+        frappe.throw("Arguments de garantie invalides. Consulter le schéma de l’outil.")
+    return sans_numero_prive(fonction(**arguments))
+
+
 def execute(args):
     operation = args["operation"]
+    if operation == "published_warranty":
+        if sandbox.active() or not frappe.db.get_value("User", args["user"], "enabled"):
+            raise frappe.PermissionError("Lecture de la garantie publiée refusée.")
+        frappe.set_user(args["user"])
+        return _warranty_tool("voir_garantie", args["arguments"])
     if operation == "inverse_review":
         from .publication import inverse_review
         return inverse_review(args["session"], args["original_hash"], args["user"])
@@ -171,6 +190,9 @@ def execute(args):
         return sandbox.login_token(args["user"])
     if operation == "tool":
         from customization_app import mcp_articles as M
+        if args["tool"] in M.OUTILS_GARANTIES:
+            frappe.set_user(args["user"])
+            return _warranty_tool(args["tool"], args["arguments"])
         if args["tool"] not in M.OUTILS_METIER:
             raise ValueError("Outil inconnu.")
         if M.OUTILS_METIER[args["tool"]][2]:

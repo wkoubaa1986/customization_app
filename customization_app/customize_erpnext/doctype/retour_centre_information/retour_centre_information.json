@@ -1,0 +1,72 @@
+{
+ "doctype": "DocType",
+ "name": "Retour Centre Information",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "creation": "2026-12-14 13:33:00.000000",
+ "modified": "2026-12-14 13:33:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "permissions": [],
+ "field_order": [
+  "portee",
+  "article",
+  "groupe",
+  "delai_jours",
+  "conditions",
+  "frais",
+  "actif"
+ ],
+ "fields": [
+  {
+   "fieldname": "portee",
+   "fieldtype": "Select",
+   "label": "Portée",
+   "in_list_view": 1,
+   "reqd": 1,
+   "options": "\nTout\nGroupe d’articles\nArticle"
+  },
+  {
+   "fieldname": "article",
+   "fieldtype": "Link",
+   "label": "Article",
+   "depends_on": "eval:doc.portee=='Article'",
+   "mandatory_depends_on": "eval:doc.portee=='Article'",
+   "options": "Item"
+  },
+  {
+   "fieldname": "groupe",
+   "fieldtype": "Link",
+   "label": "Groupe d’articles",
+   "depends_on": "eval:doc.portee=='Groupe d’articles'",
+   "mandatory_depends_on": "eval:doc.portee=='Groupe d’articles'",
+   "options": "Item Group"
+  },
+  {
+   "fieldname": "delai_jours",
+   "fieldtype": "Int",
+   "label": "Délai (jours)",
+   "non_negative": 1,
+   "in_list_view": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "conditions",
+   "fieldtype": "Small Text",
+   "label": "Conditions"
+  },
+  {
+   "fieldname": "frais",
+   "fieldtype": "Small Text",
+   "label": "Frais"
+  },
+  {
+   "fieldname": "actif",
+   "fieldtype": "Check",
+   "label": "Actif",
+   "in_list_view": 1
+  }
+ ],
+ "istable": 1,
+ "editable_grid": 1
+}

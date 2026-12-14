@@ -12,6 +12,9 @@ FILE_FIELDS = {"file_name", "file_url", "is_private", "attached_to_doctype", "at
 def schema():
     result, links = {}, {}
     for dt in plan.DOCTYPES:
+        # Les copies ouvertes avant la migration gardent leur schéma de départ.
+        if dt == "Garantie Produit" and not frappe.db.exists("DocType", dt):
+            continue
         meta = frappe.get_meta(dt)
         fields = []
         links[dt] = {"fields": [], "tables": {}}
@@ -51,7 +54,7 @@ def document(doc):
 def snapshot():
     fingerprint, links = schema()
     documents, identities = {}, {}
-    for dt in plan.DOCTYPES:
+    for dt in links:
         documents[dt], identities[dt] = {}, {}
         filters = {"attached_to_doctype": "Item", "is_folder": 0} if dt == "File" else {}
         for name in frappe.get_all(dt, filters=filters, pluck="name", order_by="name"):

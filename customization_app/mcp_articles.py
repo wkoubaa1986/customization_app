@@ -27,7 +27,19 @@ OUTILS_CATALOGUE = {nom: C.OUTILS[nom] for nom in (
     "schema_promotions", "rechercher_promotions", "fiche_promotion", "enregistrer_promotion", "simuler_promotions",
 )}
 OUTILS_METIER = {**R.OUTILS, **E.OUTILS, **S.OUTILS, **OUTILS_CATALOGUE}
-OUTILS = {**OUTILS_METIER, **T.OUTILS}
+OUTILS_GARANTIES = {
+    "voir_garantie": ("Lire la garantie effective de l’article sur la source publiée, ou dans la copie si session est fournie.",
+        {"article": ["string", "Code article exact"]}, False, ["article"]),
+    "definir_garantie": ("Créer ou mettre à jour la garantie de cette cible dans la copie ouverte. "
+        "Un texte omis est conservé. Une chaîne vide l’efface. La publication passe par la revue humaine.",
+        {"cible_type": ["string", "Type de cible ERPNext", {"enum": ["Item", "Item Group"]}],
+         "cible": ["string", "Code article ou nom du groupe"], "duree_mois": ["integer", "Durée en mois", {"minimum": 0}],
+         "actif": ["boolean", "Publier cette règle comme active"], "couverture": ["string", "Ce qui est couvert"],
+         "exclusions": ["string", "Ce qui est exclu"], "conditions": ["string", "Conditions de garantie"]},
+        True, ["cible_type", "cible", "duree_mois", "actif"]),
+}
+OUTILS_COPIE = {**OUTILS_METIER, **OUTILS_GARANTIES}
+OUTILS = {**OUTILS_COPIE, **T.OUTILS}
 
 
 def liste():
@@ -42,9 +54,10 @@ def liste():
                                 "openWorldHint": outil["name"] == "image_article"}
         if mode_sessions and outil["name"] in T.OUTILS_NON_TRANSFERABLES:
             outil["description"] += " En session, cet outil signale la migration distincte requise pour un changement de schéma."
-        if mode_sessions and outil["name"] in OUTILS_METIER:
+        if mode_sessions and outil["name"] in OUTILS_COPIE:
             outil["inputSchema"]["properties"]["session"] = {"type": "string", "description": "Session isolée ouverte pour ce travail"}
-            outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]
+            if outil["name"] != "voir_garantie":
+                outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]
     return UI.decorate(outils)
 
 

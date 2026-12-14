@@ -361,6 +361,11 @@ def dispatch(nom, arguments):
     from customization_app import mcp_chatgpt as M
     if nom in OUTILS:
         return M.executer(globals()[nom], arguments)
+    if nom == "voir_garantie" and "session" not in arguments:
+        from .worker import source_rpc
+        access()
+        return {"environnement": "Source publiée", "resultat": source_rpc(
+            "published_warranty", user=frappe.session.user, arguments=arguments)}
     args = dict(arguments)
     session = args.pop("session", None)
     if not session:
@@ -369,11 +374,11 @@ def dispatch(nom, arguments):
     if doc.etat not in {"Ouverte", "En revue", "Approuvee", "Publiee"}:
         return dict(view(doc), message="La session n'est pas prête. Consulter voir_session_articles.")
     from customization_app import mcp_articles as R
-    if nom not in R.OUTILS_METIER:
+    if nom not in R.OUTILS_COPIE:
         frappe.throw("Outil absent du catalogue Articles isolé.")
     if nom in OUTILS_NON_TRANSFERABLES:
         frappe.throw("Les changements de schéma nécessitent une migration distincte ; ils ne se publient pas dans un lot d'articles.")
-    writing = R.OUTILS_METIER[nom][2]
+    writing = R.OUTILS_COPIE[nom][2]
     if writing and doc.etat != "Ouverte":
         frappe.throw("Cette session est en revue ou figée. Reprendre la session avant toute nouvelle modification.")
     result = call_worker(doc, "tool", tool=nom, arguments=args, user=frappe.session.user, writing=writing)
@@ -404,7 +409,7 @@ OUTILS = {
 }
 
 INSTRUCTIONS = """SESSIONS ARTICLES : ouvrir une session par travail, puis attendre l'état Ouverte.
-Chaque outil métier exige le paramètre session. Ne jamais omettre ou réutiliser l'identifiant d'un autre travail.
+Chaque outil qui travaille dans la copie exige le paramètre session. Ne jamais omettre ou réutiliser l'identifiant d'un autre travail.
 Les modifications restent dans cette copie. Fournir le lien url_revue pour voir la copie et la liste avant/après.
 voir_changements_session liste les identifiants ; retirer_changement_session remet une valeur à son état de départ dans la copie ouverte.
 preparer_annulation_publication prépare un lot inverse pour une nouvelle validation humaine.

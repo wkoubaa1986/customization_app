@@ -1,0 +1,47 @@
+{
+ "doctype": "DocType",
+ "name": "Paiement Centre Information",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "creation": "2026-12-14 13:33:00.000000",
+ "modified": "2026-12-14 13:33:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "permissions": [],
+ "field_order": [
+  "moyen",
+  "public_concerne",
+  "conditions",
+  "actif"
+ ],
+ "fields": [
+  {
+   "fieldname": "moyen",
+   "fieldtype": "Data",
+   "label": "Moyen",
+   "in_list_view": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "public_concerne",
+   "fieldtype": "Select",
+   "label": "Pour qui",
+   "in_list_view": 1,
+   "reqd": 1,
+   "options": "\nParticuliers\nPros\nTous"
+  },
+  {
+   "fieldname": "conditions",
+   "fieldtype": "Small Text",
+   "label": "Conditions"
+  },
+  {
+   "fieldname": "actif",
+   "fieldtype": "Check",
+   "label": "Actif",
+   "in_list_view": 1
+  }
+ ],
+ "istable": 1,
+ "editable_grid": 1
+}

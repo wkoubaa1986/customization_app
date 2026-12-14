@@ -1,0 +1,91 @@
+{
+ "doctype": "DocType",
+ "name": "Garantie Produit",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "creation": "2026-12-14 13:33:00.000000",
+ "modified": "2026-12-14 13:33:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "Assistant Articles",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  },
+  {
+   "role": "Item Manager",
+   "read": 1,
+   "write": 1,
+   "create": 1,
+   "delete": 1
+  }
+ ],
+ "field_order": [
+  "article",
+  "groupe",
+  "duree_mois",
+  "couverture",
+  "exclusions",
+  "conditions",
+  "actif"
+ ],
+ "fields": [
+  {
+   "fieldname": "article",
+   "fieldtype": "Link",
+   "label": "Article",
+   "unique": 1,
+   "in_list_view": 1,
+   "options": "Item"
+  },
+  {
+   "fieldname": "groupe",
+   "fieldtype": "Link",
+   "label": "Groupe d’articles",
+   "unique": 1,
+   "in_list_view": 1,
+   "options": "Item Group"
+  },
+  {
+   "fieldname": "duree_mois",
+   "fieldtype": "Int",
+   "label": "Durée (mois)",
+   "non_negative": 1,
+   "in_list_view": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "couverture",
+   "fieldtype": "Small Text",
+   "label": "Ce qui est couvert"
+  },
+  {
+   "fieldname": "exclusions",
+   "fieldtype": "Small Text",
+   "label": "Exclusions"
+  },
+  {
+   "fieldname": "conditions",
+   "fieldtype": "Small Text",
+   "label": "Conditions"
+  },
+  {
+   "fieldname": "actif",
+   "fieldtype": "Check",
+   "label": "Actif",
+   "in_list_view": 1
+  }
+ ],
+ "track_changes": 1,
+ "search_fields": "article,groupe"
+}

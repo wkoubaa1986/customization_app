@@ -33,9 +33,10 @@ def build(audit, obstacle):
             if name in previous:
                 continue
             previous[name] = dict(values)
-            flag = next((f for f in ("disabled", "disable", "enabled") if f in values), None)
+            flags = ("actif",) if dt == "Garantie Produit" else ("disabled", "disable", "enabled")
+            flag = next((f for f in flags if f in values), None)
             if flag:
-                previous[name][flag] = int(flag != "enabled")
+                previous[name][flag] = int(flag in {"disabled", "disable"})
                 continue
             reason = obstacle(dt, name)
             if reason:

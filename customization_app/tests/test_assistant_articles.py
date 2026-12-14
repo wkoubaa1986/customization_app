@@ -105,8 +105,12 @@ class TestPlugin(unittest.TestCase):
         raise Exception("Le code « X » existe déjà")
 
     def test_schemas_et_routage_natifs(self):
+        from customization_app import garanties
+
         for nom, (_, params, _, requis) in OUTILS.items():
             module = M.T if nom in M.T.OUTILS else C if nom in M.OUTILS_CATALOGUE else S if nom in S.OUTILS else E if nom in E.OUTILS else R
+            if nom in M.OUTILS_GARANTIES:
+                module = garanties
             signature = inspect.signature(getattr(module, nom))
             self.assertEqual(set(params), set(signature.parameters), nom)
             obligatoires = {p.name for p in signature.parameters.values() if p.default is inspect.Parameter.empty}

@@ -1,0 +1,47 @@
+{
+ "doctype": "DocType",
+ "name": "Contact Centre Information",
+ "module": "Customize erpnext",
+ "engine": "InnoDB",
+ "creation": "2026-12-14 13:33:00.000000",
+ "modified": "2026-12-14 13:33:00.000000",
+ "owner": "Administrator",
+ "modified_by": "Administrator",
+ "permissions": [],
+ "field_order": [
+  "service",
+  "employe",
+  "whatsapp",
+  "afficher_prenom"
+ ],
+ "fields": [
+  {
+   "fieldname": "service",
+   "fieldtype": "Data",
+   "label": "Service",
+   "in_list_view": 1,
+   "reqd": 1
+  },
+  {
+   "fieldname": "employe",
+   "fieldtype": "Link",
+   "label": "Employé",
+   "in_list_view": 1,
+   "options": "Employee"
+  },
+  {
+   "fieldname": "whatsapp",
+   "fieldtype": "Check",
+   "label": "WhatsApp",
+   "in_list_view": 1
+  },
+  {
+   "fieldname": "afficher_prenom",
+   "fieldtype": "Check",
+   "label": "Afficher le prénom",
+   "in_list_view": 1
+  }
+ ],
+ "istable": 1,
+ "editable_grid": 1
+}

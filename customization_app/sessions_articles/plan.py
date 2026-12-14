@@ -6,7 +6,7 @@ import hashlib
 import json
 
 
-DOCTYPES = ("UOM", "Brand", "Item Group", "Item Attribute", "Price List", "Item", "Product Bundle", "Item Price", "Pricing Rule", "File")
+DOCTYPES = ("UOM", "Brand", "Item Group", "Item Attribute", "Price List", "Item", "Product Bundle", "Item Price", "Pricing Rule", "File", "Garantie Produit")
 IGNORE = frozenset({"doctype", "creation", "modified", "modified_by", "owner", "docstatus", "idx",
                     "parent", "parenttype", "parentfield", "lft", "rgt", "old_parent", "__onload"})
 ITEM_CALCULES = frozenset({"valuation_rate", "last_purchase_rate", "total_projected_qty", "opening_stock"})
