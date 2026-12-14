@@ -167,6 +167,19 @@ class TestPhoto(unittest.TestCase):
         self.assertIsNone(m["photo_type"])
         self.assertEqual(self.journal.call_args.kwargs["description_photo"], "pompe bleue")
 
+    def test_conseil_seulement_sans_resultat(self):
+        """N° 34 : rien de trouvé → le conseil du service (« Recadrez… ») est rendu au site, sinon jamais."""
+        conseil = "Aucun produit trouvé. Recadrez la photo autour du produit ou tapez son nom."
+        vide = {"resultats": [], "description": None, "type": None, "conseil": conseil, "secours_ia": False}
+        with patch.object(CC, "chercher_product_search_photo_detail", return_value=vide):
+            m = rechercher_photo()
+        self.assertEqual((m["total"], m["conseil"]), (0, conseil))
+        plein = {"resultats": IA, "description": None, "type": "osmoseur", "conseil": conseil, "secours_ia": True}
+        with patch.object(CC, "chercher_product_search_photo_detail", return_value=plein):
+            m = rechercher_photo()
+        self.assertIsNone(m["conseil"])
+        self.assertEqual(self.journal.call_args.kwargs["description_photo"], "osmoseur — lecture IA de secours")
+
 
 class TestMoteurPartage(unittest.TestCase):
     """La fiche client B2B garde son comportement ; le site ne la fait pas basculer sur une simple lenteur."""
@@ -233,6 +246,15 @@ class TestMoteurPartage(unittest.TestCase):
         corps = {"results": [], "auto_description": "pompe"}
         with patch.object(requests, "post", return_value=self._reponse_photo(corps)):
             self.assertIsNone(CC.chercher_product_search_photo_detail(b"x", "p.jpg", "image/jpeg", None, 10, None)["type"])
+
+    def test_photo_detail_conseil_et_secours(self):
+        corps = {"results": [], "hint": " Recadrez la photo. ", "fallback_used": True}
+        with patch.object(requests, "post", return_value=self._reponse_photo(corps)):
+            d = CC.chercher_product_search_photo_detail(b"x", "p.jpg", "image/jpeg", None, 10, None, website_only=True)
+        self.assertEqual((d["conseil"], d["secours_ia"]), ("Recadrez la photo.", True))
+        with patch.object(requests, "post", return_value=self._reponse_photo({"results": []})):
+            d = CC.chercher_product_search_photo_detail(b"x", "p.jpg", "image/jpeg", None, 10, None)
+        self.assertEqual((d["conseil"], d["secours_ia"]), (None, False))
 
     def test_lenteur_pour_la_fiche_client_hors_service_comme_avant(self):
         with patch.object(requests, "post", side_effect=requests.ReadTimeout("lent")):

@@ -219,12 +219,17 @@ def rechercher_photo(q=None, limit=None, visitor=None):
     resultats = classer(entrees, articles_du_site(CC._codes(entrees)), nombre)
     search_id = _journal(requete=(q or description or "photo")[:LONGUEUR_MAX], mode="Photo", source="IA",
                          nb_resultats=len(resultats), resultats=", ".join(r["sku"] for r in resultats[:10]),
-                         description_photo=" — ".join(x for x in (type_photo, description) if x) or None,
+                         description_photo=" — ".join(x for x in (type_photo, description,
+                                                                   "lecture IA de secours" if detail.get("secours_ia") else None)
+                                                      if x) or None,
                          duree_ms=int((time.monotonic() - debut) * 1000), visiteur=(visitor or "")[:64] or None)
     # photo_type (travail n° 23) : la famille reconnue, à afficher au client (« Nous avons reconnu : une fontaine à
     # eau ») à la place de la liste de mots ; None tant que product-search ne la donne pas.
+    # conseil : seulement quand rien n'est montré (« Recadrez la photo autour du produit ou tapez son nom. »),
+    # à afficher par le site à la place de « Aucun résultat ».
     return _reponse(q, "photo", "photo", resultats, debut, search_id=search_id, engine_available=True,
-                    corrections={}, photo_description=description, photo_type=type_photo)
+                    corrections={}, photo_description=description, photo_type=type_photo,
+                    conseil=None if resultats else (detail.get("conseil") or None))
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST"])
