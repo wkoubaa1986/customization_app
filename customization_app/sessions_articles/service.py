@@ -7,9 +7,9 @@ import re
 from contextlib import contextmanager
 
 import frappe
-from frappe.utils import get_url, now_datetime
+from frappe.utils import get_url, now_datetime, escape_html
 
-from . import plan
+from . import plan, selection
 
 DT = "Session Articles MCP"
 TECHNIQUES = {"assistant.chatgpt@aquaworld.local", "articles.chatgpt@aquaworld.local", "Guest"}
@@ -22,7 +22,7 @@ def config():
 
 
 def enabled():
-    return bool(config().get("enabled") and not frappe.conf.get("articles_session_id"))
+    return config().get("enabled") in (True, "1") and not frappe.conf.get("articles_session_id")
 
 
 @contextmanager
@@ -79,9 +79,12 @@ def view(doc, details=False):
         result["url_dev"] = get_url("/api/method/customization_app.sessions_articles.service.ouvrir_dev?session=" + doc.name)
     if doc.review_json:
         review = json.loads(doc.review_json)
-        result["nombre_modifications"] = len(review["plan"]["operations"]) + len(review["plan"]["renames"])
+        rows = review["choices"] if "choices" in review else selection.lines(review["plan"])
+        result["nombre_modifications"] = len(rows)
+        result["annulation_de"] = review.get("inverse_of")
         if details:
             result["revue"] = review
+            result["changements"] = rows
     if doc.result_json:
         result["publication"] = json.loads(doc.result_json)
     return result
@@ -145,12 +148,102 @@ def preparer_revue_articles(session):
     doc = load(session, lock=True)
     if doc.etat not in {"Ouverte", "En revue"}:
         frappe.throw("La revue exige une session ouverte ou déjà en revue.")
+    if not doc.site_session:
+        frappe.throw("Revenir à la publication d’origine pour recalculer son annulation.")
     # Le même verrou système est utilisé par les écritures MCP et le Desk de la copie.
     result = call_worker(doc, "review")
+    if doc.etat == "En revue" and doc.review_json and selection.approved_content(result, json.loads(doc.review_json)):
+        return view(doc, details=True)
     review = {"plan": result["plan"], "files": result.get("files", []), "snapshot_at": str(doc.snapshot_at), "source": doc.site_source}
-    fingerprint = plan.digest(review)
+    fingerprint = plan.review_hash(review)
     save(doc, etat="En revue", review_hash=fingerprint, review_json=plan.canonical(review),
          revision=(doc.revision or 0) + 1, approved_by=None, approved_at=None, last_error=None)
+    return view(doc, details=True)
+
+
+@frappe.whitelist()
+def voir_changements_session(session):
+    doc = load(session, lock=True)
+    if doc.etat == "Ouverte":
+        lines = call_worker(doc, "changes", user=frappe.session.user)
+    elif doc.review_json:
+        lines = selection.lines(json.loads(doc.review_json)["plan"])
+    else:
+        frappe.throw("La session n’a pas encore de changements consultables.")
+    compact = []
+    for line in lines:
+        summary = {k: v for k, v in line.items() if k not in {"before", "after"}}
+        for key in ("before", "after"):
+            if line["kind"] in {"field", "rename", "row"}:
+                value = plan.canonical(line[key])
+                summary[key] = value if len(value) <= 160 else value[:159] + "…"
+        compact.append(summary)
+    return {"session": session, "changements": compact}
+
+
+@frappe.whitelist(methods=["POST"])
+def retirer_changement_session(session, changement):
+    doc = load(session, lock=True)
+    if doc.etat != "Ouverte":
+        frappe.throw("Reprendre la session avant de retirer un changement de la copie.")
+    return call_worker(doc, "withdraw", identifier=changement, user=frappe.session.user)
+
+
+@frappe.whitelist(methods=["POST"])
+def selectionner(session, empreinte, garder):
+    doc = load(session, lock=True)
+    if doc.etat != "En revue" or not empreinte or empreinte != doc.review_hash:
+        frappe.throw("La revue a changé. Relire le lot avant de choisir.")
+    old = json.loads(doc.review_json)
+    ids = json.loads(garder) if isinstance(garder, str) else garder
+    if old.get("inverse_of"):
+        reviewer()
+        current = _inverse_review(old["inverse_of"], old["original_hash"], doc.site_source)
+    else:
+        current = dict(call_worker(doc, "review"), source=doc.site_source, snapshot_at=str(doc.snapshot_at))
+    if not selection.approved_content(current, old):
+        frappe.throw("Le lot a changé. Préparer une nouvelle revue.")
+    try:
+        review = selection.with_choices(current, ids)
+    except ValueError as exc:
+        frappe.throw(escape_html(str(exc)))
+    save(doc, review_hash=plan.review_hash(review), review_json=plan.canonical(review), revision=(doc.revision or 0) + 1)
+    return view(doc, details=True)
+
+
+def _inverse_review(original, fingerprint, source):
+    from .worker import source_rpc
+    if config().get("source_site") != source:
+        frappe.throw("La source configurée a changé depuis la publication.")
+    from customization_app.assistant_editeur_articles import ErreurEdition
+    try:
+        return source_rpc("inverse_review", session=original, original_hash=fingerprint, user=frappe.session.user)
+    except ErreurEdition as exc:
+        frappe.msgprint(escape_html(str(exc)))
+        raise
+
+
+@frappe.whitelist(methods=["POST"])
+def preparer_annulation_publication(session):
+    reviewer()
+    source = load(session, lock=True)
+    if source.etat != "Publiee" or not source.result_json or json.loads(source.result_json).get("annulation_de"):
+        frappe.throw("Choisir une publication d’origine terminée.")
+    name = "AS-" + plan.digest(["annulation", session])[:24]
+    old = load(name, lock=True) if frappe.db.get_value(DT, name, "name", for_update=True) else None
+    if old and old.etat in {"Approuvee", "Publication", "Publiee"}:
+        return view(old, details=True)
+    review = _inverse_review(session, source.review_hash, source.site_source)
+    if old and old.etat == "En revue" and selection.approved_content(review, json.loads(old.review_json)):
+        return view(old, details=True)
+    values = dict(etat="En revue", review_hash=plan.review_hash(review), review_json=plan.canonical(review),
+                  approved_by=None, approved_at=None, last_error=None, revision=(old.revision if old else 0) + 1)
+    if old:
+        save(old, **values)
+        return view(old, details=True)
+    with internal():
+        doc = frappe.get_doc(dict(doctype=DT, titre=("Annulation · " + source.titre)[:140], site_source=source.site_source,
+                                  source_label=source.source_label, membres="[]", **values)).insert(ignore_permissions=True, set_name=name)
     return view(doc, details=True)
 
 
@@ -160,11 +253,16 @@ def approuver(session, empreinte):
     doc = load(session, lock=True)
     if doc.etat != "En revue" or not empreinte or empreinte != doc.review_hash:
         frappe.throw("La revue a changé. Relire le lot avant de le valider.")
-    result = call_worker(doc, "review")
     review = json.loads(doc.review_json)
-    if plan.digest([result["plan"], result.get("files", [])]) != plan.digest([review["plan"], review.get("files", [])]):
-        frappe.throw("La copie a changé depuis la revue. Préparer une nouvelle revue.")
-    call_worker(doc, "freeze", review_hash=doc.review_hash)
+    if review.get("inverse_of"):
+        expected = _inverse_review(review["inverse_of"], review["original_hash"], doc.site_source)
+        if not selection.approved_content(expected, review):
+            frappe.throw("L’annulation a changé. La préparer à nouveau depuis la publication d’origine.")
+    else:
+        result = call_worker(doc, "review")
+        if not selection.approved_content(result, review):
+            frappe.throw("La copie a changé depuis la revue. Préparer une nouvelle revue.")
+        call_worker(doc, "freeze", review_hash=doc.review_hash)
     save(doc, etat="Approuvee", approved_by=frappe.session.user, approved_at=now_datetime())
     return view(doc)
 
@@ -188,6 +286,8 @@ def reprendre_session_articles(session):
     doc = load(session, lock=True)
     if doc.etat not in {"En revue", "Approuvee"}:
         frappe.throw("Reprise autorisée avant la publication seulement.")
+    if not doc.site_session:
+        frappe.throw("Abandonner ce lot inverse puis le préparer depuis la publication d’origine.")
     call_worker(doc, "unfreeze")
     save(doc, etat="Ouverte", approved_by=None, approved_at=None, review_hash=None, review_json=None)
     return view(doc)
@@ -262,6 +362,11 @@ OUTILS = {
         {"titre": ["string", "Titre du travail"], "demande": ["string", "Clé de reprise unique à ce travail"]}, True, []),
     "mes_sessions_articles": ("Lister mes sessions de travail et leurs états.", {}, False, []),
     "voir_session_articles": ("Consulter l'état, la date de copie, les changements avant/après et le lien de revue de la session.", {"session": _S}, False, ["session"]),
+    "voir_changements_session": ("Lister les changements de la copie avec leur identifiant.", {"session": _S}, False, ["session"]),
+    "retirer_changement_session": ("Rétablir dans la copie ouverte la valeur de départ d’un changement.",
+        {"session": _S, "changement": ["string", "Identifiant obtenu par voir_changements_session"]}, True, ["session", "changement"]),
+    "preparer_annulation_publication": ("Préparer le lot inverse d’une publication pour sa revue humaine (System Manager).",
+        {"session": _S}, True, ["session"]),
     "preparer_revue_articles": ("Figer le lot à relire. La validation humaine se fait sur le lien de revue avec un compte ERPNext autorisé.", {"session": _S}, True, ["session"]),
     "publier_session_articles": ("Publier exactement une revue déjà approuvée par un humain. Contrôle des conflits et reprise idempotente côté cible.",
         {"session": _S, "empreinte": ["string", "review_hash de la revue approuvée"]}, True, ["session", "empreinte"]),
@@ -272,6 +377,8 @@ OUTILS = {
 INSTRUCTIONS = """SESSIONS ARTICLES : ouvrir une session par travail, puis attendre l'état Ouverte.
 Chaque outil métier exige le paramètre session. Ne jamais omettre ou réutiliser l'identifiant d'un autre travail.
 Les modifications restent dans cette copie. Fournir le lien url_revue pour voir la copie et la liste avant/après.
+voir_changements_session liste les identifiants ; retirer_changement_session remet une valeur à son état de départ dans la copie ouverte.
+preparer_annulation_publication prépare un lot inverse pour une nouvelle validation humaine.
 preparer_revue_articles fige un lot à relire. Seul un humain autorisé connecté à l'écran ERPNext peut l'approuver.
 publier_session_articles exige l'empreinte de cette approbation et vérifie à nouveau les conflits sur la source.
 Une copie n'est pas une synchronisation continue : toujours annoncer sa date et son environnement source.

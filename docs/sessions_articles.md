@@ -13,6 +13,22 @@ Cette extension ajoute au MCP Articles un espace de travail isolé par session. 
 
 Un travail réutilise sa session pour tous ses appels. Un nouveau travail ouvre une nouvelle copie ; il ne faut pas créer une copie pour chaque lecture d'article.
 
+## Choisir les changements à publier
+
+Dans une session ouverte, `voir_changements_session` renvoie un identifiant par champ modifié, ligne enfant, création, pièce jointe ou renommage. `retirer_changement_session(session, changement)` rétablit la valeur de départ dans la copie. Si l’identifiant est périmé, relire la liste. Une correction de valeur utilise l’outil métier habituel dans la même session.
+
+« Préparer la revue » gèle la copie. Sur `/sessions-articles`, les cases **Garder** sont cochées au départ. Décocher les changements à écarter, puis cliquer sur **Enregistrer la sélection**. Un tarif, un ensemble ou une pièce jointe qui dépend d’un nouvel article exige de conserver également sa création. Le message indique quelle dépendance garder ou écarter. Une modification de l’ordre des lignes d’une table apparaît sur sa propre ligne.
+
+L’écran donne l’avant et l’après. Pour changer une valeur, choisir **Reprendre les modifications**, la corriger par chat et préparer une nouvelle revue. Le validateur humain approuve l’empreinte des opérations et fichiers retenus. Le reçu liste les changements écartés dans `ecartes`. Ils restent consultables sur la page après publication.
+
+## Annuler une publication
+
+Depuis la session publiée, **Préparer l’annulation** ouvre une nouvelle revue. Un compte humain `System Manager` peut aussi la préparer par `preparer_annulation_publication(session)`. La préparation compare le catalogue au reçu d’origine et affiche l’avant et l’après. La validation se fait sur la page avec le même rôle. La source conserve les deux reçus. Une reprise retrouve le même lot inverse.
+
+Les champs et les lignes retrouvent les valeurs constatées sur la source avant la publication. Les renommages s’inversent. Un document créé est désactivé si son type le permet, y compris via `Price List.enabled` ou `Pricing Rule.disable`. Pour les autres types, la suppression exige l’absence de référence. Les liens statiques, dynamiques, pièces jointes et champs de type Attach sont contrôlés. Le commentaire de traçabilité créé par la publication est identifié dans son reçu. Une référence bloquante figure sous **Suppression bloquée** et dans `obstacles`. Le responsable peut alors décider de valider les autres lignes ou d’abandonner.
+
+À la préparation, à la validation et à la publication, une divergence sur un document du reçu bloque l’annulation entière, même si elle porte sur un autre champ. Le contrôle utilise l’identité et les données transférables de la fiche, et l’empreinte du contenu des pièces jointes locales. Un reçu historique qui ne contient que les compteurs du lot entraîne un refus explicite. Une publication incertaine se reprend avec l’identifiant du lot inverse et la même empreinte.
+
 ## Garanties et périmètre
 
 - Contrôle des droits sur chaque session, partage explicite, lien navigateur temporaire à usage unique.
@@ -26,7 +42,7 @@ Un travail réutilise sa session pour tous ses appels. Un nouveau travail ouvre 
 
 Documents transférables : `Item`, `Item Price`, `Pricing Rule`, `Product Bundle`, `UOM`, `Brand`, `Item Group`, `Item Attribute`, `Price List`, et nouvelles pièces jointes `File` attachées aux articles. Les nouveaux documents sont ordonnés selon leurs dépendances.
 
-Les suppressions, fusions, modifications de schéma/Custom Fields et déplacements de pièces jointes existantes sont exclus. Les stocks, factures, règlements et écritures comptables ne sont pas publiés. Les autres outils de médias/documents du catalogue DEV ne sont pas intégrés à ces lots. Les références de fichiers doivent être des URL locales explicites ; les images uniquement enfouies dans du HTML ne sont pas découvertes automatiquement.
+Dans une publication ordinaire, les suppressions, fusions, modifications de schéma/Custom Fields et déplacements de pièces jointes existantes sont exclus. Les stocks, factures, règlements et écritures comptables ne sont pas publiés. Les autres outils de médias/documents du catalogue DEV ne sont pas intégrés à ces lots. Les références de fichiers doivent être des URL locales explicites ; les images uniquement enfouies dans du HTML ne sont pas découvertes automatiquement.
 
 La copie contient les données réelles de la source et reste destinée à des utilisateurs internes autorisés. L'isolation porte sur la base et les fichiers du site : ce n'est pas un conteneur dédié ni une frontière de sécurité contre du code serveur malveillant. Les applications et leurs versions doivent être identiques entre source et copies. Pour l'isolation réseau complète, appliquer aussi une politique réseau au déploiement.
 
@@ -87,7 +103,7 @@ Les copies publiées ou abandonnées sont conservées pour inspection ; **la pur
 
 Après une coupure de worker en état `Publication`, relancer le même outil avec la même empreinte, ou utiliser la fonction administrative `customization_app.sessions_articles.worker.recuperer_publications`. Le reçu source résout une publication déjà commise. En cas de conflit explicite avec la production, repartir d'une copie fraîche pour reprendre les changements concernés ; cette version ne propose pas de rebase automatique.
 
-Les synchronisations externes après commit ont leur propre suivi : le reçu confirme la publication ERPNext, pas la réussite ultérieure de chaque appel WooCommerce. Ne jamais désactiver le mode sessions pour résoudre une publication incertaine : contrôler son reçu d'abord. Une désactivation explicite de `articles_sessions.enabled` rétablit le fonctionnement direct historique du connecteur.
+Les synchronisations externes après commit ont leur propre suivi : le reçu confirme la publication ERPNext, pas la réussite ultérieure de chaque appel WooCommerce. Ne jamais désactiver le mode sessions pour résoudre une publication incertaine : contrôler son reçu d'abord. Hors sessions et hors combiné DEV, le connecteur Articles annonce la version historique 1.0.0 et reconnaît les 23 outils de `17c9c96`, avec leurs schémas historiques. Les outils étendus en direct exigent les deux réglages du combiné DEV. Avec les sessions actives, les outils métier exigent `session`. Les deux outils de définition de Custom Fields indiquent qu’une migration de schéma distincte est requise.
 
 ## Recette effectuée sur DEV
 

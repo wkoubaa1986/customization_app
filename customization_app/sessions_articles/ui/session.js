@@ -25,12 +25,13 @@ function render(result) {
   session = result.session;
   title.textContent = result.titre || "Session Articles";
   status.textContent = `${states[result.etat] || result.etat} · Révision ${result.revision || 0}`;
-  source.textContent = `Source : ${result.source} · Copie : ${result.copie_du || "en préparation"} UTC`;
+  source.textContent = result.annulation_de ? `Annulation de ${result.annulation_de} · ${result.source}` : `Source : ${result.source} · Copie : ${result.copie_du || "en préparation"} UTC`;
   details.textContent = `${result.nombre_modifications || 0} modification(s) dans la revue. ${result.valide_par ? "Validée par " + result.valide_par : "La validation se fait sur l'écran de revue avec un compte ERPNext autorisé."}`;
   links.replaceChildren(); link("Voir la revue et valider", result.url_revue); link("Ouvrir la copie ERPNext", result.url_dev);
   changes.replaceChildren();
+  const actions = {create: "création", delete: "suppression"};
   const rows = [...(result.revue?.plan.renames || []).map(r => `${r.old} → ${r.new}`),
-    ...(result.revue?.plan.operations || []).map(o => `${o.doctype} ${o.name} : ${o.action === "create" ? "création" : Object.keys(o.changes).join(", ")}`)];
+    ...(result.revue?.plan.operations || []).map(o => `${o.doctype} ${o.name} : ${actions[o.action] || Object.keys(o.changes || {}).join(", ")}`)];
   for (const value of rows.slice(0, 30)) { const li = document.createElement("li"); li.textContent = value; changes.append(li); }
   if (rows.length > 30) { const li = document.createElement("li"); li.textContent = `${rows.length - 30} autres modifications dans la revue complète.`; changes.append(li); }
   error.textContent = result.message || ""; refresh.disabled = false;

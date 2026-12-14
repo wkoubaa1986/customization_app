@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import frappe
 
-from . import catalogue, plan
+from . import annulation, catalogue, plan, references, selection
 from .service import internal, TECHNIQUES
 
 RECEIPT = "Publication Articles MCP"
@@ -39,23 +39,69 @@ def _live(changes):
     return {"schema": signature, "links": links, "documents": documents, "identities": identities}
 
 
-def _references(dt, values):
-    if dt == "File" and values.get("attached_to_doctype") == "Item" and values.get("attached_to_name"):
-        yield "Item", values["attached_to_name"]
-    for df in frappe.get_meta(dt).fields:
-        value = values.get(df.fieldname)
-        if df.fieldtype == "Link" and value:
-            yield df.options, value
-        elif df.fieldtype in {"Table", "Table MultiSelect"}:
-            for row in value or []:
-                yield from _references(df.options, row)
+def _validator(user):
+    if user in TECHNIQUES:
+        frappe.throw("Validation humaine requise.", frappe.PermissionError)
+    frappe.set_user(user)
+    frappe.only_for("System Manager")
+    if not frappe.db.get_value("User", user, "enabled"):
+        frappe.throw("Le validateur n’est plus actif.", frappe.PermissionError)
+
+
+def _target_enabled():
+    if frappe.conf.get("articles_session_id") or not frappe.conf.get("articles_sessions_publication_enabled"):
+        _fail("Cette cible n’autorise pas les publications de sessions Articles.")
+
+
+def _file_hashes(snapshot):
+    result = {}
+    root = Path(frappe.get_site_path()).resolve()
+    for name, doc in snapshot["documents"].get("File", {}).items():
+        url = doc.get("file_url") or ""
+        if not url.startswith(("/files/", "/private/files/")):
+            continue
+        path = (root / (url.lstrip("/") if url.startswith("/private/") else "public" + url)).resolve()
+        result[name] = None
+        if path.is_relative_to(root) and path.is_file():
+            with path.open("rb") as stream:
+                result[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    return result
+
+
+def inverse_review(session, original_hash, user):
+    _target_enabled()
+    _validator(user)
+    receipt = frappe.db.get_value(RECEIPT, session, ["review_hash", "result_json"], as_dict=True, for_update=True)
+    if not receipt or receipt.review_hash != original_hash:
+        _fail("Reçu de publication d’origine introuvable ou différent.")
+    audit = json.loads(receipt.result_json).get("audit")
+    if not audit:
+        _fail("Ce reçu ne contient pas les valeurs publiées nécessaires à une annulation vérifiable.")
+    live = _live(audit["targets"])
+    errors = annulation.conflicts(audit["after"], live)
+    actual_files = _file_hashes(live)
+    for name, expected in audit["blobs"].items():
+        if actual_files.get(name) != expected:
+            errors.append({"doctype": "File", "name": name, "reason": "contenu modifié"})
+    if errors:
+        summary = ", ".join(f"{e.get('doctype', 'Schéma')} {e.get('name', '')}" for e in errors)
+        _fail("Annulation refusée. Conflits avec le reçu : " + summary, conflits=errors)
+    def obstacle(dt, name):
+        return references.obstacle(dt, name, audit.get("comments", {}).get(dt, {}).get(name))
+    changes, obstacles = annulation.build(audit, obstacle)
+    conflicts = plan.conflicts(changes, live)
+    if conflicts:
+        names = ", ".join(e.get("name", "schéma") for e in conflicts)
+        _fail("Impossible de rétablir les documents d’origine : " + names, conflits=conflicts)
+    return dict(plan=changes, files=[], obstacles=obstacles, inverse_of=session, original_hash=original_hash,
+                source=frappe.local.site)
 
 
 def _ordered_creations(operations):
     pending = {(o["doctype"], o["name"]): o for o in operations if o["action"] == "create"}
     while pending:
         ready = [key for key, op in pending.items()
-                 if not (set(_references(op["doctype"], op["after"])) - {key}) & pending.keys()]
+                 if not (set(references.outgoing(op["doctype"], op["after"])) - {key}) & pending.keys()]
         if not ready:
             _fail("Les nouveaux documents ont des dépendances circulaires. Séparer leur création et leurs liens.")
         for key in ready:
@@ -99,7 +145,15 @@ def _set_values(doc, values):
         if df.permlevel and frappe.session.user != "Administrator" and df.permlevel not in doc.get_permlevel_access("write"):
             frappe.throw("Droit de champ manquant : " + key, frappe.PermissionError)
         # Frappe complète les lignes enfants en place : la revue approuvée doit rester immuable.
-        doc.set(key, copy.deepcopy(value))
+        value = copy.deepcopy(value)
+        if df.fieldtype in {"Table", "Table MultiSelect"}:
+            existing = {row.name for row in doc.get(key) or []}
+            for row in value or []:
+                if row.get("name") not in existing:
+                    # Une ligne ajoutée dans la copie (ou restaurée par annulation)
+                    # a déjà un nom. Frappe doit faire un INSERT, jamais un UPDATE par nom.
+                    row["__islocal"] = 1
+        doc.set(key, value)
 
 
 def _prepare_attachment(doc):
@@ -115,17 +169,11 @@ def _prepare_attachment(doc):
 
 
 def publish(args):
-    if frappe.conf.get("articles_session_id") or not frappe.conf.get("articles_sessions_publication_enabled"):
-        _fail("Cette cible n'autorise pas les publications de sessions Articles.")
+    _target_enabled()
     review = args["review"]
-    if review["source"] != frappe.local.site or plan.digest(review) != args["review_hash"]:
+    if review["source"] != frappe.local.site or plan.review_hash(review) != args["review_hash"]:
         _fail("Source ou empreinte de revue incorrecte.")
-    if args["approved_by"] in TECHNIQUES:
-        frappe.throw("Validation humaine requise.", frappe.PermissionError)
-    frappe.set_user(args["approved_by"])
-    frappe.only_for("System Manager")
-    if not frappe.db.get_value("User", frappe.session.user, "enabled"):
-        frappe.throw("Le validateur n'est plus actif.", frappe.PermissionError)
+    _validator(args["approved_by"])
     # Toutes les publications sont sérialisées ; les modifications ERP ordinaires sont protégées par les verrous de lignes.
     locked = frappe.db.sql("select GET_LOCK(%s, 30)", ("articles-publication:" + frappe.local.site,))[0][0]
     if locked != 1:
@@ -135,18 +183,38 @@ def publish(args):
         if receipt:
             if receipt.review_hash != args["review_hash"]:
                 _fail("Cette session a déjà publié un autre lot.")
-            return dict(json.loads(receipt.result_json), deja_publie=True)
+            previous = json.loads(receipt.result_json)
+            previous.pop("audit", None)
+            return dict(previous, deja_publie=True)
         changes = review["plan"]
-        if any(o["doctype"] not in plan.DOCTYPES or o["action"] not in {"create", "update"} for o in changes["operations"]):
+        inverse = review.get("inverse_of")
+        if inverse:
+            if args["session"] != "AS-" + plan.digest(["annulation", inverse])[:24]:
+                _fail("Identifiant de l’annulation différent du reçu.")
+            expected = inverse_review(inverse, review["original_hash"], args["approved_by"])
+            if "kept" in review:
+                try:
+                    expected = selection.with_choices(expected, review["kept"])
+                except ValueError as exc:
+                    _fail(str(exc))
+            if expected != review:
+                _fail("Les dépendances de l’annulation ont changé. Relire le lot inverse.")
+        allowed = {"update", "delete"} if inverse else {"create", "update"}
+        if any(o["doctype"] not in plan.DOCTYPES or o["action"] not in allowed for o in changes["operations"]):
             _fail("Opération hors du catalogue autorisé.")
-        if any(o["doctype"] == "File" and o["action"] != "create" for o in changes["operations"]):
-            _fail("Une pièce jointe existante ne se déplace pas dans un lot. Ajouter une nouvelle pièce jointe.")
-        conflicts = plan.conflicts(changes, _live(changes))
+        if any(o["doctype"] == "File" and o["action"] != ("delete" if inverse else "create") for o in changes["operations"]):
+            _fail("Une pièce jointe existante ne se déplace pas dans un lot.")
+        before = _live(changes)
+        conflicts = plan.conflicts(changes, before)
         if conflicts:
             _fail("La production a changé depuis la copie. Aucune modification appliquée ; reprendre le lot et résoudre les conflits.", conflits=conflicts)
         created_files = []
         try:
-            _copy_files(args, created_files)
+            if not inverse:
+                _copy_files(args, created_files)
+            comments = {}
+            targets = {"renames": changes["renames"], "operations": [
+                {"doctype": op["doctype"], "name": op["name"]} for op in changes["operations"]]}
             # Un hook qui tente un commit intermédiaire doit faire échouer le lot, pas le publier partiellement.
             with patch.object(frappe.db, "commit", side_effect=RuntimeError("Commit intermédiaire interdit pendant la publication")):
                 for rename in changes["renames"]:
@@ -162,9 +230,18 @@ def publish(args):
                     if dt == "File" and new:
                         _prepare_attachment(doc)
                     doc.insert(set_name=name) if new else doc.save()
-                    doc.add_comment("Comment", text="Publication de la session Articles " + args["session"])
+                    note = doc.add_comment("Comment", text="Publication de la session Articles " + args["session"])
+                    if new:
+                        comments.setdefault(dt, {})[name] = note.name
+                for op in changes["operations"]:
+                    if op["action"] == "delete":
+                        references.delete_unreferenced(op["doctype"], op["name"], op.get("publication_comment"))
                 # Vérifier aussi les effets des hooks sur les autres documents du lot.
                 for operation in changes["operations"]:
+                    if operation["action"] == "delete":
+                        if frappe.db.exists(operation["doctype"], operation["name"]):
+                            _fail("Un document supprimé existe toujours.")
+                        continue
                     actual = catalogue.document(frappe.get_doc(operation["doctype"], operation["name"]))
                     expected = operation.get("after") or {k: v["after"] for k, v in operation["changes"].items()}
                     # Les identifiants techniques des nouvelles lignes peuvent être normalisés par Frappe.
@@ -191,11 +268,21 @@ def publish(args):
                                             "attached_to_name": item.name})
                             _prepare_attachment(attachment)
                             attachment.insert()
+                            targets["operations"].append({"doctype": "File", "name": attachment.name})
                 result = {"session": args["session"], "review_hash": args["review_hash"], "valide_par": frappe.session.user,
                           "documents": len(changes["operations"]), "renommages": len(changes["renames"]), "deja_publie": False}
+                result["ecartes"] = review.get("excluded", [])
+                stored = result.copy()
+                if inverse:
+                    result.update(annulation_de=inverse, obstacles=review["obstacles"])
+                    stored = result
+                else:
+                    after = _live(targets)
+                    stored["audit"] = dict(before=before, after=after, targets=targets, renames=changes["renames"],
+                                           blobs=_file_hashes(after), comments=comments)
                 with internal():
                     frappe.get_doc({"doctype": RECEIPT, "session_id": args["session"], "review_hash": args["review_hash"],
-                                    "approved_by": frappe.session.user, "result_json": plan.canonical(result)}).insert(ignore_permissions=True, set_name=args["session"])
+                                    "approved_by": frappe.session.user, "result_json": plan.canonical(stored)}).insert(ignore_permissions=True, set_name=args["session"])
             if changes["renames"]:
                 frappe.enqueue("frappe.utils.global_search.rebuild_for_doctype", doctype="Item", enqueue_after_commit=True)
             # Le reçu et les modifications sont validés ensemble avant toute réponse au coordinateur.

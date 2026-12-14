@@ -20,6 +20,12 @@ def digest(value):
     return hashlib.sha256(canonical(value).encode()).hexdigest()
 
 
+def review_hash(review):
+    # La sélection est déjà matérialisée dans plan et files. Les lignes réservées
+    # à l'affichage et au reçu ne font pas partie des opérations approuvées.
+    return digest({k: v for k, v in review.items() if k not in {"kept", "choices", "excluded"}})
+
+
 def clean(value, doctype=None):
     if isinstance(value, dict):
         return {k: clean(v) for k, v in value.items()
@@ -120,6 +126,9 @@ def conflicts(plan, live):
             errors.append({"doctype": doctype, "name": name, "reason": "missing"})
         elif operation.get("identity") and normalized.get("identities", {}).get(doctype, {}).get(name) != operation["identity"]:
             errors.append({"doctype": doctype, "name": name, "reason": "replaced"})
+        elif operation["action"] == "delete":
+            if doc != operation["before"]:
+                errors.append({"doctype": doctype, "name": name, "reason": "modified"})
         else:
             for field, values in operation["changes"].items():
                 if doc.get(field) != values["before"]:

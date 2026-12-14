@@ -3,7 +3,7 @@ frappe.ready(() => {
   const $ = (id) => document.getElementById(id);
   const method = "customization_app.sessions_articles.service.";
   const states = {Preparation: "Préparation", Approuvee: "Approuvée", Publiee: "Publiée", Abandonnee: "Abandonnée", Publication: "Publication en cours"};
-  let selected = new URLSearchParams(location.search).get("session"), current, timer, busy = false;
+  let selected = new URLSearchParams(location.search).get("session"), timer, busy = false;
   const show = (message) => { $("as-message").textContent = message || ""; };
   const text = (value) => value == null ? "—" : typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
   async function call(name, args = {}) {
@@ -22,9 +22,13 @@ frappe.ready(() => {
       finally { busy = false; b.disabled = false; }
     };
     $("as-actions").append(b);
+    return b;
   }
-  function row(values) {
+  function row(values, status) {
     const tr = document.createElement("tr");
+    const cell = tr.insertCell();
+    if (typeof status === "string") cell.textContent = status;
+    else cell.append(status);
     values.forEach(value => {
       const td = document.createElement("td"); td.textContent = text(value);
       td.style.whiteSpace = "pre-wrap"; td.style.maxWidth = "350px"; td.style.overflowWrap = "anywhere"; tr.append(td);
@@ -32,11 +36,10 @@ frappe.ready(() => {
     $("as-diff").querySelector("tbody").append(tr);
   }
   function render(session) {
-    current = session;
     $("as-detail").hidden = false;
     $("as-title").textContent = session.titre;
     $("as-status").textContent = `${states[session.etat] || session.etat} · Révision ${session.revision || 0}`;
-    $("as-source").textContent = `Source : ${session.source} · Copie du ${session.copie_du || "en préparation"} UTC`;
+    $("as-source").textContent = session.annulation_de ? `Annulation de ${session.annulation_de} · ${session.source}` : `Source : ${session.source} · Copie du ${session.copie_du || "en préparation"} UTC`;
     $("as-error").textContent = session.message || "";
     $("as-approval").textContent = session.valide_par ? `Lot validé par ${session.valide_par}.` : "La publication exige la validation de ce lot par un responsable connecté.";
     $("as-actions").replaceChildren();
@@ -44,29 +47,63 @@ frappe.ready(() => {
       const a = document.createElement("a"); a.textContent = "Ouvrir la copie ERPNext"; a.href = session.url_dev;
       a.target = "_blank"; a.rel = "noopener"; a.className = "btn btn-default"; $("as-actions").append(a);
     }
-    if (["Ouverte", "En revue"].includes(session.etat)) button("Préparer la revue", () => call("preparer_revue_articles", {session: selected}), true);
-    if (session.etat === "En revue" && session.peut_valider) button("Valider ce lot", async () => {
-      if (!confirm("Valider exactement les changements affichés ? La copie restera figée.")) return;
-      await call("approuver", {session: selected, empreinte: current.review_hash});
+    const editable = session.etat === "En revue" && (!session.annulation_de || session.peut_valider);
+    let save, approve;
+    const boxes = [];
+    if (session.etat === "Ouverte") button("Préparer la revue", () => call("preparer_revue_articles", {session: session.session}), true);
+    if (editable) {
+      save = button("Enregistrer la sélection", () => call("selectionner", {
+        session: session.session, empreinte: session.review_hash,
+        garder: JSON.stringify(boxes.filter(b => b.checked).map(b => b.value))
+      }));
+      save.disabled = true;
+    }
+    if (session.etat === "En revue" && session.peut_valider) approve = button("Valider ce lot", async () => {
+      if (!confirm("Valider exactement les changements gardés ?")) return;
+      await call("approuver", {session: session.session, empreinte: session.review_hash});
     }, true);
+    if (session.etat === "Publiee" && session.peut_valider && !session.annulation_de) {
+      button("Préparer l’annulation", async () => {
+        const inverse = await call("preparer_annulation_publication", {session: session.session});
+        selected = inverse.session;
+        history.replaceState(null, "", "?session=" + encodeURIComponent(selected));
+      });
+    }
     if (["Approuvee", "Publication"].includes(session.etat)) button(session.etat === "Publication" ? "Vérifier / reprendre la publication" : "Publier les changements validés", async () => {
-      if (!confirm(`Appliquer le lot validé sur ${current.source} ? Les conflits bloqueront la publication.`)) return;
-      await call("publier_session_articles", {session: selected, empreinte: current.review_hash});
+      if (!confirm(`Appliquer le lot validé sur ${session.source} ? Les conflits bloqueront la publication.`)) return;
+      await call("publier_session_articles", {session: session.session, empreinte: session.review_hash});
     }, true);
-    if (["En revue", "Approuvee"].includes(session.etat)) button("Reprendre les modifications", () => call("reprendre_session_articles", {session: selected}));
+    if (!session.annulation_de && ["En revue", "Approuvee"].includes(session.etat)) button("Reprendre les modifications", () => call("reprendre_session_articles", {session: session.session}));
     if (!["Publication", "Publiee", "Abandonnee"].includes(session.etat)) button("Abandonner", async () => {
-      if (confirm("Fermer cette session sans publier ?")) await call("abandonner_session_articles", {session: selected});
+      if (confirm("Fermer cette session sans publier ?")) await call("abandonner_session_articles", {session: session.session});
     });
     if (session.peut_partager && ["Ouverte", "En revue", "Approuvee"].includes(session.etat)) button("Partager la session", async () => {
       const utilisateur = prompt("Adresse du compte ERPNext à ajouter à la session :");
-      if (utilisateur) await call("partager", {session: selected, utilisateur});
+      if (utilisateur) await call("partager", {session: session.session, utilisateur});
     });
     $("as-diff").querySelector("tbody").replaceChildren();
-    for (const rename of session.revue?.plan.renames || []) row(["Article", "Renommage du code", rename.old, rename.new]);
-    for (const op of session.revue?.plan.operations || []) {
-      const name = `${op.doctype} · ${op.name}`;
-      if (op.action === "create") row([name, "Création", "—", op.after]);
-      else Object.entries(op.changes).forEach(([field, values]) => row([name, field, values.before, values.after]));
+    const labels = {rename: "Renommage du code", create: "Création", delete: "Suppression", order: "Ordre"};
+    function change(line, kept) {
+      const doc = `${line.doctype} · ${line.name}`;
+      const label = [labels[line.kind], line.field, line.row].filter(Boolean).join(" · ");
+      let status = kept ? "Gardé" : "Écarté";
+      if (editable) {
+        const box = document.createElement("input");
+        box.type = "checkbox"; box.checked = box.defaultChecked = kept; box.value = line.id;
+        box.setAttribute("aria-label", `Garder ${doc} · ${label}`);
+        box.onchange = () => {
+          const dirty = boxes.some(b => b.checked !== b.defaultChecked);
+          save.disabled = !dirty;
+          if (approve) approve.disabled = dirty;
+        };
+        boxes.push(box); status = box;
+      }
+      row([doc, label, line.before, line.after], status);
+    }
+    (session.changements || []).forEach(line => change(line, true));
+    (session.revue?.excluded || []).forEach(line => change(line, false));
+    for (const obstacle of session.revue?.obstacles || []) {
+      row([obstacle.doctype + " · " + obstacle.name, "Suppression bloquée", obstacle.motif, "Conservé"], "Écarté");
     }
     $("as-files").textContent = session.revue ? `${session.revue.files?.length || 0} fichier(s) vérifiés dans le lot.` : "Préparez la revue pour afficher les différences.";
     clearTimeout(timer);
@@ -74,7 +111,11 @@ frappe.ready(() => {
   }
   async function refresh() {
     if (!selected) return;
-    try { render(await call("voir_session_articles", {session: selected})); }
+    const id = selected;
+    try {
+      const result = await call("voir_session_articles", {session: id});
+      if (selected === id) render(result);
+    }
     catch (e) { show(e.message || "Lecture impossible."); }
   }
   $("as-create").onsubmit = async (event) => {

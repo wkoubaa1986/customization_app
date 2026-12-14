@@ -40,6 +40,8 @@ def liste():
         ecriture = OUTILS[outil["name"]][2]
         outil["annotations"] = {"readOnlyHint": not ecriture, "destructiveHint": bool(ecriture),
                                 "openWorldHint": outil["name"] == "image_article"}
+        if mode_sessions and outil["name"] in T.OUTILS_NON_TRANSFERABLES:
+            outil["description"] += " En session, cet outil signale la migration distincte requise pour un changement de schéma."
         if mode_sessions and outil["name"] in OUTILS_METIER:
             outil["inputSchema"]["properties"]["session"] = {"type": "string", "description": "Session isolée ouverte pour ce travail"}
             outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]

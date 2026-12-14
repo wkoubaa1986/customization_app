@@ -13,7 +13,8 @@ class TestContratArticles(unittest.TestCase):
                 "enregistrer_promotion")
 
     def test_contrat_historique_17c9c96(self):
-        for conf in ({}, {"developer_mode": 1}, {"assistant_catalogue_dev": 1}):
+        for conf in ({}, {"developer_mode": 1}, {"assistant_catalogue_dev": 1},
+                     {"developer_mode": "0", "assistant_catalogue_dev": "1"}):
             with self.subTest(conf=conf), patch.object(frappe, "conf", conf), patch.object(mcp.T, "enabled", return_value=False):
                 serveur = mcp.CATALOGUE
                 self.assertEqual(serveur["version"], "1.0.0")

@@ -17,7 +17,8 @@ OUTILS = {**A.OUTILS, **R.OUTILS, **C.OUTILS, **W.OUTILS, **E.OUTILS, **S.OUTILS
 
 
 def actif():
-    return bool(frappe.conf and frappe.conf.get("developer_mode") and frappe.conf.get("assistant_catalogue_dev"))
+    return bool(frappe.conf and all(frappe.conf.get(key) in (True, "1")
+                                    for key in ("developer_mode", "assistant_catalogue_dev")))
 
 
 def liste():

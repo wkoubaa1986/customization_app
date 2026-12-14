@@ -176,7 +176,7 @@ class TestReprisePublication(unittest.TestCase):
                                   review_json=plan.canonical(review), review_hash=plan.digest(review),
                                   site_source="source", site_session="articles-as-test.localhost", reload=Mock())
             db = Mock()
-            with patch.object(worker, "frappe", SimpleNamespace(get_doc=lambda *a: doc, db=db, ValidationError=ValueError)), \
+            with patch.object(worker, "frappe", SimpleNamespace(get_doc=lambda *a, **k: doc, db=db, ValidationError=ValueError)), \
                     patch.object(worker, "config", return_value={"source_site": "source"}), \
                     patch.object(worker, "session_rpc", return_value=review), \
                     patch.object(worker, "bench", return_value=Path("/tmp")), \

@@ -6,10 +6,11 @@ import io
 import json
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 import frappe
 
-from . import catalogue, plan, sandbox
+from . import catalogue, plan, sandbox, selection
 from .service import DT, internal
 
 
@@ -53,34 +54,62 @@ def sanitize(args):
     return {"ready": True}
 
 
-def review():
+def changes_in_copy():
     sandbox.lock()
     base = json.loads((directory() / "base.json").read_text())
     current = catalogue.snapshot()
     events = [{"old": r.ancien_code, "new": r.nouveau_code} for r in frappe.get_all(
         "Renommage Session Articles", fields=["ancien_code", "nouveau_code"], order_by="creation asc, name asc")]
-    changes = plan.build(base, current, events)
-    # Figer sous le même verrou que les écritures avant de rendre le lot au coordinateur.
+    return plan.build(base, current, events)
+
+
+def review():
+    changes = changes_in_copy()
     if sandbox.state() == "Ouverte":
         sandbox.freeze()
     return {"plan": changes, "files": image_files(changes)}
 
 
+def withdraw(identifier):
+    from .publication import _set_values
+    from .references import outgoing, delete_unreferenced
+    sandbox.ensure_open()
+    changes = changes_in_copy()
+    lines = selection.lines(changes)
+    line = next((r for r in lines if r["id"] == identifier), None)
+    if line is None:
+        raise ValueError("Changement inconnu ou périmé. Relire les changements de la copie.")
+    remaining, _ = selection.select(changes, [r["id"] for r in lines if r != line], outgoing)
+    dt, name = line["doctype"], line["name"]
+    # Opérations natives sous les droits de l'appelant, vérification des effets avant commit.
+    if line["kind"] == "rename":
+        frappe.rename_doc("Item", name, line["before"], merge=False, show_alert=False, rebuild_search=False)
+    elif line["kind"] == "create":
+        frappe.flags.articles_withdraw_document = (dt, name)
+        try:
+            delete_unreferenced(dt, name)
+        finally:
+            frappe.flags.articles_withdraw_document = None
+    else:
+        doc = frappe.get_doc(dt, name, for_update=True)
+        doc.check_permission("write")
+        field = line["field"]
+        original = next(o for o in changes["operations"] if o["doctype"] == dt and o["name"] == name)
+        value = original["changes"][field]["before"]
+        for op in remaining["operations"]:
+            if (op["doctype"], op["name"]) == (dt, name) and field in op.get("changes", {}):
+                value = op["changes"][field]["after"]
+        _set_values(doc, {field: value})
+        doc.save()
+    if changes_in_copy() != remaining:
+        raise ValueError("Le retrait modifierait d’autres changements de la copie. Retirer d’abord ses dépendances.")
+    return {"retire": identifier}
+
+
 def image_files(changes):
     """Fichiers référencés par les valeurs du lot ; empreinte vérifiée à la publication."""
     import hashlib
-    urls = set()
-    def walk(value):
-        if isinstance(value, str) and value.startswith(("/files/", "/private/files/")):
-            urls.add(value)
-        elif isinstance(value, dict):
-            for v in value.values():
-                walk(v)
-        elif isinstance(value, list):
-            for v in value:
-                walk(v)
-    for operation in changes["operations"]:
-        walk(operation.get("after") or {k: v["after"] for k, v in operation.get("changes", {}).items()})
+    urls = selection.urls_in_plan(changes)
     root = Path(frappe.get_site_path()).resolve()
     result = []
     for url in sorted(urls):
@@ -93,6 +122,9 @@ def image_files(changes):
 
 def execute(args):
     operation = args["operation"]
+    if operation == "inverse_review":
+        from .publication import inverse_review
+        return inverse_review(args["session"], args["original_hash"], args["user"])
     if operation == "publish":
         from .publication import publish
         return publish(args)
@@ -105,6 +137,12 @@ def execute(args):
     frappe.set_user("Administrator")
     if operation == "status":
         return {"etat": sandbox.state(), "snapshot_at": frappe.conf.articles_session_snapshot_at}
+    if operation in {"changes", "withdraw"}:
+        frappe.set_user(args["user"])
+        if operation == "withdraw":
+            with patch.object(frappe.db, "commit", side_effect=ValueError("Commit intermédiaire interdit pendant le retrait")):
+                return withdraw(args["identifier"])
+        return selection.lines(changes_in_copy())
     if operation == "review":
         return review()
     if operation == "freeze":

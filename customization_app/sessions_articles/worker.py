@@ -9,7 +9,7 @@ import subprocess
 import frappe
 from frappe.utils import now_datetime
 
-from . import plan
+from . import plan, selection
 from .service import DT, config, save
 
 PREFIX = "ARTICLES_RESULT:"
@@ -78,31 +78,37 @@ def _message(exc):
 
 
 def publier(session):
-    doc = frappe.get_doc(DT, session)
+    # Deux reprises peuvent viser le même reçu. Un seul worker conduit la transition locale.
+    doc = frappe.get_doc(DT, session, for_update=True)
     if doc.etat != "Publication":
         return
+    fingerprint = doc.review_hash
     source_called = False
     try:
         if not doc.approved_by or not doc.review_json:
             raise ValueError("Revue approuvée manquante.")
         review = json.loads(doc.review_json)
-        if plan.digest(review) != doc.review_hash:
+        if plan.review_hash(review) != doc.review_hash:
             raise ValueError("L'empreinte de la revue enregistrée ne correspond plus.")
-        current = session_rpc(doc, "review")
-        if plan.digest([current["plan"], current.get("files", [])]) != plan.digest([review["plan"], review.get("files", [])]):
-            raise ValueError("La copie diffère de la revue approuvée.")
         if config()["source_site"] != doc.site_source:
             raise ValueError("La source configurée a changé depuis l'ouverture de la session.")
+        transfer = {}
+        if not review.get("inverse_of"):
+            current = session_rpc(doc, "review")
+            if not selection.approved_content(current, review):
+                raise ValueError("La copie diffère de la revue approuvée.")
+            transfer["session_directory"] = str(bench() / "sites" / doc.site_session)
         source_called = True
         result = source_rpc("publish", session=doc.name, review=review, review_hash=doc.review_hash,
-                            approved_by=doc.approved_by, files=current.get("files", []),
-                            session_directory=str(bench() / "sites" / doc.site_session))
+                            approved_by=doc.approved_by, **transfer)
         doc.reload()
         save(doc, etat="Publiee", result_json=plan.canonical(result), published_at=now_datetime(), last_error=None)
         frappe.db.commit()
     except Exception as exc:
         frappe.db.rollback()
-        doc.reload()
+        doc = frappe.get_doc(DT, session, for_update=True)
+        if doc.etat != "Publication" or doc.review_hash != fingerprint:
+            return
         # Une réponse perdue peut suivre un commit cible : le reçu cible rend la reprise idempotente.
         # Une réponse perdue interdit de rouvrir ou d'abandonner un lot peut-être déjà appliqué.
         # Seul un conflit explicitement retourné par la cible garantit l'absence de commit.

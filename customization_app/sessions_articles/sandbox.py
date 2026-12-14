@@ -71,13 +71,15 @@ def guard_document(doc, method=None, *args, **kwargs):
         return
     if doc.doctype in plan.DOCTYPES or doc.doctype == "File":
         ensure_open()
-        if method == "on_trash":
+        if method == "on_trash" and frappe.flags.articles_withdraw_document != (doc.doctype, doc.name):
             frappe.throw("La suppression n'est pas transférable dans une session Articles. Désactiver l'article ou conserver la pièce jointe.")
         if doc.doctype == "File" and not doc.is_new():
             old = frappe.get_doc("File", doc.name)
             fields = ("file_url", "is_private", "attached_to_doctype", "attached_to_name", "attached_to_field")
             if any(doc.get(field) != old.get(field) for field in fields):
                 frappe.throw("Ajouter une nouvelle pièce jointe au lieu de déplacer un fichier existant.")
+    elif doc.doctype == "Deleted Document" and frappe.flags.articles_withdraw_document:
+        return
     elif doc.doctype not in {"Comment", "Version", "Activity Log", "Access Log", "Error Log", "User", "Sessions",
                            "Notification Log", "View Log", "Route History", "Web Page View", "ToDo"}:
         frappe.throw("Cette copie est réservée au catalogue Articles : " + doc.doctype, frappe.PermissionError)
