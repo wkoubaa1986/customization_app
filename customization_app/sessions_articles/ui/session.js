@@ -32,6 +32,8 @@ function render(result) {
   const actions = {create: "création", delete: "suppression"};
   const rows = [...(result.revue?.plan.renames || []).map(r => `${r.old} → ${r.new}`),
     ...(result.revue?.plan.operations || []).map(o => `${o.doctype} ${o.name} : ${actions[o.action] || Object.keys(o.changes || {}).join(", ")}`)];
+  const unit = result.revue?.plan?.unite;
+  if (unit) rows.push(`Changement d’unité · ${unit.article} · 1 ${unit.nouvelle_unite} = ${unit.facteur} ${unit.ancienne_unite}`);
   for (const value of rows.slice(0, 30)) { const li = document.createElement("li"); li.textContent = value; changes.append(li); }
   if (rows.length > 30) { const li = document.createElement("li"); li.textContent = `${rows.length - 30} autres modifications dans la revue complète.`; changes.append(li); }
   error.textContent = result.message || ""; refresh.disabled = false;

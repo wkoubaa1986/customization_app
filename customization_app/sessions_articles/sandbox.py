@@ -32,6 +32,12 @@ def ensure_open():
         frappe.throw("La session est figée pour revue ou publication. La reprendre depuis l'écran de revue.", frappe.PermissionError)
 
 
+def ensure_catalogue_open():
+    ensure_open()
+    if active() and frappe.db.get_value(DT, frappe.conf.articles_session_id, "result_json"):
+        frappe.throw("Cette copie est réservée au changement d’unité déjà préparé.", frappe.PermissionError)
+
+
 def before_request():
     if not active():
         return
@@ -70,7 +76,7 @@ def guard_document(doc, method=None, *args, **kwargs):
     if not active() or frappe.flags.articles_session_internal:
         return
     if doc.doctype in plan.DOCTYPES or doc.doctype == "File":
-        ensure_open()
+        ensure_catalogue_open()
         if method == "on_trash" and frappe.flags.articles_withdraw_document != (doc.doctype, doc.name):
             frappe.throw("La suppression n'est pas transférable dans une session Articles. Désactiver l'article ou conserver la pièce jointe.")
         if doc.doctype == "File" and not doc.is_new():
@@ -88,7 +94,7 @@ def guard_document(doc, method=None, *args, **kwargs):
 def record_rename(doc, method, old, new, merge=False):
     if not active():
         return
-    ensure_open()
+    ensure_catalogue_open()
     if merge:
         frappe.throw("Les fusions ne sont pas autorisées dans une session Articles.")
     with internal():

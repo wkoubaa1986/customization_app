@@ -35,6 +35,48 @@ frappe.ready(() => {
     });
     $("as-diff").querySelector("tbody").append(tr);
   }
+  function renderUnit(unit) {
+    $("as-unit").hidden = !unit;
+    $("as-catalogue").hidden = Boolean(unit);
+    if (!unit) return;
+    function decimal(value, minimum = 0) {
+      if (value == null) return "—";
+      const [whole, fraction = ""] = String(value).split(".");
+      const digits = fraction.padEnd(minimum, "0");
+      return digits ? whole + "," + digits : whole;
+    }
+    $("as-unit-intent").textContent = `${unit.article} · 1 ${unit.nouvelle_unite} = ${decimal(unit.facteur)} ${unit.ancienne_unite}`;
+    $("as-unit-reason").textContent = unit.motif;
+    const data = $("as-unit-data"), alerts = $("as-unit-alerts");
+    data.replaceChildren(); alerts.replaceChildren();
+    function table(caption, headings, rows) {
+      if (!rows.length) return;
+      const t = document.createElement("table");
+      t.className = "table table-bordered";
+      t.createCaption().textContent = caption;
+      const header = t.createTHead().insertRow();
+      for (const heading of headings) {
+        const th = document.createElement("th");
+        th.scope = "col"; th.textContent = heading; header.append(th);
+      }
+      const body = t.createTBody();
+      for (const values of rows) {
+        const tr = body.insertRow();
+        for (const value of values) tr.insertCell().textContent = text(value);
+      }
+      data.append(t);
+    }
+    const before = unit.ancienne_unite, after = unit.nouvelle_unite;
+    table("Stock par entrepôt", ["Entrepôt", "Quantité en " + before, "Quantité en " + after,
+      "Coût par " + before, "Coût par " + after, "Valeur conservée"],
+      unit.stock.map(r => [r.entrepot, decimal(r.avant), decimal(r.apres), decimal(r.taux_avant, 2), decimal(r.taux_apres, 2), decimal(r.valeur, 3)]));
+    table("Tarifs", ["Liste", "Devise", "Prix par " + before, "Prix par " + after],
+      unit.prix.map(r => [r.liste, r.devise, decimal(r.avant, 2), decimal(r.apres, 2)]));
+    table("Documents concernés", ["Type", "Lignes modifiées"], Object.entries(unit.lignes));
+    for (const message of [...unit.refus, ...unit.alertes]) {
+      const li = document.createElement("li"); li.textContent = message; alerts.append(li);
+    }
+  }
   function render(session) {
     $("as-detail").hidden = false;
     $("as-title").textContent = session.titre;
@@ -47,7 +89,9 @@ frappe.ready(() => {
       const a = document.createElement("a"); a.textContent = "Ouvrir la copie ERPNext"; a.href = session.url_dev;
       a.target = "_blank"; a.rel = "noopener"; a.className = "btn btn-default"; $("as-actions").append(a);
     }
-    const editable = session.etat === "En revue" && (!session.annulation_de || session.peut_valider);
+    const unit = session.revue?.plan?.unite;
+    renderUnit(unit);
+    const editable = !unit && session.etat === "En revue" && (!session.annulation_de || session.peut_valider);
     let save, approve;
     const boxes = [];
     if (session.etat === "Ouverte") button("Préparer la revue", () => call("preparer_revue_articles", {session: session.session}), true);
@@ -105,6 +149,7 @@ frappe.ready(() => {
     for (const obstacle of session.revue?.obstacles || []) {
       row([obstacle.doctype + " · " + obstacle.name, "Suppression bloquée", obstacle.motif, "Conservé"], "Écarté");
     }
+    $("as-files").hidden = Boolean(unit);
     $("as-files").textContent = session.revue ? `${session.revue.files?.length || 0} fichier(s) vérifiés dans le lot.` : "Préparez la revue pour afficher les différences.";
     clearTimeout(timer);
     if (["Preparation", "Publication"].includes(session.etat)) timer = setTimeout(refresh, 6000);

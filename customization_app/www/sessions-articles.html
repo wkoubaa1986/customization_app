@@ -17,7 +17,14 @@
     <p id="as-error" style="color:#a23838"></p>
     <div id="as-actions" style="display:flex;flex-wrap:wrap;gap:10px;margin:20px 0"></div>
     <p id="as-approval"></p>
-    <div style="overflow:auto">
+    <section id="as-unit" hidden>
+      <h3>Changement d’unité</h3>
+      <p id="as-unit-intent"></p>
+      <p id="as-unit-reason"></p>
+      <div id="as-unit-data" style="overflow:auto"></div>
+      <ul id="as-unit-alerts"></ul>
+    </section>
+    <div id="as-catalogue" style="overflow:auto">
       <table class="table table-bordered" id="as-diff">
         <thead><tr><th>Garder</th><th>Document</th><th>Changement</th><th>Avant</th><th>Après</th></tr></thead>
         <tbody></tbody>

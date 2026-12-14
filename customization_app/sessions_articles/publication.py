@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import frappe
 
-from . import annulation, catalogue, plan, references, selection
+from . import annulation, catalogue, plan, references, selection, unites
 from .service import internal, TECHNIQUES
 
 RECEIPT = "Publication Articles MCP"
@@ -68,15 +68,34 @@ def _file_hashes(snapshot):
     return result
 
 
-def inverse_review(session, original_hash, user):
-    _target_enabled()
-    _validator(user)
+def _original_audit(session, original_hash):
     receipt = frappe.db.get_value(RECEIPT, session, ["review_hash", "result_json"], as_dict=True, for_update=True)
     if not receipt or receipt.review_hash != original_hash:
         _fail("Reçu de publication d’origine introuvable ou différent.")
     audit = json.loads(receipt.result_json).get("audit")
     if not audit:
         _fail("Ce reçu ne contient pas les valeurs publiées nécessaires à une annulation vérifiable.")
+    return audit
+
+
+def _inverse_unit(audit):
+    original = audit["unite"]
+    current = unites.snapshot(original["article"], original["nouvelle_unite"])
+    fingerprint = plan.digest(current)
+    if fingerprint != audit["apres"]:
+        _fail("L’article, ses mouvements ou ses documents ont changé depuis le reçu. Annulation refusée.")
+    unit, changes = unites.conversion.inverse(original, audit["changements"], fingerprint)
+    return unit, changes, current
+
+
+def inverse_review(session, original_hash, user):
+    _target_enabled()
+    _validator(user)
+    audit = _original_audit(session, original_hash)
+    if "unite" in audit:
+        unit, _, _ = _inverse_unit(audit)
+        return dict(unites.unit_plan(unit), obstacles=[], inverse_of=session, original_hash=original_hash,
+                    source=frappe.local.site)
     live = _live(audit["targets"])
     errors = annulation.conflicts(audit["after"], live)
     actual_files = _file_hashes(live)
@@ -168,6 +187,51 @@ def _prepare_attachment(doc):
     doc.flags.copy_from_existing_file = True
 
 
+def _receipt(args, stored):
+    with internal():
+        frappe.get_doc({"doctype": RECEIPT, "session_id": args["session"], "review_hash": args["review_hash"],
+                        "approved_by": frappe.session.user, "result_json": plan.canonical(stored)}).insert(
+                            ignore_permissions=True, set_name=args["session"])
+
+
+def _publish_unit(args):
+    review = args["review"]
+    unit = review["plan"]["unite"]
+    inverse = review.get("inverse_of")
+    try:
+        if review["plan"] != unites.unit_plan(unit)["plan"] or review.get("files") or "kept" in review:
+            _fail("Le lot d’unité doit être publié en entier et seul.")
+        with patch.object(frappe.db, "commit", side_effect=ValueError("Commit intermédiaire interdit pendant la conversion")):
+            if inverse:
+                audit = _original_audit(inverse, review["original_hash"])
+                expected, changes, state = _inverse_unit(audit)
+            else:
+                req = unites.conversion.request(**{k: unit[k] for k in ("article", "nouvelle_unite", "motif", "facteur")})
+                expected, changes, state = unites.prepare(req)
+            if expected != unit or expected["refus"]:
+                _fail("La source diffère de la revue du changement d’unité. Ouvrir une nouvelle copie.")
+            count = unites.apply(changes, state, args["session"], unit)
+            after = unites.snapshot(unit["article"], unit["nouvelle_unite"])
+            unites.verify(changes, after, state)
+            result = dict(session=args["session"], review_hash=args["review_hash"], valide_par=frappe.session.user,
+                          documents=count, changement_unite=unit, deja_publie=False)
+            if inverse:
+                result["annulation_de"] = inverse
+                stored = result
+            else:
+                stored = dict(result, audit=dict(unite=unit, changements=changes, apres=plan.digest(after)))
+            _receipt(args, stored)
+    except ValueError as exc:
+        frappe.db.rollback()
+        _fail(str(exc))
+    except Exception:
+        frappe.db.rollback()
+        raise
+    # Une erreur après l'envoi du COMMIT a un résultat incertain ; le reçu tranche à la reprise.
+    frappe.db.commit()
+    return result
+
+
 def publish(args):
     _target_enabled()
     review = args["review"]
@@ -188,9 +252,11 @@ def publish(args):
             return dict(previous, deja_publie=True)
         changes = review["plan"]
         inverse = review.get("inverse_of")
+        if inverse and args["session"] != "AS-" + plan.digest(["annulation", inverse])[:24]:
+            _fail("Identifiant de l’annulation différent du reçu.")
+        if "unite" in changes:
+            return _publish_unit(args)
         if inverse:
-            if args["session"] != "AS-" + plan.digest(["annulation", inverse])[:24]:
-                _fail("Identifiant de l’annulation différent du reçu.")
             expected = inverse_review(inverse, review["original_hash"], args["approved_by"])
             if "kept" in review:
                 try:
@@ -280,9 +346,7 @@ def publish(args):
                     after = _live(targets)
                     stored["audit"] = dict(before=before, after=after, targets=targets, renames=changes["renames"],
                                            blobs=_file_hashes(after), comments=comments)
-                with internal():
-                    frappe.get_doc({"doctype": RECEIPT, "session_id": args["session"], "review_hash": args["review_hash"],
-                                    "approved_by": frappe.session.user, "result_json": plan.canonical(stored)}).insert(ignore_permissions=True, set_name=args["session"])
+                _receipt(args, stored)
             if changes["renames"]:
                 frappe.enqueue("frappe.utils.global_search.rebuild_for_doctype", doctype="Item", enqueue_after_commit=True)
             # Le reçu et les modifications sont validés ensemble avant toute réponse au coordinateur.

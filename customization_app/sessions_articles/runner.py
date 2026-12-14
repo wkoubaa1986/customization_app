@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import frappe
 
-from . import catalogue, plan, sandbox, selection
+from . import catalogue, plan, sandbox, selection, unites
 from .service import DT, internal
 
 
@@ -64,10 +64,16 @@ def changes_in_copy():
 
 
 def review():
-    changes = changes_in_copy()
+    sandbox.lock()
+    saved = unites.copy_state()
+    if saved:
+        result = unites.copy_review(saved)
+    else:
+        changes = changes_in_copy()
+        result = {"plan": changes, "files": image_files(changes)}
     if sandbox.state() == "Ouverte":
         sandbox.freeze()
-    return {"plan": changes, "files": image_files(changes)}
+    return result
 
 
 def withdraw(identifier):
@@ -137,8 +143,18 @@ def execute(args):
     frappe.set_user("Administrator")
     if operation == "status":
         return {"etat": sandbox.state(), "snapshot_at": frappe.conf.articles_session_snapshot_at}
+    if operation == "unit":
+        frappe.set_user(args["user"])
+        with patch.object(frappe.db, "commit", side_effect=ValueError("Commit intermédiaire interdit pendant la conversion")):
+            return unites.prepare_copy(args["demande"])
     if operation in {"changes", "withdraw"}:
         frappe.set_user(args["user"])
+        saved = unites.copy_state()
+        if saved:
+            if operation == "withdraw":
+                with patch.object(frappe.db, "commit", side_effect=ValueError("Commit intermédiaire interdit pendant le retrait")):
+                    return unites.withdraw_copy(saved, args["identifier"])
+            return unites.copy_review(saved)["plan"]
         if operation == "withdraw":
             with patch.object(frappe.db, "commit", side_effect=ValueError("Commit intermédiaire interdit pendant le retrait")):
                 return withdraw(args["identifier"])
@@ -158,7 +174,7 @@ def execute(args):
         if args["tool"] not in M.OUTILS_METIER:
             raise ValueError("Outil inconnu.")
         if M.OUTILS_METIER[args["tool"]][2]:
-            sandbox.ensure_open()
+            sandbox.ensure_catalogue_open()
         frappe.set_user(args["user"])
         frappe.flags.articles_session_image = args["tool"] == "image_article"
         return M._appeler_direct(args["tool"], args["arguments"])
@@ -171,6 +187,11 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             frappe.init(site=args["site"], sites_path=".")
             frappe.connect()
+            if (args["operation"] in {"unit", "inverse_review"} or
+                    (args["operation"] == "publish" and "unite" in args["review"]["plan"])):
+                # Connexion dédiée, avant la première lecture. Les lectures FOR UPDATE
+                # verrouillent aussi les intervalles où un mouvement pourrait être inséré.
+                frappe.db.sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             result = execute(args)
             frappe.db.commit()
         response = {"ok": True, "result": result}

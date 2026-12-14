@@ -80,7 +80,7 @@ def view(doc, details=False):
     if doc.review_json:
         review = json.loads(doc.review_json)
         rows = review["choices"] if "choices" in review else selection.lines(review["plan"])
-        result["nombre_modifications"] = len(rows)
+        result["nombre_modifications"] = len(rows) + int("unite" in review["plan"])
         result["annulation_de"] = review.get("inverse_of")
         if details:
             result["revue"] = review
@@ -144,6 +144,17 @@ def call_worker(doc, operation, **args):
 
 
 @frappe.whitelist(methods=["POST"])
+def preparer_changement_unite(session, article, nouvelle_unite, facteur, motif):
+    from .conversion_unites import request
+    doc = load(session, lock=True)
+    if doc.etat != "Ouverte":
+        frappe.throw("Le changement d’unité exige une session ouverte.")
+    req = request(article, nouvelle_unite, facteur, motif)
+    return dict(session=session, environnement="SESSION DEV",
+                changement_unite=call_worker(doc, "unit", demande=req, user=frappe.session.user))
+
+
+@frappe.whitelist(methods=["POST"])
 def preparer_revue_articles(session):
     doc = load(session, lock=True)
     if doc.etat not in {"Ouverte", "En revue"}:
@@ -161,13 +172,24 @@ def preparer_revue_articles(session):
     return view(doc, details=True)
 
 
+def _unit_change(session, unit):
+    change = dict(id=plan.digest(unit), kind="unite", doctype="Item", name=unit["article"],
+                  before=unit["ancienne_unite"], after=unit["nouvelle_unite"])
+    return dict(session=session, changement_unite=unit, changements=[change])
+
+
 @frappe.whitelist()
 def voir_changements_session(session):
     doc = load(session, lock=True)
     if doc.etat == "Ouverte":
         lines = call_worker(doc, "changes", user=frappe.session.user)
+        if isinstance(lines, dict) and "unite" in lines:
+            return _unit_change(session, lines["unite"])
     elif doc.review_json:
-        lines = selection.lines(json.loads(doc.review_json)["plan"])
+        review = json.loads(doc.review_json)["plan"]
+        if "unite" in review:
+            return _unit_change(session, review["unite"])
+        lines = selection.lines(review)
     else:
         frappe.throw("La session n’a pas encore de changements consultables.")
     compact = []
@@ -195,6 +217,8 @@ def selectionner(session, empreinte, garder):
     if doc.etat != "En revue" or not empreinte or empreinte != doc.review_hash:
         frappe.throw("La revue a changé. Relire le lot avant de choisir.")
     old = json.loads(doc.review_json)
+    if "unite" in old["plan"]:
+        frappe.throw("Le changement d’unité se valide en entier.")
     ids = json.loads(garder) if isinstance(garder, str) else garder
     if old.get("inverse_of"):
         reviewer()
@@ -358,6 +382,11 @@ def dispatch(nom, arguments):
 
 _S = ["string", "Identifiant exact de la session Articles"]
 OUTILS = {
+    "preparer_changement_unite": ("Corriger dans une copie dédiée l’unité de stock d’un article, y compris ses documents validés. "
+        "Pour passer de 100 g à 1 kg, fournir un facteur de 10. Présenter le stock, les tarifs, alertes et refus avant la revue humaine.",
+        {"session": _S, "article": ["string", "Code article exact"], "nouvelle_unite": ["string", "Unité ERPNext existante"],
+         "facteur": ["number", "Nombre d’anciennes unités pour une nouvelle"], "motif": ["string", "Motif de la correction"]},
+        True, ["session", "article", "nouvelle_unite", "facteur", "motif"]),
     "ouvrir_session_articles": ("Créer une copie isolée fraîche de la source configurée. Préparation en arrière-plan. demande permet de reprendre le même appel sans créer de doublon.",
         {"titre": ["string", "Titre du travail"], "demande": ["string", "Clé de reprise unique à ce travail"]}, True, []),
     "mes_sessions_articles": ("Lister mes sessions de travail et leurs états.", {}, False, []),
