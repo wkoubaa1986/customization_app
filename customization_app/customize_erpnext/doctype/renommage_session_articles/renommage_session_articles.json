@@ -1,0 +1,41 @@
+{
+ "doctype": "DocType",
+ "name": "Renommage Session Articles",
+ "module": "Customize erpnext",
+ "autoname": "hash",
+ "engine": "InnoDB",
+ "track_changes": 1,
+ "field_order": [
+  "session_id",
+  "ancien_code",
+  "nouveau_code"
+ ],
+ "fields": [
+  {
+   "fieldname": "session_id",
+   "fieldtype": "Data",
+   "label": "session_id",
+   "read_only": 1
+  },
+  {
+   "fieldname": "ancien_code",
+   "fieldtype": "Data",
+   "label": "ancien_code",
+   "read_only": 1
+  },
+  {
+   "fieldname": "nouveau_code",
+   "fieldtype": "Data",
+   "label": "nouveau_code",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

@@ -1,0 +1,133 @@
+{
+ "doctype": "DocType",
+ "name": "Session Articles MCP",
+ "module": "Customize erpnext",
+ "autoname": "hash",
+ "engine": "InnoDB",
+ "track_changes": 1,
+ "field_order": [
+  "titre",
+  "etat",
+  "site_session",
+  "site_source",
+  "source_label",
+  "snapshot_at",
+  "membres",
+  "revision",
+  "review_hash",
+  "review_json",
+  "approved_by",
+  "approved_at",
+  "published_at",
+  "result_json",
+  "last_error",
+  "request_key"
+ ],
+ "fields": [
+  {
+   "fieldname": "titre",
+   "fieldtype": "Data",
+   "label": "titre",
+   "read_only": 1
+  },
+  {
+   "fieldname": "etat",
+   "fieldtype": "Select",
+   "label": "etat",
+   "read_only": 1,
+   "options": "Preparation\nOuverte\nEn revue\nApprouvee\nPublication\nPubliee\nAbandonnee\nErreur"
+  },
+  {
+   "fieldname": "site_session",
+   "fieldtype": "Data",
+   "label": "site_session",
+   "read_only": 1
+  },
+  {
+   "fieldname": "site_source",
+   "fieldtype": "Data",
+   "label": "site_source",
+   "read_only": 1
+  },
+  {
+   "fieldname": "source_label",
+   "fieldtype": "Data",
+   "label": "source_label",
+   "read_only": 1
+  },
+  {
+   "fieldname": "snapshot_at",
+   "fieldtype": "Datetime",
+   "label": "snapshot_at",
+   "read_only": 1
+  },
+  {
+   "fieldname": "membres",
+   "fieldtype": "Long Text",
+   "label": "membres",
+   "read_only": 1
+  },
+  {
+   "fieldname": "revision",
+   "fieldtype": "Int",
+   "label": "revision",
+   "read_only": 1
+  },
+  {
+   "fieldname": "review_hash",
+   "fieldtype": "Data",
+   "label": "review_hash",
+   "read_only": 1
+  },
+  {
+   "fieldname": "review_json",
+   "fieldtype": "Long Text",
+   "label": "review_json",
+   "read_only": 1
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Data",
+   "label": "approved_by",
+   "read_only": 1
+  },
+  {
+   "fieldname": "approved_at",
+   "fieldtype": "Datetime",
+   "label": "approved_at",
+   "read_only": 1
+  },
+  {
+   "fieldname": "published_at",
+   "fieldtype": "Datetime",
+   "label": "published_at",
+   "read_only": 1
+  },
+  {
+   "fieldname": "result_json",
+   "fieldtype": "Long Text",
+   "label": "result_json",
+   "read_only": 1
+  },
+  {
+   "fieldname": "last_error",
+   "fieldtype": "Small Text",
+   "label": "last_error",
+   "read_only": 1
+  },
+  {
+   "fieldname": "request_key",
+   "fieldtype": "Data",
+   "label": "request_key",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

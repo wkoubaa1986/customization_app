@@ -6,7 +6,7 @@ from unittest.mock import patch, MagicMock
 
 import frappe
 from PIL import Image
-from customization_app import assistant_medias as P, assistant_documents_produit as F
+from customization_app import assistant_medias as P, assistant_documents_produit as F, mcp_dev as D
 
 
 def photo(couleur="red"):
@@ -57,6 +57,16 @@ class TestMediasDocuments(unittest.TestCase):
             for value in ([], "null", [""], list(map(str, range(21))), {"all": True}):
                 with self.assertRaises(ValueError):
                     F._liste(value)
+
+    def test_nouveaux_outils_uniquement_catalogue_dev(self):
+        from customization_app import mcp_chatgpt as M
+        outils = {t["name"]: t for t in D.liste()}
+        for nom in P.OUTILS.keys() | F.OUTILS.keys():
+            self.assertIn(nom, outils)
+            self.assertNotIn(nom, M.CATALOGUE["outils"])
+        self.assertTrue(outils["articles_sans_fiche_technique"]["annotations"]["readOnlyHint"])
+        self.assertFalse(outils["generer_fiches_techniques"]["annotations"]["readOnlyHint"])
+        self.assertIn("codes", outils["generer_fiches_techniques"]["inputSchema"]["required"])
 
 
 if __name__ == "__main__":

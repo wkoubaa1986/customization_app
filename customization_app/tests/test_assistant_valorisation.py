@@ -1,7 +1,7 @@
 import unittest
 
 import frappe
-from customization_app import assistant_valorisation as W
+from customization_app import assistant_valorisation as W, mcp_dev as D
 
 
 class TestValorisation(unittest.TestCase):
@@ -42,6 +42,12 @@ class TestValorisation(unittest.TestCase):
         self.assertEqual(W._facteur_unite(doc, "Pièce"), 1)
         self.assertEqual(W._facteur_unite(doc, "Boîte"), 6)
         self.assertIsNone(W._facteur_unite(doc, "Palette"))
+
+    def test_tous_les_outils_valorisation_sont_en_lecture(self):
+        outils = {o["name"]: o for o in D.liste()}
+        for nom in W.OUTILS:
+            self.assertTrue(outils[nom]["annotations"]["readOnlyHint"])
+            self.assertFalse(outils[nom]["annotations"]["destructiveHint"])
 
 
 if __name__ == "__main__":

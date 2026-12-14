@@ -1,0 +1,30 @@
+{% extends "templates/web.html" %}
+{% block page_content %}
+<main id="articles-sessions" style="max-width:1120px;margin:30px auto">
+  <p style="color:#49726c;letter-spacing:.08em">AQUA WORLD · CATALOGUE</p>
+  <h1>Sessions Articles</h1>
+  <p>Préparez vos changements dans une copie isolée, relisez le lot et validez sa publication.</p>
+  <div id="as-message" role="status" style="margin:16px 0"></div>
+  <div id="as-list"></div>
+  <form id="as-create" style="display:flex;gap:12px;margin:20px 0">
+    <input name="titre" class="form-control" maxlength="140" required placeholder="Nom du travail à préparer" aria-label="Nom de la session">
+    <button class="btn btn-primary" type="submit">Nouvelle session</button>
+  </form>
+  <section id="as-detail" hidden>
+    <h2 id="as-title"></h2>
+    <p id="as-status"></p>
+    <p id="as-source"></p>
+    <p id="as-error" style="color:#a23838"></p>
+    <div id="as-actions" style="display:flex;flex-wrap:wrap;gap:10px;margin:20px 0"></div>
+    <p id="as-approval"></p>
+    <div style="overflow:auto">
+      <table class="table table-bordered" id="as-diff">
+        <thead><tr><th>Document</th><th>Changement</th><th>Avant</th><th>Après</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <p id="as-files"></p>
+  </section>
+</main>
+<script src="/assets/customization_app/js/sessions_articles.js"></script>
+{% endblock %}

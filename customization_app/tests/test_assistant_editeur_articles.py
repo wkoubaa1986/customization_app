@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 import frappe
-from customization_app import assistant_editeur_articles as E, mcp_chatgpt as M
+from customization_app import assistant_editeur_articles as E, mcp_dev as D, mcp_chatgpt as M, mcp_articles as R
 
 
 class TestEditeur(unittest.TestCase):
@@ -29,11 +29,33 @@ class TestEditeur(unittest.TestCase):
         self.assertIsNone(E._condition("eval:__import__('os').system('false')", doc))
         self.assertIsNone(E._condition("eval:doc.get_password()", doc))
 
+    def test_schema_et_routage(self):
+        outils = {t["name"]: t for t in D.liste()}
+        for name in ("schema_article", "lire_fiche_article", "editer_article"):
+            self.assertIn(name, outils)
+        self.assertFalse(outils["lire_champs"]["annotations"]["readOnlyHint"] is False)
+        with patch.object(D, "actif", return_value=True), patch.object(E, "modifier_champs", return_value={"ok": 1}) as fn:
+            D.appeler("modifier_champs", {"code": "X", "valeurs": {"description": None}})
+            fn.assert_called_once_with(code="X", valeurs={"description": None})
+
     def test_erreurs_classees(self):
         for origin, code in [("permission", "PERMISSION_DENIED"), ("erpnext", "VALIDATION_ERROR"), ("connecteur", "CONNECTOR_RESTRICTION")]:
             r = M._erreur_outil(E.ErreurEdition("Refus précis", origin, code, champ="x"), "editer_article")
             self.assertEqual(r["structuredContent"]["origine"], origin)
             self.assertEqual(r["structuredContent"]["champ"], "x")
+
+    def test_renommage_schema_et_routage_des_deux_catalogues(self):
+        arguments = {"code": "ANCIEN", "nouveau_code": "NOUVEAU", "appliquer": 1,
+                     "modifie_le": "2026-11-23 10:00:00", "motif": "Correction de référence"}
+        for catalogue, appeler in ((R, R._appeler), (D, D.appeler)):
+            outil = next(t for t in catalogue.liste() if t["name"] == "renommer_article")
+            self.assertEqual(outil["inputSchema"]["required"], ["code", "nouveau_code"])
+            self.assertFalse(outil["annotations"]["readOnlyHint"])
+            self.assertTrue(outil["annotations"]["destructiveHint"])
+            with patch.object(R.R, "_acces"), patch.object(D, "actif", return_value=True), \
+                    patch.object(E, "renommer_article", return_value={"applique": True}) as fn:
+                self.assertTrue(appeler("renommer_article", arguments)["applique"])
+                fn.assert_called_once_with(**arguments)
 
     def test_renommage_arguments_invalides_avant_acces_base(self):
         with patch.object(frappe, "get_doc") as get_doc:

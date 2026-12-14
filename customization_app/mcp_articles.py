@@ -12,15 +12,75 @@ import frappe
 
 from customization_app import assistant_articles as R
 from customization_app import mcp_chatgpt as M
+from customization_app import assistant_editeur_articles as E
+from customization_app import assistant_structure_articles as S
+from customization_app import assistant_catalogue as C
+from customization_app.sessions_articles import service as T
+from customization_app.sessions_articles import interface as UI
 
 NOM_SERVEUR = "aqua-world-articles"
 
-CATALOGUE = {"nom": NOM_SERVEUR, "version": "1.0.0", "instructions": R.INSTRUCTIONS, "outils": R.OUTILS, "liste": R.outils_mcp}
+OUTILS_CATALOGUE = {nom: C.OUTILS[nom] for nom in (
+    "listes_prix", "groupes_promotions", "rechercher_articles", "rechercher_tarifs", "enregistrer_tarif",
+    "schema_promotions", "rechercher_promotions", "fiche_promotion", "enregistrer_promotion", "simuler_promotions",
+)}
+OUTILS_METIER = {**R.OUTILS, **E.OUTILS, **S.OUTILS, **OUTILS_CATALOGUE}
+OUTILS = {**OUTILS_METIER, **T.OUTILS}
 
-_appeler = M.appeler_dans(R)
+
+def liste():
+    mode_sessions = T.enabled()
+    catalogue = {k: v for k, v in OUTILS.items() if k not in T.OUTILS_NON_TRANSFERABLES} if mode_sessions else OUTILS_METIER
+    outils = R.A.outils_mcp(catalogue)
+    for outil in outils:
+        ecriture = OUTILS[outil["name"]][2]
+        outil["annotations"] = {"readOnlyHint": not ecriture, "destructiveHint": bool(ecriture),
+                                "openWorldHint": outil["name"] == "image_article"}
+        if mode_sessions and outil["name"] in OUTILS_METIER:
+            outil["inputSchema"]["properties"]["session"] = {"type": "string", "description": "Session isolée ouverte pour ce travail"}
+            outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]
+    return UI.decorate(outils)
+
+
+def _appeler(nom, arguments):
+    if T.enabled() or nom in T.OUTILS:
+        return T.dispatch(nom, arguments)
+    return _appeler_direct(nom, arguments)
+
+
+def _appeler_direct(nom, arguments):
+    R._acces()
+    if nom not in OUTILS_METIER:
+        raise M.ArgumentsInvalides("Outil inconnu.")
+    module = C if nom in OUTILS_CATALOGUE else S if nom in S.OUTILS else E if nom in E.OUTILS else R
+    result = M.executer(getattr(module, nom), arguments)
+    if nom == "moi":
+        result = dict(result, actions=list(OUTILS_METIER))
+    return result
+
+
+INSTRUCTIONS = """Tu gères les ARTICLES d'Aqua World & Servicing (Tunisie), en français.
+Pour trouver un article : chercher_article, puis fiche_article ou lire_fiche_article.
+Pour les champs et tables : schema_article découvre les noms techniques et leurs restrictions ;
+editer_article modifie seulement les valeurs/lignes demandées, avec aperçu et version modifie_le.
+creer_fiche_article crée une fiche complète avec champs standards, personnalisés et tables ;
+creer_article reste le raccourci métier (TVA 7/19, sortie magasin, prix par liste).
+Prix de vente TTC, prix d'achat HT, montants en DT à trois décimales. Utiliser definir_prix pour les tarifs,
+jamais les champs de coût calculés pour changer les prix ou le stock comptable.
+Les modèles et variantes se créent avec creer_modele / creer_variante. Leur table attributes peut être éditée
+avec editer_article sous réserve des validations ERPNext. Les champs système/calculés restent protégés.
+Image depuis une URL publique : image_article. Une synchronisation WooCommerce active peut reprendre les champs modifiés.
+L'éditeur de fiches et de définitions exige les permissions natives ; rapporter tout refus sans le contourner.
+Les outils de tarifs et promotions utilisent le rôle Assistant Articles et les validations métier ERPNext.
+""" + E.INSTRUCTIONS + "\n" + S.INSTRUCTIONS + "\n" + C.INSTRUCTIONS_PROMOTIONS
+
+CATALOGUE = {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS + ("\n" + T.INSTRUCTIONS if T.enabled() else ""),
+             "outils": OUTILS, "liste": liste, "resources": UI.resources, "read_resource": UI.read}
 
 
 @frappe.whitelist(allow_guest=True, methods=["POST", "GET", "DELETE"])
 def serveur(cle=None):
     """Le serveur MCP des articles. POST : un message JSON-RPC. GET : 405. DELETE : 204."""
-    return M.servir(cle, R.UTILISATEUR, _appeler, CATALOGUE)
+    # En mode sessions, une authentification ERPNext individuelle (API/OAuth/cookie) est acceptée.
+    individuel = T.enabled() and frappe.session.user != "Guest" and not cle and not frappe.get_request_header("X-Cle") and not frappe.request.args.get("cle")
+    return M.servir(cle, None if individuel else R.UTILISATEUR, _appeler, CATALOGUE)

@@ -1,11 +1,14 @@
 """Assistant Articles : règles pures (contrôles, prix, marge, groupes, changements) et dialogue MCP du second plugin."""
 import json
+import inspect
 import unittest
+from unittest.mock import patch
 
 from customization_app import assistant_articles as R
 from customization_app.assistant_chatgpt import OUTILS as OUTILS_ASSISTANT
-from customization_app.mcp_articles import CATALOGUE, NOM_SERVEUR
+from customization_app.mcp_articles import CATALOGUE, NOM_SERVEUR, OUTILS
 from customization_app.mcp_chatgpt import traiter
+from customization_app import mcp_articles as M, assistant_editeur_articles as E, assistant_structure_articles as S, assistant_catalogue as C
 
 FEUILLES = {"Bouteilles FRP", "Coudes"}
 UNITES = {"Pièce", "Meter"}
@@ -98,13 +101,37 @@ class TestPlugin(unittest.TestCase):
             return [{"code": "FRP-1465", "texte": arguments.get("texte")}]
         raise Exception("Le code « X » existe déjà")
 
+    def test_schemas_et_routage_natifs(self):
+        for nom, (_, params, _, requis) in OUTILS.items():
+            module = M.T if nom in M.T.OUTILS else C if nom in M.OUTILS_CATALOGUE else S if nom in S.OUTILS else E if nom in E.OUTILS else R
+            signature = inspect.signature(getattr(module, nom))
+            self.assertEqual(set(params), set(signature.parameters), nom)
+            obligatoires = {p.name for p in signature.parameters.values() if p.default is inspect.Parameter.empty}
+            self.assertEqual(set(params if requis is None else requis), obligatoires, nom)
+        with patch.object(R, "_acces"), patch.object(E, "modifier_champs", return_value={}) as native, patch.object(R, "modifier_champs") as ancien:
+            M._appeler("modifier_champs", {"code": "X", "valeurs": {"description": None}})
+            native.assert_called_once_with(code="X", valeurs={"description": None})
+            ancien.assert_not_called()
+
+    def test_promotions_exposees_et_routees_dans_articles(self):
+        outils = {o["name"]: o for o in M.liste()}
+        self.assertTrue({"listes_prix", "groupes_promotions", "enregistrer_promotion", "simuler_promotions"} <= outils.keys())
+        self.assertFalse(outils["enregistrer_promotion"]["annotations"]["readOnlyHint"])
+        self.assertTrue(outils["simuler_promotions"]["annotations"]["readOnlyHint"])
+        valeurs = {"for_price_list": None, "item_groups": [{"item_group": "Membranes RO"}]}
+        with patch.object(R, "_acces"), patch.object(C, "enregistrer_promotion", return_value={"applique": False}) as fn:
+            result = M._appeler("enregistrer_promotion", {"valeurs": valeurs})
+            fn.assert_called_once_with(valeurs=valeurs)
+            self.assertFalse(result["applique"])
+        self.assertNotIn("modifier_catalogue_lot", OUTILS)
+
     def test_initialize_et_outils(self):
         r = traiter({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}, self._appel, CATALOGUE)
         self.assertEqual(r["result"]["serverInfo"]["name"], NOM_SERVEUR)
         self.assertEqual(r["result"]["serverInfo"]["name"], "aqua-world-articles")
         self.assertIn("ARTICLES", r["result"]["instructions"])
         outils = traiter({"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, self._appel, CATALOGUE)["result"]["tools"]
-        self.assertEqual({o["name"] for o in outils}, set(R.OUTILS))
+        self.assertEqual({o["name"] for o in outils}, set(M.OUTILS_METIER))
         self.assertFalse(set(R.OUTILS) & (set(OUTILS_ASSISTANT) - {"moi"}))      # jeux d'outils disjoints
         creer = next(o for o in outils if o["name"] == "creer_article")
         self.assertEqual(creer["inputSchema"]["required"], ["code", "nom", "groupe"])
@@ -120,7 +147,8 @@ class TestPlugin(unittest.TestCase):
         self.assertEqual(var["properties"]["composants"]["additionalProperties"], {"type": "number"})
         self.assertEqual(next(o for o in outils if o["name"] == "creer_modele")["inputSchema"]["required"], ["code", "nom", "groupe", "attributs"])
         self.assertEqual(next(o for o in outils if o["name"] == "modifier_champs")["inputSchema"]["required"], ["code", "valeurs"])
-        self.assertEqual(len(outils), 23)
+        self.assertTrue({"creer_fiche_article", "schema_article", "editer_article", "creer_champ_article",
+                         "modifier_champ_article", "creer_attribut", "modifier_attribut"} <= {o["name"] for o in outils})
 
     def test_appel_et_cloisonnement(self):
         r = traiter({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "chercher_article", "arguments": {"texte": "frp"}}}, self._appel, CATALOGUE)

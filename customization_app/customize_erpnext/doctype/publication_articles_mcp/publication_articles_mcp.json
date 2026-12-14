@@ -1,0 +1,48 @@
+{
+ "doctype": "DocType",
+ "name": "Publication Articles MCP",
+ "module": "Customize erpnext",
+ "autoname": "hash",
+ "engine": "InnoDB",
+ "track_changes": 1,
+ "field_order": [
+  "session_id",
+  "review_hash",
+  "approved_by",
+  "result_json"
+ ],
+ "fields": [
+  {
+   "fieldname": "session_id",
+   "fieldtype": "Data",
+   "label": "session_id",
+   "read_only": 1
+  },
+  {
+   "fieldname": "review_hash",
+   "fieldtype": "Data",
+   "label": "review_hash",
+   "read_only": 1
+  },
+  {
+   "fieldname": "approved_by",
+   "fieldtype": "Data",
+   "label": "approved_by",
+   "read_only": 1
+  },
+  {
+   "fieldname": "result_json",
+   "fieldtype": "Long Text",
+   "label": "result_json",
+   "read_only": 1
+  }
+ ],
+ "permissions": [
+  {
+   "role": "System Manager",
+   "read": 1
+  }
+ ],
+ "sort_field": "modified",
+ "sort_order": "DESC"
+}

@@ -207,4 +207,7 @@ def servir(cle, utilisateur: str, appeler, catalogue: dict):
 @frappe.whitelist(allow_guest=True, methods=["POST", "GET", "DELETE"])
 def serveur(cle=None):
     """Le serveur MCP de l'assistant (dépenses, versements, rendez-vous)."""
+    from customization_app import mcp_dev
+    if mcp_dev.actif():
+        return servir(cle, A.UTILISATEUR, mcp_dev.appeler, mcp_dev.CATALOGUE)
     return servir(cle, A.UTILISATEUR, _appeler, CATALOGUE)

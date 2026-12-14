@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import frappe
-from customization_app import assistant_catalogue as C
+from customization_app import assistant_catalogue as C, mcp_dev as D
 
 
 class TestCatalogue(unittest.TestCase):
@@ -38,6 +38,21 @@ class TestCatalogue(unittest.TestCase):
             for field in ("condition", "doctype", "owner", "name"):
                 with self.assertRaises(ValueError):
                     C.enregistrer_promotion({field: "x"})
+
+    def test_catalogue_annote_lectures_ecritures(self):
+        outils = {o["name"]: o for o in D.liste()}
+        self.assertTrue(outils["rechercher_articles"]["annotations"]["readOnlyHint"])
+        self.assertFalse(outils["enregistrer_promotion"]["annotations"]["readOnlyHint"])
+        self.assertTrue({"image_article", "modifier_ensemble", "simuler_promotions", "enregistrer_attribut"} <= set(outils))
+        self.assertFalse(outils["enregistrer_attribut"]["annotations"]["readOnlyHint"])
+        self.assertEqual(outils["enregistrer_promotion"]["inputSchema"]["required"], ["valeurs"])
+
+    def test_dev_exige_deux_drapeaux(self):
+        for conf, expected in (({}, False), ({"developer_mode": 1}, False),
+                               ({"assistant_catalogue_dev": 1}, False),
+                               ({"developer_mode": 1, "assistant_catalogue_dev": 1}, True)):
+            with patch.object(frappe, "conf", conf):
+                self.assertEqual(D.actif(), expected)
 
     def test_attribut_refuse_valeurs_ambigues_avant_base(self):
         invalides = [[], [{"valeur": "Mono"}], [{"valeur": "Mono", "abrege": ""}],

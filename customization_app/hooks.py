@@ -1246,6 +1246,16 @@ boot_session = [
     "customization_app.stock_achats_assistant_access.boot_session",
 ]
 
+# Sessions Articles : gardes actives uniquement dans une copie marquée, sans effet sur le site courant.
+before_request = ["customization_app.sessions_articles.sandbox.before_request"]
+before_job = ["customization_app.sessions_articles.sandbox.before_job"]
+doc_events.setdefault("*", {}).update({
+    "before_validate": "customization_app.sessions_articles.sandbox.guard_document",
+    "before_rename": "customization_app.sessions_articles.sandbox.guard_document",
+    "on_trash": "customization_app.sessions_articles.sandbox.guard_document",
+})
+doc_events["Item"]["after_rename"] = "customization_app.sessions_articles.sandbox.record_rename"
+
 
 # Suivi des tâches de fond lu par le navigateur (09/12/2026) : un frappe.clear_cache() complet (migrate, création d'une
 # page, changement de rôles…) efface toutes les clés du site sauf celles-ci — la rédaction d'une description

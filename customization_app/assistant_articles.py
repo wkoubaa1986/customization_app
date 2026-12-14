@@ -7,12 +7,12 @@ l'un sans l'autre dans ChatGPT, on révoque l'un sans toucher l'autre. Seule la 
 
 SÉCURITÉ. Utilisateur technique `articles.chatgpt@aquaworld.local` (patch ensure_assistant_articles), rôle « Assistant
 Articles » SANS permission de doctype : l'API REST ordinaire lui est fermée, seules ces fonctions (frappe.only_for)
-répondent. Ce qu'il ne fait JAMAIS : supprimer un article (on désactive, avec un motif), renommer un code, toucher au
-stock (aucune écriture de stock), créer un modèle à variantes ou une variante. Chaque création et chaque modification
+répondent. Ce qu'il ne fait JAMAIS : supprimer un article (on désactive, avec un motif), toucher au
+stock (aucune écriture de stock). Le renommage de code est exposé par l'éditeur natif, avec ses permissions. Chaque création et chaque modification
 est faite sous cet utilisateur (historique « Version » d'ERPNext) et commentée « via ChatGPT » ; `mes_modifications`
 les retrouve.
 
-RÈGLES MÉTIER. Les articles sont nommés par leur CODE (Stock Settings) : code obligatoire, définitif. Groupe = groupe
+RÈGLES MÉTIER. Les articles sont nommés par leur CODE (Stock Settings) : code obligatoire, unique. Groupe = groupe
 FEUILLE de l'arbre (jamais un groupe parent). TVA par modèle de taxe, 7 % ou 19 %. Prix de VENTE TTC, un par liste de
 prix (convention de la base, cf. analyse_articles) ; prix d'ACHAT HT sur « Achat standard ». La marge rapportée est
 (PV HT − coût HT) / PV HT, coût = valorisation du stock (repli : dernier prix d'achat), comme la popup « Prix de vente ».
@@ -30,7 +30,7 @@ from urllib.parse import urlparse
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, get_url
+from frappe.utils import cint, flt, get_url, nowdate
 
 from customization_app import assistant_chatgpt as A
 from customization_app import caisse_depenses as CD
@@ -258,7 +258,10 @@ def url_acceptable(url: str) -> bool:
 # ── Accès ────────────────────────────────────────────────────────────────────
 
 def _acces():
-    frappe.only_for((ROLE, "System Manager"))
+    from customization_app.sessions_articles.service import enabled
+    if enabled() and not frappe.flags.articles_session_publication:
+        frappe.throw("Le catalogue doit être utilisé dans une session Articles isolée.", frappe.PermissionError)
+    frappe.only_for((ROLE, "System Manager"), message=True)
 
 
 def _url(code):
@@ -304,11 +307,21 @@ def _cout(doc) -> float:
 
 
 def _prix(code) -> dict:
-    """{liste: montant} des prix de l'article, toutes listes actives."""
+    """Prix courants génériques par liste active, hors tarifs client/lot/conditionnement."""
     out = {}
-    for r in frappe.get_all("Item Price", filters={"item_code": code}, fields=["price_list", "price_list_rate", "modified"],
-                            order_by="modified desc"):
-        out.setdefault(r.price_list, flt(r.price_list_rate, 3))      # le plus récent par liste
+    listes = _listes()
+    unites = frappe.db.get_value("Item", code, ["sales_uom", "stock_uom"])
+    unite = (unites[0] or unites[1]) if unites else None
+    jour = nowdate()
+    for r in frappe.get_all("Item Price", filters={"item_code": code},
+                            fields=["price_list", "price_list_rate", "uom", "customer", "supplier", "batch_no",
+                                    "packing_unit", "valid_from", "valid_upto"],
+                            order_by="valid_from desc, modified desc, name"):
+        if (r.price_list not in listes or r.customer or r.supplier or r.batch_no
+                or (r.uom and r.uom != unite) or flt(r.packing_unit) not in (0, 1)
+                or (r.valid_from and str(r.valid_from) > jour) or (r.valid_upto and str(r.valid_upto) < jour)):
+            continue
+        out.setdefault(r.price_list, flt(r.price_list_rate, 3))
     return out
 
 
@@ -335,7 +348,7 @@ def moi():
     return {"utilisateur": frappe.session.user, "societe": CD.COMPANY, "articles_actifs": cint(n.n) - cint(n.d),
             "articles_desactives": cint(n.d), "listes_de_prix": sorted(_listes()), "taux_tva": sorted(TAUX_TVA),
             "magasin_par_defaut": MAGASIN, "actions": list(OUTILS),
-            "interdits": [_("supprimer un article ou un groupe (on désactive)"), _("renommer un code ou un groupe"), _("écriture de stock"),
+            "interdits": [_("supprimer un article ou un groupe (on désactive)"), _("renommer un groupe ou fusionner des articles"), _("écriture de stock"),
                           _("changer la nature de stock, les séries, l'image ou le groupe autrement que par leur outil")]}
 
 
@@ -449,6 +462,7 @@ def fiche_article(code):
          "cree_le": str(doc.creation)[:10], "modifie_le": str(doc.modified)[:10], "url": _url(doc.name)}
     if doc.has_variants:
         f["modele"] = True
+        f["attributs_modele"] = [a.attribute for a in doc.get("attributes") or []]
         f["variantes"] = frappe.get_all("Item", filters={"variant_of": doc.name}, fields=["name as code", "item_name as nom", "disabled as desactive"])
     if doc.variant_of:
         f["variante_de"] = doc.variant_of
@@ -522,7 +536,17 @@ def _poser_prix(doc, prix: dict, listes: dict) -> dict:
     tva, cout, out = _taux_tva(doc) or 0, _cout(doc), {}
     for liste, montant in prix.items():
         info = listes[liste]
-        existant = frappe.db.get_value("Item Price", {"item_code": doc.name, "price_list": liste}, "name")
+        unite = doc.sales_uom or doc.stock_uom
+        tarifs = frappe.get_all("Item Price", filters={"item_code": doc.name, "price_list": liste},
+                                fields=["name", "uom", "customer", "supplier", "batch_no", "packing_unit", "valid_from", "valid_upto"])
+        # Le tarif simple ne doit jamais écraser une offre datée, un tarif client,
+        # un lot, un conditionnement ou une autre unité choisis arbitrairement.
+        standards = [p for p in tarifs if not p.customer and not p.supplier and not p.batch_no
+                     and (not p.uom or p.uom == unite) and flt(p.packing_unit) in (0, 1)
+                     and not p.valid_upto and (not p.valid_from or str(p.valid_from) <= nowdate())]
+        if len(standards) > 1:
+            frappe.throw(_("Plusieurs tarifs de base existent pour {0} dans {1}. Sélectionner un tarif précis avec son identifiant.").format(doc.name, liste))
+        existant = standards[0].name if standards else None
         if existant:
             ip = frappe.get_doc("Item Price", existant)
             ip.price_list_rate = flt(montant, 3)
@@ -541,7 +565,7 @@ def _poser_prix(doc, prix: dict, listes: dict) -> dict:
 @frappe.whitelist(methods=["POST"])
 def creer_article(code, nom, groupe, unite="Pièce", taux_tva=19, description=None, marque=None, prix=None,
                   stock_suivi=1, code_barres=None, volume_m3=None):
-    """Crée un article simple (ni modèle ni variante) : code définitif, groupe feuille, TVA 7 ou 19, prix par liste.
+    """Crée un article simple (ni modèle ni variante) : code unique, groupe feuille, TVA 7 ou 19, prix par liste.
     Sortie principale au magasin ; pas de synchronisation au site web."""
     _acces()
     groupes = chemins_groupes(_groupes())
@@ -1110,7 +1134,7 @@ OUTILS = {
         "critere": ["string", "sans_image, sans_prix, sans_prix_achat, sans_description, sans_tva, sans_marque, en_rupture ou en_rupture_sans_image"],
         "groupe": ["string", "Limiter à un groupe exact"], "limite": ["integer", "Nombre, 50 par défaut"]}, False, ["critere"]),
     "mes_modifications": ("Derniers articles créés ou modifiés par l'assistant", {"limite": ["integer", "Nombre, 20 par défaut"]}, False, []),
-    "creer_article": ("Créer un article simple : code définitif, nom, groupe feuille, unité, TVA 7 ou 19, prix par liste (vente TTC, achat HT). Jamais un modèle ni une variante", {
+    "creer_article": ("Créer un article simple : code unique, nom, groupe feuille, unité, TVA 7 ou 19, prix par liste (vente TTC, achat HT). Jamais un modèle ni une variante", {
         "code": ["string", "Code de l'article, définitif (ex. FRP-1465), dans l'esprit des codes voisins du groupe"],
         "nom": ["string", "Nom commercial, 140 caractères au plus"],
         "groupe": ["string", "Groupe feuille exact (groupes_articles)"],
@@ -1186,15 +1210,16 @@ def outils_mcp() -> list[dict]:
 
 
 INSTRUCTIONS = """Tu es l'assistant ARTICLES de l'ERPNext d'Aqua World & Servicing (Tunisie, traitement de l'eau, dinars TND). Tu parles français.
-Tu gères la base article : chercher, lire, créer, modifier, tarifer, illustrer. Rien d'autre (pas de ventes, de stock, de comptabilité).
+Tu gères la base article : chercher, lire, créer, modifier, tarifer, illustrer. Les autres fonctions sont celles explicitement proposées par le catalogue connecté.
 LA RÉPONSE D'UN OUTIL FAIT FOI : rapporte-la telle quelle (code, nom, groupe, prix, marges, lien). N'invente rien.
 Avant de créer : chercher_article pour éviter un doublon (même nom, même référence fabricant), groupes_articles pour le groupe FEUILLE exact,
 references pour l'unité, la marque, les listes de prix. Propose un code dans l'esprit des articles voisins du groupe (fiche_article d'un voisin).
-Récapitule en une ligne (code, nom, groupe, unité, TVA, prix) et demande confirmation AVANT creer_article. Le code est définitif.
+Récapitule en une ligne (code, nom, groupe, unité, TVA, prix) et demande confirmation AVANT creer_article. Le code doit être unique.
 Prix de VENTE = TTC, prix d'ACHAT = HT. Les montants s'écrivent en DT avec trois décimales (750,000 DT). Si la marge rapportée est faible
 ou négative, dis-le. Les listes de prix de vente : Vente standard (particuliers), Compte Pro, Pro Grand Rayon, Quincaillerie, Technicien.
 Pour modifier : fiche_article d'abord, puis modifier_article avec SEULEMENT les champs qui changent ; récapitule avant d'écrire.
-Désactiver demande un motif ; on ne supprime jamais, on ne renomme jamais un code, on ne touche pas au stock.
+Désactiver demande un motif ; on ne supprime jamais et on ne touche pas au stock.
+Pour changer un code : utiliser renommer_article avec aperçu puis appliquer=1 et modifie_le, sous les permissions natives et sans fusion.
 Un article synchronisé avec le site web (sync_site_web) : préviens que nom et descriptions y repartiront la nuit suivante.
 Image : image_article avec l'URL publique d'une image (jamais une page). Pas d'image → pas de synchronisation au site web.
 Modèles et variantes : attributs_articles donne les attributs et leurs valeurs exactes. creer_modele (nouveau parent) ou rendre_modele
