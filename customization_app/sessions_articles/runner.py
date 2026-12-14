@@ -142,10 +142,13 @@ def _warranty_tool(tool, arguments):
 
 def execute(args):
     operation = args["operation"]
-    if operation == "published_warranty":
+    if operation in {"published_warranty", "catalogue_audit"}:
         if sandbox.active() or not frappe.db.get_value("User", args["user"], "enabled"):
-            raise frappe.PermissionError("Lecture de la garantie publiée refusée.")
+            raise frappe.PermissionError("Lecture de la source publiée refusée.")
         frappe.set_user(args["user"])
+        if operation == "catalogue_audit":
+            from customization_app.mcp_articles import _appeler_direct
+            return _appeler_direct("detecter_erreurs_catalogue", args["arguments"])
         return _warranty_tool("voir_garantie", args["arguments"])
     if operation == "inverse_review":
         from .publication import inverse_review
@@ -205,22 +208,28 @@ def execute(args):
 
 def main():
     args = json.load(sys.stdin)
+    audit = (args["operation"] == "catalogue_audit" or
+             (args["operation"] == "tool" and args.get("tool") == "detecter_erreurs_catalogue"))
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             frappe.init(site=args["site"], sites_path=".")
             frappe.connect()
+            if audit:
+                frappe.flags.read_only = True
+                frappe.db.begin(read_only=True)
             if (args["operation"] in {"unit", "inverse_review"} or
                     (args["operation"] == "publish" and "unite" in args["review"]["plan"])):
                 # Connexion dédiée, avant la première lecture. Les lectures FOR UPDATE
                 # verrouillent aussi les intervalles où un mouvement pourrait être inséré.
                 frappe.db.sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             result = execute(args)
-            frappe.db.commit()
+            if not audit:
+                frappe.db.commit()
         response = {"ok": True, "result": result}
     except Exception as exc:
         if getattr(frappe.local, "db", None):
             frappe.db.rollback()
-            if not isinstance(exc, (ValueError, frappe.ValidationError, frappe.PermissionError)):
+            if not audit and not isinstance(exc, (ValueError, frappe.ValidationError, frappe.PermissionError)):
                 try:
                     frappe.log_error(title="Sessions Articles : erreur de processus",
                                      message=frappe.get_traceback(with_context=False))

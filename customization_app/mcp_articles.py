@@ -17,6 +17,7 @@ from customization_app import mcp_dev
 from customization_app import assistant_editeur_articles as E
 from customization_app import assistant_structure_articles as S
 from customization_app import assistant_catalogue as C
+from customization_app import detecteur_catalogue as D
 from customization_app.sessions_articles import service as T
 from customization_app.sessions_articles import interface as UI
 
@@ -26,7 +27,7 @@ OUTILS_CATALOGUE = {nom: C.OUTILS[nom] for nom in (
     "listes_prix", "groupes_promotions", "rechercher_articles", "rechercher_tarifs", "enregistrer_tarif",
     "schema_promotions", "rechercher_promotions", "fiche_promotion", "enregistrer_promotion", "simuler_promotions",
 )}
-OUTILS_METIER = {**R.OUTILS, **E.OUTILS, **S.OUTILS, **OUTILS_CATALOGUE}
+OUTILS_METIER = {**R.OUTILS, **E.OUTILS, **S.OUTILS, **OUTILS_CATALOGUE, **D.OUTILS}
 OUTILS_GARANTIES = {
     "voir_garantie": ("Lire la garantie effective de l’article sur la source publiée, ou dans la copie si session est fournie.",
         {"article": ["string", "Code article exact"]}, False, ["article"]),
@@ -56,7 +57,7 @@ def liste():
             outil["description"] += " En session, cet outil signale la migration distincte requise pour un changement de schéma."
         if mode_sessions and outil["name"] in OUTILS_COPIE:
             outil["inputSchema"]["properties"]["session"] = {"type": "string", "description": "Session isolée ouverte pour ce travail"}
-            if outil["name"] != "voir_garantie":
+            if outil["name"] not in {"voir_garantie", "detecter_erreurs_catalogue"}:
                 outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]
     return UI.decorate(outils)
 
@@ -72,6 +73,8 @@ def _appeler(nom, arguments):
 
 
 def _appeler_direct(nom, arguments):
+    if nom in D.OUTILS:
+        return M.executer(D.detecter_erreurs_catalogue, arguments)
     R._acces()
     if nom not in OUTILS_METIER:
         raise M.ArgumentsInvalides("Outil inconnu.")

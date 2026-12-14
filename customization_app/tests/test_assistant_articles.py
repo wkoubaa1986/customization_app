@@ -111,6 +111,8 @@ class TestPlugin(unittest.TestCase):
             module = M.T if nom in M.T.OUTILS else C if nom in M.OUTILS_CATALOGUE else S if nom in S.OUTILS else E if nom in E.OUTILS else R
             if nom in M.OUTILS_GARANTIES:
                 module = garanties
+            elif nom in M.D.OUTILS:
+                module = M.D
             signature = inspect.signature(getattr(module, nom))
             self.assertEqual(set(params), set(signature.parameters), nom)
             obligatoires = {p.name for p in signature.parameters.values() if p.default is inspect.Parameter.empty}

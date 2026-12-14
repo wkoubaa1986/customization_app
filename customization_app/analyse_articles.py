@@ -409,11 +409,12 @@ def _group_ancestry():
     return chains
 
 
-def _tax_rate_map(item_codes, item_groups):
+def _tax_rate_map(item_codes, item_groups, *, include_item_templates=False):
     """{code: {"tva": float|None, "template": str|None}}.
     Réplique bulk de _get_item_tax_template : lignes Item Tax de l'article
     (valid_from <= aujourd'hui ou vide, tri valid_from desc), sinon repli sur
-    le groupe d'article puis ses ancêtres. Taux = max des tax_rate du template."""
+    le groupe d'article puis ses ancêtres. Taux = max des tax_rate du template.
+    L’audit peut aussi demander les modèles explicitement affectés à chaque fiche."""
     chains = _group_ancestry()
     group_parents = set()
     for g in item_groups:
@@ -457,6 +458,8 @@ def _tax_rate_map(item_codes, item_groups):
         if tpl:
             templates.add(tpl)
 
+    if include_item_templates:
+        templates.update(t.item_tax_template for t in taxes if t.parenttype == "Item" and t.item_tax_template)
     rate_of = {}
     if templates:
         for d in frappe.get_all("Item Tax Template Detail",
@@ -464,8 +467,12 @@ def _tax_rate_map(item_codes, item_groups):
                                 fields=["parent", "tax_rate"]):
             rate_of[d.parent] = max(rate_of.get(d.parent, 0.0), flt(d.tax_rate))
 
-    return {code: {"tva": rate_of.get(tpl) if tpl else None, "template": tpl}
-            for code, tpl in chosen.items()}
+    result = {code: {"tva": rate_of.get(tpl), "template": tpl} for code, tpl in chosen.items()}
+    if include_item_templates:
+        for code, row in result.items():
+            row["modeles"] = {t.item_tax_template: rate_of.get(t.item_tax_template)
+                              for t in by_parent.get(("Item", code), ()) if t.item_tax_template}
+    return result
 
 
 def _price_map(item_codes, price_list_names):

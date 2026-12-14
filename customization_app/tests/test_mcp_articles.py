@@ -23,7 +23,7 @@ class TestContratArticles(unittest.TestCase):
                 # Empreinte des noms et des schémas complets extraits du commit historique.
                 self.assertEqual(plan.digest(schemas), "2481e41924f2377009e39554a59f2e101adfbc5376a90f2eb94ba6297f97d0c5")
                 self.assertEqual(set(serveur["outils"]), set(schemas))
-                for nom in (*self.nouveaux, *mcp.T.OUTILS):
+                for nom in (*self.nouveaux, *mcp.D.OUTILS, *mcp.T.OUTILS):
                     appel = Mock()
                     reponse = mcp.M.traiter({"method": "tools/call", "params": {"name": nom}}, appel, serveur)
                     self.assertEqual(reponse["error"]["code"], -32602)
@@ -117,3 +117,82 @@ class TestOutilsGarantie(unittest.TestCase):
             ident.assert_called_once_with("lecteur")
             droit.assert_called_once()
             lire.assert_called_once_with(article="A")
+
+
+class TestOutilDetecteur(unittest.TestCase):
+    nom = "detecter_erreurs_catalogue"
+
+    def test_combine_dev_et_articles_en_lecture_seule(self):
+        for sessions in (False, True):
+            with self.subTest(sessions=sessions), patch.object(mcp.T, "enabled", return_value=sessions), \
+                    patch.object(mcp.mcp_dev, "actif", return_value=True):
+                for catalogue in (mcp, mcp.mcp_dev):
+                    outil = next(o for o in catalogue.liste() if o["name"] == self.nom)
+                    self.assertTrue(outil["annotations"]["readOnlyHint"])
+                    self.assertFalse(outil["annotations"]["destructiveHint"])
+                    self.assertNotIn("session", outil["inputSchema"]["required"])
+                    self.assertEqual("session" in outil["inputSchema"]["properties"], sessions)
+                    self.assertIn(self.nom, catalogue.CATALOGUE["outils"])
+
+    def test_combine_dev_sans_sessions_et_pas_de_copie_implicite(self):
+        with patch.object(mcp.T, "enabled", return_value=False), patch.object(mcp.mcp_dev, "actif", return_value=True), \
+                patch.object(mcp.D, self.nom, autospec=True, return_value={"total": 0}) as audit:
+            for appeler in (mcp.mcp_dev.appeler, mcp._appeler):
+                self.assertEqual(appeler(self.nom, {"article": "A"}), {"total": 0})
+                audit.assert_called_with(article="A")
+                with self.assertRaises(mcp.M.ArgumentsInvalides):
+                    appeler(self.nom, {"session": "S"})
+            self.assertEqual(audit.call_count, 2)
+
+    def test_source_et_copie_depuis_les_deux_catalogues(self):
+        from customization_app.sessions_articles import worker
+        args = {"categories": ["prix"], "limite": 2}
+        doc = frappe._dict(name="S", etat="En revue")
+        proposition = {"outil": "enregistrer_tarif", "arguments": {"nom": "P", "appliquer": 0}}
+        with patch.object(mcp.T, "enabled", return_value=True), patch.object(mcp.mcp_dev, "actif", return_value=True), \
+                patch.object(frappe, "session", frappe._dict(user="lecteur")), patch.object(mcp.T, "access") as acces, \
+                patch.object(mcp.T, "load", return_value=doc) as load, patch.object(worker, "source_rpc", return_value={}) as source, \
+                patch.object(mcp.T, "call_worker", return_value={"anomalies": [
+                    {"proposition": proposition}, {"proposition": "décision humaine"}]}) as copie:
+            for appeler in (mcp._appeler, mcp.mcp_dev.appeler):
+                self.assertEqual(appeler(self.nom, args)["environnement"], "Source publiée")
+                source.assert_called_with("catalogue_audit", user="lecteur", arguments=args)
+                self.assertEqual(appeler(self.nom, dict(session="S", **args))["session"], "S")
+                self.assertEqual(proposition["arguments"]["session"], "S")
+                copie.assert_called_with(doc, "tool", tool=self.nom, arguments=args, user="lecteur", writing=False)
+            self.assertEqual((acces.call_count, load.call_count, source.call_count, copie.call_count), (2, 2, 2, 2))
+
+    def test_lecture_source_refuse_compte_desactive_copie_et_absence_de_role(self):
+        from customization_app.sessions_articles import runner, sandbox
+        from customization_app import lecture_detecteur_catalogue as lecture
+        args = dict(operation="catalogue_audit", user="lecteur", arguments={})
+        for est_copie, actif, role in ((True, True, True), (False, False, True), (False, True, False)):
+            db = Mock()
+            db.get_value.return_value = actif
+            with self.subTest(copie=est_copie, actif=actif, role=role), patch.object(frappe, "db", db), \
+                    patch.object(sandbox, "active", return_value=est_copie), patch.object(frappe, "set_user") as ident, \
+                    patch.object(frappe, "only_for", side_effect=None if role else frappe.PermissionError), \
+                    patch.object(lecture, "charger") as lecture_tables:
+                with self.assertRaises(frappe.PermissionError):
+                    runner.execute(args)
+                self.assertEqual(ident.call_count, int(not est_copie and actif))
+                lecture_tables.assert_not_called()
+
+    def test_worker_audit_source_et_copie_en_transaction_lecture_seule(self):
+        import io
+        import json
+        from customization_app.sessions_articles import runner
+        for operation, tool in (("catalogue_audit", None), ("tool", self.nom)):
+            for erreur in (False, True):
+                db = Mock()
+                args = dict(site="dev", operation=operation, tool=tool)
+                with self.subTest(operation=operation, erreur=erreur), patch.object(frappe, "init"), patch.object(frappe, "connect"), \
+                        patch.object(frappe, "destroy"), patch.object(frappe, "flags", frappe._dict()), patch.object(frappe, "db", db), \
+                        patch.object(frappe.local, "db", db, create=True), patch.object(frappe, "log_error") as journal, \
+                        patch.object(runner.sys, "stdin", io.StringIO(json.dumps(args))), \
+                        patch.object(runner, "execute", return_value={}, side_effect=RuntimeError if erreur else None), \
+                        patch("builtins.print"):
+                    runner.main()
+                    db.begin.assert_called_once_with(read_only=True)
+                    db.commit.assert_not_called()
+                    journal.assert_not_called()

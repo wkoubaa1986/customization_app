@@ -3,6 +3,7 @@ import frappe
 
 from customization_app import assistant_articles as R
 from customization_app import assistant_catalogue as C
+from customization_app import detecteur_catalogue as D
 from customization_app import assistant_chatgpt as A
 from customization_app import assistant_valorisation as W
 from customization_app import verrou_chatgpt as V
@@ -13,7 +14,7 @@ from customization_app import assistant_documents_produit as F
 from customization_app.sessions_articles import service as T
 from customization_app.sessions_articles import interface as UI
 
-OUTILS = {**A.OUTILS, **R.OUTILS, **C.OUTILS, **W.OUTILS, **E.OUTILS, **S.OUTILS, **P.OUTILS, **F.OUTILS, **T.OUTILS}
+OUTILS = {**A.OUTILS, **R.OUTILS, **C.OUTILS, **W.OUTILS, **E.OUTILS, **S.OUTILS, **P.OUTILS, **F.OUTILS, **T.OUTILS, **D.OUTILS}
 
 
 def actif():
@@ -33,7 +34,8 @@ def liste():
                                 "openWorldHint": outil["name"] in {"image_article", "creer_rendez_vous", "ajouter_images_article", "generer_fiches_techniques", "lancer_document_produit"}}
         if T.enabled() and outil["name"] in OUTILS_METIER and outil["name"] != "moi":
             outil["inputSchema"]["properties"]["session"] = {"type": "string", "description": "Session Articles isolée"}
-            outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]
+            if outil["name"] not in D.OUTILS:
+                outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]
     return UI.decorate(outils)
 
 
@@ -46,6 +48,8 @@ def appeler(nom, arguments):
     from customization_app.mcp_articles import OUTILS_METIER
     if nom in T.OUTILS or (T.enabled() and nom in OUTILS_METIER and nom != "moi"):
         return T.dispatch(nom, arguments)
+    if nom in D.OUTILS:
+        return executer(D.detecter_erreurs_catalogue, arguments)
     if T.enabled() and nom in set(C.OUTILS) | set(P.OUTILS) | set(F.OUTILS) and OUTILS[nom][2]:
         frappe.throw("Cette écriture doit passer par le catalogue de la session Articles ; elle n'est pas encore transférable dans un lot.")
     if nom == "moi":

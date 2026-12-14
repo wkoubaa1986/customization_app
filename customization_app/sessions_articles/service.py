@@ -361,11 +361,12 @@ def dispatch(nom, arguments):
     from customization_app import mcp_chatgpt as M
     if nom in OUTILS:
         return M.executer(globals()[nom], arguments)
-    if nom == "voir_garantie" and "session" not in arguments:
+    lectures_source = {"voir_garantie": "published_warranty", "detecter_erreurs_catalogue": "catalogue_audit"}
+    if nom in lectures_source and "session" not in arguments:
         from .worker import source_rpc
         access()
         return {"environnement": "Source publiée", "resultat": source_rpc(
-            "published_warranty", user=frappe.session.user, arguments=arguments)}
+            lectures_source[nom], user=frappe.session.user, arguments=arguments)}
     args = dict(arguments)
     session = args.pop("session", None)
     if not session:
@@ -382,6 +383,11 @@ def dispatch(nom, arguments):
     if writing and doc.etat != "Ouverte":
         frappe.throw("Cette session est en revue ou figée. Reprendre la session avant toute nouvelle modification.")
     result = call_worker(doc, "tool", tool=nom, arguments=args, user=frappe.session.user, writing=writing)
+    if nom == "detecter_erreurs_catalogue":
+        for anomalie in result["anomalies"]:
+            proposition = anomalie["proposition"]
+            if isinstance(proposition, dict):
+                proposition["arguments"]["session"] = doc.name
     return {"session": doc.name, "environnement": "SESSION DEV", "resultat": result}
 
 
