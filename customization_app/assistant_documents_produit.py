@@ -1,0 +1,379 @@
+"""Pilotage MCP de Documents produit IA ; dossiers, versions et travaux natifs."""
+from __future__ import annotations
+
+import json
+import base64
+import hashlib
+import re
+from collections import defaultdict
+from urllib.parse import quote
+
+import frappe
+from frappe.utils import get_datetime, now_datetime, get_url
+
+GENRE = "Fiche technique"
+MAX_PDF = 30 * 1024 * 1024
+MAX_PDF_INTEGRE = 8 * 1024 * 1024
+MAX_MORCEAU_PDF = 256 * 1024
+
+
+def _api():
+    if frappe.session.user == "Guest":
+        raise frappe.PermissionError("Connexion requise.")
+    from aquaworld_ia.documents_produit import service
+    return service
+
+
+def _liste(value, maximum=20):
+    value = json.loads(value) if isinstance(value, str) else value
+    if not isinstance(value, list) or not 1 <= len(value) <= maximum or any(not isinstance(v, str) or not v.strip() for v in value):
+        frappe.throw("Fournir une liste de 1 à %s identifiants." % maximum)
+    return list(dict.fromkeys(value))
+
+
+def _versions(filters=None):
+    return frappe.get_list("Document Produit", filters=filters or {},
+                           fields=["name", "dossier", "variante", "type_document", "langue", "statut", "pdf", "numero", "modified"],
+                           order_by="creation desc, name desc", limit_page_length=0)
+
+
+def articles_sans_fiche_technique(texte=None, groupe=None, nature="tous", langue="fr", critere="fiche",
+                                 inclure_desactives=0, limite=50, debut=0):
+    _api()
+    for dt in ("Item", "Dossier Produit", "Document Produit"):
+        frappe.has_permission(dt, "read", throw=True)
+    if nature not in ("tous", "simples", "modeles", "variantes") or critere not in ("fiche", "pdf", "validee"):
+        frappe.throw("nature : tous, simples, modeles, variantes ; critere : fiche, pdf, validee.")
+    if type(limite) is not int or type(debut) is not int or not 1 <= limite <= 100 or debut < 0:
+        frappe.throw("limite : 1 à 100 ; debut : entier positif ou nul.")
+    filtres = {} if inclure_desactives else {"disabled": 0}
+    if nature == "simples":
+        filtres.update(has_variants=0, variant_of=["is", "not set"])
+    elif nature == "modeles":
+        filtres["has_variants"] = 1
+    elif nature == "variantes":
+        filtres["variant_of"] = ["is", "set"]
+    if groupe:
+        bornes = frappe.db.get_value("Item Group", groupe, ["lft", "rgt"])
+        if not bornes:
+            frappe.throw("Groupe inconnu.")
+        filtres["item_group"] = ["in", frappe.get_all("Item Group", filters={"lft": [">=", bornes[0]], "rgt": ["<=", bornes[1]]}, pluck="name")]
+    articles = frappe.get_list("Item", filters=filtres,
+                              or_filters={"name": ["like", "%" + texte + "%"], "item_name": ["like", "%" + texte + "%"]} if texte else None,
+                              fields=["name", "item_name", "item_group", "has_variants", "variant_of", "is_stock_item"],
+                              order_by="name", limit_page_length=0)
+    dossiers = {d.name: d.article for d in frappe.get_list("Dossier Produit", fields=["name", "article"], limit_page_length=0)}
+    docs = _versions({"type_document": GENRE, "langue": langue})
+    couvertures = defaultdict(list)
+    for doc in docs:
+        if doc.dossier in dossiers:
+            # Une fiche de gamme ne couvre pas implicitement chaque variante.
+            couvertures[doc.variante or dossiers[doc.dossier]].append(doc)
+    qualifies = lambda d: critere == "fiche" or (bool(d.pdf) if critere == "pdf" else d.statut == "Validé" and bool(d.pdf))
+    manquants = [a for a in articles if not any(qualifies(d) for d in couvertures[a.name])]
+    page = manquants[debut:debut + limite]
+    # Les PDF non classés restent à examiner, jamais comptés comme fiches sur leur seul nom.
+    codes = [a.name for a in page]
+    fichiers = frappe.get_all("File", filters={"attached_to_doctype": "Item", "attached_to_name": ["in", codes],
+                                                "is_folder": 0, "file_name": ["like", "%.pdf"]},
+                              fields=["name", "file_name", "attached_to_name"]) if codes else []
+    for a in page:
+        a["pdf_joints_a_examiner"] = [{"fichier": f.name, "nom": f.file_name} for f in fichiers if f.attached_to_name == a.name]
+        a["fiches_existantes"] = couvertures[a.name]
+    return {"total_articles": len(articles), "avec_fiche": len(articles) - len(manquants), "sans_fiche": len(manquants),
+            "critere": critere, "langue": langue, "nature": nature, "articles": page,
+            "debut_suivant": debut + len(page) if debut + len(page) < len(manquants) else None,
+            "definition": "Documents produit IA accessibles, de type Fiche technique, dans la langue choisie. Une variante exige sa propre fiche. Les services et ensembles sont inclus sauf filtre de nature/groupe. Un PDF joint non classé est signalé séparément."}
+
+
+def documents_produit(code=None, dossier=None):
+    api = _api()
+    if dossier:
+        return api.charger(dossier)
+    return {"dossiers": api.lister(article=code)}
+
+
+CHAMPS_DOSSIER = {"consignes", "entete", "marque_document", "logo_marque_avec_entete", "connaissances_generales",
+                  "categories_caracteristiques", "mises_en_page", "plans", "variantes", "sources", "images"}
+
+
+def preparer_dossier_produit(code, valeurs=None, appliquer=0, modifie_le=None):
+    api = _api()
+    from aquaworld_ia.documents_produit import contexte as C
+    a = C.article_lisible(code)
+    valeurs = frappe.parse_json(valeurs) if isinstance(valeurs, str) else (valeurs or {})
+    if not isinstance(valeurs, dict) or set(valeurs) - CHAMPS_DOSSIER:
+        frappe.throw("Champs de dossier autorisés : " + ", ".join(sorted(CHAMPS_DOSSIER)))
+    if appliquer not in (0, 1):
+        frappe.throw("appliquer : 0 ou 1.")
+    parent = a.variant_of or a.name
+    existant = frappe.db.get_value("Dossier Produit", {"article": parent}, "name")
+    d = api.dossier(existant, "write", verrou=bool(appliquer)) if existant else None
+    if not d:
+        frappe.has_permission("Dossier Produit", "create", throw=True)
+    if d and valeurs and appliquer and not modifie_le:
+        frappe.throw("Fournir modifie_le du dossier avant de modifier sa préparation.")
+    if d and modifie_le and get_datetime(modifie_le) != get_datetime(d.modified):
+        raise frappe.TimestampMismatchError()
+    if not appliquer:
+        return {"applique": False, "code": code, "article_parent": parent, "dossier": existant,
+                "modifie_le": str(d.modified) if d else None, "valeurs": valeurs,
+                "note": "Les listes images/sources/variantes fournies remplacent la sélection du dossier. La création reprend les photos et la présentation natives. Aperçu sans génération IA."}
+    nom = api.creer(code)["name"]
+    if valeurs:
+        # creer peut ajouter la variante et changer la version ; la version précédente a été vérifiée ci-dessus.
+        api.enregistrer(nom, valeurs, modified=str(api.dossier(nom).modified))
+    return {"applique": True, "dossier": nom, "modifie_le": str(api.dossier(nom).modified),
+            "url": get_url("/app/documents-produit?dossier=" + nom)}
+
+
+def lire_document_produit(document):
+    return _api().lire_document(document)
+
+
+def telecharger_document_produit(document, mode="fichier", debut=0, taille=65536, sha256_attendu=None):
+    """Le PDF de cette version exacte, en ressource MCP ou en morceaux reconstituables."""
+    api = _api()
+    v = api.document(document)
+    d = api.dossier(v.dossier)
+    if mode not in ("fichier", "base64"):
+        frappe.throw("mode : fichier (PDF joint MCP) ou base64 (morceaux à reconstituer).")
+    if type(debut) is not int or debut < 0 or type(taille) is not int or not 1 <= taille <= MAX_MORCEAU_PDF:
+        frappe.throw("debut doit être un entier positif ou nul ; taille doit être entre 1 et 262144 octets.")
+    if mode == "fichier" and debut:
+        frappe.throw("Pour lire un morceau, choisir mode=base64.")
+    if sha256_attendu is not None and (not isinstance(sha256_attendu, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256_attendu)):
+        frappe.throw("sha256_attendu doit reprendre l'empreinte retournée par le premier appel.")
+    if not v.pdf:
+        frappe.throw("Cette version n'a pas encore de PDF. Lancer l'action pdf sur ce document, puis suivre le dossier.")
+    if not v.pdf.startswith(("/files/", "/private/files/")):
+        frappe.throw("Le PDF doit être enregistré sur ce site ERPNext.")
+    # Ne jamais accepter un chemin ou un File arbitraire fourni par le client.
+    noms = frappe.get_all("File", filters={"file_url": v.pdf, "attached_to_doctype": "Document Produit",
+                                          "attached_to_name": v.name, "is_folder": 0}, pluck="name")
+    from aquaworld_ia.documents_produit.contexte import lisible_par_rattachement
+    f = None
+    for nom in noms:
+        candidat = frappe.get_doc("File", nom)
+        if candidat.has_permission("read") or lisible_par_rattachement(candidat):
+            f = candidat
+            break
+    if not f:
+        raise frappe.PermissionError("Le fichier PDF lié à cette version est absent ou inaccessible.")
+    if (f.file_size or 0) > MAX_PDF:
+        frappe.throw("Le PDF dépasse la limite de transfert de 30 Mo.")
+    f.validate_file_path()
+    try:
+        with open(f.get_full_path(), "rb") as source:
+            contenu = source.read(MAX_PDF + 1)
+    except (FileNotFoundError, IsADirectoryError):
+        frappe.throw("Le fichier PDF n'est plus disponible sur le serveur. Régénérer le PDF de cette version.")
+    if len(contenu) > MAX_PDF:
+        frappe.throw("Le PDF dépasse la limite de transfert de 30 Mo.")
+    if not contenu.startswith(b"%PDF-"):
+        frappe.throw("Le fichier lié à cette version n'est pas un PDF valide.")
+    empreinte = hashlib.sha256(contenu).hexdigest()
+    if sha256_attendu and sha256_attendu != empreinte:
+        raise frappe.TimestampMismatchError("Le PDF a changé pendant son transfert. Recommencer au premier morceau.")
+    if debut >= len(contenu):
+        frappe.throw("debut est au-delà de la fin du PDF.")
+    if mode == "fichier" and len(contenu) > MAX_PDF_INTEGRE:
+        frappe.throw("Ce PDF dépasse 8 Mo : utiliser mode=base64 et reconstituer les morceaux avec debut_suivant et sha256_attendu.")
+    article = v.variante or d.article
+    nom = "{} - {} - {} - v{} - {}.pdf".format(v.type_document, article, v.langue, v.numero, v.statut)
+    nom = re.sub(r"[^\w .-]", "_", nom)[:190]
+    if not nom.lower().endswith(".pdf"):
+        nom = nom[:186] + ".pdf"
+    uri = "aquaworld://{}/document-produit/{}/{}/{}".format(
+        quote(frappe.local.site, safe=""), quote(v.name, safe=""), empreinte, quote(nom, safe=""))
+    informations = {"document": v.name, "dossier": v.dossier, "article": article, "type_document": v.type_document,
+                    "langue": v.langue, "version": v.numero, "statut": v.statut, "nom_fichier": nom,
+                    "mime_type": "application/pdf", "taille_octets": len(contenu), "sha256": empreinte,
+                    "prive": bool(f.is_private), "uri": uri, "mode": mode}
+    if mode == "base64":
+        morceau = contenu[debut:debut + taille]
+        suivant = debut + len(morceau)
+        return dict(informations, debut=debut, octets_retournes=len(morceau),
+                    debut_suivant=suivant if suivant < len(contenu) else None,
+                    contenu_base64=base64.b64encode(morceau).decode("ascii"))
+    from customization_app.mcp_fichiers import FichierMCP
+    return FichierMCP(contenu=contenu, nom=nom, uri=uri, mime_type="application/pdf", informations=informations)
+
+
+def corriger_document_produit(document, contenu, appliquer=0):
+    api = _api()
+    v = api.document(document, "write")
+    from aquaworld_ia.documents_produit import structure as S
+    contenu = frappe.parse_json(contenu) if isinstance(contenu, str) else contenu
+    normalise = S.normaliser(contenu, json.loads(v.contexte_json))
+    if appliquer not in (0, 1):
+        frappe.throw("appliquer : 0 ou 1.")
+    if not appliquer:
+        return {"applique": False, "document_source": document, "contenu": normalise}
+    return {"applique": True, "resultat": api.corriger(document, normalise)}
+
+
+def lancer_document_produit(dossier, action, document=None, langue=None, articles=None, forcer=0, appliquer=0):
+    api = _api()
+    api.dossier(dossier, "write")
+    if action not in ("fiche", "manuel", "les_deux", "traduire", "pdf", "valider", "photos", "variantes", "valider_variantes"):
+        frappe.throw("Action inconnue.")
+    if appliquer not in (0, 1):
+        frappe.throw("appliquer : 0 ou 1.")
+    if not appliquer:
+        return {"applique": False, "dossier": dossier, "action": action, "document": document,
+                "note": "L'application vérifie les prérequis natifs et le plafond IA, puis lance un travail en arrière-plan."}
+    return dict(api.lancer(dossier, action, document_name=document, langue=langue, articles=articles, forcer=forcer),
+                dossier=dossier, action=action, applique=True)
+
+
+def suivre_documents_produit(dossiers):
+    api = _api()
+    resultat = []
+    for nom in _liste(dossiers, 50):
+        etat = api.etat(nom)
+        resultat.append(dict(etat, dossier=nom, documents=_versions({"dossier": nom}),
+                            url=get_url("/app/documents-produit?dossier=" + nom)))
+    return {"dossiers": resultat}
+
+
+def _occupe(d):
+    return d.etat_traitement in ("En attente", "En cours") and d.debut_traitement and (now_datetime() - get_datetime(d.debut_traitement)).total_seconds() < 3900
+
+
+def generer_fiches_techniques(codes, generer_pdf=1, forcer=0, appliquer=0):
+    """Un travail durable par dossier ; chaque parent et ses variantes sont regroupés."""
+    api = _api()
+    from aquaworld_ia.documents_produit import contexte as C
+    from aquaworld_ia.ia import journal
+    codes = _liste(codes)
+    if any(v not in (0, 1) for v in (generer_pdf, forcer, appliquer)):
+        frappe.throw("generer_pdf, forcer et appliquer : 0 ou 1.")
+    groupes = defaultdict(list)
+    for code in codes:
+        a = C.article_lisible(code)
+        groupes[a.variant_of or a.name].append(a.name)
+    travaux = []
+    for parent, selection in sorted(groupes.items()):
+        C.article_lisible(parent)
+        if appliquer:
+            frappe.get_doc("Item", parent, for_update=True).check_permission("read")
+        nom = frappe.db.get_value("Dossier Produit", {"article": parent}, "name")
+        d = api.dossier(nom, "write", verrou=bool(appliquer)) if nom else None
+        frappe.has_permission("Document Produit", "create", throw=True)
+        if not d:
+            frappe.has_permission("Dossier Produit", "create", throw=True)
+        travaux.append({"article_parent": parent, "codes": selection, "dossier": nom,
+                        "etat": "déjà en cours" if d and _occupe(d) else "à préparer"})
+    if not appliquer:
+        return {"applique": False, "travaux": travaux, "generer_pdf": bool(generer_pdf),
+                "note": "Création/réutilisation des dossiers, fiche mère si nécessaire, fiches des variantes demandées et PDF. Versions en brouillon, sans validation ni publication. Les fiches à jour sont réutilisées sauf forcer=1. Les variantes produisent leurs PDF selon le moteur natif."}
+    journal.verifier_plafond()
+    for travail in travaux:
+        if travail["etat"] == "déjà en cours":
+            continue
+        # Parents et dossiers verrouillés dans le même ordre pendant la préparation.
+        for code in travail["codes"]:
+            nom = api.creer(code)["name"]
+        d = api.dossier(nom, "write", verrou=True)
+        travail["dossier"] = nom
+        if _occupe(d):
+            travail["etat"] = "déjà en cours"
+            continue
+        token = frappe.generate_hash(length=20)
+        d.update({"etat_traitement": "En attente", "message_traitement": "Fiches MCP en attente", "progression": 0,
+                  "token_traitement": token, "debut_traitement": now_datetime(), "utilisateur_traitement": frappe.session.user})
+        d.save()
+        frappe.enqueue("customization_app.assistant_documents_produit.executer_lot", queue="long", timeout=3600,
+                       enqueue_after_commit=True, job_id="mcp-fiches-" + token, dossier=nom, token=token,
+                       codes=travail["codes"], generer_pdf=generer_pdf, forcer=forcer, utilisateur=frappe.session.user)
+        travail.update(etat="En attente", token=token)
+    return {"applique": True, "travaux": travaux, "suivi": "suivre_documents_produit avec les identifiants dossier"}
+
+
+def executer_lot(dossier, token, codes, generer_pdf=1, forcer=0, utilisateur=None):
+    """Orchestration des primitives natives, sans valider automatiquement les documents."""
+    from aquaworld_ia.documents_produit import contexte as C, service as API, traitement as T
+    from aquaworld_ia.documents_produit import structure as S, mise_en_page as M, plan as PL, variantes as V
+    from aquaworld_ia.documents_produit.latex import generer_pdf as composer_pdf
+    from aquaworld_ia.ia import journal
+    precedent = frappe.session.user
+    if not utilisateur or utilisateur == "Guest":
+        raise frappe.PermissionError("Un utilisateur authentifié est obligatoire.")
+    frappe.set_user(utilisateur)
+    resultats = []
+    try:
+        d = API.dossier(dossier, "write")
+        if d.token_traitement != token:
+            return
+        progres = lambda message, pct: T._progres(dossier, token, message, min(95, pct))
+        with journal.suivre_generation(dossier, token, "fiche", "fr"):
+            journal.verifier_plafond()
+            for code in codes:
+                a = C.article_lisible(code)
+                if (a.variant_of or a.name) != d.article:
+                    frappe.throw("Article extérieur au dossier.")
+            ctx = C.contexte(d)
+            empreinte = S.empreinte(ctx)
+            ctx_fiche = M.appliquer(PL.appliquer(ctx, d, GENRE), d, GENRE)
+            mere = V.mere_courante(dossier)
+            refaire = bool(forcer or not mere)
+            if mere:
+                v = API.document(mere.name, "write")
+                couvertes = {a["name"] for a in json.loads(v.contexte_json).get("variantes", [])}
+                refaire = refaire or v.empreinte_context != S.empreinte(ctx_fiche) or any(c != d.article and c not in couvertes for c in codes)
+            if refaire:
+                progres("Lecture des sources", 5)
+                ctx["preuves"] = C.lire_sources(ctx, d, progres)
+                contenu = T.generer(d, GENRE, PL.appliquer(ctx, d, GENRE))
+                actuel = API.dossier(dossier, "write", verrou=True)
+                if actuel.token_traitement != token or S.empreinte(C.contexte(actuel)) != empreinte:
+                    frappe.throw("Le dossier ou ses sources ont changé. Relancer le lot.")
+                v = API.nouvelle_version(dossier, GENRE, contenu, M.appliquer(PL.appliquer(ctx, d, GENRE), d, GENRE))
+                frappe.db.commit()
+            resultats.append(v.name)
+            if generer_pdf and (refaire or not v.pdf):
+                progres("Composition du PDF produit", 65)
+                composer_pdf(v)
+                frappe.db.commit()
+            variantes = [c for c in codes if c != d.article]
+            message = ""
+            if variantes:
+                message = V.creer_fiches(API.dossier(dossier, "write"), variantes, forcer, progres)
+                dernieres = V.dernieres_fiches(dossier)
+                if any(c not in dernieres or not dernieres[c].pdf for c in variantes) or "en échec" in message or "hors de la fiche" in message:
+                    frappe.throw("Lot incomplet : " + message)
+            T._progres(dossier, token, "Terminé : " + ", ".join(resultats) + (" · " + message if message else ""), 100, "Terminé")
+    except Exception as e:
+        frappe.db.rollback()
+        frappe.log_error(title="Lot fiches MCP : " + dossier, message=frappe.get_traceback())
+        if frappe.db.get_value("Dossier Produit", dossier, "token_traitement") == token:
+            T._progres(dossier, token, (str(e) + (" · Versions conservées : " + ", ".join(resultats) if resultats else ""))[:1500], 100, "Échec")
+    finally:
+        frappe.set_user(precedent)
+
+
+OUTILS = {
+    "telecharger_document_produit": ("Récupérer le PDF exact d'une version de fiche technique ou de manuel, sans appel IA. Par défaut joint une ressource MCP application/pdf (8 Mo max). Repli mode=base64 : morceaux de 64 Ko par défaut, jusqu'à 256 Ko, PDF de 30 Mo max ; assembler les octets et vérifier sha256. Aucun lien public ni clé n'est créé.", {
+        "document": ["string", "Identifiant exact Document Produit, obtenu via les outils de lecture/suivi"],
+        "mode": ["string", "fichier (défaut) ou base64 pour un agent qui reconstitue le PDF", {"enum": ["fichier", "base64"]}],
+        "debut": ["integer", "Position en octets pour mode=base64, 0 au premier appel", {"minimum": 0}],
+        "taille": ["integer", "Nombre d'octets par morceau base64 (65536 par défaut)", {"minimum": 1, "maximum": MAX_MORCEAU_PDF}],
+        "sha256_attendu": ["string", "Empreinte du premier morceau ; protège contre un PDF régénéré pendant le transfert"]}, False, ["document"]),
+    "articles_sans_fiche_technique": ("Compter et lister les articles sans fiche technique Documents produit IA. Total exact du périmètre accessible, pagination ; une variante exige sa propre fiche. Les PDF joints non classés sont signalés séparément.", {
+        "texte": ["string", "Code ou nom"], "groupe": ["string", "Groupe et descendants"], "nature": ["string", "tous, simples, modeles ou variantes"], "langue": ["string", "fr par défaut"], "critere": ["string", "fiche (toute version), pdf ou validee (validée avec PDF)"], "inclure_desactives": ["integer", "0 par défaut"], "limite": ["integer", "1 à 100"], "debut": ["integer", "Position initiale"]}, False, []),
+    "documents_produit": ("Lister les dossiers/documents d'un article ; avec dossier, lire toute sa préparation, photos, versions et coûts natifs.", {"code": ["string", "Article ou variante"], "dossier": ["string", "Identifiant Dossier Produit"]}, False, []),
+    "preparer_dossier_produit": ("Créer/réutiliser le dossier produit et régler consignes, sources, images, variantes, présentation. Aperçu par défaut ; les tables fournies remplacent leur sélection. Modification d'un dossier existant : modifie_le obligatoire.", {
+        "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs : consignes, entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
+    "lire_document_produit": ("Lire le contenu structuré d'une version de fiche technique ou de manuel pour relecture/correction.", {"document": ["string", "Identifiant Document Produit"]}, False, None),
+    "corriger_document_produit": ("Enregistrer une correction dans une nouvelle version, sans écraser l'ancienne. Aperçu par défaut, validation native du contenu.", {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
+    "lancer_document_produit": ("Piloter Documents produit IA en arrière-plan : fiche, manuel, les_deux, traduire, pdf, valider, photos, variantes, valider_variantes. Les plafonds IA et les points à vérifier restent contrôlés par le service natif.", {
+        "dossier": ["string", "Dossier Produit"], "action": ["string", "Action native"], "document": ["string", "Version pour traduction/pdf/validation"], "langue": ["string", "Langue cible pour traduction"], "articles": ["array", "Codes de variantes sélectionnées", {"items": {"type": "string"}}], "forcer": ["integer", "0 par défaut"], "appliquer": ["integer", "0 aperçu, 1 lancement"]}, True, ["dossier", "action"]),
+    "generer_fiches_techniques": ("Automatiser la création de fiches pour 1 à 20 articles/variantes : dossier, rédaction mère si nécessaire, variantes demandées, PDF et suivi. Aperçu par défaut ; réutilise les fiches à jour. Ne valide ni ne publie automatiquement.", {
+        "codes": ["array", "Sélection explicite des articles", {"items": {"type": "string"}, "minItems": 1, "maxItems": 20}], "generer_pdf": ["integer", "1 par défaut ; les variantes produisent toujours leurs PDF natifs"], "forcer": ["integer", "1 réécrit même si à jour"], "appliquer": ["integer", "0 aperçu, 1 lancer"]}, True, ["codes"]),
+    "suivre_documents_produit": ("Suivre jusqu'à 50 dossiers : état, progression, message, versions et liens PDF. Terminé ne signifie pas Validé.", {"dossiers": ["array", "Identifiants Dossier Produit", {"items": {"type": "string"}, "minItems": 1, "maxItems": 50}]}, False, None),
+}
+
+INSTRUCTIONS = """Documents produit IA : articles_sans_fiche_technique donne le total et la liste paginée, avec critere fiche/pdf/validee. Une fiche parent ne compte pas pour ses variantes. Un PDF joint sans classement n'est pas une fiche identifiée. documents_produit lit la préparation et les versions ; preparer_dossier_produit crée/règle le dossier, dont consignes, sources et images. Les tables fournies remplacent les sélections : relire avant d'écrire. generer_fiches_techniques automatise une liste explicite de codes en arrière-plan ; réutilise les fiches à jour, laisse les résultats en brouillon. Suivre avec suivre_documents_produit jusqu'à Terminé ou Échec, rapporter aussi les échecs partiels. Les générations consomment le budget IA configuré. lire_document_produit/corriger_document_produit servent à la relecture. lancer_document_produit pilote aussi manuels, traductions, PDF et validation ; ne valider que sur demande, après les contrôles natifs. Ne pas confondre lancé, généré, PDF et validé."""
+
+INSTRUCTIONS += """ Pour fournir le PDF, appeler telecharger_document_produit avec l'identifiant exact de la version choisie. Le mode fichier fournit les octets en ressource MCP application/pdf, pas un lien public. Présenter le fichier joint si le client le permet ; ne pas présenter l'URI aquaworld:// comme un lien de téléchargement web. Sinon utiliser mode=base64, décoder chaque morceau dans l'ordre des offsets, transmettre sha256_attendu aux appels suivants et vérifier l'empreinte du fichier assemblé avant de le joindre via les capacités du client. Ne jamais afficher le base64 dans la conversation ni prétendre qu'un fichier est joint si le client ne le permet pas. Indiquer le statut réel : un PDF de brouillon n'est pas une fiche validée. Le téléchargement ne génère, ne valide et ne publie aucun document."""
