@@ -19,6 +19,13 @@ pas un indicateur stocké d'existence d'une fiche. Une version de variante porte
 Dans `preparer_dossier_produit`, désigner par `valeurs.variante_modele` le nom exact du Document Produit
 d’une variante cochée, en français et au statut Validé. Une chaîne vide désactive le modèle. La version choisie
 guide la forme des autres variantes, titre et légendes compris. Chaque référence garde ses valeurs propres.
+Avec un modèle, le contrôle refuse les nombres présents uniquement dans l’exemple ou dans la liste des options de la gamme.
+
+La rédaction des variantes reçoit séparément les `consignes` enregistrées avec la version de la mère et les
+`consignes_variantes` actuelles du dossier. Les chiffres fournis par l’entreprise dans ces deux champs comptent
+comme données pour les variantes, même avec un modèle. Indiquer à quelles configurations ils s’appliquent.
+Utiliser `consignes_variantes` pour compléter les règles sans modifier la mère.
+
 La lecture `documents_produit(dossier)` indique la cause de chaque actualisation, l’action et le recours à l’IA.
 Pour conserver une mère corrigée et actualiser les variantes déjà couvertes, utiliser
 `lancer_document_produit(action="variantes")`. Ne choisir `forcer=1` dans le lot complet qu’après accord explicite.
@@ -64,7 +71,7 @@ Exemple d'ajout sans changement de principale :
 |---|---|
 | `articles_sans_fiche_technique` | Totaux et pagination ; filtres texte, groupe et descendants, nature, langue, désactivés ; critère `fiche`, `pdf` ou `validee`. |
 | `documents_produit` | Dossiers/versions par code ; préparation complète et coûts avec `dossier`. |
-| `preparer_dossier_produit` | Régler le dossier. `plans` impose les rubriques, `consignes` guide la mère et le manuel, `consignes_variantes` guide les variantes et `mises_en_page` règle la présentation. |
+| `preparer_dossier_produit` | Régler le dossier. `plans` impose les rubriques, `consignes` guide la mère et le manuel, `consignes_variantes` complète les consignes de la mère pour les variantes et `mises_en_page` règle la présentation. |
 | `lire_document_produit` | Contenu structuré d'une version à relire. |
 | `corriger_document_produit` | Nouvelle version corrigée, sans écraser la source ; aperçu par défaut. |
 | `lancer_document_produit` | Actions natives : fiche, manuel, les deux, traduction, PDF, validation, lecture des photos et fiches des variantes. |

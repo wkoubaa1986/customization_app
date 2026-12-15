@@ -1,4 +1,4 @@
-"""Recette n° 58, après migration du DEV et configuration du rôle MCP.
+"""Recette des travaux 58 et 59, après migration du DEV et configuration du rôle MCP.
 
 Depuis frappe-bench/sites avec ARTICLES_TEST_DB_ADMIN_FILE défini :
 ../env/bin/python ../apps/customization_app/customization_app/tests/check_variante_modele_dev.py
@@ -28,7 +28,9 @@ PARENT = "AP-P"
 EXEMPLE = "AP-P-EP-8-MAUA-SM"
 ORIGINE = "Équipements communs"
 RENOMMEE = "Équipements communs et spécifiques à la variante"
-CONSIGNES = "Spécificités en un paragraphe."
+# Deux valeurs de recette distinctes des chiffres des articles, des options et des noms de photos.
+CONSIGNES_MERE = "Puissance de la pompe d’essai de 30,125 W."
+CONSIGNES_VARIANTES = "Spécificités en un paragraphe. Puissance du module d’essai de 6,875 W."
 TEMOIN = 987654321
 
 
@@ -47,6 +49,7 @@ def fournisseur_simule(appels, cibles):
             requete = json.loads(contenu)
             if "type_document" in requete:
                 assert requete["contexte"]["article"]["name"] == PARENT
+                assert requete["contexte"]["consignes"] == CONSIGNES_MERE
                 assert not {"variante_modele", "consignes_variantes"} & requete["contexte"].keys()
                 appels["mere"] += 1
                 sortie = dict(titre="Gamme", resume="Osmoseurs.",
@@ -54,6 +57,7 @@ def fournisseur_simule(appels, cibles):
                                         for t in ("Application", ORIGINE, "Étapes de filtration", "Entretien")])
             else:
                 code = requete["variante"]["reference"]
+                assert requete["consignes"] == CONSIGNES_MERE
                 with verrou:
                     appels[code] += 1
                     numero = appels[code]
@@ -61,16 +65,25 @@ def fournisseur_simule(appels, cibles):
                               rubriques_adaptees=[dict(titre=ORIGINE, texte="Équipement adapté.")])
                 if code == EXEMPLE:
                     assert "variante_modele" not in requete
+                    assert requete["consignes_variantes"] == ""
                 else:
-                    assert code in cibles and requete["consignes"] == CONSIGNES
+                    assert code in cibles and requete["consignes_variantes"] == CONSIGNES_VARIANTES
                     forme = requete["variante_modele"]
                     assert forme["titre"] == "Titre court"
                     assert forme["legendes"][0] == "Vue de face corrigée"
                     assert forme["rubriques_adaptees"][0]["titre"] == RENOMMEE
                     assert forme["caracteristiques"][0]["nom"] == "Commande"
-                    assert str(TEMOIN) in forme["specificites"] and TEMOIN not in V.nombres_connus(requete)
+                    connus = V.nombres_connus(requete)
+                    assert str(TEMOIN) in forme["specificites"] and TEMOIN not in connus
+                    assert {30.125, 6.875} <= connus
+                    assert 30.125 not in V.nombres_connus(dict(requete, consignes=""))
+                    assert 6.875 not in V.nombres_connus(dict(requete, consignes_variantes=""))
                     assert "variante_modele" in messages[0]["content"]
                     sortie.update(titre="Osmoseur adapté", legendes=["Vue du filtre"] * len(requete["photos"]))
+                    sortie["caracteristiques"] = [
+                        dict(nom="Pompe d’essai", valeur="30,125", unite="W", source="Fiche du produit — consignes"),
+                        dict(nom="Module d’essai", valeur="6,875", unite="W", source="Consignes des variantes — Article " + code),
+                    ]
                     if code == cibles[0] and numero == 1:
                         # Le vrai traitement doit refuser ce premier essai et redemander la variante.
                         sortie["resume"] = f"Membrane de {TEMOIN} GPD"
@@ -89,7 +102,7 @@ def verifier(session, job, cibles, appels):
                      modifie_le=avant["modifie_le"])["dossier"]
 
     dossier = regler(variantes=[dict(article=c) for c in [EXEMPLE, *cibles]], variante_modele="",
-                     consignes="Recette mère", consignes_variantes="", sources=[], images=[], plans={})
+                     consignes=CONSIGNES_MERE, consignes_variantes="", sources=[], images=[], plans={})
 
     def versions():
         return outil("documents_produit", dossier=dossier)["documents"]
@@ -144,7 +157,7 @@ def verifier(session, job, cibles, appels):
     for champ in ("titre", "legendes", "sections", "caracteristiques"):
         assert relue[champ] == texte[champ], champ
     modele = valider(reprise)
-    regler(variante_modele=modele["name"], consignes_variantes=CONSIGNES)
+    regler(variante_modele=modele["name"], consignes_variantes=CONSIGNES_VARIANTES)
     assert not derniere()["a_actualiser"]
     lot([EXEMPLE, *cibles])
     assert derniere(EXEMPLE)["name"] == modele["name"]
@@ -155,6 +168,7 @@ def verifier(session, job, cibles, appels):
         c = contenu(v)
         assert v["pdf"] and c["titre"] == code + " — Osmoseur adapté"
         assert not c["points_a_verifier"] and str(TEMOIN) not in str(c)
+        assert {(r["valeur"], r["unite"]) for r in c["caracteristiques"]} == {("30,125", "W"), ("6,875", "W")}
         assert "Vue du filtre" in c["legendes"]
     regler(consignes_variantes="Autre texte pour les variantes.")
     assert derniere()["name"] == mere["name"] and not derniere()["a_actualiser"]
@@ -208,7 +222,7 @@ def main():
         if getattr(frappe.local, "db", None):
             frappe.db.rollback()
         frappe.destroy()
-    print("OK · reprise sans IA, modèle protégé, deux variantes, nombre refusé, mère protégée, copie nettoyée.")
+    print("OK · reprise sans IA, modèle protégé, chiffres des deux consignes admis, nombre du modèle refusé, mère protégée, copie nettoyée.")
 
 
 if __name__ == "__main__":
