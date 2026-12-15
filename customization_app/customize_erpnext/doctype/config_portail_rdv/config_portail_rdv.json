@@ -31,6 +31,7 @@
   "confirmation_entretien_active",
   "confirmation_premier_jours",
   "confirmation_second_jours",
+  "confirmation_appels_active",
   "confirmation_appels_jours",
   "section_employes",
   "employes_disponibles",
@@ -122,8 +123,16 @@
    "description": "À un jour, le lien est joint au rappel habituel de la veille."
   },
   {
+   "fieldname": "confirmation_appels_active",
+   "fieldtype": "Check",
+   "label": "Liste d’appels de confirmation",
+   "default": "1",
+   "description": "Décochée, aucun appel de confirmation n’est proposé dans l’onglet Appels. Les SMS continuent."
+  },
+  {
    "fieldname": "confirmation_appels_jours",
    "fieldtype": "Select",
+   "depends_on": "confirmation_appels_active",
    "label": "Liste d’appels · jours avant la visite",
    "default": "1",
    "options": "1\n2\n3\n4\n5\n6\n7",
@@ -366,7 +375,7 @@
  ],
  "issingle": 1,
  "links": [],
- "modified": "2026-12-12 21:32:00.000000",
+ "modified": "2026-12-15 20:54:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Portail RDV",

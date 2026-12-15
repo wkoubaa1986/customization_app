@@ -484,7 +484,7 @@ def get_priorites():
 
     cfg = entretien.reglages()
     return {"jour": jour, "files": files, "autres": autres,
-            "entretiens": entretien.liste_appels(cfg, getdate(jour)) if cfg.actif else None,
+            "entretiens": entretien.liste_appels(cfg, getdate(jour)) if entretien.liste_active(cfg) else None,
             "total": case.get("total", 0), "rdv": case.get("rdv", 0),
             "rdv_liste": case.get("rdv_liste", 0), "rdv_hors": case.get("rdv_hors", 0), "suivante": suivante,
             "tableau": _supervise()}

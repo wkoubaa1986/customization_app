@@ -35,11 +35,14 @@ def reglages(config=None):
         config = frappe.db.get_singles_dict(gps.CONFIG)
     premier = cint(config.get("confirmation_premier_jours")) or 3
     second = cint(config.get("confirmation_second_jours")) or 1
+    # Avant le patch du Single, la liste suivait toujours la confirmation.
+    case = config.get("confirmation_appels_active")
+    appels_actifs = case in (None, "") or bool(cint(case))
     appels = cint(config.get("confirmation_appels_jours")) or 1
-    if not (1 <= second < premier <= 7 and 1 <= appels <= 7):
+    if not 1 <= second < premier <= 7 or (appels_actifs and not 1 <= appels <= 7):
         frappe.throw(_("Choisissez un premier SMS plus tôt que la relance et des délais de 1 à 7 jours."))
     return frappe._dict(actif=bool(cint(config.get("confirmation_entretien_active"))),
-                        premier=premier, second=second, appels=appels,
+                        premier=premier, second=second, appels=appels, appels_actifs=appels_actifs,
                         position=bool(cint(config.get("collecte_position_active"))),
                         magasin=config.get("tel_commercial") or config.get("tel_support") or "")
 
@@ -156,9 +159,13 @@ def a_appeler(t, jour, delai):
     return (eligible(t) and etat(t) != CONFIRME and jour_appel(t.starts_on, delai) == jour)
 
 
+def liste_active(cfg):
+    return cfg.actif and cfg.appels_actifs
+
+
 def liste_appels(cfg, jour):
     """File vivante : le client qui vient de confirmer disparaît immédiatement, même sans SMS envoyé."""
-    if not cfg.actif or jour.weekday() == 6:
+    if not liste_active(cfg) or jour.weekday() == 6:
         return []
     debut = jour + timedelta(days=cfg.appels)
     fin = debut + timedelta(days=1 if jour.weekday() == 5 else 0)
@@ -182,7 +189,7 @@ def noter_appel(tache, version, verdict):
 
     frappe.only_for(ROLES_PRIORITES)
     cfg = reglages()
-    if not cfg.actif or verdict not in VERDICTS or not isinstance(tache, str):
+    if not liste_active(cfg) or verdict not in VERDICTS or not isinstance(tache, str):
         frappe.throw(_("Résultat d’appel indisponible."))
     t = frappe.get_doc(gps.TACHE, tache, for_update=True)
     t.check_permission("read")
@@ -338,11 +345,13 @@ def traiter(tache, cfg, jour, envoyer, resultat):
 
 
 @frappe.whitelist(methods=["POST"])
-def apercu(premier=None, second=None, appels=None):
+def apercu(premier=None, second=None, appels=None, appels_actifs=None):
     """Même sélection que le soir, même si la fonction est encore éteinte. Ni écriture, ni réseau."""
     frappe.only_for(("System Manager", "Sales Manager"))
     config = frappe.db.get_singles_dict(gps.CONFIG)
     config["confirmation_entretien_active"] = 1
+    if appels_actifs is not None:
+        config["confirmation_appels_active"] = appels_actifs
     for cle, valeur in (("premier", premier), ("second", second), ("appels", appels)):
         if valeur is not None:
             config["confirmation_" + cle + "_jours"] = valeur
@@ -352,4 +361,5 @@ def apercu(premier=None, second=None, appels=None):
     return dict(jour=jour.strftime("%d/%m/%Y"), dev=gps._dev(),
                 sms=[dict(tache=l["tache"], texte=l["message"]) for l in r["envoyes"] if l.get("confirmation")],
                 sautes=[l for l in r["sautes"] if l.get("confirmation")],
-                erreurs=len(r["echecs"]), appels=[l["tache"] for l in liste_appels(cfg, jour)])
+                erreurs=len(r["echecs"]), appels_actifs=cfg.appels_actifs,
+                appels=[l["tache"] for l in liste_appels(cfg, jour)])

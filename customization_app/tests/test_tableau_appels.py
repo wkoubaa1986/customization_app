@@ -1,7 +1,11 @@
 """Tableau des appels (13/10/2026) — lecture de l'historique des listes et agrégation, sans la base."""
 import json
 import unittest
+from unittest.mock import patch
 
+import frappe
+
+from customization_app import confirmation_entretien as E
 from customization_app import tableau_appels as T
 
 
@@ -41,6 +45,27 @@ class TestLignesTraitees(unittest.TestCase):
 
 
 class TestPriorites(unittest.TestCase):
+    def test_rubrique_confirmation_absente_ou_vide(self):
+        with (
+            patch.object(frappe.local, "flags", frappe._dict(in_test=False), create=True),
+            patch.object(frappe, "only_for"),
+            patch.object(frappe, "session", frappe._dict(user="Agent")),
+            patch.object(T, "nowdate", return_value="2026-12-15"),
+            patch.object(T, "_evenements", return_value=[]),
+            patch.object(T, "_rendez_vous", return_value=[]),
+            patch.object(T, "restes", side_effect=lambda: {"urgence": 2}),
+            patch.object(T, "_reste_atelier", return_value=None),
+            patch.object(T, "_supervise", return_value=False),
+            patch.object(E, "reglages") as reglages,
+            patch.object(E, "liste_appels", return_value=[]) as liste,
+        ):
+            for actif, appels, attendu in ((True, False, None), (False, True, None), (True, True, [])):
+                reglages.return_value = frappe._dict(actif=actif, appels_actifs=appels)
+                resultat = T.get_priorites()
+                self.assertEqual(resultat["entretiens"], attendu)
+                self.assertEqual(resultat["suivante"], "urgence")
+            liste.assert_called_once()
+
     def test_ordre_decide_le_13_10_revu_le_14_10(self):
         """14/10 : le Rattrapage passe AVANT le 2e appel, la Requalification AVANT la Zone partenaire, et la relance
         paiements (1×/semaine) ferme la marche."""

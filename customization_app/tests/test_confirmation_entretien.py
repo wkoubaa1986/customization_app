@@ -10,6 +10,7 @@ import frappe
 from customization_app import confirmation_entretien as E
 from customization_app import collecte_position as G, rappel_rdv as R
 from customization_app import portail_rdv_planning as planning
+from customization_app.patches import confirmation_appels_active
 
 VENDREDI = dt.date(2026, 12, 11)
 LUNDI = dt.date(2026, 12, 14)
@@ -36,8 +37,52 @@ class TestRegles(unittest.TestCase):
             self.assertCountEqual(d["field_order"], [f["fieldname"] for f in d["fields"]])
         champs = {f["fieldname"]: f for f in d["fields"]}
         self.assertEqual(champs["confirmation_entretien_active"]["default"], "0")
+        case, jours = "confirmation_appels_active", "confirmation_appels_jours"
+        self.assertEqual(d["field_order"].index(case) + 1, d["field_order"].index(jours))
+        self.assertEqual((champs[case]["fieldtype"], champs[case]["default"]), ("Check", "1"))
+        self.assertEqual(champs[jours]["depends_on"], case)
         for cle, valeur in (("premier", "3"), ("second", "1"), ("appels", "1")):
             self.assertEqual(champs["confirmation_" + cle + "_jours"]["default"], valeur)
+
+    def test_patch_initialise_le_single_et_respecte_le_choix_enregistre(self):
+        with patch.object(frappe, "db", MagicMock()) as db:
+            db.get_singles_dict.return_value = {"confirmation_entretien_active": "0"}
+            confirmation_appels_active.execute()
+            db.set_single_value.assert_called_once_with(G.CONFIG, "confirmation_appels_active", 1,
+                                                        update_modified=False)
+            db.set_single_value.reset_mock()
+            for case in ("0", 0, "1", 1):
+                db.get_singles_dict.return_value["confirmation_appels_active"] = case
+                confirmation_appels_active.execute()
+                self.assertEqual(E.reglages().appels_actifs, bool(int(case)))
+            db.set_single_value.assert_not_called()
+
+    def test_delai_masque_sans_effet_sur_la_validation_des_sms(self):
+        config = dict(confirmation_entretien_active=1, confirmation_appels_active=0, confirmation_appels_jours=8)
+        with patch.object(frappe.local, "flags", frappe._dict(mute_messages=True), create=True):
+            self.assertTrue(E.reglages(config).actif)
+            with self.assertRaises(frappe.ValidationError):
+                E.reglages(dict(config, confirmation_appels_active=1))
+            with self.assertRaises(frappe.ValidationError):
+                E.reglages(dict(config, confirmation_second_jours=3))
+
+    def test_liste_decochee_refuse_un_verdict_meme_depuis_un_onglet_ouvert(self):
+        cfg = E.reglages({"confirmation_entretien_active": "1", "confirmation_appels_active": "0"})
+        self.assertTrue(cfg.actif)
+        with (
+            patch.object(E, "reglages", return_value=cfg),
+            patch.object(frappe.local, "flags", frappe._dict(in_test=False, mute_messages=True), create=True),
+            patch.object(frappe, "only_for"),
+            patch.object(frappe, "get_list") as liste,
+            patch.object(frappe, "get_doc") as lire,
+            patch.object(frappe, "get_all", return_value=[tache(confirmation_entretien="Ne répond pas")]),
+        ):
+            self.assertEqual(E.liste_appels(cfg, VENDREDI), [])
+            with self.assertRaisesRegex(frappe.ValidationError, "Résultat d’appel indisponible"):
+                E.noter_appel("T1", tache().modified, "Confirmé")
+            liste.assert_not_called()
+            lire.assert_not_called()
+            self.assertEqual(E.etats(["T1"]), {"T1": "Ne répond pas"})
 
     def test_jours_entiers_et_types(self):
         for nature in ("Entretien", "Réparation", "Installation"):
@@ -233,6 +278,44 @@ class TestSoiree(unittest.TestCase):
         self.assertEqual(self.docs, [])
         self.db.set_value.assert_not_called()
         self.db.commit.assert_not_called()
+        self.envoi.assert_not_called()
+
+    def test_apercu_suit_la_case_avant_enregistrement_et_conserve_les_sms(self):
+        self.db.get_singles_dict.side_effect = lambda dt: {"confirmation_appels_active": "0"}
+        with (
+            patch.object(frappe.local, "flags", frappe._dict(in_test=False), create=True),
+            patch.object(frappe, "only_for"),
+            patch.object(E, "now_datetime", return_value=dt.datetime(2026, 12, 11, 9)),
+            patch.object(frappe, "get_list", return_value=[self.t]) as liste,
+            patch.object(frappe, "get_all", return_value=[]),
+        ):
+            sans = E.apercu(appels=3)
+            avec = E.apercu(appels=3, appels_actifs="1")
+            self.assertEqual(E.apercu(appels=3, appels_actifs=0), sans)
+            liste.assert_called_once()
+        self.assertEqual((sans["appels_actifs"], sans["appels"]), (False, []))
+        self.assertEqual((avec["appels_actifs"], avec["appels"]), (True, ["T1"]))
+        self.assertEqual(len(sans["sms"]), 1)
+        self.assertEqual(avec["sms"], sans["sms"])
+        self.db.set_value.assert_not_called()
+        self.db.commit.assert_not_called()
+        self.envoi.assert_not_called()
+
+    def test_premier_sms_relance_et_veille_identiques_sans_appels(self):
+        self.db.get_value.side_effect = lambda dt, *a, **k: "20000000" if dt == "Customer" else None
+        self.plus_tard.side_effect = lambda filtres: (
+            [self.t] if filtres["starts_on"][1][0][:10] == self.t.starts_on[:10] else [])
+        for delai, relance in ((3, 2), (2, 2), (1, 2), (1, 1)):
+            with self.subTest(delai=delai, relance=relance):
+                visite = VENDREDI + dt.timedelta(days=delai)
+                self.t.update(starts_on=f"{visite} 11:30:00", creation="2026-12-05")
+                self.demain.return_value = [self.t] if delai == 1 else []
+                config = dict(confirmation_entretien_active=1, confirmation_second_jours=relance)
+                avec, sans = [R.executer(envoyer=False, confirmation=E.reglages(
+                    dict(config, confirmation_appels_active=case))) for case in (1, 0)]
+                self.assertEqual(avec, sans)
+                sms, = sans["envoyes"]
+                self.assertEqual("[lien personnel]" in sms["message"], delai > 1 or relance == 1)
         self.envoi.assert_not_called()
 
     def test_j_moins_trois_inclus_nom_du_service_et_rappel_court(self):

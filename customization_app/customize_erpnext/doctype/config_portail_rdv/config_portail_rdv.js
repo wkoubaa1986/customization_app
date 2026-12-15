@@ -4,7 +4,9 @@ frappe.ui.form.on("Config Portail RDV", {
             const { message: r } = await frappe.call({
                 method: "customization_app.confirmation_entretien.apercu", freeze: true,
                 args: { premier: frm.doc.confirmation_premier_jours || 3,
-                        second: frm.doc.confirmation_second_jours || 1, appels: frm.doc.confirmation_appels_jours || 1 },
+                        second: frm.doc.confirmation_second_jours || 1,
+                        appels_actifs: frm.doc.confirmation_appels_active,
+                        appels: frm.doc.confirmation_appels_jours || 1 },
             });
             const esc = frappe.utils.escape_html;
             const lien = t => `<a href="/app/tache-de-travail/${encodeURIComponent(t)}" target="_blank" rel="noopener">${esc(t)}</a>`;
@@ -12,7 +14,7 @@ frappe.ui.form.on("Config Portail RDV", {
                 title: __("Confirmations des rendez-vous"),
                 message: `<p>Simulation du ${esc(r.jour)} si la fonction est active. Aucun envoi ni enregistrement.</p>
                   ${r.dev ? '<p><b>DEV · Envoi bloqué</b> · Essayer la page client · <a target="_blank" rel="noopener" href="/position#essai-entretien">Entretien</a> · <a target="_blank" rel="noopener" href="/position#essai-reparation">Réparation</a> · <a target="_blank" rel="noopener" href="/position#essai-installation">Installation</a></p>' : ""}
-                  <p><b>Appels du jour · ${r.appels.length}</b><br>${r.appels.map(lien).join(" · ")}</p>
+                  ${r.appels_actifs ? `<p><b>Appels du jour · ${r.appels.length}</b><br>${r.appels.map(lien).join(" · ")}</p>` : ""}
                   <p><b>SMS avec lien à 20 h · ${r.sms.length}</b></p>
                   ${r.sms.map(l => `<p>${lien(l.tache)}<br><span style="white-space:pre-line">${esc(l.texte)}</span></p>`).join("")}
                   ${r.sautes.map(l => `<div>${lien(l.tache)} · ${esc(l.motif)}</div>`).join("")}
