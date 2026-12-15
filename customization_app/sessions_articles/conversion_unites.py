@@ -104,8 +104,12 @@ def stock_queue(value, f, precision):
     return "[" + ",".join(f"[{q},{rate}]" for q, rate in pairs) + "]"
 
 
-def row_changes(dt, row, old, new, f, precision, whole):
+def row_changes(dt, row, old, new, f, precision, whole, factors=None):
     updates = {}
+    stock_unit = row.get("stock_uom")
+    if stock_unit and stock_unit != old:
+        if not factors or decimal(factors.get(stock_unit) or 0) != 1:
+            raise ValueError("Unité de stock différente de la fiche article et sans équivalence exacte 1:1.")
 
     def scale(fields, multiplier, quantity=False):
         if multiplier == 1 and not (whole and quantity):
@@ -126,11 +130,9 @@ def row_changes(dt, row, old, new, f, precision, whole):
                 updates[key] = converted
 
     def unit(key):
-        if row.get(key) == old or (key == "stock_uom" and key in row and not row[key]):
+        if row.get(key) == old or (key == "stock_uom" and key in row):
             updates[key] = new
 
-    if row.get("stock_uom") and row["stock_uom"] != old:
-        raise ValueError("Unité de stock différente de la fiche article.")
     if dt == "Item":
         if any(row.get(k) for k in SERIAL):
             raise ValueError("Article à lots, à numéros de série, modèle ou variante.")
@@ -183,7 +185,9 @@ def row_changes(dt, row, old, new, f, precision, whole):
         scale(STOCK_RATE, f)
         if f != 1 and row.get("stock_queue"):
             updates["stock_queue"] = stock_queue(row["stock_queue"], f, precision.get("actual_qty", 9))
-        if not row.get("uom") or row["uom"] == old:
+        # L'unité commerciale suit le stock historique seulement si c'était la même.
+        # Un conditionnement distinct (carton, palette…) garde sa quantité et son prix.
+        if not row.get("uom") or row["uom"] in (old, stock_unit):
             if "uom" in row:
                 updates["uom"] = new
             # Le facteur d’un Packed Item provient de la ligne du pack parent.
@@ -217,32 +221,36 @@ def make_plan(state, req):
     if old == new:
         errors.append("La nouvelle unité est déjà l’unité de stock.")
     units = rows.get(UOMS, {})
-    present = {r["uom"] for r in units.values()}
+    factors = {r["uom"]: r.get("conversion_factor") for r in units.values()}
+    historical = Counter()
     changes, totals = [], defaultdict(Decimal)
     for dt, records in sorted(rows.items()):
         for name, row in sorted(records.items()):
             try:
-                values = row_changes(dt, row, old, new, f, state["precision"][dt], whole)
-                if f == 1 and dt == UOMS and row["uom"] == old and new not in present:
+                values = row_changes(dt, row, old, new, f, state["precision"][dt], whole, factors)
+                if f == 1 and dt == UOMS and row["uom"] == old and new not in factors:
                     values["uom"] = new
             except ValueError as exc:
                 errors.append(f"{dt} {name} · {exc}")
                 continue
             if values:
+                # Conserver la ligne réelle pour le reçu, y compris les deux unités d'origine.
                 changes.append(delta(dt, name, row, values))
+                if row.get("stock_uom") and row["stock_uom"] != old:
+                    historical[row["stock_uom"]] += 1
                 if "qty" in values and row.get("parentfield") == "items":
                     totals[(row["parenttype"], row["parent"])] += decimal(values["qty"]) - decimal(row["qty"])
 
-    if len(present) != len(units):
+    if len(factors) != len(units):
         errors.append("Une unité apparaît plusieurs fois sur la fiche article.")
     # Identifiant stable sur la copie et la source. Une unité absente à l'origine sera retirée à l'annulation.
     idx = max((r["idx"] for r in units.values()), default=0)
     expected_units = [(old, 1 / f), (new, Fraction(1))]
     if f == 1:
         # La ligne mal libellée a déjà été corrigée en place.
-        expected_units = [] if old in present else [(new, Fraction(1))]
+        expected_units = [] if old in factors else [(new, Fraction(1))]
     for uom, factor in expected_units:
-        if uom not in present:
+        if uom not in factors:
             idx += 1
             name = plan.digest([UOMS, item["name"], uom])[:32]
             try:
@@ -284,6 +292,8 @@ def make_plan(state, req):
         alerts.append(WOO_SCALE)
     review = dict(**req, ancienne_unite=old, empreinte=plan.digest(state), stock=bins, prix=prices,
                   lignes=dict(Counter(p["dt"] for p in changes)), refus=errors, alertes=sorted(alerts))
+    if historical:
+        review["historique_equivalent"] = dict(sorted(historical.items()))
     return review, changes
 
 

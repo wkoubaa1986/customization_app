@@ -164,6 +164,29 @@ class TestLotMixte(SiteSimule):
     def test_renommage_puis_unite_et_annulation(self):
         self.roundtrip(False)
 
+    def test_historique_equivalent_avec_renommage_et_prix(self):
+        rows = self.state["rows"]
+        rows[c.UOMS]["u3"] = dict(rows[c.UOMS]["u1"], name="u3", idx=3, uom="Unité")
+        rows["Stock Ledger Entry"]["l"]["stock_uom"] = "Unité"
+        rows["Sales Invoice Item"]["i"].update(stock_uom="Unité", uom="Unité")
+        (runner.directory() / "base.json").write_text(plan.canonical(self.catalogue()))
+        self.checkpoint()
+        review = self.prepare(False)
+        self.assertEqual(review["plan"]["unite"]["historique_equivalent"], {"Unité": 2})
+        args = self.publish(review)
+
+        def verifier(code, unit):
+            rows = self.state["rows"]
+            self.assertEqual(rows["Stock Ledger Entry"]["l"]["stock_uom"], unit)
+            line = rows["Sales Invoice Item"]["i"]
+            self.assertEqual((line["item_code"], line["stock_uom"], line["uom"]), (code, unit, unit))
+
+        verifier(NEW, "Sac-25 Kg")
+        publication.publish(self.inverse(args))
+        verifier(OLD, "Unité")
+        self.assertEqual(self.state["rows"]["Sales Invoice Item"]["j"]["stock_uom"], "Kg")
+        self.assertEqual(self.state["rows"]["Item Price"]["p"]["price_list_rate"], "250")
+
     def test_prix_converti_puis_corrige_et_inverse(self):
         self.req.update(facteur="10")
         before = self.catalogue()

@@ -406,6 +406,7 @@ _S = ["string", "Identifiant exact de la session Articles"]
 OUTILS = {
     "preparer_changement_unite": ("Corriger l’unité de stock et les documents validés dans la même session que les autres corrections. "
         "Utiliser le code actuel de l’article, même après renommage. Pour une unité mal saisie, facteur 1 conserve quantités, prix et coûts. "
+        "Une autre unité de stock historique est convertie seulement si son facteur dans la table des unités de l’article vaut exactement 1. "
         "Pour passer de 100 g à 1 kg, facteur 10. Ne jamais deviner le facteur. En cas de doute, le demander à l’utilisateur. "
         "Présenter le stock, les tarifs, alertes et refus avant la revue humaine.",
         {"session": _S, "article": ["string", "Code article exact"], "nouvelle_unite": ["string", "Unité ERPNext existante"],

@@ -107,10 +107,11 @@ def nettoyer(session, cfg):
     assert not path.exists()
 
 
-def main():
+def recette(numero, article, ancienne_unite, scenario, nouveau_code=None):
+    """Partager les garde-fous du DEV et le nettoyage entre les deux recettes de sacs."""
     if not __debug__ or Path.cwd().resolve() != SITES or worker.bench() != SITES.parent:
         raise ValueError("Lancer sans -O depuis frappe-bench/sites dans le DEV Aqua World.")
-    cfg = dict(enabled=True, source_site=SITE, source_label="DEV recette 50", max_sessions_per_user=100,
+    cfg = dict(enabled=True, source_site=SITE, source_label=f"DEV recette {numero}", max_sessions_per_user=100,
                db_admin_file=os.environ["ARTICLES_TEST_DB_ADMIN_FILE"], url_template="http://{site}:8000")
     frappe.init(site=SITE, sites_path=str(SITES))
     session = None
@@ -124,21 +125,23 @@ def main():
         frappe.conf.articles_sessions_publication_enabled = True
         with patch.object(frappe.db, "commit", return_value=None), patch.object(frappe, "enqueue"), \
                 patch.object(worker, "source_rpc", side_effect=source_dev):
-            if frappe.db.exists("Item", NEW) or frappe.db.get_value("Item", OLD, "stock_uom") != "Kg":
+            if ((nouveau_code and frappe.db.exists("Item", nouveau_code))
+                    or frappe.db.get_value("Item", article, "stock_uom") != ancienne_unite):
                 raise ValueError("L’article de départ ou le code cible ne permet pas cette recette.")
             if not frappe.db.exists("UOM", {"name": UNIT, "enabled": 1}):
                 raise ValueError("L’unité Sac-25 Kg doit déjà être active sur le DEV.")
-            session = service.ouvrir_session_articles("Recette n° 50 · article en sac")["session"]
+            session = service.ouvrir_session_articles(f"Recette n° {numero} · article en sac")["session"]
             worker.preparer(session)
             etat = service.voir_session_articles(session)
             assert etat["etat"] == "Ouverte", etat["message"]
-            avant = unites.snapshot(OLD, UNIT)
-            inverse = verifier(session, avant)
+            avant = unites.snapshot(article, UNIT)
+            inverse = scenario(session, avant)
             frappe.db.rollback()
             for ident in (session, inverse):
                 assert not frappe.db.exists(service.DT, ident) and not frappe.db.exists(publication.RECEIPT, ident)
-            assert plan.digest(unites.snapshot(OLD, UNIT)) == plan.digest(avant)
-            assert not frappe.db.exists("Item", NEW)
+            assert plan.digest(unites.snapshot(article, UNIT)) == plan.digest(avant)
+            if nouveau_code:
+                assert not frappe.db.exists("Item", nouveau_code)
     finally:
         try:
             if getattr(frappe.local, "db", None):
@@ -147,6 +150,10 @@ def main():
                     nettoyer(session, cfg)
         finally:
             frappe.destroy()
+
+
+def main():
+    recette(50, OLD, "Kg", verifier, nouveau_code=NEW)
     print("OK · renommage, description, unité, tarifs, publication et annulation. DEV rétabli et copie nettoyée.")
 
 

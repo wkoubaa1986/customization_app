@@ -35,7 +35,7 @@ frappe.ready(() => {
     });
     $("as-diff").querySelector("tbody").append(tr);
   }
-  function renderUnit(unit) {
+  function renderUnit(unit, inverse) {
     $("as-unit").hidden = !unit;
     if (!unit) return;
     function decimal(value, minimum = 0) {
@@ -47,7 +47,12 @@ frappe.ready(() => {
     const intent = unit.facteur === "1"
       ? `${unit.ancienne_unite} → ${unit.nouvelle_unite} à quantités, prix et coûts constants`
       : `1 ${unit.nouvelle_unite} = ${decimal(unit.facteur)} ${unit.ancienne_unite}`;
-    $("as-unit-intent").textContent = `${unit.article} · ${intent}. Ce changement se valide en entier.`;
+    const historicalLines = Object.entries(unit.historique_equivalent || {}).map(([uom, count]) => {
+      const lines = count === 1 ? "1 ligne historique" : `${count} lignes historiques`;
+      if (inverse) return `${lines} ${count === 1 ? "retrouvera son unité" : "retrouveront leur unité"} d’origine (${uom}).`;
+      return `${lines} en ${uom} (équivalente 1:1) ${count === 1 ? "sera aussi convertie" : "seront aussi converties"}.`;
+    });
+    $("as-unit-intent").textContent = [`${unit.article} · ${intent}.`, ...historicalLines, "Ce changement se valide en entier."].join(" ");
     $("as-unit-reason").textContent = unit.motif;
     const data = $("as-unit-data"), alerts = $("as-unit-alerts");
     data.replaceChildren(); alerts.replaceChildren();
@@ -97,7 +102,7 @@ frappe.ready(() => {
       a.target = "_blank"; a.rel = "noopener"; a.className = "btn btn-default"; $("as-actions").append(a);
     }
     const unit = session.revue?.plan?.unite;
-    renderUnit(unit);
+    renderUnit(unit, session.annulation_de);
     const hasCatalogue = !unit || Boolean(session.changements?.length || session.revue?.excluded?.length || session.revue?.obstacles?.length);
     $("as-catalogue").hidden = !hasCatalogue;
     const editable = hasCatalogue && session.etat === "En revue" && (!session.annulation_de || session.peut_valider);
