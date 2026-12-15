@@ -3,6 +3,7 @@ import unittest
 from datetime import date
 from unittest import mock
 
+from customization_app import caisse_defaire as R
 from customization_app import caisse_depenses as C
 from customization_app import caisse_doublon_facture as D
 
@@ -104,13 +105,158 @@ class TestIndices(unittest.TestCase):
         reprise = {"origine": "JE-A", "fiche": "FAS-A", "depense": "DAP-A"}
         with mock.patch.object(D.frappe, "db", mock.Mock()) as db:
             db.sql.side_effect = [[], []]
-            D.rechercher(None, 748.94, "2026-08-14", jours=12, reprise=reprise)
+            D.rechercher(None, 748.94, "2026-08-14", jours=D.FENETRE_JOURS, reprise=reprise)
         self.assertEqual(db.sql.call_count, 2)
         for appel in db.sql.call_args_list:
             params = appel.args[1]
-            self.assertEqual((params["debut"], params["fin"]), (date(2026, 8, 2), date(2026, 8, 26)))
+            self.assertEqual((params["debut"], params["fin"]), (date(2026, 7, 15), date(2026, 9, 13)))
             self.assertIsNone(params["numero"])
             self.assertEqual({k: params[k] for k in reprise}, reprise)
+
+    def test_refaire_ecarte_aussi_le_stock_les_bls_rouverts_et_le_brouillon_supprime(self):
+        inv = {"je": "JE-A", "depense": {"name": "DAP-A"}, "fiche": {"name": "FAS-A"},
+               "part": {"journal_entry": "JE-STOCK", "fiche": "FAS-STOCK"},
+               "bls": [{"name": "FAS-BL", "journal_entry": "JE-BL"}],
+               "achat": {"purchase_invoice": "PI-A"}}
+        reprise = R._pieces_remplacees(inv)
+        jes = [dict(ORIGINALE, name=nom, file_name="37835.pdf") for nom in ("JE-STOCK", "JE-BL")]
+        fiches = [dict(ORIGINALE, doctype="Facture Achat a Saisir", name=nom) for nom in ("FAS-STOCK", "FAS-BL")]
+        achats = [dict(ORIGINALE, doctype="Purchase Invoice", name=nom) for nom in ("PI-A", "PI-B")]
+        with mock.patch.object(D.frappe, "db", mock.Mock()) as db:
+            db.sql.side_effect = [jes, fiches + achats]
+            pieces = D.rechercher("37835", 748.94, "2026-08-14", jours=D.FENETRE_JOURS, reprise=reprise)
+        self.assertEqual([p["name"] for p in pieces], ["PI-B"])
+        self.assertEqual((reprise["origine"], reprise["fiche"], reprise["depense"]), ("JE-A", "FAS-A", "DAP-A"))
+
+    def test_refaire_ignore_le_brouillon_et_les_fiches_remplacees_dans_le_refus_strict(self):
+        fiche = C.frappe._dict(name="FAS-A", numero_facture="37835")
+        pi = C.frappe._dict(name="PI-A", bill_no="37835")
+        sans = {("Facture Achat a Saisir", "FAS-A"), ("Purchase Invoice", "PI-A")}
+        with mock.patch.object(C.frappe, "get_all", side_effect=[[fiche], [pi], [fiche], [pi, C.frappe._dict(pi, name="PI-B")]]):
+            self.assertIsNone(C.facture_deja_saisie("37835", supplier="SOGEC", exclure=sans))
+            self.assertEqual(C.facture_deja_saisie("37835", supplier="SOGEC", exclure=sans)["name"], "PI-B")
+
+
+class ControleSuivant(Exception):
+    """Interrompre la saisie au contrôle de retenue, avant toute écriture réelle."""
+
+
+class TestAlerte(unittest.TestCase):
+    def setUp(self):
+        self.args = dict(type_depense="Dépense avec facture", montant=748.94, mode="Pas payé",
+                         description="Quincaillerie", fournisseur="BANQUE EZZITOUNA",
+                         numero_facture="37835", date_facture="2026-08-14", photo_facture="scan")
+        self.piece = dict(ORIGINALE, file_name="Fac N° 37835 - SOGEC.pdf")
+        self.journal = [self.piece]
+        self.enterContext(mock.patch.object(C.frappe.local, "flags", C.frappe._dict(in_test=False, mute_messages=True),
+                                            create=True))
+        self.reponse = self.enterContext(mock.patch.object(C.frappe.local, "response", {}, create=True))
+        self.enterContext(mock.patch.object(C.frappe, "only_for"))
+        self.enterContext(mock.patch.object(C.frappe, "get_system_settings", return_value=None))
+        self.db = self.enterContext(mock.patch.object(C.frappe, "db", mock.Mock()))
+        self.db.sql.side_effect = lambda sql, params, as_dict: self.journal if "tabFile" in sql else []
+        self.db.get_value.return_value = None
+        self.enterContext(mock.patch.object(C, "_rapprocher_fournisseur", return_value={"certain": None}))
+        self.strict = self.enterContext(mock.patch.object(C, "facture_deja_saisie", return_value=None))
+        self.suivant = self.enterContext(mock.patch.object(C, "_controle_retenue", side_effect=ControleSuivant))
+
+    def _alerte(self, action=C.creer, **kw):
+        self.reponse.clear()
+        with self.assertRaises(D.DoublonFacturePossible):
+            action(**dict(self.args, **kw))
+        alerte = self.reponse["doublon_facture"]
+        self.assertEqual(alerte["pieces"][0]["name"], ORIGINALE["name"])
+        self.assertTrue(alerte["empreinte"])
+        return alerte["empreinte"]
+
+    def test_les_deux_types_bloquent_et_seule_la_confirmation_adequate_permet_de_continuer(self):
+        for type_depense in C.TYPES_PAIEMENT_NET:
+            with self.subTest(type_depense=type_depense):
+                self.args["type_depense"] = type_depense
+                empreinte = self._alerte()
+                self.assertEqual(self._alerte(confirmation_doublon=1), empreinte)
+                self.suivant.assert_not_called()
+                with self.assertRaises(ControleSuivant):
+                    C.creer(**self.args, confirmation_doublon=empreinte)
+                self.suivant.reset_mock()
+        self.db.commit.assert_not_called()
+
+    def test_changement_de_saisie_ou_de_liste_redemande_confirmation(self):
+        empreinte = self._alerte()
+        self.assertNotEqual(self._alerte(montant=749, confirmation_doublon=empreinte), empreinte)
+        self.journal.append(dict(self.piece, name="JE-B"))
+        self.assertNotEqual(self._alerte(confirmation_doublon=empreinte), empreinte)
+        self.suivant.assert_not_called()
+
+    def test_une_confirmation_ne_leve_jamais_un_refus_strict(self):
+        empreinte = self._alerte()
+        self.strict.return_value = {"name": "JE-A"}
+        with mock.patch.object(C, "message_doublon", return_value="Déjà saisie"):
+            with self.assertRaisesRegex(C.frappe.ValidationError, "Déjà saisie"):
+                C.creer(**self.args, confirmation_doublon=empreinte)
+        self.suivant.assert_not_called()
+
+    def test_sans_numero_le_ttc_reste_controle(self):
+        self.piece["cheque_no"] = C.PREFIXE_CAISSE + "Quincaillerie"
+        self._alerte(numero_facture=None)
+        self.strict.assert_not_called()
+        self.assertEqual(self.reponse["doublon_facture"]["pieces"][0]["indices"], ["ttc"])
+
+    def test_aucun_indice_ou_depense_non_facturee(self):
+        with self.assertRaises(ControleSuivant):
+            C.creer(**dict(self.args, type_depense="Dépense non facturée", mode="Espèces"))
+        self.db.sql.assert_not_called()
+        self.journal.clear()
+        with self.assertRaises(ControleSuivant):
+            C.creer(**self.args)
+        self.assertNotIn("doublon_facture", self.reponse)
+
+    def test_reprise_fournie_par_le_navigateur_refusee(self):
+        with self.assertRaisesRegex(C.frappe.ValidationError, "Corriger"):
+            C.creer(**self.args, reprise={"origine": ORIGINALE["name"]})
+        self.suivant.assert_not_called()
+
+    def test_corriger_avertit_avant_annulation_et_ignore_les_pieces_corrigees(self):
+        je = mock.Mock()
+        je.name = "JE-A"
+        fiche = {"name": "FAS-A", "supplier": "SOGEC"}
+        with (
+            mock.patch.object(C, "_ecriture_de_caisse", return_value=(je, {}, fiche, None, "")),
+            mock.patch.object(C, "_photos_de_l_ecriture", return_value=("scan", None)) as photos,
+        ):
+            empreinte = self._alerte(C.corriger, journal_entry=je.name)
+            je.cancel.assert_not_called()
+            photos.assert_not_called()
+            self.db.set_value.assert_not_called()
+            self.assertEqual(self.strict.call_args.kwargs["sauf_fiche"], "FAS-A")
+            self.assertEqual(self.strict.call_args.kwargs["sauf_ecriture"], je.name)
+            with self.assertRaises(ControleSuivant):
+                C.corriger(journal_entry=je.name, **self.args, confirmation_doublon=empreinte)
+            je.cancel.assert_called_once()
+            self.assertEqual(self.strict.call_count, 2)
+
+    def test_refaire_avertit_avant_de_defaire_et_recontrole_au_second_clic(self):
+        inv = {"je": "JE-A", "depense": {"name": "DAP-A"}, "fiche": None,
+               "infos": {}, "caisse": "A", "auteur": "employe"}
+        with (
+            mock.patch.object(R, "inventaire", return_value=inv),
+            mock.patch.object(R, "_motif", return_value=""),
+            mock.patch.object(R, "_auteur_utilisable", return_value=True),
+            mock.patch.object(R.frappe, "session", C.frappe._dict(user="employe")),
+            mock.patch.object(R.frappe, "set_user"),
+            mock.patch.object(R.frappe, "get_doc"),
+            mock.patch.object(C, "_photos_de_l_ecriture", return_value=("scan", None)),
+            mock.patch.object(R, "_fichiers", return_value={}) as fichiers,
+            mock.patch.object(R, "defaire") as defaire,
+        ):
+            empreinte = self._alerte(R.refaire, journal_entry=inv["je"])
+            defaire.assert_not_called()
+            fichiers.assert_not_called()
+            self.assertEqual(self.db.sql.call_args.args[1]["depense"], "DAP-A")
+            with self.assertRaises(ControleSuivant):
+                R.refaire(journal_entry=inv["je"], **self.args, confirmation_doublon=empreinte)
+            defaire.assert_called_once_with(inv)
+            self.assertEqual(self.strict.call_count, 2)
 
 
 class TestLectureFournisseur(unittest.TestCase):

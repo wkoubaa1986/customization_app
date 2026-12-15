@@ -534,15 +534,28 @@ def _auteur_utilisable(user) -> bool:
                 and set(frappe.get_roles(user)) & set(C.ROLES))
 
 
+def _pieces_remplacees(inv):
+    """Les pièces de cette saisie qui disparaîtront ou seront rouvertes par defaire."""
+    achat, part = inv.get("achat") or {}, inv.get("part") or {}
+    autres = [(FICHE, part.get("fiche")), ("Journal Entry", part.get("journal_entry")),
+              ("Purchase Invoice", achat.get("purchase_invoice"))]
+    for bl in inv.get("bls") or []:
+        autres.extend([(FICHE, bl["name"]), ("Journal Entry", bl.get("journal_entry"))])
+    return {"origine": inv["je"], "fiche": (inv.get("fiche") or {}).get("name"),
+            "depense": (inv.get("depense") or {}).get("name"),
+            "exclure": {(dt, nom) for dt, nom in autres if nom}}
+
+
 @frappe.whitelist(methods=["POST"])
 def refaire(journal_entry, type_depense, montant, mode, compte=None, description=None, fournisseur=None, tva=0,
             taux_tva=0, numero_facture=None, date_facture=None, n_cheque=None, banque=None, photo_facture=None,
             photo_facture_nom=None, photo_cheque=None, photo_cheque_nom=None, coins_facture=None, supplier=None,
             matricule=None, paiements=None, est_bl=0, numero_bl=None, retenue=None, code_sans_photo=None,
             montant_paye=None, timbre=0, sans_retenue_confirme=0, articles_stock=None, caisse_payeur=None,
-            bls_couverts=None, bls_cites=None, confirme_ecarts=0, lignes_lues=None, nouveau_fournisseur=0):
+            bls_couverts=None, bls_cites=None, confirme_ecarts=0, lignes_lues=None, nouveau_fournisseur=0,
+            confirmation_doublon=None):
     """Défait la saisie de `journal_entry` et la refait avec les valeurs de la fenêtre — une seule transaction."""
-    from customization_app import caisse_depenses as C
+    from customization_app import caisse_depenses as C, caisse_doublon_facture
 
     frappe.only_for(C.ROLES)
     inv = inventaire(journal_entry, verrou=True)
@@ -553,6 +566,9 @@ def refaire(journal_entry, type_depense, montant, mode, compte=None, description
         frappe.throw(_("Une saisie refaite se règle par un seul moyen de paiement (comme l'originale)."))
     if type_depense not in C.TYPES:
         frappe.throw(_("Type de dépense inconnu : {0}.").format(type_depense))
+
+    caisse_doublon_facture.verifier(type_depense, montant, numero_facture, date_facture,
+                                     fournisseur, supplier, matricule, confirmation_doublon, _pieces_remplacees(inv))
 
     # Les photos d'origine sont lues AVANT de défaire (elles partent avec les pièces supprimées).
     je = frappe.get_doc("Journal Entry", journal_entry)
@@ -569,8 +585,8 @@ def refaire(journal_entry, type_depense, montant, mode, compte=None, description
     payeur = caisse_payeur if caisse_payeur not in (None, "") else inv["caisse"]
     ancien_type = inv["infos"].get("type_depense")
 
-    reprise = {"origine": inv["je"], "defait": 1, "par": refait_par if refait_par != auteur else None,
-               "dispense": bool(mode in ("Chèque", C.MODE_TRAITE) and not photo_cheque)}
+    reprise = C._Reprise(origine=inv["je"], defait=1, par=refait_par if refait_par != auteur else None,
+                         dispense=bool(mode in ("Chèque", C.MODE_TRAITE) and not photo_cheque))
     # Tout ou rien, DISQUE COMPRIS : si défaire ou la nouvelle saisie échoue, la base revient en arrière et les scans
     # des pièces supprimées sont réécrits.
     fichiers = _fichiers(inv)

@@ -2868,6 +2868,35 @@ function rcj_rendre_articles(d, etat, $z) {
   totaux();
 }
 
+function rcj_confirmer_autre_facture(alerte, continuer) {
+  if (!alerte || !alerte.empreinte || !(alerte.pieces || []).length) {
+    frappe.msgprint(__("Impossible d’afficher les pièces à vérifier. La saisie reste en attente."));
+    return;
+  }
+  const esc = frappe.utils.escape_html;
+  const motifs = {
+    ttc: __("Même TTC à 30 jours près"),
+    remarque: __("Numéro dans la remarque"),
+    reference: __("Numéro dans la référence"),
+    fichier: __("Numéro dans le nom du fichier joint"),
+  };
+  const pieces = alerte.pieces.map((p) => `
+    <li style="margin-bottom:8px">
+      <a href="${esc(p.lien)}" target="_blank" rel="noopener noreferrer">${esc(p.name)} ↗</a>
+      · ${esc(frappe.datetime.str_to_user(p.jour))} · ${rcj_dt(p.montant)}
+      <br><small>${p.indices.map((i) => esc(motifs[i])).join(" · ")}</small>
+    </li>`).join("");
+  const message = `<p>${__("Vérifiez les pièces ci-dessous avant d’enregistrer. Si la facture est déjà saisie, annulez pour revenir au formulaire.")}</p>
+    <ul style="max-height:40vh;overflow:auto;padding-left:20px">${pieces}</ul>`;
+  // Fermer ou annuler garde la saisie ouverte. Un double clic ne doit pas l’envoyer deux fois.
+  let transmis = false;
+  frappe.warn(__("Doublon possible"), message, () => {
+    if (transmis) return;
+    transmis = true;
+    continuer(alerte.empreinte);
+  }, __("C’est une autre facture"));
+}
+
 // ── Dépenses de caisse ───────────────────────────────────────────────────────
 // Trois types (non facturée / avec facture / facture d'achat), photo de la
 // facture obligatoire dès qu'il y a facture, analyse OpenAI pour préremplir,
@@ -3101,9 +3130,8 @@ function rcj_depense(rapport, initial, refaire) {
       const bls_coches = !initial && (v.type_depense === "Dépense avec facture" || achat_bl) ? (etat.bls_coches || []) : [];
       const a_verifier = ((etat.bls && etat.bls.bls) || [])
         .filter((b) => bls_coches.includes(b.name) && b.controle === "a_verifier");
-      const envoyer = (confirme, ecarts) => frappe.call({
-        method: refaire ? "customization_app.caisse_defaire.refaire" : API + (initial ? ".corriger" : ".creer"),
-        args: {
+      const envoyer = (confirme, ecarts) => {
+        const args = {
           journal_entry: (initial || refaire) ? (initial || refaire).name : undefined,
           type_depense: v.type_depense, montant: v.montant, mode: v.mode,
           compte: v.compte, description: v.description, fournisseur: v.fournisseur,
@@ -3141,13 +3169,20 @@ function rcj_depense(rapport, initial, refaire) {
           bls_cites: (bls_coches.length || v.type_depense === "Facture d'achat") && !etat.est_bl && (etat.bls_cites || []).length
             ? JSON.stringify(etat.bls_cites) : null,
           confirme_ecarts: ecarts ? 1 : 0,
-        },
+        };
+        return enregistrer(args);
+      };
+      const enregistrer = (args) => frappe.call({
+        method: refaire ? "customization_app.caisse_defaire.refaire" : API + (initial ? ".corriger" : ".creer"),
+        args,
         freeze: true, freeze_message: initial ? __("Correction de la dépense…")
           : refaire ? __("L'ancienne saisie est défaite, la nouvelle enregistrée…") : __("Enregistrement de la dépense…"),
         // Accord préalable (24/11/2026) : au-delà du seuil en espèces, le serveur refuse sans accord ; on propose de
         // le demander, la fenêtre de dépense reste ouverte pour l'enregistrer dès l'accord reçu.
         // (error_handlers : Frappe n'affiche alors pas son propre message, la fenêtre de demande le reprend.)
         error_handlers: {
+          DoublonFacturePossible: (r) => rcj_confirmer_autre_facture(r.doublon_facture, (empreinte) =>
+            enregistrer({ ...args, confirmation_doublon: empreinte })),
           AccordDepenseRequis: (r) => {
             // Le montant que le SERVEUR exige (part espèces nette de retenue) ; à défaut, le calcul de la page.
             const especes = (r && r.accord_requis && r.accord_requis.montant) || (paiements

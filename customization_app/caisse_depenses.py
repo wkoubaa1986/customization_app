@@ -509,7 +509,8 @@ def cle_facture(supplier, numero) -> str | None:
     return ("%s|%s" % (supplier, n))[:140] if supplier and n else None
 
 
-def facture_deja_saisie(numero, supplier=None, fournisseur=None, sauf_fiche=None, sauf_ecriture=None) -> dict | None:
+def facture_deja_saisie(numero, supplier=None, fournisseur=None, sauf_fiche=None, sauf_ecriture=None,
+                        exclure=()) -> dict | None:
     """La saisie existante de CETTE facture (même fournisseur, même numéro), où qu'elle soit : fiche de la file des
     factures d'achat, facture d'achat ERPNext, ou dépense avec facture passée en caisse. None si elle est nouvelle."""
     n = cle_numero_facture(numero)
@@ -522,6 +523,8 @@ def facture_deja_saisie(numero, supplier=None, fournisseur=None, sauf_fiche=None
     for f in frappe.get_all("Facture Achat a Saisir", filters=filtres, order_by="creation",
                             fields=["name", "numero_facture", "fournisseur", "saisi_par", "owner", "creation",
                                     "mode_paiement", "journal_entry", "purchase_invoice"]):
+        if ("Facture Achat a Saisir", f.name) in exclure:
+            continue
         if cle_numero_facture(f.numero_facture) == n and (supplier or cle_nom(f.fournisseur) == cible_nom):
             return {"doctype": "Facture Achat a Saisir", "name": f.name, "par": f.saisi_par or f.owner,
                     "le": f.creation, "mode": f.mode_paiement, "piece": f.purchase_invoice or f.journal_entry}
@@ -529,7 +532,7 @@ def facture_deja_saisie(numero, supplier=None, fournisseur=None, sauf_fiche=None
         for f in frappe.get_all("Purchase Invoice", filters={"supplier": supplier, "docstatus": ["<", 2],
                                                              "bill_no": ["is", "set"]},
                                 fields=["name", "bill_no", "owner", "creation"], order_by="creation"):
-            if cle_numero_facture(f.bill_no) == n:
+            if ("Purchase Invoice", f.name) not in exclure and cle_numero_facture(f.bill_no) == n:
                 return {"doctype": "Purchase Invoice", "name": f.name, "par": f.owner, "le": f.creation, "mode": None,
                         "piece": f.name}
     # La remarque structurée est la même pour une dépense payée et pour une dette.
@@ -541,6 +544,8 @@ def facture_deja_saisie(numero, supplier=None, fournisseur=None, sauf_fiche=None
                                 (PREFIXE_CAISSE.rstrip() + "%", PREFIXE_A_PAYER.rstrip() + "%",
                                  "%Facture n°%", sauf_ecriture or ""),
                                 as_dict=True):
+            if ("Journal Entry", je.name) in exclure:
+                continue
             fo = re.search(r"Fournisseur : (.+)", je.user_remark or "")
             nu = re.search(r"Facture n° (.+)", je.user_remark or "")
             if fo and nu and cle_nom(fo.group(1)) == cible_nom and cle_numero_facture(nu.group(1)) == n:
@@ -1065,6 +1070,10 @@ def proposition_retenue(type_depense=None, montant=0, timbre=0, fournisseur=None
     return out
 
 
+class _Reprise(dict):
+    """Seuls Corriger et Refaire ont déjà contrôlé les doublons avant de toucher à l’original."""
+
+
 @frappe.whitelist()
 def creer(type_depense, montant, mode, compte=None, description=None, fournisseur=None,
           tva=0, taux_tva=0, numero_facture=None, date_facture=None,
@@ -1074,7 +1083,7 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
           retenue=None, code_sans_photo=None, montant_paye=None, timbre=0,
           sans_retenue_confirme=0, reprise=None, articles_stock=None, caisse_payeur=None,
           bls_couverts=None, bls_cites=None, confirme_ecarts=0, lignes_lues=None,
-          nouveau_fournisseur=0):
+          nouveau_fournisseur=0, confirmation_doublon=None):
     """Crée la dépense selon son type (voir l'en-tête du module). Retourne les noms
     des pièces créées (écriture et/ou fiche de la file des factures d'achat).
 
@@ -1133,15 +1142,15 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
     if tva < 0 or tva >= montant:
         frappe.throw(_("La TVA ({0}) doit rester inférieure au montant TTC ({1}).")
                      .format(tva, montant))
-    # IDEMPOTENCE (24/11/2026) : avant toute écriture, la même facture du même fournisseur n'est pas déjà saisie.
-    if type_depense in TYPES_PAIEMENT_NET and (numero_facture or "").strip():
-        _reprise = reprise if isinstance(reprise, dict) else {}
-        connu = (supplier if supplier and frappe.db.exists("Supplier", supplier)
-                 else _rapprocher_fournisseur(fournisseur, matricule).get("certain"))
-        deja = facture_deja_saisie(numero_facture, supplier=connu, fournisseur=fournisseur,
-                                   sauf_fiche=_reprise.get("fiche"), sauf_ecriture=_reprise.get("origine"))
-        if deja:
-            frappe.throw(message_doublon(deja, fournisseur, numero_facture.strip()), title=_("Facture déjà saisie"))
+    if reprise is None:
+        from customization_app import caisse_doublon_facture
+
+        caisse_doublon_facture.verifier(type_depense, montant, numero_facture, date_facture,
+                                         fournisseur, supplier, matricule, confirmation_doublon)
+        reprise = {}
+    elif not isinstance(reprise, _Reprise):
+        # Un dictionnaire fourni par le navigateur ne peut pas exclure des pièces.
+        frappe.throw(_("Pour remplacer une dépense, utilisez « Corriger » ou « Refaire »."))
 
     # RETENUE À LA SOURCE ACHAT (décision utilisateur 04/09/2026). Elle n'est pas un moyen de
     # paiement : c'est la part que l'on NE verse PAS au fournisseur et qui reste due au Trésor.
@@ -1188,7 +1197,6 @@ def creer(type_depense, montant, mode, compte=None, description=None, fournisseu
     # facture d'achat).
     from customization_app import caisse_pieces
 
-    reprise = reprise if isinstance(reprise, dict) else {}
     dispense = caisse_pieces.dispense_photo(code_sans_photo) or bool(reprise.get("dispense"))
     if mode == MODE_PAS_PAYE:
         regs, paid, unpaid = [], [], a_regler
@@ -3332,7 +3340,7 @@ def corriger(journal_entry, type_depense, montant, mode, compte=None, descriptio
              photo_cheque=None, photo_cheque_nom=None, coins_facture=None, supplier=None,
              matricule=None, est_bl=0, numero_bl=None, retenue=None, code_sans_photo=None,
              montant_paye=None, timbre=0, sans_retenue_confirme=0, caisse_payeur=None,
-             nouveau_fournisseur=0):
+             nouveau_fournisseur=0, confirmation_doublon=None):
     """Remplace une écriture de caisse facturée par une écriture corrigée.
 
     Même chemin que `creer` (mêmes contrôles de retenue, même remarque, même convention
@@ -3350,6 +3358,13 @@ def corriger(journal_entry, type_depense, montant, mode, compte=None, descriptio
     if type_depense not in TYPES_CORRIGEABLES:
         frappe.throw(_("Seules les dépenses facturées se corrigent ici."))
 
+    from customization_app import caisse_doublon_facture
+
+    supplier = supplier or (fiche["supplier"] if fiche else None)
+    reprise = _Reprise(origine=je.name, fiche=fiche["name"] if fiche else None,
+                       depense=depense["name"] if depense else None)
+    caisse_doublon_facture.verifier(type_depense, montant, numero_facture, date_facture,
+                                     fournisseur, supplier, matricule, confirmation_doublon, reprise)
     ancienne_facture, ancien_cheque = _photos_de_l_ecriture(je, fiche)
     if not photo_facture:
         photo_facture = ancienne_facture
@@ -3358,10 +3373,8 @@ def corriger(journal_entry, type_depense, montant, mode, compte=None, descriptio
         photo_cheque = ancien_cheque
         photo_cheque_nom = photo_cheque_nom or ("%s-%s.jpg" % (
             "traite" if mode == MODE_TRAITE else "cheque", (n_cheque or "").strip()))
-    reprise = {"origine": je.name, "fiche": fiche["name"] if fiche else None,
-               "depense": depense["name"] if depense else None,
-               # Sans photo de chèque reconductible : la dispense d'origine est reconduite.
-               "dispense": bool(mode in ("Chèque", MODE_TRAITE) and not photo_cheque)}
+    # Sans photo de chèque reconductible, la dispense d’origine est reconduite.
+    reprise["dispense"] = bool(mode in ("Chèque", MODE_TRAITE) and not photo_cheque)
 
     # L'ancienne écriture s'annule d'abord. Si l'exercice est clos, c'est ici que ça s'arrête,
     # avant toute création. Elle sera supprimée une fois la nouvelle créée (ci-dessous).
@@ -3382,7 +3395,7 @@ def corriger(journal_entry, type_depense, montant, mode, compte=None, descriptio
                      n_cheque=n_cheque, banque=banque, photo_facture=photo_facture,
                      photo_facture_nom=photo_facture_nom, photo_cheque=photo_cheque,
                      photo_cheque_nom=photo_cheque_nom, coins_facture=coins_facture,
-                     supplier=supplier or (fiche["supplier"] if fiche else None),
+                     supplier=supplier,
                      matricule=matricule, paiements=None, est_bl=est_bl, numero_bl=numero_bl,
                      retenue=retenue, code_sans_photo=code_sans_photo,
                      montant_paye=montant_paye, timbre=timbre,

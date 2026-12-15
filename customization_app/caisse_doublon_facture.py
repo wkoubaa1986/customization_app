@@ -4,13 +4,54 @@ Une écriture manuelle peut ne porter le numéro que sur ses scans. Une DAP
 peut n’indiquer que le solde. Ne jamais confondre ces indices avec la clé
 fournisseur + numéro de caisse_depenses.facture_deja_saisie.
 """
+import hashlib
+import json
 import re
 from datetime import timedelta
 
 import frappe
-from frappe.utils import get_absolute_url, getdate
+from frappe import _
+from frappe.utils import flt, get_absolute_url, getdate
 
 from customization_app import caisse_depenses as C
+
+
+FENETRE_JOURS = 30
+
+
+class DoublonFacturePossible(frappe.ValidationError):
+    """La caisse doit présenter les pièces et attendre un choix explicite."""
+
+
+def verifier(type_depense, montant, numero, date_facture, fournisseur, supplier, matricule,
+             confirmation, reprise=None):
+    """Avant toute écriture, y compris avant d’annuler ou de défaire une saisie."""
+    if type_depense not in C.TYPES_PAIEMENT_NET:
+        return
+    reprise = reprise or {}
+    numero = str(numero or "").strip()
+    if numero:
+        connu = (supplier if supplier and frappe.db.exists("Supplier", supplier)
+                 else C._rapprocher_fournisseur(fournisseur, matricule).get("certain"))
+        deja = C.facture_deja_saisie(numero, supplier=connu, fournisseur=fournisseur,
+                                     sauf_fiche=reprise.get("fiche"), sauf_ecriture=reprise.get("origine"),
+                                     exclure=reprise.get("exclure", ()))
+        if deja:
+            frappe.throw(C.message_doublon(deja, fournisseur, numero), title=_("Facture déjà saisie"))
+
+    montant = flt(montant, 3)
+    pieces = rechercher(numero, montant, date_facture, jours=FENETRE_JOURS, reprise=reprise)
+    if not pieces:
+        return
+    # Une confirmation ne vaut que pour la saisie et les pièces montrées. En cas de
+    # nouvelle correspondance entre les deux clics, demander de vérifier à nouveau.
+    contexte = [type_depense, montant, numero, str(date_facture or ""), fournisseur, supplier,
+                matricule, reprise.get("origine"), pieces]
+    empreinte = hashlib.sha256(json.dumps(contexte, sort_keys=True).encode()).hexdigest()
+    if confirmation != empreinte:
+        frappe.local.response["doublon_facture"] = {"pieces": pieces, "empreinte": empreinte}
+        frappe.throw(_("Cette facture a peut-être déjà été saisie. Vérifiez les pièces avant de continuer."),
+                     title=_("Doublon possible"), exc=DoublonFacturePossible)
 
 
 def _motif_numero(numero):
@@ -135,4 +176,10 @@ def rechercher(numero, montant, date_facture, *, jours, reprise=None):
            and coalesce(p.bill_date, p.posting_date) between %(debut)s and %(fin)s
            and round(p.grand_total, 3) = %(montant)s
     """, params, as_dict=True) if jour else []
+    # Refaire peut aussi supprimer une part stock ou un brouillon d’achat et
+    # rouvrir des BL. Les retirer avant de regrouper les pièces liées.
+    exclure = reprise.get("exclure")
+    if exclure:
+        ecritures = [j for j in ecritures if ("Journal Entry", j["name"]) not in exclure]
+        factures = [f for f in factures if (f["doctype"], f["name"]) not in exclure]
     return _rapprocher(ecritures, factures, numero)
