@@ -142,8 +142,14 @@ def inverse_review(session, original_hash, user):
 def _ordered_creations(operations):
     pending = {(o["doctype"], o["name"]): o for o in operations if o["action"] == "create"}
     while pending:
-        ready = [key for key, op in pending.items()
-                 if not (set(references.outgoing(op["doctype"], op["after"])) - {key}) & pending.keys()]
+        ready = []
+        for key, op in pending.items():
+            values = op["after"]
+            if op["doctype"] == "Dossier Produit" and values.get("variante_modele"):
+                # Ce lien retour est posé après insertion et validation de la version cible.
+                values = dict(values, variante_modele=None)
+            if not (set(references.outgoing(op["doctype"], values)) - {key}) & pending.keys():
+                ready.append(key)
         if not ready:
             _fail("Les nouveaux documents ont des dépendances circulaires. Séparer leur création et leurs liens.")
         for key in ready:
@@ -215,6 +221,8 @@ def _delete_media(ops):
             if fields:
                 frappe.db.set_value(op["doctype"], op["name"], fields, update_modified=False)
         elif op["doctype"] == "Dossier Produit":
+            if op["before"].get("variante_modele"):
+                frappe.db.set_value(op["doctype"], op["name"], "variante_modele", None, update_modified=False)
             for child in ("Dossier Produit Source", "Dossier Produit Image"):
                 frappe.db.delete(child, {"parenttype": "Dossier Produit", "parent": op["name"]})
     order = _ordered_creations([dict(o, action="create", after=o["before"]) for o in deletes])
@@ -461,7 +469,10 @@ def publish(args):
                     frappe.rename_doc("Item", rename["old"], rename["new"], merge=False,
                                       show_alert=False, rebuild_search=False)
                 dossiers = []
-                for operation in list(_ordered_creations(changes["operations"])) + [o for o in changes["operations"] if o["action"] == "update"]:
+                updates = [o for o in changes["operations"] if o["action"] == "update"]
+                # La fiche choisie peut déjà exister en brouillon sur la source et être validée par ce lot.
+                updates.sort(key=lambda op: op["doctype"] == "Dossier Produit" and "variante_modele" in op["changes"])
+                for operation in list(_ordered_creations(changes["operations"])) + updates:
                     dt, name = operation["doctype"], operation["name"]
                     new = operation["action"] == "create"
                     doc = frappe.new_doc(dt) if new else frappe.get_doc(dt, name, for_update=True)
@@ -474,7 +485,7 @@ def publish(args):
                     if new and dt == "Dossier Produit":
                         # Un dossier peut choisir un fichier du même lot. Sa
                         # validation exige que le File soit déjà lisible.
-                        pieces = {k: values[k] for k in ("sources", "images") if values.get(k)}
+                        pieces = {k: values[k] for k in ("sources", "images", "variante_modele") if values.get(k)}
                         if pieces:
                             dossiers.append((name, pieces))
                             values = {k: v for k, v in values.items() if k not in pieces}

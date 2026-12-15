@@ -93,7 +93,7 @@ def documents_produit(code=None, dossier=None):
     return {"dossiers": api.lister(article=code)}
 
 
-CHAMPS_DOSSIER = {"consignes", "entete", "marque_document", "logo_marque_avec_entete", "connaissances_generales",
+CHAMPS_DOSSIER = {"consignes", "consignes_variantes", "variante_modele", "entete", "marque_document", "logo_marque_avec_entete", "connaissances_generales",
                   "categories_caracteristiques", "mises_en_page", "plans", "variantes", "sources", "images"}
 
 
@@ -115,6 +115,19 @@ def preparer_dossier_produit(code, valeurs=None, appliquer=0, modifie_le=None):
         frappe.throw("Fournir modifie_le du dossier avant de modifier sa préparation.")
     if d and modifie_le and get_datetime(modifie_le) != get_datetime(d.modified):
         raise frappe.TimestampMismatchError()
+    for champ in ("variante_modele", "consignes_variantes"):
+        if champ in valeurs and not isinstance(valeurs[champ], str):
+            frappe.throw(f"{champ} doit être du texte. Utiliser une chaîne vide pour le retirer.")
+        if champ in valeurs and not frappe.get_meta("Dossier Produit").has_field(champ):
+            frappe.throw("Le schéma de Dossier Produit ne permet pas encore de régler les variantes dans cette copie.")
+    if valeurs.get("variante_modele"):
+        from aquaworld_ia.documents_produit.variantes import lire_modele
+        if not d:
+            frappe.throw("Créer d’abord le dossier puis valider une fiche de variante.")
+        articles = {r["article"] for r in valeurs["variantes"]} if "variantes" in valeurs else {r.article for r in d.variantes}
+        if a.variant_of and "variantes" not in valeurs:
+            articles.add(a.name)
+        lire_modele(d, valeurs["variante_modele"], articles)
     if not appliquer:
         return {"applique": False, "code": code, "article_parent": parent, "dossier": existant,
                 "modifie_le": str(d.modified) if d else None, "valeurs": valeurs,
@@ -241,6 +254,42 @@ def _occupe(d):
     return d.etat_traitement in ("En attente", "En cours") and d.debut_traitement and (now_datetime() - get_datetime(d.debut_traitement)).total_seconds() < 3900
 
 
+def _decision_mere(d, codes, forcer, ctx=None):
+    """Même prévision à l'aperçu, au lancement et dans le worker, avant tout appel IA."""
+    from aquaworld_ia.documents_produit import contexte as C, variantes as V, service as api
+    from aquaworld_ia.documents_produit import structure as S, mise_en_page as M, plan as PL
+
+    mere = V.mere_courante(d.name) if d else None
+    if not mere:
+        return None, dict(reecriture=True, raison="Création de la fiche mère", forcer_requis=False)
+    v = api.document(mere.name, "write")
+    avant = json.loads(v.contexte_json)
+    couvertes = {a["name"] for a in avant.get("variantes", [])}
+    actuel = M.appliquer(PL.appliquer(ctx if ctx is not None else C.contexte(d), d, GENRE), d, GENRE)
+    raisons = []
+    if v.empreinte_context != S.empreinte(actuel):
+        raisons.append(api.changements_contexte(avant, actuel))
+    if any(c != d.article and c not in couvertes for c in codes):
+        raisons.append("variante demandée absente de la fiche mère")
+    if forcer:
+        raisons.append("réécriture forcée")
+    corrigee = api.mere_corrigee(v)
+    decision = dict(document=v.name, version=v.numero, corrigee=corrigee, reecriture=bool(raisons),
+                    raison=", ".join(raisons) or "Fiche mère à jour", forcer_requis=bool(raisons and corrigee))
+    if decision["forcer_requis"]:
+        decision["avertissement"] = (
+            f"La fiche mère {v.name} (v{v.numero}) est protégée car elle peut porter des corrections humaines. "
+            "La réécriture IA ne reprendra pas ces corrections. Pour garder la mère, utiliser "
+            "lancer_document_produit avec action=variantes si elle couvre les références. "
+            "Pour accepter sa réécriture et celle des variantes demandées hors modèle, relancer avec forcer=1.")
+    return v, decision
+
+
+def _verifier_mere(decision, forcer):
+    if decision["forcer_requis"] and forcer != 1:
+        frappe.throw(decision["avertissement"])
+
+
 def generer_fiches_techniques(codes, generer_pdf=1, forcer=0, appliquer=0):
     """Un travail durable par dossier ; chaque parent et ses variantes sont regroupés."""
     api = _api()
@@ -263,8 +312,13 @@ def generer_fiches_techniques(codes, generer_pdf=1, forcer=0, appliquer=0):
         frappe.has_permission("Document Produit", "create", throw=True)
         if not d:
             frappe.has_permission("Dossier Produit", "create", throw=True)
+        _, decision = _decision_mere(d, selection, forcer)
+        occupe = d and _occupe(d)
+        if appliquer and not occupe:
+            _verifier_mere(decision, forcer)
         travaux.append({"article_parent": parent, "codes": selection, "dossier": nom,
-                        "etat": "déjà en cours" if d and _occupe(d) else "à préparer"})
+                        "mere": decision, "variante_modele": d.get("variante_modele") if d else None,
+                        "etat": "déjà en cours" if occupe else "à préparer"})
     if not appliquer:
         return {"applique": False, "travaux": travaux, "generer_pdf": bool(generer_pdf),
                 "note": "Création/réutilisation des dossiers, fiche mère si nécessaire, fiches des variantes demandées et PDF. Versions en brouillon, sans validation ni publication. Les fiches à jour sont réutilisées sauf forcer=1. Les variantes produisent leurs PDF selon le moteur natif."}
@@ -315,18 +369,17 @@ def executer_lot(dossier, token, codes, generer_pdf=1, forcer=0, utilisateur=Non
                     frappe.throw("Article extérieur au dossier.")
             ctx = C.contexte(d)
             empreinte = S.empreinte(ctx)
-            ctx_fiche = M.appliquer(PL.appliquer(ctx, d, GENRE), d, GENRE)
-            mere = V.mere_courante(dossier)
-            refaire = bool(forcer or not mere)
-            if mere:
-                v = API.document(mere.name, "write")
-                couvertes = {a["name"] for a in json.loads(v.contexte_json).get("variantes", [])}
-                refaire = refaire or v.empreinte_context != S.empreinte(ctx_fiche) or any(c != d.article and c not in couvertes for c in codes)
+            v, decision = _decision_mere(d, codes, forcer, ctx)
+            _verifier_mere(decision, forcer)
+            refaire = decision["reecriture"]
             if refaire:
                 progres("Lecture des sources", 5)
                 ctx["preuves"] = C.lire_sources(ctx, d, progres)
                 contenu = T.generer(d, GENRE, PL.appliquer(ctx, d, GENRE))
                 actuel = API.dossier(dossier, "write", verrou=True)
+                derniere = V.mere_courante(dossier)
+                if (derniere.name if derniere else None) != decision.get("document"):
+                    frappe.throw("Une nouvelle version de la fiche mère a été enregistrée. Refaire l’aperçu du lot.")
                 if actuel.token_traitement != token or S.empreinte(C.contexte(actuel)) != empreinte:
                     frappe.throw("Le dossier ou ses sources ont changé. Relancer le lot.")
                 v = API.nouvelle_version(dossier, GENRE, contenu, M.appliquer(PL.appliquer(ctx, d, GENRE), d, GENRE))
@@ -341,7 +394,9 @@ def executer_lot(dossier, token, codes, generer_pdf=1, forcer=0, utilisateur=Non
             if variantes:
                 message = V.creer_fiches(API.dossier(dossier, "write"), variantes, forcer, progres)
                 dernieres = V.dernieres_fiches(dossier)
-                if any(c not in dernieres or not dernieres[c].pdf for c in variantes) or "en échec" in message or "hors de la fiche" in message:
+                modele = V.lire_modele(API.dossier(dossier))
+                attendues = [c for c in variantes if not modele or c != modele.variante]
+                if any(c not in dernieres or not dernieres[c].pdf for c in attendues) or "en échec" in message or "hors de la fiche" in message:
                     frappe.throw("Lot incomplet : " + message)
             T._progres(dossier, token, "Terminé : " + ", ".join(resultats) + (" · " + message if message else ""), 100, "Terminé")
     except Exception as e:
@@ -363,18 +418,23 @@ OUTILS = {
         "sha256_attendu": ["string", "Empreinte du premier morceau ; protège contre un PDF régénéré pendant le transfert"]}, False, ["document"]),
     "articles_sans_fiche_technique": ("Compter et lister les articles sans fiche technique Documents produit IA. Total exact du périmètre accessible, pagination ; une variante exige sa propre fiche. Les PDF joints non classés sont signalés séparément.", {
         "texte": ["string", "Code ou nom"], "groupe": ["string", "Groupe et descendants"], "nature": ["string", "tous, simples, modeles ou variantes"], "langue": ["string", "fr par défaut"], "critere": ["string", "fiche (toute version), pdf ou validee (validée avec PDF)"], "inclure_desactives": ["integer", "0 par défaut"], "limite": ["integer", "1 à 100"], "debut": ["integer", "Position initiale"]}, False, []),
-    "documents_produit": ("Lister les dossiers/documents d'un article ; avec dossier, lire toute sa préparation, photos, versions et coûts natifs.", {"code": ["string", "Article ou variante"], "dossier": ["string", "Identifiant Dossier Produit"]}, False, []),
-    "preparer_dossier_produit": ("Créer/réutiliser le dossier produit et régler consignes, sources, images, variantes, présentation. Aperçu par défaut ; les tables fournies remplacent leur sélection. Modification d'un dossier existant : modifie_le obligatoire.", {
-        "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs : consignes, entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
+    "documents_produit": ("Lister les dossiers/documents d'un article ; avec dossier, lire sa préparation, ses photos et ses coûts. Pour chaque version à actualiser, consulter raison_actualisation, actualisation et appel_ia.", {"code": ["string", "Article ou variante"], "dossier": ["string", "Identifiant Dossier Produit"]}, False, []),
+    "preparer_dossier_produit": ("Préparer le dossier. plans impose les rubriques, consignes guide la fiche mère et le manuel, consignes_variantes guide les variantes, mises_en_page règle la présentation. Choisir dans variante_modele l’identifiant exact d’une fiche française validée de ce dossier pour guider aussi le titre et les légendes des autres variantes. Aperçu par défaut. Les tables fournies remplacent leur sélection. Fournir modifie_le pour modifier un dossier existant.", {
+        "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs autorisés consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
     "lire_document_produit": ("Lire le contenu structuré d'une version de fiche technique ou de manuel pour relecture/correction.", {"document": ["string", "Identifiant Document Produit"]}, False, None),
-    "corriger_document_produit": ("Enregistrer une correction dans une nouvelle version, sans écraser l'ancienne. Aperçu par défaut, validation native du contenu.", {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
+    "corriger_document_produit": ("Corriger dans une nouvelle version. Conserver origine en renommant une rubrique. Une correction de variante ne guide les autres que si cette version est validée et choisie comme variante_modele.", {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
     "lancer_document_produit": ("Piloter Documents produit IA en arrière-plan : fiche, manuel, les_deux, traduire, pdf, valider, photos, variantes, valider_variantes. Les plafonds IA et les points à vérifier restent contrôlés par le service natif.", {
         "dossier": ["string", "Dossier Produit"], "action": ["string", "Action native"], "document": ["string", "Version pour traduction/pdf/validation"], "langue": ["string", "Langue cible pour traduction"], "articles": ["array", "Codes de variantes sélectionnées", {"items": {"type": "string"}}], "forcer": ["integer", "0 par défaut"], "appliquer": ["integer", "0 aperçu, 1 lancement"]}, True, ["dossier", "action"]),
-    "generer_fiches_techniques": ("Automatiser la création de fiches pour 1 à 20 articles/variantes : dossier, rédaction mère si nécessaire, variantes demandées, PDF et suivi. Aperçu par défaut ; réutilise les fiches à jour. Ne valide ni ne publie automatiquement.", {
-        "codes": ["array", "Sélection explicite des articles", {"items": {"type": "string"}, "minItems": 1, "maxItems": 20}], "generer_pdf": ["integer", "1 par défaut ; les variantes produisent toujours leurs PDF natifs"], "forcer": ["integer", "1 réécrit même si à jour"], "appliquer": ["integer", "0 aperçu, 1 lancer"]}, True, ["codes"]),
+    "generer_fiches_techniques": ("Créer les fiches de 1 à 20 articles ou variantes avec PDF et suivi. Vérifier dans l’aperçu mere.reecriture et mere.avertissement avant de lancer. Réécrire une mère corrigée exige forcer=1. La variante modèle reste protégée. Aucune validation ni publication automatique.", {
+        "codes": ["array", "Sélection explicite des articles", {"items": {"type": "string"}, "minItems": 1, "maxItems": 20}], "generer_pdf": ["integer", "1 par défaut ; les variantes produisent toujours leurs PDF natifs"], "forcer": ["integer", "1 réécrit la mère et les variantes demandées même à jour, hors variante modèle"], "appliquer": ["integer", "0 aperçu, 1 lancer"]}, True, ["codes"]),
     "suivre_documents_produit": ("Suivre jusqu'à 50 dossiers : état, progression, message, versions et liens PDF. Terminé ne signifie pas Validé.", {"dossiers": ["array", "Identifiants Dossier Produit", {"items": {"type": "string"}, "minItems": 1, "maxItems": 50}]}, False, None),
 }
 
 INSTRUCTIONS = """Documents produit IA : articles_sans_fiche_technique donne le total et la liste paginée, avec critere fiche/pdf/validee. Une fiche parent ne compte pas pour ses variantes. Un PDF joint sans classement n'est pas une fiche identifiée. documents_produit lit la préparation et les versions ; preparer_dossier_produit crée/règle le dossier, dont consignes, sources et images. Les tables fournies remplacent les sélections : relire avant d'écrire. generer_fiches_techniques automatise une liste explicite de codes en arrière-plan ; réutilise les fiches à jour, laisse les résultats en brouillon. Suivre avec suivre_documents_produit jusqu'à Terminé ou Échec, rapporter aussi les échecs partiels. Les générations consomment le budget IA configuré. lire_document_produit/corriger_document_produit servent à la relecture. lancer_document_produit pilote aussi manuels, traductions, PDF et validation ; ne valider que sur demande, après les contrôles natifs. Ne pas confondre lancé, généré, PDF et validé."""
+
+INSTRUCTIONS += """
+Dans preparer_dossier_produit, plans impose les rubriques. consignes guide la rédaction de la fiche mère et du manuel. consignes_variantes règle la rédaction des variantes sans toucher la mère. mises_en_page règle la présentation (position des photos, logo, QR code).
+Une correction de variante reste locale. Pour guider les autres, faire valider sa fiche française puis choisir son identifiant exact dans variante_modele du même dossier. Le lot épargne cette variante. L’exemple guide la forme uniquement. Justifier chaque valeur par les données de la cible. Sans modèle, le titre réunit référence, nom et marque, et les légendes viennent de la lecture des photos. Avec modèle, l’IA rédige le titre après « CODE — » et les légendes (huit mots maximum, sans marque ni chiffre).
+Lire raison_actualisation, actualisation et appel_ia dans documents_produit. Avant un lot, demander l’aperçu et signaler toute réécriture de la mère et le risque pour ses corrections. Avec forcer=1, la mère et les variantes demandées hors modèle sont réécrites même à jour. Obtenir l’accord explicite de l’utilisateur. Pour conserver une mère qui couvre les variantes, lancer_document_produit avec action=variantes actualise ces fiches seules."""
 
 INSTRUCTIONS += """ Pour fournir le PDF, appeler telecharger_document_produit avec l'identifiant exact de la version choisie. Le mode fichier fournit les octets en ressource MCP application/pdf, pas un lien public. Présenter le fichier joint si le client le permet ; ne pas présenter l'URI aquaworld:// comme un lien de téléchargement web. Sinon utiliser mode=base64, décoder chaque morceau dans l'ordre des offsets, transmettre sha256_attendu aux appels suivants et vérifier l'empreinte du fichier assemblé avant de le joindre via les capacités du client. Ne jamais afficher le base64 dans la conversation ni prétendre qu'un fichier est joint si le client ne le permet pas. Indiquer le statut réel : un PDF de brouillon n'est pas une fiche validée. Le téléchargement ne génère, ne valide et ne publie aucun document."""

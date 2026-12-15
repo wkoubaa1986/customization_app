@@ -10,6 +10,24 @@ from customization_app.sessions_articles import annulation, fournisseur, medias,
 
 
 class MediasSessions(unittest.TestCase):
+    def test_dossier_neuf_et_modele_du_meme_lot_dans_les_deux_sens(self):
+        from customization_app.sessions_articles import publication
+
+        dossier = dict(doctype="Dossier Produit", name="D", action="create", after={"variante_modele": "V"})
+        variante = dict(doctype="Document Produit", name="V", action="create", after={"dossier": "D"})
+
+        def liens(dt, champs):
+            if champs.get("variante_modele"):
+                yield "Document Produit", champs["variante_modele"]
+            if champs.get("dossier"):
+                yield "Dossier Produit", champs["dossier"]
+        with patch.object(publication.references, "outgoing", side_effect=liens), patch.object(frappe, "db", Mock()) as db:
+            self.assertEqual(list(publication._ordered_creations([variante, dossier])), [dossier, variante])
+            self.assertEqual(dossier["after"]["variante_modele"], "V")
+            inverse = [dict(op, action="delete", before=op["after"]) for op in (dossier, variante)]
+            self.assertEqual([o["name"] for o in publication._delete_media(inverse)], ["V", "D"])
+            db.set_value.assert_called_once_with("Dossier Produit", "D", "variante_modele", None, update_modified=False)
+
     def test_dossier_complet_droits_du_role_et_filtrage_des_manuels(self):
         from aquaworld_ia.documents_produit import service as api, couts
         from customization_app.configurer_medias_documents_dev import DROITS

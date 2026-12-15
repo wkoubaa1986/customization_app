@@ -16,6 +16,16 @@ Le champ HTML `Item.custom_documents_produit` affiche ces liens ; il ne constitu
 pas un indicateur stocké d'existence d'une fiche. Une version de variante porte
 `Document Produit.variante`, distinct de la fiche mère du dossier.
 
+Dans `preparer_dossier_produit`, désigner par `valeurs.variante_modele` le nom exact du Document Produit
+d’une variante cochée, en français et au statut Validé. Une chaîne vide désactive le modèle. La version choisie
+guide la forme des autres variantes, titre et légendes compris. Chaque référence garde ses valeurs propres.
+La lecture `documents_produit(dossier)` indique la cause de chaque actualisation, l’action et le recours à l’IA.
+Pour conserver une mère corrigée et actualiser les variantes déjà couvertes, utiliser
+`lancer_document_produit(action="variantes")`. Ne choisir `forcer=1` dans le lot complet qu’après accord explicite.
+
+Les nouveaux champs changent la signature du catalogue. Coordonner la migration avec les sessions ouvertes.
+Une ancienne copie restée sur un schéma différent ne peut pas publier sur la source migrée.
+
 Inventaire du 17 novembre : 1 245 articles dont 1 081 actifs ; 2 dossiers et une
 fiche technique française validée avec PDF. Le comptage MCP des actifs retourne
 1 080 sans fiche IA, dont 335 variantes. Services, modèles et ensembles sont
@@ -54,11 +64,11 @@ Exemple d'ajout sans changement de principale :
 |---|---|
 | `articles_sans_fiche_technique` | Totaux et pagination ; filtres texte, groupe et descendants, nature, langue, désactivés ; critère `fiche`, `pdf` ou `validee`. |
 | `documents_produit` | Dossiers/versions par code ; préparation complète et coûts avec `dossier`. |
-| `preparer_dossier_produit` | Créer/réutiliser un dossier et régler consignes, sources, photos, variantes, marque, présentation et plans. |
+| `preparer_dossier_produit` | Régler le dossier. `plans` impose les rubriques, `consignes` guide la mère et le manuel, `consignes_variantes` guide les variantes et `mises_en_page` règle la présentation. |
 | `lire_document_produit` | Contenu structuré d'une version à relire. |
 | `corriger_document_produit` | Nouvelle version corrigée, sans écraser la source ; aperçu par défaut. |
 | `lancer_document_produit` | Actions natives : fiche, manuel, les deux, traduction, PDF, validation, lecture des photos et fiches des variantes. |
-| `generer_fiches_techniques` | Orchestration de 1 à 20 codes explicites : dossier, fiche mère si nécessaire, variantes demandées, PDF. |
+| `generer_fiches_techniques` | Vérifier `travaux[].mere` à l’aperçu. Une réécriture de mère corrigée exige `forcer=1`, qui réécrit aussi les variantes demandées hors modèle. |
 | `suivre_documents_produit` | État/progression de 1 à 50 dossiers, versions et liens PDF. |
 | `telecharger_document_produit` | Le PDF lui-même, en ressource MCP, ou en morceaux base64 reconstituables par l'agent. |
 

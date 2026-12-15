@@ -1,5 +1,6 @@
 """Contrats MCP et validations sans base ni appel réseau."""
 import base64
+import json
 import io
 import unittest
 from unittest.mock import patch, MagicMock
@@ -67,6 +68,68 @@ class TestMediasDocuments(unittest.TestCase):
         self.assertTrue(outils["articles_sans_fiche_technique"]["annotations"]["readOnlyHint"])
         self.assertFalse(outils["generer_fiches_techniques"]["annotations"]["readOnlyHint"])
         self.assertIn("codes", outils["generer_fiches_techniques"]["inputSchema"]["required"])
+
+    def test_description_reglages_et_consignes_du_mcp(self):
+        for champ in ("variante_modele", "consignes_variantes", "consignes", "mises_en_page", "plans"):
+            self.assertIn(champ, F.CHAMPS_DOSSIER)
+            self.assertIn(champ, F.OUTILS["preparer_dossier_produit"][0])
+            self.assertIn(champ, F.INSTRUCTIONS)
+        for mot in ("titre", "légendes", "forcer=1", "raison_actualisation", "appel_ia"):
+            self.assertIn(mot, F.INSTRUCTIONS)
+
+    def test_apercu_et_refus_avant_mise_en_file_de_la_mere_corrigee(self):
+        from aquaworld_ia.documents_produit import service as api, variantes as V, structure as S
+        d = frappe._dict(name="D", article="A", variante_modele="EXEMPLE")
+        ctx = dict(consignes="Texte commun", variantes=[dict(name="B")])
+        v = frappe._dict(name="M", numero=5, empreinte_context=S.empreinte(ctx), contexte_json=json.dumps(ctx))
+        def article(code):
+            return frappe._dict(name=code, variant_of="A" if code != "A" else "")
+        def refuser(message):
+            raise ValueError(message)
+        with patch.object(frappe, "db", MagicMock()), patch.object(frappe, "throw", side_effect=refuser), \
+                patch.object(frappe, "has_permission"), patch.object(frappe, "get_doc"), patch.object(frappe, "enqueue") as file, \
+                patch.object(F, "_api", return_value=api), patch.object(api, "dossier", return_value=d), \
+                patch.object(api.C, "article_lisible", side_effect=article), patch.object(api, "document", return_value=v), \
+                patch.object(api.C, "contexte", return_value=ctx), patch.object(V, "mere_courante", return_value=v), \
+                patch.object(api, "creer") as creer:
+            def apercu(code="B", forcer=0):
+                return F.generer_fiches_techniques([code], forcer=forcer)["travaux"][0]["mere"]
+            self.assertFalse(apercu()["reecriture"])
+            d.consignes_variantes = "Une règle différente"
+            self.assertFalse(apercu()["reecriture"])
+            self.assertTrue(apercu("C")["forcer_requis"])
+            self.assertTrue(apercu(forcer=1)["forcer_requis"])
+            ctx["consignes"] = "La mère a changé"
+            decision = apercu()
+            self.assertIn("consignes", decision["raison"])
+            self.assertTrue(decision["reecriture"] and decision["forcer_requis"])
+            self.assertIn("corrections", decision["avertissement"])
+            with self.assertRaisesRegex(ValueError, "forcer=1"):
+                F.generer_fiches_techniques(["B"], appliquer=1)
+            F._verifier_mere(decision, 1)
+            file.assert_not_called()
+            creer.assert_not_called()
+            v.contexte_json = json.dumps(dict(ctx, correction_humaine=False))
+            self.assertFalse(apercu()["forcer_requis"])
+            v.contexte_json = json.dumps(dict(ctx, correction_humaine=True))
+            self.assertTrue(apercu()["forcer_requis"])
+
+    def test_choix_exact_verifie_des_l_apercu(self):
+        from aquaworld_ia.documents_produit import service as api
+        d = frappe._dict(name="D", article="A", variantes=[frappe._dict(article="B")])
+        fiche = frappe._dict(name="V", dossier="D", langue="fr", variante="B",
+                             type_document=F.GENRE, statut="Brouillon")
+        with patch.object(F, "_api", return_value=api), patch.object(frappe, "get_meta"), \
+                patch.object(frappe, "db", MagicMock()), patch.object(api, "dossier", return_value=d), \
+                patch.object(api.C, "article_lisible", return_value=frappe._dict(name="A")), \
+                patch.object(api, "document", return_value=fiche) as lire:
+            with self.assertRaisesRegex(ValueError, "validée"):
+                F.preparer_dossier_produit("A", dict(variante_modele="V"))
+            fiche.statut = "Validé"
+            self.assertFalse(F.preparer_dossier_produit("A", dict(variante_modele="V"))["applique"])
+            lire.assert_called_with("V")
+            with self.assertRaisesRegex(ValueError, "cochée"):
+                F.preparer_dossier_produit("A", dict(variante_modele="V", variantes=[]))
 
 
 if __name__ == "__main__":
