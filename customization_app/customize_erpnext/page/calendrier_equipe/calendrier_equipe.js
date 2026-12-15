@@ -28,6 +28,10 @@ const CE_API = "customization_app.calendrier_equipe";
 const CE_LIB = "/assets/customization_app/js/lib/event-calendar/event-calendar.min";
 const CE_MEMO = "calendrier_equipe_v1";
 const CE_VUES = ["resourceTimeGridDay", "timeGridDay", "timeGridWeek", "dayGridMonth", "listWeek"];
+const CE_GRILLES = ["resourceTimeGridDay", "timeGridDay", "timeGridWeek"];     // les vues à heures
+const CE_CASE = 50;            // hauteur d'une demi-heure en « 🔍 Agrandir les heures » (celle d'avant le 15/12/2026)
+const CE_CASE_MIN = 14;        // « 📏 Toute la journée » : jamais plus bas (une ligne de texte de 10,5 px)
+const CE_JOURNEE = [7.5, 18];  // « 📏 Toute la journée » : 07:30 → 18:00 remplit l'écran (sa demande du 15/12/2026)
 const CE_ANCIEN = "/app/tache-de-travail/view/calendar/Calendrier%20de%20travail";
 const ce_esc = (s) => frappe.utils.escape_html(s == null ? "" : String(s));
 const ce_fmt = (d) => moment(d).format("YYYY-MM-DD HH:mm:ss");
@@ -246,6 +250,8 @@ class CalendrierEquipe {
     this.creneau_appels = this.creneau && window.name === "calendrier-equipe-creneau-appels";
     const memo = this.creneau ? {} : this.lire_memo();      // le mode créneau ne lit ni n'écrit les préférences
     this.filtres = { employes: new Set(memo.employes || []), types: new Set(memo.types || []), annulees: memo.annulees !== false };
+    // « 📏 Toute la journée » par défaut sur ordinateur ; le téléphone garde les grandes cases (15/12/2026)
+    this.compact = this.creneau ? false : memo.compact !== undefined ? !!memo.compact : !ce_etroit();
     this.vue = this.creneau ? "timeGridWeek"                // comme avant : la semaine, pour voir où il reste de la place
       : CE_VUES.includes(memo.vue) ? memo.vue : (ce_etroit() ? "listWeek" : "resourceTimeGridDay");
     if (this.creneau) document.body.classList.add("ce-mode-creneau");
@@ -266,7 +272,7 @@ class CalendrierEquipe {
     if (this.creneau) return;
     try {
       localStorage.setItem(CE_MEMO, JSON.stringify({ vue: this.vue, employes: [...this.filtres.employes],
-        types: [...this.filtres.types], annulees: this.filtres.annulees }));
+        types: [...this.filtres.types], annulees: this.filtres.annulees, compact: this.compact }));
     } catch (e) { /* stockage refusé : la page marche sans */ }
   }
 
@@ -289,6 +295,7 @@ class CalendrierEquipe {
       .ce-btn.clair { background: var(--control-bg, #f3f4f6); color: var(--text-color, #1f2937); box-shadow: none;
                       border: 1px solid var(--border-color, #d1d5db); font-weight: 600; }
       .ce-lien { margin-left: auto; font-size: 12px; }
+      .ce-hauteur { font-size: 12px; padding: 6px 10px; }
       .ce-puce { border: 1px solid var(--border-color, #d1d5db); background: var(--card-bg, #fff); border-radius: 999px;
                  padding: 3px 10px; font-size: 12px; cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
                  color: var(--text-color, #1f2937); }
@@ -397,6 +404,15 @@ class CalendrierEquipe {
         () => customization_app.reunion.ouvrir(() => this.recharger()));
     }
     $(`<button class="ce-btn clair" type="button" title="Relire les tâches">↻</button>`).on("click", () => this.recharger()).appendTo($a);
+    $(`<button class="ce-btn clair ce-hauteur" type="button"></button>`).on("click", () => {
+      this.compact = !this.compact;
+      this._recaler = true;
+      this.sauver_memo();
+      this.libeller_hauteur();
+      this.ajuster_hauteur();
+      this.ajuster_hauteur_bientot();      // la barre de défilement a pu changer la largeur des colonnes : on reprend
+    }).appendTo($a);
+    this.libeller_hauteur();
     $(`<a class="ce-lien text-muted" href="${CE_ANCIEN}">Ancien calendrier ↗</a>`).appendTo($a);
   }
 
@@ -482,6 +498,66 @@ class CalendrierEquipe {
     this.ec.setOption("slotMaxTime", hh(Math.min(24, fin)));
   }
 
+  /**
+   * « 📏 Toute la journée » (15/12/2026 : « rendre les lignes de demi-heure moins larges pour voir toute la
+   * journée », puis « centrée sur 7h30 à 18h ») : dans les vues à heures, le calendrier prend la hauteur qui reste
+   * dans la fenêtre et la demi-heure ce qu'il faut pour que 07:30 → 18:00 (CE_JOURNEE) la remplisse, la grille
+   * calée sur 07:30. La grille garde ses heures (07:00 → 20:00, élargie par caler_heures) : le reste se voit en
+   * défilant, rien n'est caché, et la hauteur des cases ne change pas d'un jour à l'autre. CE_CASE_MIN px au moins —
+   * sur un petit écran la journée défile un peu. « 🔍 Agrandir les heures » rend les grandes cases (CE_CASE) et la
+   * hauteur d'avant. Le détail d'une tâche courte reste dans la carte au survol.
+   */
+  ajuster_hauteur() {
+    if (!this.ec || !this.actif()) return;
+    const $cal = this.$root.find(".ce-cal"), grille = CE_GRILLES.includes(this.vue);
+    let hauteur = CE_CASE;
+    if (this.compact && grille) {
+      const haut = $cal[0].getBoundingClientRect().top + window.scrollY;
+      $cal.css("height", Math.max(460, Math.floor(window.innerHeight - haut - 12)) + "px");
+      const main = $cal.find(".ec-main")[0], corps = main && main.querySelector(".ec-body");
+      if (!corps) return;
+      // ce qui est au-dessus des heures dans la zone qui défile : noms des colonnes + ligne « Journée »
+      const entete = corps.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+      const cases = (CE_JOURNEE[1] - CE_JOURNEE[0]) * 2;
+      hauteur = Math.max(CE_CASE_MIN, Math.min(CE_CASE, Math.floor((main.clientHeight - entete - 2) / cases)));
+    } else {
+      $cal.css("height", "");
+    }
+    const change = this.poser_case(hauteur);
+    // calée sur 07:30 à l'ouverture, au changement de jour / de vue, au bouton et quand la case change de taille —
+    // pas quand les tâches se relisent (fenêtre fermée, retour sur la page) : on garde où l'on a défilé
+    const main = $cal.find(".ec-main")[0];
+    if (grille && main && (change || this._recaler)) {
+      this._recaler = false;
+      const debut = Number((this._heures || "7-20").split("-")[0]);
+      // après le nouveau rendu de la grille (setOption redessine au tour suivant ; deux images pour être sûr)
+      const caler = () => { main.scrollTop = Math.max(0, (CE_JOURNEE[0] - debut) * 2 * this._case); };
+      requestAnimationFrame(() => requestAnimationFrame(caler));
+    }
+  }
+
+  /** Après un rendu (tâches lues, vue changée) : la ligne « Journée » a pu grandir, on recalcule une fois posée. */
+  ajuster_hauteur_bientot() {
+    cancelAnimationFrame(this._ajuster);
+    this._ajuster = requestAnimationFrame(() => requestAnimationFrame(() => this.ajuster_hauteur()));
+  }
+
+  poser_case(hauteur) {
+    if (this._case === hauteur) return false;
+    this._case = hauteur;
+    this.ec.setOption("slotHeight", hauteur);
+    return true;
+  }
+
+  libeller_hauteur() {
+    this.$root.find(".ce-hauteur")
+      .text(this.compact ? "🔍 Agrandir les heures" : "📏 Toute la journée")
+      .attr("title", this.compact
+        ? "Des demi-heures plus hautes : plus de texte dans chaque tâche, la journée défile"
+        : "Des demi-heures plus basses : toute la journée tient dans l’écran")
+      .toggle(CE_GRILLES.includes(this.vue));
+  }
+
   /** L'événement passe-t-il les filtres ? Les jours fériés passent toujours. */
   visible(e) {
     const f = this.filtres;
@@ -529,7 +605,8 @@ class CalendrierEquipe {
       slotMaxTime: "20:00:00",
       scrollTime: "07:30:00",
       slotDuration: "00:30:00",
-      slotHeight: 50,                        // une demi-heure laisse lire l'heure + secteur, puis le client sur deux lignes
+      slotHeight: CE_CASE,                   // une demi-heure laisse lire l'heure + secteur, puis le client sur deux lignes
+                                             // (« 📏 Toute la journée » la réduit : ajuster_hauteur)
       snapDuration: "00:15:00",              // on glisse, on étire et on sélectionne par quart d'heure
       slotEventOverlap: false,               // deux tâches à la même heure : côte à côte, pas l'une sur l'autre
       allDayContent: "Journée",
@@ -590,8 +667,12 @@ class CalendrierEquipe {
         const fin = moment(info.view.currentEnd).subtract(1, "day");
         this.periode = { from: moment(info.view.currentStart).format("YYYY-MM-DD"), to: fin.format("YYYY-MM-DD") };
         this.sauver_memo();
+        this.libeller_hauteur();
+        this._recaler = true;
+        this.ajuster_hauteur_bientot();
       },
     });
+    $(window).off("resize.calendrier_equipe").on("resize.calendrier_equipe", frappe.utils.debounce(() => this.ajuster_hauteur(), 200));
 
     // Une fenêtre se ferme (Ma journée, Gérer les interventions, Optimiser, Générer BL…) : on relit.
     $(document).on("hidden.bs.modal.calendrier_equipe", frappe.utils.debounce(() => { if (this.actif()) this.recharger(); }, 400));
@@ -658,6 +739,7 @@ class CalendrierEquipe {
         if (e.genre === "fond") out.push(Object.assign({}, ev, { id: ev.id + "|jour", allDay: true }));
       });
       this.caler_heures(out);
+      this.ajuster_hauteur_bientot();
       return out;
     };
     if (this.cache && this.cache.cle === cle) return Promise.resolve(rendre());

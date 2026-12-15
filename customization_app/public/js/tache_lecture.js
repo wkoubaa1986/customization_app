@@ -50,6 +50,11 @@
     }
 
     frappe.ui.form.on("Tache de travail", {
+      // La liste du champ : les employés actifs seulement (15/12/2026). Le filtre posé sur Tache Renfort.employe
+      // (link_filters) ne sert pas ici : un champ « Table MultiSelect » ne lit que ses propres filtres.
+      setup(frm) {
+        frm.set_query("renfort", () => ({ filters: { status: "Active" } }));
+      },
       refresh: tdt_renfort_dispo,
       starts_on: tdt_renfort_dispo,
       ends_on: tdt_renfort_dispo,
