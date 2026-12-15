@@ -80,6 +80,8 @@ def select(changes, ids, references):
         raise ValueError("La sélection contient un changement inconnu ou périmé. Relire le lot.")
     chosen = set(ids)
     omitted = [line for line in all_lines if line["id"] not in chosen]
+    if "unite" in changes and not all_lines:
+        raise ValueError("Le changement d’unité se valide en entier.")
     if not omitted:
         return changes, []
     groups = {}
@@ -150,7 +152,10 @@ def select(changes, ids, references):
         if absent_files.intersection(file_urls(values)):
             raise ValueError(f"{dt} {name} utilise une pièce jointe écartée. Garder la pièce ou retirer son lien.")
         operations.append(op)
-    return dict(changes, renames=renames, operations=operations), omitted
+    result = dict(changes, renames=renames, operations=operations)
+    if "unite" in changes and ("Item", changes["unite"]["article"]) in missing:
+        raise ValueError("Garder le renommage dont dépend le changement d’unité ou le retirer dans la copie.")
+    return result, omitted
 
 
 def file_urls(value):

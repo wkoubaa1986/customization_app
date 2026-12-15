@@ -184,26 +184,27 @@ def _unit_change(session, unit):
 @frappe.whitelist()
 def voir_changements_session(session):
     doc = load(session, lock=True)
+    review = None
     if doc.etat == "Ouverte":
         lines = call_worker(doc, "changes", user=frappe.session.user)
-        if isinstance(lines, dict) and "unite" in lines:
-            return _unit_change(session, lines["unite"])
+        if isinstance(lines, dict):
+            review = lines
     elif doc.review_json:
         review = json.loads(doc.review_json)["plan"]
-        if "unite" in review:
-            return _unit_change(session, review["unite"])
-        lines = selection.lines(review)
     else:
         frappe.throw("La session n’a pas encore de changements consultables.")
-    compact = []
+    if review is not None:
+        lines = selection.lines(review)
+    result = (_unit_change(session, review["unite"]) if review and "unite" in review
+              else dict(session=session, changements=[]))
     for line in lines:
         summary = {k: v for k, v in line.items() if k not in {"before", "after"}}
         for key in ("before", "after"):
             if line["kind"] in {"field", "rename", "row"}:
                 value = plan.canonical(line[key])
                 summary[key] = value if len(value) <= 160 else value[:159] + "…"
-        compact.append(summary)
-    return {"session": session, "changements": compact}
+        result["changements"].append(summary)
+    return result
 
 
 @frappe.whitelist(methods=["POST"])
@@ -220,8 +221,6 @@ def selectionner(session, empreinte, garder):
     if doc.etat != "En revue" or not empreinte or empreinte != doc.review_hash:
         frappe.throw("La revue a changé. Relire le lot avant de choisir.")
     old = json.loads(doc.review_json)
-    if "unite" in old["plan"]:
-        frappe.throw("Le changement d’unité se valide en entier.")
     ids = json.loads(garder) if isinstance(garder, str) else garder
     if old.get("inverse_of"):
         reviewer()
@@ -405,8 +404,10 @@ def dispatch(nom, arguments):
 
 _S = ["string", "Identifiant exact de la session Articles"]
 OUTILS = {
-    "preparer_changement_unite": ("Corriger dans une copie dédiée l’unité de stock d’un article, y compris ses documents validés. "
-        "Pour passer de 100 g à 1 kg, fournir un facteur de 10. Présenter le stock, les tarifs, alertes et refus avant la revue humaine.",
+    "preparer_changement_unite": ("Corriger l’unité de stock et les documents validés dans la même session que les autres corrections. "
+        "Utiliser le code actuel de l’article, même après renommage. Pour une unité mal saisie, facteur 1 conserve quantités, prix et coûts. "
+        "Pour passer de 100 g à 1 kg, facteur 10. Ne jamais deviner le facteur. En cas de doute, le demander à l’utilisateur. "
+        "Présenter le stock, les tarifs, alertes et refus avant la revue humaine.",
         {"session": _S, "article": ["string", "Code article exact"], "nouvelle_unite": ["string", "Unité ERPNext existante"],
          "facteur": ["number", "Nombre d’anciennes unités pour une nouvelle"], "motif": ["string", "Motif de la correction"]},
         True, ["session", "article", "nouvelle_unite", "facteur", "motif"]),

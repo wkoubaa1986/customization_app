@@ -90,12 +90,30 @@ class TestConversion(unittest.TestCase):
         with self.assertRaises(ValueError):
             c.exact(1, Fraction(1, 3), 9)
 
-    def test_facteurs_invalides_et_doublon(self):
+    def test_facteurs_invalides_et_sac_25_kg(self):
         for value in (True, 0, -1, "NaN", "Infinity", "", "1e9999"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 c.request("Article", "Kg", value, "Motif")
-        with self.assertRaisesRegex(ValueError, "doublon"):
-            c.request("A-C-25kg", "Kg", 10, "Motif")
+        self.assertEqual(c.request("A-C-25kg", "Sac-25 Kg", 1, "Unité mal saisie")["facteur"], "1")
+
+    def test_libelle_seul_ne_recalcule_aucune_valeur(self):
+        state = fixture()
+        state["rows"]["Item"]["A-C"]["custom_sync_avec_woocommerce"] = 1
+        state["alertes"] = [c.WOO_SCALE]
+        state["rows"]["Stock Ledger Entry"]["l"]["stock_queue"] = "[[ 236.50, 0.540 ]]"
+        state["rows"]["Item Price"]["p"]["price_list_rate"] = "1.700012345"
+        state["precision"]["Item Price"]["price_list_rate"] = 3
+        state["rows"]["Sales Invoice Item"]["i"]["conversion_factor"] = "0"
+        unit, changes = c.make_plan(state, dict(request(), facteur="1"))
+        self.assertFalse(unit["refus"])
+        self.assertFalse(unit["alertes"])
+        for p in changes:
+            self.assertIsNotNone(p["before"])
+            self.assertTrue(p["after"].keys() <= {"uom", "stock_uom", "purchase_uom", "sales_uom"})
+        self.assertEqual(next(p["after"] for p in changes if p["name"] == "u1"), {"uom": "Kg"})
+        self.assertEqual(unit["prix"][0]["avant"], unit["prix"][0]["apres"])
+        self.assertEqual(unit["stock"][0]["taux_avant"], unit["stock"][0]["taux_apres"])
+        self.assertTrue(any("WooCommerce" in s for s in c.make_plan(state, request())[0]["alertes"]))
 
     def test_empreinte_deterministe_et_mouvement_concurrent(self):
         state = fixture()
@@ -181,7 +199,7 @@ class TestParcours(unittest.TestCase):
             publication._inverse_unit(audit)
 
 
-class TestPublicationComplete(unittest.TestCase):
+class SiteSimule(unittest.TestCase):
     def setUp(self):
         self.state = fixture()
         self.receipts, self.notes = {}, []
@@ -233,6 +251,8 @@ class TestPublicationComplete(unittest.TestCase):
     def receipt(self, args, stored):
         self.receipts[args["session"]] = SimpleNamespace(review_hash=args["review_hash"], result_json=plan.canonical(stored))
 
+
+class TestPublicationComplete(SiteSimule):
     def test_publier_relancer_et_annuler(self):
         original = copy.deepcopy(self.state)
         first = publication.publish(self.args)

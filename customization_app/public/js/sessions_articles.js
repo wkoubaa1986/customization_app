@@ -37,7 +37,6 @@ frappe.ready(() => {
   }
   function renderUnit(unit) {
     $("as-unit").hidden = !unit;
-    $("as-catalogue").hidden = Boolean(unit);
     if (!unit) return;
     function decimal(value, minimum = 0) {
       if (value == null) return "—";
@@ -45,7 +44,10 @@ frappe.ready(() => {
       const digits = fraction.padEnd(minimum, "0");
       return digits ? whole + "," + digits : whole;
     }
-    $("as-unit-intent").textContent = `${unit.article} · 1 ${unit.nouvelle_unite} = ${decimal(unit.facteur)} ${unit.ancienne_unite}`;
+    const intent = unit.facteur === "1"
+      ? `${unit.ancienne_unite} → ${unit.nouvelle_unite} à quantités, prix et coûts constants`
+      : `1 ${unit.nouvelle_unite} = ${decimal(unit.facteur)} ${unit.ancienne_unite}`;
+    $("as-unit-intent").textContent = `${unit.article} · ${intent}. Ce changement se valide en entier.`;
     $("as-unit-reason").textContent = unit.motif;
     const data = $("as-unit-data"), alerts = $("as-unit-alerts");
     data.replaceChildren(); alerts.replaceChildren();
@@ -96,7 +98,9 @@ frappe.ready(() => {
     }
     const unit = session.revue?.plan?.unite;
     renderUnit(unit);
-    const editable = !unit && session.etat === "En revue" && (!session.annulation_de || session.peut_valider);
+    const hasCatalogue = !unit || Boolean(session.changements?.length || session.revue?.excluded?.length || session.revue?.obstacles?.length);
+    $("as-catalogue").hidden = !hasCatalogue;
+    const editable = hasCatalogue && session.etat === "En revue" && (!session.annulation_de || session.peut_valider);
     let save, approve;
     const boxes = [];
     if (session.etat === "Ouverte") button("Préparer la revue", () => call("preparer_revue_articles", {session: session.session}), true);
@@ -154,7 +158,7 @@ frappe.ready(() => {
     for (const obstacle of session.revue?.obstacles || []) {
       row([obstacle.doctype + " · " + obstacle.name, "Suppression bloquée", obstacle.motif, "Conservé"], "Écarté");
     }
-    $("as-files").hidden = Boolean(unit);
+    $("as-files").hidden = !hasCatalogue;
     $("as-files").textContent = session.revue ? `${session.revue.files?.length || 0} fichier(s) vérifiés dans le lot.` : "Préparez la revue pour afficher les différences.";
     if (session.revue?.files?.length) {
       const fichiers = document.createElement("ul");

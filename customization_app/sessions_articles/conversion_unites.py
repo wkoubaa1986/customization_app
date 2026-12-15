@@ -51,6 +51,7 @@ ITEM_QTY = set("opening_stock sample_quantity min_order_qty safety_stock total_p
 ITEM_RATE = set("valuation_rate standard_rate last_purchase_rate weight_per_unit".split())
 UOMS = "UOM Conversion Detail"
 PRICE_KEYS = "price_list uom valid_from valid_upto customer supplier batch_no".split()
+WOO_SCALE = "WooCommerce · le prix et la quantité envoyés au site changeront d’échelle."
 
 
 def decimal(value):
@@ -86,8 +87,6 @@ def request(article, nouvelle_unite, facteur, motif):
     for value, size in ((article, 140), (nouvelle_unite, 140), (motif, 1000)):
         if not isinstance(value, str) or not 1 <= len(value.strip()) <= size:
             raise ValueError("Article, nouvelle unité et motif sont requis.")
-    if article.strip().casefold() == "a-c-25kg":
-        raise ValueError("Le traitement du doublon A-C-25kg attend une décision du propriétaire.")
     f = decimal(facteur)
     if f <= 0 or f >= 10**12:
         raise ValueError("Le facteur doit être positif et représenter une nouvelle unité en anciennes unités.")
@@ -109,6 +108,8 @@ def row_changes(dt, row, old, new, f, precision, whole):
     updates = {}
 
     def scale(fields, multiplier, quantity=False):
+        if multiplier == 1 and not (whole and quantity):
+            return
         for key in sorted(fields.intersection(row)):
             value = row[key]
             if value is None or value == "":
@@ -138,7 +139,10 @@ def row_changes(dt, row, old, new, f, precision, whole):
         scale(ITEM_QTY, 1 / f, True)
         scale(ITEM_RATE, f)
     elif dt == UOMS:
-        if row["uom"] == new:
+        if f == 1:
+            if row["uom"] in (old, new) and decimal(row["conversion_factor"]) != 1:
+                raise ValueError("Le facteur de l’unité contredit la correction à quantité constante.")
+        elif row["uom"] == new:
             if decimal(row["conversion_factor"]) != 1:
                 updates["conversion_factor"] = "1"
         elif row["uom"] == old:
@@ -177,13 +181,13 @@ def row_changes(dt, row, old, new, f, precision, whole):
             scale({"subcontracting_conversion_factor"}, f)
         scale(stock_qty, 1 / f, True)
         scale(STOCK_RATE, f)
-        if row.get("stock_queue"):
+        if f != 1 and row.get("stock_queue"):
             updates["stock_queue"] = stock_queue(row["stock_queue"], f, precision.get("actual_qty", 9))
         if not row.get("uom") or row["uom"] == old:
             if "uom" in row:
                 updates["uom"] = new
             # Le facteur d’un Packed Item provient de la ligne du pack parent.
-            if "conversion_factor" in row and dt != "Packed Item" and decimal(row.get("conversion_factor") or 0) != 1:
+            if f != 1 and "conversion_factor" in row and dt != "Packed Item" and decimal(row.get("conversion_factor") or 0) != 1:
                 stock = row.get("stock_qty", row.get("transfer_qty"))
                 if row.get("uom") and stock is not None and decimal(stock) != decimal(row.get("qty") or 0):
                     raise ValueError("La quantité commerciale dans l’ancienne unité diffère de la quantité de stock.")
@@ -212,11 +216,15 @@ def make_plan(state, req):
     errors = list(state["refus"])
     if old == new:
         errors.append("La nouvelle unité est déjà l’unité de stock.")
+    units = rows.get(UOMS, {})
+    present = {r["uom"] for r in units.values()}
     changes, totals = [], defaultdict(Decimal)
     for dt, records in sorted(rows.items()):
         for name, row in sorted(records.items()):
             try:
                 values = row_changes(dt, row, old, new, f, state["precision"][dt], whole)
+                if f == 1 and dt == UOMS and row["uom"] == old and new not in present:
+                    values["uom"] = new
             except ValueError as exc:
                 errors.append(f"{dt} {name} · {exc}")
                 continue
@@ -225,13 +233,15 @@ def make_plan(state, req):
                 if "qty" in values and row.get("parentfield") == "items":
                     totals[(row["parenttype"], row["parent"])] += decimal(values["qty"]) - decimal(row["qty"])
 
-    units = rows.get(UOMS, {})
-    present = {r["uom"] for r in units.values()}
     if len(present) != len(units):
         errors.append("Une unité apparaît plusieurs fois sur la fiche article.")
     # Identifiant stable sur la copie et la source. Une unité absente à l'origine sera retirée à l'annulation.
     idx = max((r["idx"] for r in units.values()), default=0)
-    for uom, factor in ((old, 1 / f), (new, Fraction(1))):
+    expected_units = [(old, 1 / f), (new, Fraction(1))]
+    if f == 1:
+        # La ligne mal libellée a déjà été corrigée en place.
+        expected_units = [] if old in present else [(new, Fraction(1))]
+    for uom, factor in expected_units:
         if uom not in present:
             idx += 1
             name = plan.digest([UOMS, item["name"], uom])[:32]
@@ -269,8 +279,11 @@ def make_plan(state, req):
                          taux_avant=r["valuation_rate"], taux_apres=p.get("valuation_rate", r["valuation_rate"]), valeur=r["stock_value"]))
     if len(errors) > 20:
         errors = [*errors[:20], f"{len(errors) - 20} autre(s) refus. Aucune conversion appliquée."]
+    alerts = [s for s in state["alertes"] if s != WOO_SCALE]
+    if f != 1 and item.get("custom_sync_avec_woocommerce"):
+        alerts.append(WOO_SCALE)
     review = dict(**req, ancienne_unite=old, empreinte=plan.digest(state), stock=bins, prix=prices,
-                  lignes=dict(Counter(p["dt"] for p in changes)), refus=errors, alertes=state["alertes"])
+                  lignes=dict(Counter(p["dt"] for p in changes)), refus=errors, alertes=sorted(alerts))
     return review, changes
 
 

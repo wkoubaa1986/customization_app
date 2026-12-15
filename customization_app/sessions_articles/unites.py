@@ -9,7 +9,7 @@ import frappe
 from frappe.model.meta import get_field_precision
 from pypika.functions import Cast
 
-from . import conversion_unites as conversion, plan
+from . import conversion_unites as conversion, plan, projection_unite as projection
 
 NUMERIC = {"Float", "Currency", "Percent", "Int", "Long Int"}
 EXTRA = {"Packed Item", "Product Bundle Item", "Item Price", "Stock Ledger Entry", "Bin",
@@ -179,8 +179,9 @@ def snapshot(article, target):
         headers[dt] = _records(dt, {"name": sorted(names)}, fields)
         if headers[dt].keys() != names:
             errors.append("Document parent manquant · " + dt)
+    # Garder l'empreinte des copies et reçus antérieurs. Le plan filtre l'alerte au facteur 1.
     if rows["Item"][article].get("custom_sync_avec_woocommerce"):
-        warnings.append("WooCommerce · le prix et la quantité envoyés au site changeront d’échelle.")
+        warnings.append(conversion.WOO_SCALE)
     return dict(rows=rows, headers=headers, controle=inspected, unites=definitions, whole=target_rows[target]["must_be_whole_number"],
                 precision={dt: _precision(dt) for dt in sorted(rows.keys() | headers.keys())},
                 alertes=sorted(warnings), refus=sorted(errors))
@@ -238,15 +239,29 @@ def unit_plan(unit):
 
 def copy_state():
     from .service import DT
-    return json.loads(frappe.db.get_value(DT, frappe.conf.articles_session_id, "result_json") or "{}")
+    saved = json.loads(frappe.db.get_value(DT, frappe.conf.articles_session_id, "result_json") or "{}")
+    if saved and "catalogue" not in saved:  # Copies déjà préparées par l'ancien moteur.
+        unit = saved["unite"]
+        state = snapshot(unit["article"], unit["nouvelle_unite"])
+        if plan.digest(state) != saved["apres"]:
+            raise ValueError("La copie diffère de la conversion d’origine. Ouvrir une nouvelle copie.")
+        saved.update(controle=projection.movement_fingerprint(state),
+                     catalogue=projection.catalogue_deltas(saved["changements"], state))
+    return saved
 
 
 def copy_review(saved):
-    unit = saved["unite"]
+    from . import runner
+    changes = runner.changes_in_copy(saved)
+    unit = projection.current_unit(saved["unite"], changes)
     current = snapshot(unit["article"], unit["nouvelle_unite"])
-    if plan.digest(current) != saved["apres"]:
-        raise ValueError("Les données de la copie ont changé. Ouvrir une nouvelle session depuis la source.")
-    return unit_plan(unit)
+    if current["rows"]["Item"][unit["article"]]["stock_uom"] != unit["nouvelle_unite"]:
+        raise ValueError("L’unité préparée a été modifiée dans la copie.")
+    if projection.movement_fingerprint(current) != saved["controle"]:
+        raise ValueError("Les mouvements ou documents de la copie ont changé depuis la conversion.")
+    if not changes["operations"] and not changes["renames"]:
+        return unit_plan(unit)
+    return {"plan": dict(changes, unite=unit), "files": []}
 
 
 def _copy_access():
@@ -264,36 +279,58 @@ def prepare_copy(req):
     _copy_access()
     saved = copy_state()
     if saved:
-        if any(saved["unite"][k] != v for k, v in req.items()):
+        unit = copy_review(saved)["plan"]["unite"]
+        if any(unit[k] != v for k, v in req.items()):
             raise ValueError("Retirer le changement d’unité précédent avant de préparer une autre correction dans cette copie.")
-        return copy_review(saved)["plan"]["unite"]
+        return unit
     catalogue = runner.changes_in_copy()
-    if catalogue["operations"] or catalogue["renames"]:
-        raise ValueError("Ouvrir une session dédiée au changement d’unité pour conserver les autres modifications.")
     review, changes, state = prepare(req)
-    if not review["refus"]:
-        apply(changes, state)
-        after = snapshot(req["article"], req["nouvelle_unite"])
-        verify(changes, after, state)
-        frappe.db.set_value(DT, frappe.conf.articles_session_id, "result_json",
-                            plan.canonical(dict(unite=review, apres=plan.digest(after), changements=changes)))
-    return review
+    if review["refus"]:
+        return review
+    article = req["article"]
+    initial, unit, original_changes = state, review, changes
+    if catalogue["operations"] or catalogue["renames"]:
+        origin = projection.original_code(article, catalogue)
+        initial = projection.initial_state(state, article, catalogue)
+        unit, original_changes = conversion.make_plan(initial, dict(req, article=origin))
+        if initial != state:
+            unit.update(catalogue_modifie=True, empreinte=projection.fingerprint(initial))
+        if unit["refus"]:
+            return projection.current_unit(unit, catalogue)
+        # La clé d'une unité ajoutée est dérivée du code d'origine, comme sur la source.
+        added = {p["after"]["uom"]: p["name"] for p in original_changes if p["before"] is None}
+        for p in changes:
+            if p["before"] is None:
+                if p["after"]["uom"] not in added:
+                    raise ValueError("La table d’unités modifiée contredit la conversion.")
+                p["name"] = added[p["after"]["uom"]]
+    apply(changes, state)
+    after = snapshot(article, req["nouvelle_unite"])
+    verify(changes, after, state)
+    saved = dict(unite=unit, changements=changes,
+                 controle=projection.movement_fingerprint(after),
+                 catalogue=projection.catalogue_deltas(original_changes, initial))
+    frappe.db.set_value(DT, frappe.conf.articles_session_id, "result_json", plan.canonical(saved))
+    return projection.current_unit(unit, catalogue)
 
 
-def withdraw_copy(saved, identifier):
+def withdraw_copy(saved, identifier, unit=None):
     from .service import DT
     _copy_access()
-    unit = saved["unite"]
+    if unit is None:
+        unit = copy_review(saved)["plan"]["unite"]
     if identifier != plan.digest(unit):
         raise ValueError("Changement d’unité inconnu ou périmé.")
     state = snapshot(unit["article"], unit["nouvelle_unite"])
-    if plan.digest(state) != saved["apres"]:
-        raise ValueError("La copie diffère du changement à retirer.")
-    _, changes = conversion.inverse(unit, saved["changements"], saved["apres"])
+    _, changes = conversion.inverse(unit, saved["changements"], plan.digest(state))
+    for change in changes:
+        if change["dt"] == "Item":
+            change["name"] = unit["article"]
+        elif change["after"] is None:
+            change["before"] = dict(change["before"], parent=unit["article"])
     apply(changes, state)
     restored = snapshot(unit["article"], unit["nouvelle_unite"])
-    if plan.digest(restored) != unit["empreinte"]:
-        raise ValueError("Le retrait ne rétablit pas exactement la copie d’origine.")
+    verify(changes, restored, state)
     frappe.db.set_value(DT, frappe.conf.articles_session_id, "result_json", None)
     return {"retire": identifier}
 

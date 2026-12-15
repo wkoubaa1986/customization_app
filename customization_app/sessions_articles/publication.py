@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import frappe
 
-from . import annulation, catalogue, plan, references, selection, unites
+from . import annulation, catalogue, plan, projection_unite, references, selection, unites
 from .service import internal, TECHNIQUES
 from .copie_allegee import chemin_fichier
 
@@ -83,11 +83,16 @@ def _original_audit(session, original_hash):
 
 def _inverse_unit(audit):
     original = audit["unite"]
-    current = unites.snapshot(original["article"], original["nouvelle_unite"])
+    try:
+        current = unites.snapshot(original["article"], original["nouvelle_unite"])
+    except ValueError as exc:
+        _fail("Annulation refusée. " + str(exc))
     fingerprint = plan.digest(current)
     if fingerprint != audit["apres"]:
         _fail("L’article, ses mouvements ou ses documents ont changé depuis le reçu. Annulation refusée.")
     unit, changes = unites.conversion.inverse(original, audit["changements"], fingerprint)
+    if "article_source" in original:
+        unit.update(article=original["article_source"], article_source=original["article"])
     return unit, changes, current
 
 
@@ -95,10 +100,12 @@ def inverse_review(session, original_hash, user):
     _target_enabled()
     _validator(user)
     audit = _original_audit(session, original_hash)
+    unit = None
     if "unite" in audit:
         unit, _, _ = _inverse_unit(audit)
-        return dict(unites.unit_plan(unit), obstacles=[], inverse_of=session, original_hash=original_hash,
-                    source=frappe.local.site)
+        if "targets" not in audit:
+            return dict(unites.unit_plan(unit), obstacles=[], inverse_of=session, original_hash=original_hash,
+                        source=frappe.local.site)
     live = _live(audit["targets"])
     errors = annulation.conflicts(audit["after"], live)
     actual_files = _file_hashes(live)
@@ -122,6 +129,9 @@ def inverse_review(session, original_hash, user):
             return media[dt, name]
         return references.obstacle(dt, name, audit.get("comments", {}).get(dt, {}).get(name))
     changes, obstacles = annulation.build(audit, obstacle)
+    if unit:
+        changes["unite"] = unit
+        projection_unite.remove_mirrors(changes, audit["before"], unit["article"])
     conflicts = plan.conflicts(changes, live)
     if conflicts:
         names = ", ".join(e.get("name", "schéma") for e in conflicts)
@@ -289,32 +299,54 @@ def _receipt(args, stored):
                             ignore_permissions=True, set_name=args["session"])
 
 
+def _apply_unit(session, unit, changes, state):
+    count = unites.apply(changes, state, session, unit)
+    after = unites.snapshot(unit["article"], unit["nouvelle_unite"])
+    unites.verify(changes, after, state)
+    return count, after
+
+
+def _convert(args):
+    """Recalculer sous verrou sur le code d'origine, avant toute écriture du catalogue."""
+    catalogue_plan = args["review"]["plan"]
+    unit = catalogue_plan["unite"]
+    request = unites.conversion.request(article=projection_unite.original_code(unit["article"], catalogue_plan),
+                                        **{k: unit[k] for k in ("nouvelle_unite", "motif", "facteur")})
+    expected, changes, state = unites.prepare(request)
+    if unit.get("catalogue_modifie"):
+        expected.update(catalogue_modifie=True, empreinte=projection_unite.fingerprint(state))
+    if expected["refus"] or projection_unite.current_unit(expected, catalogue_plan) != unit:
+        _fail("La source diffère de la revue du changement d’unité. Ouvrir une nouvelle copie.")
+    count, after = _apply_unit(args["session"], expected, changes, state)
+    return count, changes, after
+
+
 def _publish_unit(args):
     review = args["review"]
     unit = review["plan"]["unite"]
     inverse = review.get("inverse_of")
     try:
         if review["plan"] != unites.unit_plan(unit)["plan"] or review.get("files") or "kept" in review:
-            _fail("Le lot d’unité doit être publié en entier et seul.")
+            _fail("Le changement d’unité se valide en entier.")
         with patch.object(frappe.db, "commit", side_effect=ValueError("Commit intermédiaire interdit pendant la conversion")):
             if inverse:
                 audit = _original_audit(inverse, review["original_hash"])
+                if "targets" in audit:
+                    _fail("Annuler le lot depuis sa revue complète.")
                 expected, changes, state = _inverse_unit(audit)
+                if expected != unit:
+                    _fail("Le changement d’unité ne correspond plus au reçu.")
+                count, _ = _apply_unit(args["session"], unit, changes, state)
             else:
-                req = unites.conversion.request(**{k: unit[k] for k in ("article", "nouvelle_unite", "motif", "facteur")})
-                expected, changes, state = unites.prepare(req)
-            if expected != unit or expected["refus"]:
-                _fail("La source diffère de la revue du changement d’unité. Ouvrir une nouvelle copie.")
-            count = unites.apply(changes, state, args["session"], unit)
-            after = unites.snapshot(unit["article"], unit["nouvelle_unite"])
-            unites.verify(changes, after, state)
+                count, changes, after = _convert(args)
+                audit = dict(unite=unit, changements=changes, apres=plan.digest(after))
             result = dict(session=args["session"], review_hash=args["review_hash"], valide_par=frappe.session.user,
                           documents=count, changement_unite=unit, deja_publie=False)
             if inverse:
                 result["annulation_de"] = inverse
                 stored = result
             else:
-                stored = dict(result, audit=dict(unite=unit, changements=changes, apres=plan.digest(after)))
+                stored = dict(result, audit=audit)
             _receipt(args, stored)
     except ValueError as exc:
         frappe.db.rollback()
@@ -349,7 +381,8 @@ def publish(args):
         inverse = review.get("inverse_of")
         if inverse and args["session"] != "AS-" + plan.digest(["annulation", inverse])[:24]:
             _fail("Identifiant de l’annulation différent du reçu.")
-        if "unite" in changes:
+        unit = changes.get("unite")
+        if unit and "schema" not in changes:
             return _publish_unit(args)
         if inverse:
             expected = inverse_review(inverse, review["original_hash"], args["approved_by"])
@@ -383,20 +416,25 @@ def publish(args):
                     if values["attached_to_doctype"] == "Document Produit" and not (
                             values.get("is_private") and values.get("file_url", "").startswith("/private/files/")):
                         _fail("Les fichiers d’un Document produit doivent être privés.")
-        before = _live(changes)
-        conflicts = plan.conflicts(changes, before)
-        if conflicts:
-            _fail("La production a changé depuis la copie. Aucune modification appliquée ; reprendre le lot et résoudre les conflits.", conflits=conflicts)
         created_files = []
         try:
-            if not inverse:
-                _copy_files(args, created_files)
             comments = {}
             targets = {"links": changes.get("links", {}), "renames": changes["renames"], "operations": [
                 {"doctype": op["doctype"], "name": op["name"]} for op in changes["operations"]]}
             # Un hook qui tente un commit intermédiaire doit faire échouer le lot, pas le publier partiellement.
             with patch.object(frappe.db, "commit", side_effect=RuntimeError("Commit intermédiaire interdit pendant la publication")), \
                     _attachment_hooks(changes["operations"], comments, inverse=bool(inverse)):
+                unit_count, unit_audit = 0, {}
+                if unit and not inverse:
+                    unit_count, converted, intermediate = _convert(args)
+                    protected = projection_unite.movement_fingerprint(intermediate)
+                # L'instantané « avant » de l'inverse doit déjà être dans la nouvelle unité.
+                before = _live(changes)
+                conflicts = plan.conflicts(changes, before)
+                if conflicts:
+                    _fail("La source a changé depuis la copie. Aucune modification appliquée.", conflits=conflicts)
+                if not inverse:
+                    _copy_files(args, created_files)
                 for rename in changes["renames"]:
                     frappe.rename_doc("Item", rename["old"], rename["new"], merge=False,
                                       show_alert=False, rebuild_search=False)
@@ -464,8 +502,26 @@ def publish(args):
                             _prepare_attachment(attachment)
                             attachment.insert()
                             targets["operations"].append({"doctype": "File", "name": attachment.name})
+                if unit and inverse:
+                    # inverse_review vient de contrôler l'empreinte finale du reçu sous verrou.
+                    # Le catalogue (dont les tarifs et le code) est maintenant revenu à l'étape intermédiaire.
+                    original = _original_audit(inverse, review["original_hash"])
+                    _, undo = unites.conversion.inverse(original["unite"], original["changements"], unit["empreinte"])
+                    state = unites.snapshot(unit["article"], unit["ancienne_unite"])
+                    if projection_unite.movement_fingerprint(state) != original["controle_mouvements"]:
+                        _fail("L’annulation du catalogue a modifié l’unité, le stock ou les mouvements.")
+                    unit_count, _ = _apply_unit(args["session"], unit, undo, state)
+                elif unit:
+                    final = unites.snapshot(unit["article"], unit["nouvelle_unite"])
+                    if projection_unite.movement_fingerprint(final) != protected:
+                        _fail("Les corrections du catalogue ont modifié l’unité, le stock ou les mouvements.")
+                    unit_audit = dict(unite=unit, changements=converted, apres=plan.digest(final),
+                                      controle_mouvements=protected)
                 result = {"session": args["session"], "review_hash": args["review_hash"], "valide_par": frappe.session.user,
-                          "documents": len(changes["operations"]), "renommages": len(changes["renames"]), "deja_publie": False}
+                          "documents": len(changes["operations"]) + unit_count,
+                          "renommages": len(changes["renames"]), "deja_publie": False}
+                if unit:
+                    result["changement_unite"] = unit
                 result["ecartes"] = review.get("excluded", [])
                 stored = result.copy()
                 if inverse:
@@ -473,7 +529,7 @@ def publish(args):
                     stored = result
                 else:
                     after = _live(targets)
-                    stored["audit"] = dict(before=before, after=after, targets=targets, renames=changes["renames"],
+                    stored["audit"] = dict(**unit_audit, before=before, after=after, targets=targets, renames=changes["renames"],
                                            blobs=_file_hashes(after), comments=comments, fichiers_revus=review.get("files", []))
                 _receipt(args, stored)
             if changes["renames"]:
@@ -481,11 +537,13 @@ def publish(args):
             # Le reçu et les modifications sont validés ensemble avant toute réponse au coordinateur.
             frappe.db.commit()
             return result
-        except Exception:
+        except Exception as exc:
             frappe.db.rollback()
             for url, path in created_files:
                 if not frappe.db.exists("File", {"file_url": url}):
                     path.unlink(missing_ok=True)
+            if unit and isinstance(exc, ValueError):
+                _fail(str(exc))
             raise
     finally:
         frappe.db.sql("select RELEASE_LOCK(%s)", ("articles-publication:" + frappe.local.site,))

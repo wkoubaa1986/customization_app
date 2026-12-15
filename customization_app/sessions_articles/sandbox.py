@@ -34,8 +34,6 @@ def ensure_open():
 
 def ensure_catalogue_open():
     ensure_open()
-    if active() and frappe.db.get_value(DT, frappe.conf.articles_session_id, "result_json"):
-        frappe.throw("Cette copie est réservée au changement d’unité déjà préparé.", frappe.PermissionError)
 
 
 def before_request():

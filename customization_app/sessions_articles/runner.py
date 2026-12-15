@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import frappe
 
-from . import catalogue, plan, sandbox, selection, unites
+from . import catalogue, plan, projection_unite, sandbox, selection, unites
 from .service import DT, internal
 
 
@@ -57,13 +57,19 @@ def sanitize(args):
     return {"ready": True}
 
 
-def changes_in_copy():
+def changes_in_copy(saved=None):
     sandbox.lock()
     base = json.loads((directory() / "base.json").read_text())
+    if saved:
+        projection_unite.convert_base(base, saved["catalogue"])
     current = catalogue.snapshot("Document Produit" in base["links"])
     events = [{"old": r.ancien_code, "new": r.nouveau_code} for r in frappe.get_all(
         "Renommage Session Articles", fields=["ancien_code", "nouveau_code"], order_by="creation asc, name asc")]
-    return plan.build(base, current, events)
+    changes = plan.build(base, current, events)
+    if saved:
+        unit = projection_unite.current_unit(saved["unite"], changes)
+        projection_unite.remove_mirrors(changes, current, unit["article"])
+    return changes
 
 
 def review():
@@ -72,21 +78,24 @@ def review():
             and frappe.db.exists("Dossier Produit", {"etat_traitement": ["in", ["En attente", "En cours"]]})):
         raise ValueError("Un Document produit est en préparation. Attendre la fin du traitement avant la revue.")
     saved = unites.copy_state()
-    if saved:
-        result = unites.copy_review(saved)
-    else:
-        changes = changes_in_copy()
-        result = {"plan": changes, "files": image_files(changes)}
+    changes = unites.copy_review(saved)["plan"] if saved else changes_in_copy()
+    result = {"plan": changes, "files": image_files(changes)}
     if sandbox.state() == "Ouverte":
         sandbox.freeze()
     return result
 
 
-def withdraw(identifier):
+def withdraw(identifier, saved=None):
     from .publication import _set_values
     from .references import outgoing, delete_unreferenced
     sandbox.ensure_open()
-    changes = changes_in_copy()
+    if saved:
+        changes = unites.copy_review(saved)["plan"]
+        unit = changes.pop("unite")
+        if identifier == plan.digest(unit):
+            return unites.withdraw_copy(saved, identifier, unit)
+    else:
+        changes = changes_in_copy()
     lines = selection.lines(changes)
     line = next((r for r in lines if r["id"] == identifier), None)
     if line is None:
@@ -123,7 +132,7 @@ def withdraw(identifier):
                 frappe.flags.articles_withdraw_image_field = previous
         else:
             doc.save()
-    if changes_in_copy() != remaining:
+    if changes_in_copy(saved) != remaining:
         raise ValueError("Le retrait modifierait d’autres changements de la copie. Retirer d’abord ses dépendances.")
     return {"retire": identifier}
 
@@ -194,14 +203,11 @@ def execute(args):
     if operation in {"changes", "withdraw"}:
         frappe.set_user(args["user"])
         saved = unites.copy_state()
-        if saved:
-            if operation == "withdraw":
-                with patch.object(frappe.db, "commit", side_effect=ValueError("Commit intermédiaire interdit pendant le retrait")):
-                    return unites.withdraw_copy(saved, args["identifier"])
-            return unites.copy_review(saved)["plan"]
         if operation == "withdraw":
             with patch.object(frappe.db, "commit", side_effect=ValueError("Commit intermédiaire interdit pendant le retrait")):
-                return withdraw(args["identifier"])
+                return withdraw(args["identifier"], saved)
+        if saved:
+            return unites.copy_review(saved)["plan"]
         return selection.lines(changes_in_copy())
     if operation == "review":
         return review()
