@@ -187,9 +187,12 @@ def create(doc, cfg):
         restored = pymysql.connect(host=admin["host"], port=admin.get("port", 3306), user=db_name,
                                    password=db_password, database=db_name)
         try:
-            with restored.cursor() as cursor:
-                urls = copie.urls_catalogue(cursor)
-                mesures = copie.copier_fichiers(source_root / "sites" / source_site, destination, urls)
+            with restored.cursor(pymysql.cursors.SSCursor) as cursor:
+                origine = source_root / "sites" / source_site
+                urls, ecartables = copie.selection_fichiers(cursor, origine)
+                mesures = copie.copier_fichiers(origine, destination, urls, ecartables)
+                # Garder toutes les lignes File. La désindexation est commise
+                # dans la copie avant que sanitize écrive son instantané initial.
                 copie.desindexer_fichiers_absents(cursor, destination)
                 restored.commit()
                 cursor.execute("""SELECT COALESCE(SUM(data_length + index_length),0)
