@@ -206,6 +206,13 @@ def comptes_classifiables():
         (PARENT_CLASSIFICATION, tuple(COMPTES_EXCLUS_CLASSIFICATION)))]
 
 
+CONSIGNE_EMETTEUR = (
+    "Identifie le fournisseur par la raison sociale du cachet et le matricule fiscal de l’émetteur. "
+    "Même en tête de facture, la banque indiquée à côté du RIB, de l’IBAN ou du numéro de compte "
+    "est la banque du fournisseur. Ne la prends jamais pour le fournisseur et n’en déduis pas "
+    "des frais bancaires. Décris les biens ou services d’après les lignes facturées.")
+
+
 #: La consigne de lecture des BL qu'une FACTURE regroupe — la même pour « Dépense avec facture » (_classifier) et pour
 #: « Facture d'achat » (_decrire, 26/11/2026).
 CONSIGNE_BLS_CITES = (
@@ -252,6 +259,7 @@ def _classifier(image_bytes, mimetype, extraction):
             "\"numero_bl\": <le numéro du bon de livraison s'il s'agit d'un "
             "BL, tel qu'écrit ; null sinon>, "
             + CONSIGNE_BLS_CITES + "}. "
+            + CONSIGNE_EMETTEUR
             + _consigne_matricule()
             + " Liste des comptes autorisés : " + json.dumps(comptes, ensure_ascii=False)),
         input=[{"role": "user", "content": [
@@ -309,6 +317,7 @@ def _decrire(image_bytes, mimetype):
             "\"numero_bl\": <le numéro du bon de livraison s'il s'agit d'un "
             "BL, tel qu'écrit ; null sinon>, "
             + CONSIGNE_BLS_CITES + "}. "
+            + CONSIGNE_EMETTEUR
             + _consigne_matricule()),
         input=[{"role": "user", "content": [
             _bloc_document(image_bytes, mimetype),
@@ -343,13 +352,14 @@ def analyser(photo, type_depense=None):
     except ImportError:
         frappe.throw(_("Le module d'extraction (bank_retenue_sync) n'est pas installé."))
     contenu, mimetype = _decoder(photo)
+    consigne = ("Facture d’achat locale, TND. " + CONSIGNE_EMETTEUR
+                + " Si l’émetteur reste incertain, renseigne supplier_name à null.")
     # Un PDF part TEL QUEL au modèle (voie « scan ») : l'API refuse un PDF en
     # image, et rien n'est installé ici pour le rasteriser.
     if _est_pdf(contenu, mimetype):
-        d = extract_invoice_scan(contenu, extra_hint="Facture d'achat locale, TND.")
+        d = extract_invoice_scan(contenu, extra_hint=consigne)
     else:
-        d = extract_invoice_image(contenu, mimetype=mimetype,
-                                  extra_hint="Facture d'achat locale, TND.")
+        d = extract_invoice_image(contenu, mimetype=mimetype, extra_hint=consigne)
     out = {
         "fournisseur": d.get("supplier_name") or "",
         "montant": flt(d.get("total_ttc"), 3),
@@ -522,13 +532,15 @@ def facture_deja_saisie(numero, supplier=None, fournisseur=None, sauf_fiche=None
             if cle_numero_facture(f.bill_no) == n:
                 return {"doctype": "Purchase Invoice", "name": f.name, "par": f.owner, "le": f.creation, "mode": None,
                         "piece": f.name}
-    # Dépense avec facture : seule l'écriture de caisse en garde la trace, dans sa remarque.
+    # La remarque structurée est la même pour une dépense payée et pour une dette.
     if cible_nom:
         for je in frappe.db.sql("""select name, owner, creation, user_remark from `tabJournal Entry`
-                                   where docstatus = 1 and cheque_no like 'Dépense caisse —%%'
+                                   where docstatus = 1 and (cheque_no like %s or cheque_no like %s)
                                      and user_remark like %s and name != %s
                                      and posting_date >= date_sub(curdate(), interval 400 day)""",
-                                ("%Facture n°%", sauf_ecriture or ""), as_dict=True):
+                                (PREFIXE_CAISSE.rstrip() + "%", PREFIXE_A_PAYER.rstrip() + "%",
+                                 "%Facture n°%", sauf_ecriture or ""),
+                                as_dict=True):
             fo = re.search(r"Fournisseur : (.+)", je.user_remark or "")
             nu = re.search(r"Facture n° (.+)", je.user_remark or "")
             if fo and nu and cle_nom(fo.group(1)) == cible_nom and cle_numero_facture(nu.group(1)) == n:
