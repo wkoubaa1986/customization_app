@@ -22,6 +22,22 @@ class CurseurLocal(sqlite3.Cursor):
 
 
 class CopieAllegee(unittest.TestCase):
+    def test_pdf_source_propose_par_le_studio_meme_sans_rattachement_article(self):
+        with sqlite3.connect(":memory:") as db, TemporaryDirectory() as tmp:
+            db.executescript("""
+                CREATE TABLE tabFile (file_url, file_name, attached_to_doctype, attached_to_name,
+                                      attached_to_field, is_private DEFAULT 1, is_folder DEFAULT 0);
+                CREATE TABLE tabDocField (parent, fieldname, fieldtype, options);
+                CREATE TABLE `tabCustom Field` (dt, fieldname, fieldtype, options);
+                CREATE TABLE `tabManuel Article` (pdf_source, pdf_combine);
+                INSERT INTO `tabManuel Article` VALUES ('/private/files/source.pdf','/private/files/traduction.pdf');
+            """)
+            for nom in ("source.pdf", "traduction.pdf", "autre.pdf"):
+                db.execute("INSERT INTO tabFile (file_url,file_name,attached_to_doctype) VALUES (?,?,'Manuel Article')",
+                           ("/private/files/" + nom, nom))
+            self.assertEqual(copie.selection_fichiers(db.cursor(CurseurLocal), Path(tmp)),
+                             (["/private/files/source.pdf"], set()))
+
     def test_journaux_reglables_et_donnees_metier_protegees(self):
         self.assertIn("tabDeleted Document", copie.journaux({}))
         self.assertEqual(copie.journaux({"empty_tables": []}), set())

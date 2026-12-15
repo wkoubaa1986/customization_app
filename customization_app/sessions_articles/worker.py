@@ -98,11 +98,12 @@ def _preparer(session):
 
 
 def _message(exc):
-    if getattr(exc, "mcp_detail", None):
-        return exc.mcp_detail["message"]
-    if isinstance(exc, (ValueError, frappe.ValidationError)):
-        return str(exc)[:1000]
-    return type(exc).__name__ + ". Consulter le diagnostic serveur ; aucune publication effectuée."
+    message = (getattr(exc, "mcp_detail", None) or {}).get("message")
+    if not message and isinstance(exc, (ValueError, frappe.ValidationError)):
+        message = str(exc)
+    if message and message.strip():
+        return message.strip()[:1000]
+    return type(exc).__name__ + ". Consulter le diagnostic serveur."
 
 
 def publier(session):

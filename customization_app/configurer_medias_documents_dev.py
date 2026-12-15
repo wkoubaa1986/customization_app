@@ -6,6 +6,9 @@ UTILISATEUR = "assistant.chatgpt@aquaworld.local"
 DROITS = {
     "Item": ("read", "write"),
     "Brand": ("read",),
+    # Le studio liste les manuels et les en-têtes même si le dossier n’en utilise aucun.
+    "Manuel Article": ("read",),
+    "Letter Head": ("read",),
     "Dossier Produit": ("read", "write", "create"),
     "Document Produit": ("read", "write", "create"),
 }
@@ -34,7 +37,7 @@ def executer():
     if not frappe.db.exists("Role", ROLE):
         frappe.get_doc({"doctype": "Role", "role_name": ROLE, "desk_access": 0}).insert()
     for doctype, droits in DROITS.items():
-        if not frappe.db.exists("Custom DocPerm", {"parent": doctype, "role": ROLE, "permlevel": 0}):
+        if not frappe.db.exists("Custom DocPerm", {"parent": doctype, "role": ROLE, "permlevel": 0, "if_owner": 0}):
             add_permission(doctype, ROLE, 0, ptype="read")
         for droit in droits:
             update_permission_property(doctype, ROLE, 0, droit, 1)

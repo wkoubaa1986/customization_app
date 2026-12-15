@@ -140,6 +140,56 @@ class TestLecturesDirectes(unittest.TestCase):
             lire.assert_called_once()
 
 
+class TestErreursSession(unittest.TestCase):
+    def test_refus_manuel_article_depuis_les_deux_serveurs_et_les_deux_sites(self):
+        from customization_app.sessions_articles import runner, worker
+        from customization_app import mcp_dev
+        session = frappe._dict(name="AS-" + "0" * 24, etat="Ouverte", site_session="articles-as-recette")
+        flags = frappe._dict(error_message="No permission for Manuel Article")
+        def simuler_rpc(cmd, input, **options):
+            import json
+            args = json.loads(input)
+            self.assertEqual(args["operation"], "tool" if args.get("session") else "read_tool")
+            return Mock(stdout=worker.PREFIX + json.dumps(runner.erreur_rpc(frappe.PermissionError(), args)))
+        with patch.object(frappe, "local", frappe._dict(flags=flags)), patch.object(frappe, "_", lambda s: s), \
+                patch.object(frappe, "session", frappe._dict(user="privé")), patch.object(mcp_dev, "actif", return_value=True), \
+                patch.object(worker, "config", return_value=dict(source_site="dev", enabled=True)), \
+                patch.object(mcp.T, "enabled", return_value=True), patch.object(mcp.T, "access"), \
+                patch.object(mcp.T, "load", return_value=session), patch.object(worker, "bench", return_value="/tmp"), \
+                patch.object(worker.subprocess, "run", side_effect=simuler_rpc) as rpc:
+            for serveur, appeler in ((mcp, mcp._appeler), (mcp_dev, mcp_dev.appeler)):
+                for args in ({"dossier": "privé"}, {"dossier": "privé", "session": session.name}):
+                    with self.subTest(serveur=serveur.__name__, copie="session" in args):
+                        requete = {"method": "tools/call", "params": {"name": "documents_produit", "arguments": args}}
+                        reponse = mcp.M.traiter(requete, appeler, serveur.CATALOGUE)["result"]
+                        self.assertTrue(reponse["isError"])
+                        detail = reponse["structuredContent"]
+                        self.assertEqual((detail["error_code"], detail["origine"]), ("PERMISSION_DENIED", "permission"))
+                        self.assertEqual(reponse["content"][0]["text"], detail["message"])
+                        for terme in ("PermissionError", "documents_produit", "Manuel Article"):
+                            self.assertIn(terme, detail["message"])
+                        self.assertNotIn("privé", str(reponse))
+            self.assertEqual(rpc.call_count, 4)
+
+    def test_repli_sans_arguments_ni_diagnostics_internes(self):
+        from customization_app.assistant_editeur_articles import ErreurEdition
+        from customization_app.sessions_articles import runner, worker
+        args = dict(operation="tool", tool="lancer_document_produit", arguments={"action": "privé"})
+        with patch.object(frappe, "local", frappe._dict(flags={"error_message": "No permission for Item privé"})), \
+                patch.object(frappe, "_", lambda s: s):
+            for exc in (frappe.PermissionError("privé"), ValueError("  "), frappe.ValidationError(),
+                        ErreurEdition(" "), RuntimeError("privé")):
+                with self.subTest(exc=exc):
+                    r = runner.erreur_rpc(exc, args)
+                    self.assertIn(type(exc).__name__, r["message"])
+                    self.assertIn(args["tool"], r["message"])
+                    self.assertNotIn("privé", str(r))
+                    self.assertTrue(worker._message(exc).strip())
+            r = runner.erreur_rpc(ErreurEdition("Conflit", code="PUBLICATION_CONFLICT", conflits=["article"]), args)
+            self.assertEqual(r, dict(ok=False, error_code="PUBLICATION_CONFLICT", message="Conflit",
+                                     details={"origine": "connecteur", "conflits": ["article"]}))
+
+
 class TestOutilsGarantie(unittest.TestCase):
     def test_absents_hors_sessions_y_compris_en_combine_dev(self):
         for combine in (False, True):

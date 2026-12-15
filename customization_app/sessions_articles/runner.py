@@ -171,13 +171,16 @@ def _warranty_tool(tool, arguments):
     return sans_numero_prive(fonction(**arguments))
 
 
+LECTURE_SEULE = "Seuls les outils de lecture du catalogue sont admis sur la source."
+
+
 def _read_tool(args):
     from customization_app import mcp_articles as M
 
     # La source vérifie son propre catalogue, jamais un indicateur envoyé par l'appelant.
     tool = args.get("tool")
     if tool not in M.OUTILS_COPIE or M.OUTILS_COPIE[tool][2] is not False:
-        raise frappe.PermissionError("Seuls les outils de lecture du catalogue sont admis sur la source.")
+        raise frappe.PermissionError(LECTURE_SEULE)
     if sandbox.active() or args["user"] == "Guest" or not frappe.db.get_value("User", args["user"], "enabled"):
         raise frappe.PermissionError("Lecture de la source publiée refusée.")
     frappe.set_user(args["user"])
@@ -251,6 +254,27 @@ def execute(args):
     raise ValueError("Opération interne inconnue.")
 
 
+def erreur_rpc(exc, args):
+    from customization_app import mcp_articles as M
+    from customization_app.mcp_chatgpt import diagnostic
+
+    action = args["operation"]
+    if action in ("read_tool", "tool") and args.get("tool") in M.OUTILS_COPIE:
+        action = args["tool"]
+    detail = dict(getattr(exc, "mcp_detail", None) or {})
+    code = detail.pop("error_code", "SESSION_ERROR")
+    message = (detail.pop("message", None) or "").strip()
+    if isinstance(exc, frappe.PermissionError):
+        code = "PERMISSION_DENIED"
+        detail = {"origine": "permission"}
+        message = diagnostic(exc, action)
+        if str(exc) == LECTURE_SEULE:
+            message += " " + LECTURE_SEULE
+    elif not message and isinstance(exc, (ValueError, frappe.ValidationError)):
+        message = str(exc).strip()
+    return {"ok": False, "error_code": code, "details": detail, "message": message or diagnostic(exc, action)}
+
+
 def main():
     args = json.load(sys.stdin)
     source_read = args["operation"] == "read_tool"
@@ -282,11 +306,7 @@ def main():
                     frappe.db.commit()
                 except Exception:
                     frappe.db.rollback()
-        detail = getattr(exc, "mcp_detail", {})
-        response = {"ok": False, "details": {k: v for k, v in detail.items() if k not in {"message", "error_code"}},
-                    "error_code": detail.get("error_code", "SESSION_ERROR"),
-                    "message": detail.get("message") or (str(exc) if isinstance(exc, (ValueError, frappe.ValidationError, frappe.PermissionError))
-                                                        else "Erreur interne de session : " + type(exc).__name__)}
+        response = erreur_rpc(exc, args)
     finally:
         frappe.destroy()
     print("ARTICLES_RESULT:" + json.dumps(response, ensure_ascii=False, default=str))

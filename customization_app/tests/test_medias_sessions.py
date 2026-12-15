@@ -10,6 +10,51 @@ from customization_app.sessions_articles import annulation, fournisseur, medias,
 
 
 class MediasSessions(unittest.TestCase):
+    def test_dossier_complet_droits_du_role_et_filtrage_des_manuels(self):
+        from aquaworld_ia.documents_produit import service as api, couts
+        from customization_app.configurer_medias_documents_dev import DROITS
+
+        dossier = frappe._dict(name="D", article="A", variantes=[], as_dict=lambda: {"name": "D"},
+                               has_permission=lambda droit: droit in DROITS["Dossier Produit"])
+        lus = set()
+        def liste(dt, **options):
+            self.assertIn("read", DROITS[dt])
+            lus.add(dt)
+            if dt == "Manuel Article":
+                self.assertEqual(options["filters"], {"article": ["in", ["A"]]})
+                return [frappe._dict(article="A", titre=t, pdf_source="/private/files/" + t + ".pdf")
+                        for t in ("lisible", "interdit")]
+            return []
+        with patch.object(frappe.local, "flags", frappe._dict(), create=True), \
+                patch.object(frappe, "session", frappe._dict(user="agent")), patch.object(frappe, "only_for"), \
+                patch.object(frappe, "db", Mock()), patch.object(frappe, "get_meta"), \
+                patch.object(frappe, "get_all", return_value=[]), patch.object(frappe, "get_list", side_effect=liste), \
+                patch.object(frappe, "has_permission", side_effect=lambda dt, droit: droit in DROITS[dt]), \
+                patch.object(api, "dossier", return_value=dossier), patch.object(api.C, "contexte", return_value={}), \
+                patch.object(api.C, "lien_woocommerce", return_value={}), patch.object(couts, "bilan", return_value={}), \
+                patch.object(api.C, "fichier_lisible", side_effect=[True, frappe.PermissionError()]) as verifier:
+            resultat = medias.appeler("documents_produit", {"dossier": "D"})
+        self.assertEqual(lus, {"Item", "Document Produit", "Manuel Article", "Letter Head", "Brand"})
+        self.assertEqual(verifier.call_count, 2)
+        self.assertEqual([s["nom"] for s in resultat["sources_disponibles"]], ["lisible"])
+        self.assertFalse(resultat["peut_creer_entete"] or resultat["peut_creer_marque"])
+
+    def test_suivi_refus_du_worker_natif_et_du_lot(self):
+        from aquaworld_ia.documents_produit import traitement
+        db = Mock()
+        db.get_value.return_value = "jeton"
+        with patch.object(frappe, "db", db), patch.object(frappe, "session", frappe._dict(user="agent")), \
+                patch.object(frappe, "set_user"), patch.object(frappe, "log_error"), patch.object(frappe, "get_traceback"), \
+                patch.object(traitement.API, "dossier", side_effect=frappe.PermissionError()), \
+                patch.object(traitement, "_progres") as suivi:
+            traitement.executer("D", "jeton", "pdf", utilisateur="agent")
+            medias.documents.executer_lot("D", "jeton", ["A"], utilisateur="agent")
+            self.assertEqual(suivi.call_count, 2)
+            for appel, action in zip(suivi.call_args_list, ("pdf", "generer_fiches_techniques")):
+                self.assertIn("PermissionError", appel.args[2])
+                self.assertIn(action, appel.args[2])
+                self.assertEqual(appel.args[3:], (100, "Échec"))
+
     def test_historiques_et_session_obligatoire_pour_modifier_les_medias(self):
         media = set(mcp.OUTILS_MEDIAS)
         with patch.object(mcp_dev, "actif", return_value=False), patch.object(mcp.T, "enabled", return_value=False):
@@ -84,6 +129,24 @@ class MediasSessions(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     medias.traiter(method, session, action="fiche")
             client.assert_not_called()
+
+    def test_echec_avant_le_traitement_type_et_outil_sans_configuration(self):
+        from aquaworld_ia.documents_produit import traitement
+        db = Mock()
+        db.get_value.return_value = "jeton"
+        with patch.object(medias.sandbox, "active", return_value=True), patch.object(frappe, "db", db), \
+                patch.object(frappe, "conf", frappe._dict(articles_session_id="S")), patch.object(frappe, "flags", frappe._dict()), \
+                patch.object(medias.sandbox, "ensure_catalogue_open"), patch.object(traitement, "_progres") as suivi, \
+                patch.object(fournisseur, "client_document", side_effect=ValueError("privé")):
+            for method, nom in ((medias.LOT, "generer_fiches_techniques"), (medias.NATIF, "lancer_document_produit")):
+                with self.assertRaises(ValueError):
+                    medias.traiter(method, "S", name="D", action="fiche", token="jeton")
+                message = suivi.call_args.args[2]
+                self.assertIn("ValueError", message)
+                self.assertIn(nom, message)
+                self.assertNotIn("privé", message)
+                self.assertFalse(frappe.flags.articles_document_job)
+            self.assertEqual(suivi.call_count, 2)
 
     def test_inverse_pdf_et_dossier_conservent_les_references_externes(self):
         docs = {"Document Produit": {"V": {"name": "V", "dossier": "D", "pdf": "/private/files/f"}},

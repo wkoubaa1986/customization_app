@@ -71,14 +71,18 @@ def references_catalogue(cursor, connues):
                    (types, types))
     champs = cursor.fetchall()
     enfants = {option for dt, _, ft, option in champs if dt in CATALOGUE and ft in types_enfants and option}
-    tables = set(CATALOGUE) | enfants | {"Design Emballage Variante", "Comment"}
-    attaches = {(dt, champ) for dt, champ, ft, _ in champs if ft in types_pieces} | {("Item", "image")}
+    tables = set(CATALOGUE) | enfants | {"Design Emballage Variante", "Comment", "Manuel Article"}
+    attaches = {(dt, champ) for dt, champ, ft, _ in champs if ft in types_pieces} | {
+        ("Item", "image"), ("Manuel Article", "pdf_source")}
     cursor.execute("""SELECT table_name, column_name FROM information_schema.columns
                       WHERE table_schema=DATABASE() AND table_name IN %s AND data_type IN
                       ('char','varchar','tinytext','text','mediumtext','longtext','json','enum','set')
                       ORDER BY table_name, ordinal_position""", (tuple("tab" + t for t in sorted(tables)),))
     colonnes = defaultdict(list)
     for table, champ in cursor.fetchall():
+        # Le studio propose le PDF source, sans les traductions ni les autres pièces du manuel.
+        if table == "tabManuel Article" and champ != "pdf_source":
+            continue
         colonnes[table].append(champ)
 
     references, designs = set(), set()

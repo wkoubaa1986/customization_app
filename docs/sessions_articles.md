@@ -113,6 +113,10 @@ Après l’ouverture, lire `private/articles-session/mesures.json` dans le nouve
 
 ### Photos et Documents produit
 
+Le compte MCP Articles utilise le rôle `Assistant Articles`. Sur la source de production, prévoir pour ce compte un rôle dédié avec lecture et écriture sur `Item`, lecture, création et écriture sur `Dossier Produit` et `Document Produit`, et lecture seule sur `Brand`, `Manuel Article` et `Letter Head`. Aucun droit d’administration ou de validation humaine n’est nécessaire. Le studio charge les listes de manuels et d’en-têtes même lorsque le dossier est vide. Filtrer silencieusement les manuels ferait disparaître des sources proposées à la rédaction. Chaque fichier reste soumis au contrôle de lecture du studio.
+
+Une nouvelle copie reprend les droits de la source à sa création et conserve les PDF du champ `Manuel Article.pdf_source`. Les autres pièces du manuel ne sont copiées que si le catalogue les utilise aussi. Les copies déjà ouvertes gardent leurs propres droits et fichiers. En cas de refus, le MCP indique `PERMISSION_DENIED`, le nom de l’outil et le type de document quand Frappe permet de l’identifier sans divulguer de données privées.
+
 Dans une nouvelle copie, `ajouter_images_article` et `definir_image_principale` préparent les photos. `preparer_dossier_produit`, `generer_fiches_techniques`, `corriger_document_produit` et `lancer_document_produit` utilisent les droits et les validations du studio. Suivre le dossier avec `suivre_documents_produit`. La revue attend la fin des traitements et donne le nom et la taille des fichiers. Les opérations portent sur les versions, leurs tables et leurs pièces privées. `telecharger_document_produit` renvoie le PDF de la copie pour relecture. Le reçu permet de contrôler ses octets à l’annulation.
 
 Pour une génération IA autorisée, renseigner dans `articles_sessions` le nom DNS exact du fournisseur dans `document_ai_host` et le chemin absolu d’un fichier privé (0600) contenant uniquement la clé dédiée dans `document_ai_key_file`. Le worker sait appeler un fournisseur compatible OpenAI Chat Completions en HTTPS sur le port 443, au chemin `/v1/chat/completions`. La requête et chaque destination sont contrôlées dans le client du traitement. Seul le chemin de la clé est transmis à la copie. Le suivi de consommation natif s’effectue dans sa base. L’aperçu, la correction d’une version et la composition locale de son PDF fonctionnent sans fournisseur. La publication transfère les octets déjà relus et n’engage aucun nouvel appel IA.
@@ -128,6 +132,14 @@ Après une coupure de worker en état `Publication`, relancer le même outil ave
 Les synchronisations externes après commit ont leur propre suivi. En cas de publication incertaine, garder le mode sessions activé et contrôler le reçu ERPNext avant de vérifier WooCommerce. Hors sessions et hors combiné DEV, le connecteur Articles annonce la version historique 1.0.0 et reconnaît les 23 outils de `17c9c96`, avec leurs schémas historiques. Les outils étendus hors sessions exigent les deux réglages du combiné DEV. Avec les sessions actives, le processus source contrôle chaque lecture avec son propre catalogue et refuse tout outil d’écriture sur cette voie. Les deux outils de définition de Custom Fields indiquent qu’une migration de schéma distincte est requise.
 
 ## Recette sur DEV
+
+Pour les médias sur `mysite.localhost`, un responsable peut rétablir les droits du rôle `Medias Documents MCP DEV` après restauration avec la commande suivante, depuis `frappe-bench`. Elle exige le mode développeur et le catalogue MCP DEV actif.
+
+```sh
+bench --site mysite.localhost execute customization_app.configurer_medias_documents_dev.retablir_apres_restauration
+```
+
+Depuis `frappe-bench/sites`, avec `ARTICLES_TEST_DB_ADMIN_FILE` défini, lancer `../env/bin/python ../apps/customization_app/customization_app/tests/check_fiche_technique_mcp_dev.py`. Cette recette utilise le compte MCP DEV sur AP-P ou son parent et une copie neuve. Deux rédactions passent par un fournisseur factice intercepté avant le réseau. Les tâches sont exécutées sur la connexion de la copie. Le test vérifie les PDF, le refus d’approbation du compte technique, l’approbation simulée avec un compte distinct, la publication locale et le téléchargement à l’identique. Les fichiers publiés vont dans un répertoire temporaire. La recette annule les transactions puis supprime sa propre copie.
 
 Depuis `frappe-bench/sites`, lancer `../env/bin/python ../apps/customization_app/customization_app/tests/check_lectures_directes_dev.py`. Le script simule une session en revue pour vérifier le refus et la reprise, puis effectue neuf lectures réelles de `mysite.localhost` et vérifie le refus d’écriture par le serveur et par le processus source. Il fonctionne en lecture seule, sans provisionnement et sans consulter les sessions réelles.
 

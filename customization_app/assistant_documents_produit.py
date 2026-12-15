@@ -348,7 +348,8 @@ def executer_lot(dossier, token, codes, generer_pdf=1, forcer=0, utilisateur=Non
         frappe.db.rollback()
         frappe.log_error(title="Lot fiches MCP : " + dossier, message=frappe.get_traceback())
         if frappe.db.get_value("Dossier Produit", dossier, "token_traitement") == token:
-            T._progres(dossier, token, (str(e) + (" · Versions conservées : " + ", ".join(resultats) if resultats else ""))[:1500], 100, "Échec")
+            suffixe = " · Versions conservées : " + ", ".join(resultats) if resultats else ""
+            T._progres(dossier, token, (T.message_echec(e, "generer_fiches_techniques") + suffixe)[:1500], 100, "Échec")
     finally:
         frappe.set_user(precedent)
 

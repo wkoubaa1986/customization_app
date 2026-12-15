@@ -51,7 +51,20 @@ class TestMCP(unittest.TestCase):
         self.assertTrue(r["isError"])
         self.assertEqual(r["structuredContent"]["error_code"], "PERMISSION_DENIED")
         self.assertIn("Assistant Articles", r["content"][0]["text"])
+        self.assertIn("PermissionError", r["content"][0]["text"])
+        self.assertIn("moi", r["content"][0]["text"])
         self.assertEqual(r["structuredContent"]["message"], r["content"][0]["text"])
+
+    def test_aucun_message_vide_meme_avec_detail_structure(self):
+        from customization_app.assistant_editeur_articles import ErreurEdition
+        for exc in (ErreurEdition("  "), frappe.ValidationError(""), M.ArgumentsInvalides("  "), frappe.TimestampMismatchError()):
+            with self.subTest(exc=exc):
+                r = traiter({"method": "tools/call", "params": {"name": "moi"}},
+                            MagicMock(side_effect=exc))["result"]
+                texte = r["content"][0]["text"]
+                self.assertIn(type(exc).__name__, texte)
+                self.assertIn("moi", texte)
+                self.assertEqual(r["structuredContent"]["message"], texte)
 
     def test_erreur_interne_ne_divulgue_pas_le_secret(self):
         with self.assertLogs(M.__name__, level="ERROR") as log:

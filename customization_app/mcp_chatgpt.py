@@ -55,22 +55,41 @@ def executer(fn, arguments):
     return fn(**args)
 
 
+def diagnostic(exc, action):
+    """Action du catalogue uniquement. Les drapeaux Frappe peuvent contenir des noms et des données privées."""
+    if not isinstance(exc, frappe.PermissionError):
+        return f"{type(exc).__name__} · Échec de l’action « {action} »."
+    cible = ""
+    # has_permission(..., throw=True) lève sans texte. Ne reconnaître que le
+    # message générique du DocType, jamais celui d’un document individuel.
+    indication = getattr(frappe.local, "flags", {}).get("error_message")
+    if indication:
+        modele = frappe._("No permission for {0}")
+        for dt in ("Manuel Article", "Letter Head", "Dossier Produit", "Document Produit", "Item", "Brand", "File"):
+            if indication == modele.format(frappe._(dt)):
+                cible = f" sur « {dt} »"
+                break
+    return f"PermissionError · Accès refusé{cible} pendant l’action « {action} »."
+
+
 def _erreur_outil(exc, nom):
     if getattr(exc, "mcp_detail", None):
         detail = dict(exc.mcp_detail, outil=nom)
+        if not (detail.get("message") or "").strip():
+            detail["message"] = diagnostic(exc, nom)
         return {"content": [{"type": "text", "text": detail["message"]}], "structuredContent": detail, "isError": True}
     if isinstance(exc, frappe.PermissionError):
         code = "PERMISSION_DENIED"
         message = str(exc).strip() or (
-            "Accès refusé par ERPNext. Faire vérifier les rôles du compte technique sur le site connecté ; "
-            "les outils articles exigent le rôle Assistant Articles. Aucune écriture conservée.")
+            diagnostic(exc, nom) + " Vérifier les rôles du compte. Les outils articles exigent le rôle Assistant Articles.")
     elif isinstance(exc, ArgumentsInvalides):
-        code, message = "INVALID_ARGUMENT", str(exc)
+        code, message = "INVALID_ARGUMENT", str(exc).strip() or diagnostic(exc, nom)
     elif isinstance(exc, frappe.TimestampMismatchError):
-        code, message = "CONFLICT", "La fiche a été modifiée depuis sa lecture. Relire la fiche et refaire l'aperçu."
+        code = "CONFLICT"
+        message = diagnostic(exc, nom) + " La fiche a changé depuis sa lecture. Relire la fiche et refaire l’aperçu."
     elif isinstance(exc, (frappe.ValidationError, frappe.DoesNotExistError)):
         code = "VALIDATION_ERROR"
-        message = str(exc).strip() or "ERPNext a refusé cette opération. Vérifier les valeurs et les références fournies."
+        message = str(exc).strip() or diagnostic(exc, nom) + " Vérifier les valeurs et les références fournies."
     else:
         code = "INTERNAL_ERROR"
         reference = uuid.uuid4().hex[:12]
@@ -78,9 +97,11 @@ def _erreur_outil(exc, nom):
         frames = [(f.filename.rsplit("/", 1)[-1], f.lineno, f.name)
                   for f in traceback.extract_tb(exc.__traceback__)]
         logging.getLogger(__name__).error("MCP %s outil=%s exception=%s trace=%s", reference, nom, type(exc).__name__, frames)
-        message = "Erreur interne ERPNext. Référence de diagnostic : " + reference + ". Aucune écriture conservée."
+        message = diagnostic(exc, nom) + " Référence de diagnostic ERPNext " + reference + ". Aucune écriture conservée."
     detail = {"error_code": code, "message": message, "outil": nom,
               "origine": "permission" if code == "PERMISSION_DENIED" else "concurrence" if code == "CONFLICT" else "erpnext" if code == "VALIDATION_ERROR" else "connecteur"}
+    if isinstance(exc, frappe.PermissionError):
+        detail["exception"] = type(exc).__name__
     return {"content": [{"type": "text", "text": message}], "structuredContent": detail, "isError": True}
 
 

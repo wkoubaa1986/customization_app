@@ -62,13 +62,17 @@ def traiter(traitement, session, **kwargs):
     try:
         with fournisseur.client_document(frappe.conf.get("articles_document_ai") or {}) if ia else nullcontext():
             return frappe.get_attr(traitement)(**kwargs)
-    except Exception:
+    except Exception as exc:
         # Une erreur de configuration précède le suivi d'erreur du worker natif.
         frappe.db.rollback()
         name = kwargs.get("dossier") or kwargs.get("name")
         if frappe.db.get_value("Dossier Produit", name, "token_traitement") == kwargs["token"]:
             from aquaworld_ia.documents_produit.traitement import _progres
-            _progres(name, kwargs["token"], "Traitement interrompu. Vérifier la configuration IA de la copie.", 100, "Échec")
+            outil = "generer_fiches_techniques" if traitement == LOT else "lancer_document_produit"
+            message = f"{type(exc).__name__} · Traitement interrompu pendant « {outil} »."
+            if ia:
+                message += " Vérifier la configuration IA de la copie."
+            _progres(name, kwargs["token"], message, 100, "Échec")
         raise
     finally:
         frappe.flags.articles_document_job = False
