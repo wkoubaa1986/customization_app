@@ -1,4 +1,4 @@
-"""Passage des seuls travaux Documents produit du MCP au worker de la copie."""
+"""Lecture des médias du catalogue et préparation des Documents produit dans la copie."""
 import base64
 from contextlib import nullcontext
 from unittest.mock import patch
@@ -18,6 +18,16 @@ def appeler(nom, arguments):
     from customization_app.mcp_chatgpt import executer
     frappe.only_for(("Assistant Articles", "Item Manager", "System Manager"))
     module = photos if nom in photos.OUTILS else documents
+    if module.OUTILS[nom][2]:
+        return _modifier(getattr(module, nom), arguments)
+    result = executer(getattr(module, nom), arguments)
+    if isinstance(result, FichierMCP):
+        return {"informations": result.informations, "blob": base64.b64encode(result.contenu).decode("ascii")}
+    return result
+
+
+def _modifier(fonction, arguments):
+    from customization_app.mcp_chatgpt import executer
     enqueue = frappe.enqueue
 
     def programmer(method, **kwargs):
@@ -29,16 +39,15 @@ def appeler(nom, arguments):
     frappe.flags.articles_document_tool = True
     try:
         with patch.object(frappe, "enqueue", programmer):
-            result = executer(getattr(module, nom), arguments)
+            return executer(fonction, arguments)
     finally:
         frappe.flags.articles_document_tool = previous
-    if isinstance(result, FichierMCP):
-        return {"informations": result.informations, "blob": base64.b64encode(result.contenu).decode("ascii")}
-    return result
 
 
 def fichier_mcp(result, session):
-    infos = dict(result["informations"], session=session, environnement="SESSION DEV")
+    infos = dict(result["informations"], environnement="Source publiée")
+    if session:
+        infos.update(session=session, environnement="Session " + session)
     return FichierMCP(base64.b64decode(result["blob"], validate=True), infos["nom_fichier"],
                       infos["uri"], infos["mime_type"], infos)
 

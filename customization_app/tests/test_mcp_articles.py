@@ -39,6 +39,107 @@ class TestContratArticles(unittest.TestCase):
             self.assertNotIn("approuver", schemas)
 
 
+class TestLecturesDirectes(unittest.TestCase):
+    def test_schemas_et_routage_de_tout_le_catalogue(self):
+        from customization_app.sessions_articles import worker
+        doc = frappe._dict(name="AS-" + "a" * 24, etat="En revue")
+        self.enterContext(patch.object(frappe.local, "site", "dev", create=True))
+        self.enterContext(patch.object(mcp.mcp_dev.A, "moi", autospec=True, return_value={"utilisateur": "lecteur"}))
+        with patch.object(mcp.T, "enabled", return_value=True), patch.object(mcp.mcp_dev, "actif", return_value=True), \
+                patch.object(frappe, "session", frappe._dict(user="lecteur")), patch.object(frappe, "throw", side_effect=ValueError), \
+                patch.object(mcp.T, "access") as acces, patch.object(mcp.T, "load", return_value=doc) as load, \
+                patch.object(worker, "source_rpc", return_value={"source": True}) as source, \
+                patch.object(mcp.T, "call_worker", return_value={"anomalies": []}) as copie:
+            for serveur, appeler in ((mcp, mcp._appeler), (mcp.mcp_dev, mcp.mcp_dev.appeler)):
+                outils = {o["name"]: o for o in serveur.liste()}
+                exclus = mcp.T.OUTILS_NON_TRANSFERABLES | {"definir_garantie"} if serveur is mcp.mcp_dev else set()
+                self.assertEqual(mcp.OUTILS_COPIE.keys() - outils.keys(), exclus)
+                for nom, (_, _, ecriture, _) in mcp.OUTILS_COPIE.items():
+                    if nom in exclus:
+                        continue
+                    with self.subTest(serveur=serveur.__name__, nom=nom):
+                        for mock in (acces, source, load, copie):
+                            mock.reset_mock()
+                        self.assertIn(nom, serveur.CATALOGUE["outils"])
+                        schema = outils[nom]["inputSchema"]
+                        self.assertIn("session", schema["properties"])
+                        self.assertEqual("session" in schema["required"], ecriture)
+                        self.assertEqual(outils[nom]["annotations"]["readOnlyHint"], not ecriture)
+                        if ecriture:
+                            with self.assertRaises(ValueError):
+                                appeler(nom, {})
+                            source.assert_not_called()
+                            copie.assert_not_called()
+                            load.assert_not_called()
+                            continue
+                        publie = appeler(nom, {})
+                        self.assertEqual(publie["environnement"], "Source publiée")
+                        self.assertEqual(publie["resultat"], {"source": True})
+                        self.assertNotIn("session", publie)
+                        if nom == "moi" and serveur is mcp.mcp_dev:
+                            self.assertEqual((publie["site"], publie["utilisateur"]), ("dev", "lecteur"))
+                            self.assertIn("chercher_client", publie["actions"])
+                        acces.assert_called_once()
+                        load.assert_not_called()
+                        copie.assert_not_called()
+                        source.assert_called_once_with("read_tool", tool=nom, arguments={}, user="lecteur")
+                        reponse = appeler(nom, {"session": doc.name})
+                        self.assertEqual(reponse["environnement"], "Session " + doc.name)
+                        self.assertEqual(reponse["session"], doc.name)
+                        load.assert_called_once_with(doc.name, lock=True)
+                        copie.assert_called_once_with(doc, "tool", tool=nom, arguments={}, writing=False, user="lecteur")
+                        source.assert_called_once()
+
+    def test_ni_repli_sur_session_invalide_ni_lecture_sans_droits(self):
+        from customization_app.sessions_articles import worker
+        with patch.object(mcp.T, "enabled", return_value=True), patch.object(frappe, "throw", side_effect=ValueError), \
+                patch.object(mcp.T, "access", side_effect=frappe.PermissionError), patch.object(worker, "source_rpc") as source, \
+                patch.object(mcp.T, "call_worker") as copie:
+            for valeur in ("", None):
+                with self.assertRaises(ValueError):
+                    mcp._appeler("chercher_article", {"session": valeur})
+            for args in ({}, {"session": "AS-" + "a" * 24}):
+                with self.assertRaises(frappe.PermissionError):
+                    mcp._appeler("chercher_article", args)
+            source.assert_not_called()
+            copie.assert_not_called()
+
+    def test_rpc_refuse_toutes_les_ecritures_meme_si_annoncees_comme_lectures(self):
+        from customization_app.sessions_articles import runner, medias
+        interdits = {nom for nom, spec in mcp.OUTILS_COPIE.items() if spec[2]} | set(mcp.T.OUTILS) | {"inconnu"}
+        with patch.object(frappe, "set_user") as ident, patch.object(mcp, "_appeler_direct") as direct, \
+                patch.object(medias, "appeler") as media, patch.object(runner, "_warranty_tool") as garantie:
+            for nom in interdits:
+                with self.subTest(nom=nom), self.assertRaises(frappe.PermissionError):
+                    runner.execute(dict(operation="read_tool", tool=nom, writing=False, user="auteur", arguments={}))
+            for mock in (ident, direct, media, garantie):
+                mock.assert_not_called()
+
+    def test_site_source_avec_sessions_garde_le_verrou_des_appels_directs_et_les_roles(self):
+        from customization_app.sessions_articles import runner, sandbox
+        args = dict(operation="read_tool", tool="chercher_article", user="lecteur", arguments={"texte": "sel"})
+        db = Mock()
+        db.get_value.return_value = True
+        with patch.object(mcp.T, "enabled", return_value=True), patch.object(sandbox, "active", return_value=False), \
+                patch.object(frappe, "db", db), patch.object(frappe, "set_user") as ident, \
+                patch.object(frappe, "flags", frappe._dict()), patch.object(frappe, "throw", side_effect=frappe.PermissionError), \
+                patch.object(frappe, "only_for") as role, patch.object(mcp.R, "chercher_article", autospec=True, return_value=[]) as lire:
+            for transaction, rpc in ((False, False), (True, False), (False, True)):
+                frappe.flags.update(read_only=transaction, articles_source_read=rpc)
+                with self.assertRaises(frappe.PermissionError):
+                    mcp._appeler_direct("chercher_article", {})
+            lire.assert_not_called()
+            frappe.flags.update(read_only=True, articles_source_read=True)
+            self.assertEqual(runner.execute(args), [])
+            ident.assert_called_once_with("lecteur")
+            role.assert_called_once_with((mcp.R.ROLE, "System Manager"), message=True)
+            lire.assert_called_once_with(texte="sel")
+            role.side_effect = frappe.PermissionError
+            with self.assertRaises(frappe.PermissionError):
+                runner.execute(args)
+            lire.assert_called_once()
+
+
 class TestOutilsGarantie(unittest.TestCase):
     def test_absents_hors_sessions_y_compris_en_combine_dev(self):
         for combine in (False, True):
@@ -62,7 +163,7 @@ class TestOutilsGarantie(unittest.TestCase):
             self.assertIn("session", outils["definir_garantie"]["inputSchema"]["required"])
             self.assertFalse(outils["definir_garantie"]["annotations"]["readOnlyHint"])
             self.assertEqual(mcp._appeler("voir_garantie", {"article": "A"})["resultat"], {"article": "A"})
-            source.assert_called_once_with("published_warranty", user="lecteur", arguments={"article": "A"})
+            source.assert_called_once_with("read_tool", tool="voir_garantie", user="lecteur", arguments={"article": "A"})
             acces.assert_called_once()
 
     def test_routage_dans_la_copie_et_gel_des_ecritures(self):
@@ -106,7 +207,7 @@ class TestOutilsGarantie(unittest.TestCase):
         from customization_app.sessions_articles import runner, sandbox
         db = Mock()
         db.get_value.side_effect = (False, True)
-        args = dict(operation="published_warranty", user="lecteur", arguments={"article": "A"})
+        args = dict(operation="read_tool", tool="voir_garantie", user="lecteur", arguments={"article": "A"})
         with patch.object(sandbox, "active", return_value=False), patch.object(frappe, "db", db), \
                 patch.object(frappe, "set_user") as ident, patch.object(frappe, "only_for") as droit, \
                 patch.object(garanties, "voir_garantie", autospec=True, return_value={"article": "A"}) as lire:
@@ -156,7 +257,7 @@ class TestOutilDetecteur(unittest.TestCase):
                     {"proposition": proposition}, {"proposition": "décision humaine"}]}) as copie:
             for appeler in (mcp._appeler, mcp.mcp_dev.appeler):
                 self.assertEqual(appeler(self.nom, args)["environnement"], "Source publiée")
-                source.assert_called_with("catalogue_audit", user="lecteur", arguments=args)
+                source.assert_called_with("read_tool", tool=self.nom, user="lecteur", arguments=args)
                 self.assertEqual(appeler(self.nom, dict(session="S", **args))["session"], "S")
                 self.assertEqual(proposition["arguments"]["session"], "S")
                 copie.assert_called_with(doc, "tool", tool=self.nom, arguments=args, user="lecteur", writing=False)
@@ -165,7 +266,7 @@ class TestOutilDetecteur(unittest.TestCase):
     def test_lecture_source_refuse_compte_desactive_copie_et_absence_de_role(self):
         from customization_app.sessions_articles import runner, sandbox
         from customization_app import lecture_detecteur_catalogue as lecture
-        args = dict(operation="catalogue_audit", user="lecteur", arguments={})
+        args = dict(operation="read_tool", tool=self.nom, user="lecteur", arguments={})
         for est_copie, actif, role in ((True, True, True), (False, False, True), (False, True, False)):
             db = Mock()
             db.get_value.return_value = actif
@@ -178,11 +279,12 @@ class TestOutilDetecteur(unittest.TestCase):
                 self.assertEqual(ident.call_count, int(not est_copie and actif))
                 lecture_tables.assert_not_called()
 
-    def test_worker_audit_source_et_copie_en_transaction_lecture_seule(self):
+    def test_lectures_source_et_audit_copie_en_transaction_lecture_seule(self):
         import io
         import json
         from customization_app.sessions_articles import runner
-        for operation, tool in (("catalogue_audit", None), ("tool", self.nom)):
+        for operation, tool in (("read_tool", self.nom), ("read_tool", "chercher_article"),
+                                ("read_tool", "voir_garantie"), ("tool", self.nom)):
             for erreur in (False, True):
                 db = Mock()
                 args = dict(site="dev", operation=operation, tool=tool)
@@ -194,5 +296,7 @@ class TestOutilDetecteur(unittest.TestCase):
                         patch("builtins.print"):
                     runner.main()
                     db.begin.assert_called_once_with(read_only=True)
+                    self.assertTrue(frappe.flags.read_only)
+                    self.assertEqual(frappe.flags.articles_source_read, operation == "read_tool")
                     db.commit.assert_not_called()
                     journal.assert_not_called()

@@ -136,7 +136,8 @@ class TestAnnulation(unittest.TestCase):
     def test_preparer_exige_le_validateur_et_ne_publie_pas(self):
         review = self.source_simulee()
         original = frappe._dict(etat="Publiee", result_json="{}", titre="Test", site_source="source", review_hash="initial")
-        self.db.exists.return_value = False
+        self.enterContext(patch.object(frappe, "session", frappe._dict(user="Responsable")))
+        self.db.get_values.return_value = []
         with patch.object(service, "reviewer", side_effect=PermissionError), patch.object(service, "load") as load:
             with self.assertRaises(PermissionError):
                 service.preparer_annulation_publication(self.source)
@@ -151,6 +152,25 @@ class TestAnnulation(unittest.TestCase):
             self.assertEqual(fields["review_hash"], plan.review_hash(review))
             doc.return_value.insert.assert_called_once_with(ignore_permissions=True, set_name=self.id)
             enqueue.assert_not_called()
+
+    def test_plafond_avant_nouvelle_annulation_mais_pas_au_rejeu(self):
+        review = self.source_simulee()
+        original = frappe._dict(etat="Publiee", result_json="{}", titre="Test", site_source="source", review_hash="initial")
+        inverse = frappe._dict(name=self.id, etat="En revue", titre="Annulation", review_json=plan.canonical(review))
+        self.db.get_values.return_value = [frappe._dict(inverse, name="AS-" + "f" * 24)]
+        with patch.object(frappe, "session", frappe._dict(user="Responsable")), patch.object(service, "reviewer"), \
+                patch.object(service, "load", side_effect=[original, original, inverse]), patch.object(service, "get_url", str), \
+                patch.object(service, "_inverse_review", return_value=review) as verifier, patch.object(service, "view") as view:
+            with self.assertRaises(ErreurEdition) as refus:
+                service.preparer_annulation_publication(self.source)
+            self.assertEqual(refus.exception.mcp_detail["error_code"], "ACTIVE_SESSION_LIMIT")
+            self.assertNotIn("reprendre_session_articles", str(refus.exception))
+            verifier.assert_not_called()
+            self.db.get_value.side_effect = None
+            self.db.get_value.return_value = self.id
+            service.preparer_annulation_publication(self.source)
+            view.assert_called_once_with(inverse, details=True)
+            self.db.get_values.assert_called_once()
 
     def test_reference_exclue_par_delete_doc_bloque_aussi_la_suppression(self):
         # ToDo est normalement détaché par Frappe. Une telle référence doit conserver le document.

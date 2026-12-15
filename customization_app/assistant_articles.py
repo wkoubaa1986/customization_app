@@ -259,7 +259,9 @@ def url_acceptable(url: str) -> bool:
 
 def _acces():
     from customization_app.sessions_articles.service import enabled
-    if enabled() and not frappe.flags.articles_session_publication:
+    # Le processus RPC de lecture peut viser le site qui coordonne lui-même les sessions.
+    if enabled() and not frappe.flags.articles_session_publication and not (
+            frappe.flags.read_only and frappe.flags.articles_source_read):
         frappe.throw("Le catalogue doit être utilisé dans une session Articles isolée.", frappe.PermissionError)
     frappe.only_for((ROLE, "System Manager"), message=True)
 

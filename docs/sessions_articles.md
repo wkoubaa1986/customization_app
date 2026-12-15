@@ -4,14 +4,16 @@ Cette extension ajoute au MCP Articles un espace de travail isolé par session. 
 
 ## Parcours utilisateur
 
-1. ChatGPT appelle `ouvrir_session_articles` une fois par travail. Une clé `demande` permet de reprendre le même appel sans créer deux copies.
+Pour une recherche, une fiche, un tarif, une photo ou toute autre lecture du catalogue, omettre `session`. L’outil consulte la **Source publiée** sous les droits de l’appelant, en transaction de lecture seule. Il ne crée aucune copie. Pour voir les changements en cours, fournir l’identifiant de la copie. Le champ `environnement` indique alors **Session AS-…**, y compris dans les métadonnées des PDF. Un identifiant invalide entraîne un refus.
+
+1. Avant toute ouverture, ChatGPT appelle `mes_sessions_articles`. Il continue dans la session ouverte du travail en cours. Si elle est en revue, il peut attendre la validation humaine ou la reprendre avec `reprendre_session_articles` pour la corriger. Il ouvre une copie avec `ouvrir_session_articles` uniquement pour une modification et en l’absence de session active. Rejouer la même clé `demande` retrouve la session initiale.
 2. Le worker crée une nouvelle base MariaDB et y importe les données métier et les fichiers du catalogue. L'état passe de `Preparation` à `Ouverte`. La date de copie et le nom de la source restent visibles.
-3. Les outils métier exigent l'identifiant `session`. Le renommage du code, les champs, tables, prix et promotions restent dans cette copie. Le lien « Ouvrir la copie ERPNext » donne accès au Desk avec les droits de l'utilisateur copiés depuis la source.
+3. Les outils de modification exigent l'identifiant `session`, y compris pour un aperçu. Le renommage du code, les champs, tables, prix et promotions restent dans cette copie. Le lien « Ouvrir la copie ERPNext » donne accès au Desk avec les droits de l'utilisateur copiés depuis la source.
 4. `preparer_revue_articles` fige les écritures. La page `/sessions-articles` affiche les changements avant/après et les renommages. Une carte MCP Apps fournit également l'état et les liens dans les hôtes compatibles.
 5. Un compte ERPNext humain avec le rôle `System Manager` valide l'empreinte exacte du lot depuis la page de revue. Les comptes techniques du connecteur ne peuvent pas approuver ; aucun outil MCP d'approbation n'est exposé.
 6. `publier_session_articles` applique uniquement ce lot, par les méthodes natives ERPNext et avec les permissions du validateur. La base de production n'est jamais remplacée par la copie.
 
-Un travail réutilise sa session pour tous ses appels. Un nouveau travail ouvre une nouvelle copie ; il ne faut pas créer une copie pour chaque lecture d'article.
+Par défaut, chaque utilisateur ERPNext peut avoir **une session active**. La préparation, la revue, la publication en cours, les erreurs et les lots d’annulation comptent jusqu’à publication ou abandon. Au plafond, le refus MCP `ACTIVE_SESSION_LIMIT` donne `limite` et `sessions_actives`. Chaque entrée précise l’identifiant, le titre, l’état, le lien de revue et l’action possible. Ne jamais abandonner un travail sans accord de l’utilisateur.
 
 ## Choisir les changements à publier
 
@@ -65,11 +67,13 @@ Exemple pour la recette sur le coordinateur DEV local.
     "db_admin_file": "/chemin/prive/articles-db-admin.json",
     "site_suffix": ".localhost",
     "url_template": "http://{site}:8000",
-    "max_sessions_per_user": 3,
+    "max_sessions_per_user": 1,
     "minimum_free_bytes": 0
   }
 }
 ```
+
+`max_sessions_per_user` est facultatif. Une valeur explicite, par exemple `3`, prime sur le défaut de `1`. Une baisse du plafond laisse les sessions existantes intactes et bloque les nouvelles ouvertures tant que le nombre de sessions actives atteint ou dépasse la limite.
 
 Sur la source, activer séparément `"articles_sessions_publication_enabled": true`. Si source et coordinateur sont le même site, les deux paramètres sont dans le même fichier.
 
@@ -121,9 +125,11 @@ Sur `/sessions-articles`, un System Manager peut déplier **Copies sans session 
 
 Après une coupure de worker en état `Publication`, relancer le même outil avec la même empreinte, ou utiliser la fonction administrative `customization_app.sessions_articles.worker.recuperer_publications`. Le reçu source résout une publication déjà commise. En cas de conflit explicite avec la production, repartir d'une copie fraîche pour reprendre les changements concernés ; cette version ne propose pas de rebase automatique.
 
-Les synchronisations externes après commit ont leur propre suivi : le reçu confirme la publication ERPNext, pas la réussite ultérieure de chaque appel WooCommerce. Ne jamais désactiver le mode sessions pour résoudre une publication incertaine : contrôler son reçu d'abord. Hors sessions et hors combiné DEV, le connecteur Articles annonce la version historique 1.0.0 et reconnaît les 23 outils de `17c9c96`, avec leurs schémas historiques. Les outils étendus en direct exigent les deux réglages du combiné DEV. Avec les sessions actives, les outils métier exigent `session`. Les deux outils de définition de Custom Fields indiquent qu’une migration de schéma distincte est requise.
+Les synchronisations externes après commit ont leur propre suivi. En cas de publication incertaine, garder le mode sessions activé et contrôler le reçu ERPNext avant de vérifier WooCommerce. Hors sessions et hors combiné DEV, le connecteur Articles annonce la version historique 1.0.0 et reconnaît les 23 outils de `17c9c96`, avec leurs schémas historiques. Les outils étendus hors sessions exigent les deux réglages du combiné DEV. Avec les sessions actives, le processus source contrôle chaque lecture avec son propre catalogue et refuse tout outil d’écriture sur cette voie. Les deux outils de définition de Custom Fields indiquent qu’une migration de schéma distincte est requise.
 
-## Recette effectuée sur DEV
+## Recette sur DEV
+
+Depuis `frappe-bench/sites`, lancer `../env/bin/python ../apps/customization_app/customization_app/tests/check_lectures_directes_dev.py`. Le script simule une session en revue pour vérifier le refus et la reprise, puis effectue neuf lectures réelles de `mysite.localhost` et vérifie le refus d’écriture par le serveur et par le processus source. Il fonctionne en lecture seule, sans provisionnement et sans consulter les sessions réelles.
 
 Les tests n'utilisent pas la production. Le contrôle complet `tests/check_sessions_articles_dev.py` crée une vraie copie MariaDB + fichiers de `mysite.localhost`, vérifie l'édition et le renommage isolés, le gel, le refus d'approbation technique, la validation humaine, le conflit sans écriture partielle, la conservation d'un champ indépendant et la reprise via reçu.
 

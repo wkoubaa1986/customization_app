@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch, Mock
 
+import frappe
 from customization_app.sessions_articles import plan, service, worker
 from customization_app import mcp_articles as M, mcp_dev as D
 
@@ -94,6 +95,104 @@ class TestPlans(unittest.TestCase):
         self.assertNotEqual(plan.digest(a), plan.digest(b))
 
 
+class TestOuverture(unittest.TestCase):
+    def setUp(self):
+        self.cfg = dict(source_site="dev", db_admin_file="test", url_template="http://{site}")
+        self.db = Mock()
+        self.db.get_values.return_value = []
+        self.db.get_value.return_value = None
+        self.enterContext(patch.object(service, "config", return_value=self.cfg))
+        self.enterContext(patch.object(service, "enabled", return_value=True))
+        self.enterContext(patch.object(service, "access"))
+        self.enterContext(patch.object(service, "get_url", lambda path: "https://dev.test" + path))
+        self.enterContext(patch.object(frappe, "session", frappe._dict(user="auteur")))
+        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(in_test=False), create=True))
+        self.enterContext(patch.object(frappe, "get_roles", return_value=[]))
+        self.enterContext(patch.object(frappe, "db", self.db))
+        self.doc = self.enterContext(patch.object(frappe, "get_doc"))
+        self.creation = self.doc.return_value.insert
+        self.creation.return_value = self.session("Preparation")
+        self.queue = self.enterContext(patch.object(frappe, "enqueue"))
+
+    def session(self, etat, numero=1):
+        return frappe._dict(name=f"AS-{numero:024x}", owner="auteur", titre=f"Travail {numero}", etat=etat,
+                            site_session=None if etat == "Preparation" else "copie", membres="[]")
+
+    def refus(self):
+        request = {"method": "tools/call", "params": {"name": "ouvrir_session_articles"}}
+        result = M.M.traiter(request, M._appeler, M.CATALOGUE)["result"]
+        self.assertTrue(result["isError"])
+        detail = result["structuredContent"]
+        self.assertEqual(detail["error_code"], "ACTIVE_SESSION_LIMIT")
+        self.assertEqual(result["content"][0]["text"], detail["message"])
+        for ligne in detail["sessions_actives"]:
+            for valeur in ligne.values():
+                self.assertIn(valeur, detail["message"])
+        return detail
+
+    def test_defaut_un_et_refus_detaille_sans_seconde_copie(self):
+        premiere = service.ouvrir_session_articles()
+        self.db.get_value.assert_called_once_with("User", "auteur", "name", for_update=True)
+        self.db.get_values.return_value = [self.creation.return_value]
+        detail = self.refus()
+        self.assertEqual(detail["limite"], 1)
+        ligne, = detail["sessions_actives"]
+        self.assertEqual(ligne["session"], premiere["session"])
+        self.assertEqual(ligne["url_revue"], premiere["url_revue"])
+        self.assertEqual((ligne["titre"], ligne["etat"]), ("Travail 1", "Preparation"))
+        self.assertIn("voir_session_articles", ligne["action"])
+        self.assertIn("abandonner_session_articles", ligne["action"])
+        requete = self.db.get_values.call_args
+        self.assertEqual(requete.args[1], {"owner": "auteur", "etat": ["not in", ["Abandonnee", "Publiee"]]})
+        self.assertTrue(requete.kwargs["for_update"])
+        self.creation.assert_called_once()
+        self.queue.assert_called_once()
+
+    def test_demande_rejouee_avant_le_plafond(self):
+        premiere = service.ouvrir_session_articles(demande="reprise")
+        doc = self.creation.return_value
+        doc.etat = "En revue"
+        self.db.get_values.reset_mock()
+        self.db.get_values.return_value = [doc]
+        self.db.get_value.return_value = doc.name
+        self.doc.return_value = doc
+        self.assertEqual(service.ouvrir_session_articles(demande="reprise")["session"], premiere["session"])
+        self.db.get_value.assert_called_with(service.DT, {"request_key": plan.digest(["auteur", "reprise"])},
+                                             "name", for_update=True)
+        self.db.get_values.assert_not_called()
+        self.queue.assert_called_once()
+
+    def test_reglage_trois_et_consignes_par_etat(self):
+        self.cfg["max_sessions_per_user"] = 3
+        actives = [self.session("Ouverte"), self.session("En revue", 2)]
+        self.db.get_values.return_value = actives
+        self.creation.return_value = self.session("Preparation", 3)
+        service.ouvrir_session_articles()
+        actives.append(self.session("Erreur", 3))
+        detail = self.refus()
+        self.assertEqual(detail["limite"], 3)
+        ouverte, revue, erreur = detail["sessions_actives"]
+        self.assertIn("Continuer", ouverte["action"])
+        for mot in ("reprendre_session_articles", "validation humaine", "abandonner_session_articles"):
+            self.assertIn(mot, revue["action"])
+        self.assertIn("voir_session_articles", erreur["action"])
+        self.assertIn("abandonner_session_articles", erreur["action"])
+        self.queue.assert_called_once()
+
+    def test_ma_session_active_reste_visible_avant_les_recentes_sans_doublon(self):
+        docs = [self.session("Publication"), self.session("Ouverte", 2), self.session("Publiee", 3)]
+        active, autre, recente = [d.name for d in docs]
+        with patch.object(frappe, "get_all", side_effect=[[active, autre], [recente, autre]]) as liste, \
+                patch.object(service, "load", side_effect=docs):
+            resultat = service.mes_sessions_articles()
+        self.assertEqual([ligne["session"] for ligne in resultat], [active, autre, recente])
+        self.assertEqual(liste.call_args_list[0].kwargs["filters"]["owner"], "auteur")
+        self.db.get_values.return_value = [docs[0]]
+        action = self.refus()["sessions_actives"][0]["action"]
+        self.assertIn("Attendre", action)
+        self.assertNotIn("abandonner", action)
+
+
 class TestCatalogueSessions(unittest.TestCase):
     def test_sans_configuration_articles(self):
         import frappe
@@ -145,7 +244,14 @@ class TestCatalogueSessions(unittest.TestCase):
         for enabled in (False, True):
             with patch.object(service, "enabled", return_value=enabled):
                 for module in (M, D):
-                    self.assertEqual("SESSIONS ARTICLES" in module.CATALOGUE["instructions"](), enabled)
+                    texte = module.CATALOGUE["instructions"]()
+                    self.assertEqual("SESSIONS ARTICLES" in texte, enabled)
+                    if enabled:
+                        descriptions = {t["name"]: t["description"] for t in module.liste()}
+                        for consigne in (texte, descriptions["ouvrir_session_articles"], descriptions["mes_sessions_articles"]):
+                            self.assertIn("mes_sessions_articles", consigne)
+                            self.assertIn("Une seule session active", consigne)
+                            self.assertIn("Ne jamais en ouvrir une seconde", consigne)
 
     def test_session_obligatoire_et_validation_humaine_non_exposee(self):
         with patch.object(service, "enabled", return_value=True):

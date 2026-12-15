@@ -1,7 +1,7 @@
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 import httpx
@@ -10,7 +10,7 @@ from customization_app.sessions_articles import annulation, fournisseur, medias,
 
 
 class MediasSessions(unittest.TestCase):
-    def test_historiques_et_routage_de_tous_les_outils(self):
+    def test_historiques_et_session_obligatoire_pour_modifier_les_medias(self):
         media = set(mcp.OUTILS_MEDIAS)
         with patch.object(mcp_dev, "actif", return_value=False), patch.object(mcp.T, "enabled", return_value=False):
             self.assertEqual(len(mcp.liste()), 23)
@@ -20,6 +20,9 @@ class MediasSessions(unittest.TestCase):
             for endpoint, call in ((mcp, mcp._appeler), (mcp_dev, mcp_dev.appeler)):
                 schemas = {r["name"]: r["inputSchema"] for r in endpoint.liste()}
                 for tool in media:
+                    if not mcp.OUTILS_MEDIAS[tool][2]:
+                        self.assertNotIn("session", schemas[tool]["required"])
+                        continue
                     self.assertIn("session", schemas[tool]["required"])
                     with self.assertRaises(ValueError):
                         call(tool, {})
@@ -51,6 +54,26 @@ class MediasSessions(unittest.TestCase):
                                    mime_type="application/pdf"), "blob": "JVBERg=="}, "S")
         self.assertEqual(result.contenu, b"%PDF")
         self.assertEqual(result.informations["session"], "S")
+        self.assertEqual(result.informations["environnement"], "Session S")
+
+    def test_pdf_publie_transmis_sans_session_ni_lancement_de_travail(self):
+        from customization_app.sessions_articles import runner, worker
+        infos = dict(uri="aquaworld://f", nom_fichier="fiche.pdf", mime_type="application/pdf")
+        pdf = medias.FichierMCP(b"%PDF", infos["nom_fichier"], infos["uri"], infos["mime_type"], infos)
+        def source(operation, **args):
+            return runner.execute(dict(operation=operation, **args))
+        with patch.object(mcp.T, "enabled", return_value=True), patch.object(mcp.T, "access"), \
+                patch.object(frappe, "session", frappe._dict(user="lecteur")), patch.object(frappe, "set_user"), \
+                patch.object(frappe, "only_for"), patch.object(frappe, "db", Mock()) as db, patch.object(frappe, "enqueue") as queue, \
+                patch.object(worker, "source_rpc", source), patch.object(medias.sandbox, "active", return_value=False), \
+                patch.object(medias.documents, "telecharger_document_produit", autospec=True, return_value=pdf) as lire:
+            db.get_value.return_value = True
+            result = mcp._appeler("telecharger_document_produit", {"document": "D"})
+            lire.assert_called_once_with(document="D")
+            self.assertEqual(result.contenu, b"%PDF")
+            self.assertEqual(result.informations, dict(infos, environnement="Source publiée"))
+            self.assertEqual(result.blocs(), pdf.blocs())
+            queue.assert_not_called()
 
     def test_worker_fige_refuse_generation_avant_fournisseur(self):
         with patch.object(medias.sandbox, "active", return_value=True), \
@@ -120,7 +143,6 @@ class MediasSessions(unittest.TestCase):
             self.assertEqual(inverse["operations"][0]["changes"]["image"]["after"], None)
 
     def test_lancement_confie_uniquement_le_job_natif_a_la_copie(self):
-        from unittest.mock import Mock
         queue = Mock()
         flags = frappe._dict()
         def lancer(dossier, action):

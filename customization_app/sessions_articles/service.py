@@ -67,11 +67,15 @@ def save(doc, **values):
     return doc
 
 
+def _url_revue(session):
+    return get_url("/sessions-articles?session=" + session)
+
+
 def view(doc, details=False):
     result = {"session": doc.name, "titre": doc.titre, "etat": doc.etat, "source": doc.source_label,
               "copie_du": str(doc.snapshot_at) if doc.snapshot_at else None, "revision": doc.revision,
               "review_hash": doc.review_hash, "valide_par": doc.approved_by,
-              "url_revue": get_url("/sessions-articles?session=" + doc.name),
+              "url_revue": _url_revue(doc.name),
               "message": doc.last_error or None,
               "peut_valider": frappe.session.user not in TECHNIQUES and "System Manager" in frappe.get_roles(),
               "peut_partager": frappe.session.user == doc.owner or "System Manager" in frappe.get_roles()}
@@ -93,6 +97,40 @@ def view(doc, details=False):
     return result
 
 
+def _suite_session(doc):
+    if doc.etat == "Ouverte":
+        return "Continuer le travail dans cette session en fournissant son identifiant."
+    if doc.etat == "En revue":
+        debut = "La reprendre avec reprendre_session_articles, attendre" if doc.site_session else "Attendre"
+        return debut + " la validation humaine ou l’abandonner avec abandonner_session_articles."
+    if doc.etat == "Approuvee":
+        return "Consulter la revue approuvée avant de publier ou d’abandonner la session."
+    if doc.etat == "Publication":
+        return "Attendre le résultat de la publication et consulter voir_session_articles."
+    return "Consulter voir_session_articles ou l’abandonner avec abandonner_session_articles."
+
+
+def _filtre_actives(owner):
+    return {"owner": owner, "etat": ["not in", sorted(TERMINES)]}
+
+
+def _verifier_plafond(owner):
+    from customization_app.assistant_editeur_articles import ErreurEdition
+
+    limite = int(config().get("max_sessions_per_user", 1))
+    # Lecture courante après l'attente du verrou User, même en REPEATABLE READ.
+    actives = frappe.db.get_values(
+        DT, _filtre_actives(owner),
+        ["name", "titre", "etat", "site_session"], as_dict=True, order_by="creation desc", for_update=True)
+    if len(actives) < limite:
+        return
+    sessions = [dict(session=d.name, titre=d.titre, etat=d.etat, url_revue=_url_revue(d.name),
+                     action=_suite_session(d)) for d in actives]
+    lignes = [f"Limite de sessions actives atteinte ({limite}). Aucune nouvelle copie créée."]
+    lignes.extend(f"{s['session']} · {s['titre']} ({s['etat']}) — {s['action']} {s['url_revue']}" for s in sessions)
+    raise ErreurEdition("\n".join(lignes), code="ACTIVE_SESSION_LIMIT", limite=limite, sessions_actives=sessions)
+
+
 @frappe.whitelist(methods=["POST"])
 def ouvrir_session_articles(titre="Travail sur les articles", demande=None):
     """demande est une clé de reprise, jamais un identifiant implicite partagé."""
@@ -108,12 +146,10 @@ def ouvrir_session_articles(titre="Travail sur les articles", demande=None):
     # Sérialiser les créations par utilisateur pour rendre les reprises idempotentes.
     frappe.db.get_value("User", frappe.session.user, "name", for_update=True)
     if key:
-        old = frappe.db.get_value(DT, {"request_key": key}, "name")
+        old = frappe.db.get_value(DT, {"request_key": key}, "name", for_update=True)
         if old:
-            return view(load(old))
-    count = frappe.db.count(DT, {"owner": frappe.session.user, "etat": ["not in", list(TERMINES)]})
-    if count >= int(cfg.get("max_sessions_per_user", 5)):
-        frappe.throw("Fermer ou abandonner une session avant d'en créer une autre.")
+            return view(load(old, lock=True))
+    _verifier_plafond(frappe.session.user)
     name = "AS-" + secrets.token_hex(12)
     with internal():
         doc = frappe.get_doc({"doctype": DT, "titre": titre.strip(), "etat": "Preparation",
@@ -133,7 +169,10 @@ def voir_session_articles(session):
 def mes_sessions_articles():
     access()
     result = []
-    for name in frappe.get_all(DT, pluck="name", order_by="creation desc", limit_page_length=100):
+    # Une session ancienne peut encore occuper la place de l'utilisateur.
+    actives = frappe.get_all(DT, filters=_filtre_actives(frappe.session.user), pluck="name", order_by="creation desc")
+    recentes = frappe.get_all(DT, pluck="name", order_by="creation desc", limit_page_length=100)
+    for name in dict.fromkeys(actives + recentes):
         try:
             result.append(view(load(name)))
         except frappe.PermissionError:
@@ -252,6 +291,7 @@ def _inverse_review(original, fingerprint, source):
 @frappe.whitelist(methods=["POST"])
 def preparer_annulation_publication(session):
     reviewer()
+    frappe.db.get_value("User", frappe.session.user, "name", for_update=True)
     source = load(session, lock=True)
     if source.etat != "Publiee" or not source.result_json or json.loads(source.result_json).get("annulation_de"):
         frappe.throw("Choisir une publication d’origine terminée.")
@@ -259,6 +299,12 @@ def preparer_annulation_publication(session):
     old = load(name, lock=True) if frappe.db.get_value(DT, name, "name", for_update=True) else None
     if old and old.etat in {"Approuvee", "Publication", "Publiee"}:
         return view(old, details=True)
+    # Le lot inverse a sa propre session, même s'il n'a pas de site de copie.
+    if not old or old.etat == "Abandonnee":
+        owner = old.owner if old else frappe.session.user
+        if owner != frappe.session.user:
+            frappe.db.get_value("User", owner, "name", for_update=True)
+        _verifier_plafond(owner)
     review = _inverse_review(session, source.review_hash, source.site_source)
     if old and old.etat == "En revue" and selection.approved_content(review, json.loads(old.review_json)):
         return view(old, details=True)
@@ -364,45 +410,52 @@ def ouvrir_dev(session):
     frappe.local.response.update(type="redirect", location=url + "/api/method/customization_app.sessions_articles.sandbox.login?token=" + result["token"])
 
 
+def _resultat(nom, resultat, session=None):
+    if nom == "telecharger_document_produit" and "blob" in resultat:
+        from .medias import fichier_mcp
+        return fichier_mcp(resultat, session)
+    if not session:
+        return {"environnement": "Source publiée", "resultat": resultat}
+    if nom == "detecter_erreurs_catalogue":
+        for anomalie in resultat["anomalies"]:
+            proposition = anomalie["proposition"]
+            if isinstance(proposition, dict):
+                proposition["arguments"]["session"] = session
+    return {"session": session, "environnement": "Session " + session, "resultat": resultat}
+
+
 def dispatch(nom, arguments):
-    """Toutes les opérations du catalogue vont dans une copie explicitement choisie."""
+    """Seule l'absence de session sur une lecture désigne la source publiée."""
     from customization_app import mcp_chatgpt as M
+    from customization_app import mcp_articles as R
     if nom in OUTILS:
         return M.executer(globals()[nom], arguments)
-    lectures_source = {"voir_garantie": "published_warranty", "detecter_erreurs_catalogue": "catalogue_audit"}
-    if nom in lectures_source and "session" not in arguments:
+    if nom not in R.OUTILS_COPIE:
+        frappe.throw("Outil absent du catalogue Articles isolé.")
+    writing = R.OUTILS_COPIE[nom][2]
+    if not writing and "session" not in arguments:
         from .worker import source_rpc
         access()
-        return {"environnement": "Source publiée", "resultat": source_rpc(
-            lectures_source[nom], user=frappe.session.user, arguments=arguments)}
+        result = source_rpc("read_tool", tool=nom, user=frappe.session.user, arguments=arguments)
+        return _resultat(nom, result)
     args = dict(arguments)
     session = args.pop("session", None)
     if not session:
-        frappe.throw("Ouvrir une session avec ouvrir_session_articles, puis fournir son identifiant session à chaque outil. Aucune écriture effectuée.")
+        frappe.throw("Fournir un identifiant session valide. Consulter mes_sessions_articles avant toute ouverture.")
     doc = load(session, lock=True)
     if doc.etat not in {"Ouverte", "En revue", "Approuvee", "Publiee"}:
         return dict(view(doc), message="La session n'est pas prête. Consulter voir_session_articles.")
-    from customization_app import mcp_articles as R
-    if nom not in R.OUTILS_COPIE:
-        frappe.throw("Outil absent du catalogue Articles isolé.")
     if nom in OUTILS_NON_TRANSFERABLES:
         frappe.throw("Les changements de schéma nécessitent une migration distincte ; ils ne se publient pas dans un lot d'articles.")
-    writing = R.OUTILS_COPIE[nom][2]
     if writing and doc.etat != "Ouverte":
         frappe.throw("Cette session est en revue ou figée. Reprendre la session avant toute nouvelle modification.")
     result = call_worker(doc, "tool", tool=nom, arguments=args, user=frappe.session.user, writing=writing)
-    if nom == "telecharger_document_produit" and "blob" in result:
-        from .medias import fichier_mcp
-        return fichier_mcp(result, doc.name)
-    if nom == "detecter_erreurs_catalogue":
-        for anomalie in result["anomalies"]:
-            proposition = anomalie["proposition"]
-            if isinstance(proposition, dict):
-                proposition["arguments"]["session"] = doc.name
-    return {"session": doc.name, "environnement": "SESSION DEV", "resultat": result}
+    return _resultat(nom, result, doc.name)
 
 
 _S = ["string", "Identifiant exact de la session Articles"]
+_SESSION_UNIQUE = ("Une seule session active par utilisateur. Appeler mes_sessions_articles avant d’en ouvrir une. "
+                   "Ne jamais en ouvrir une seconde, même pendant la revue.")
 OUTILS = {
     "preparer_changement_unite": ("Corriger l’unité de stock et les documents validés dans la même session que les autres corrections. "
         "Utiliser le code actuel de l’article, même après renommage. Pour une unité mal saisie, facteur 1 conserve quantités, prix et coûts. "
@@ -412,9 +465,10 @@ OUTILS = {
         {"session": _S, "article": ["string", "Code article exact"], "nouvelle_unite": ["string", "Unité ERPNext existante"],
          "facteur": ["number", "Nombre d’anciennes unités pour une nouvelle"], "motif": ["string", "Motif de la correction"]},
         True, ["session", "article", "nouvelle_unite", "facteur", "motif"]),
-    "ouvrir_session_articles": ("Créer une copie isolée fraîche de la source configurée. Préparation en arrière-plan. demande permet de reprendre le même appel sans créer de doublon.",
+    "ouvrir_session_articles": (_SESSION_UNIQUE + " Créer une copie isolée uniquement pour modifier le catalogue. "
+        "Préparation en arrière-plan. Réutiliser la même clé demande en cas de nouvel essai.",
         {"titre": ["string", "Titre du travail"], "demande": ["string", "Clé de reprise unique à ce travail"]}, True, []),
-    "mes_sessions_articles": ("Lister mes sessions de travail et leurs états.", {}, False, []),
+    "mes_sessions_articles": ("Lister mes sessions, leurs états et leurs liens de revue. " + _SESSION_UNIQUE, {}, False, []),
     "voir_session_articles": ("Consulter l'état, la date de copie, les changements avant/après et le lien de revue de la session.", {"session": _S}, False, ["session"]),
     "voir_changements_session": ("Lister les changements de la copie avec leur identifiant.", {"session": _S}, False, ["session"]),
     "retirer_changement_session": ("Rétablir dans la copie ouverte la valeur de départ d’un changement.",
@@ -428,8 +482,14 @@ OUTILS = {
     "abandonner_session_articles": ("Fermer une session sans publier ses modifications. La copie est conservée pour audit.", {"session": _S}, True, ["session"]),
 }
 
-INSTRUCTIONS = """SESSIONS ARTICLES : ouvrir une session par travail, puis attendre l'état Ouverte.
-Chaque outil qui travaille dans la copie exige le paramètre session. Ne jamais omettre ou réutiliser l'identifiant d'un autre travail.
+INSTRUCTIONS = f"""SESSIONS ARTICLES
+{_SESSION_UNIQUE}
+Pour une recherche ou une consultation du catalogue publié, omettre session. Ne créer aucune copie pour lire.
+Pour lire les modifications en cours, fournir session. Préciser si le résultat vient de la source publiée ou de la copie.
+Pour modifier le catalogue, utiliser la session Ouverte du travail en cours. Si elle est en préparation, attendre.
+En revue, utiliser reprendre_session_articles pour la corriger ou attendre la validation humaine.
+Si elle concerne un autre travail, demander à l’utilisateur comment le terminer avant de poursuivre.
+En l’absence de session active, appeler ouvrir_session_articles et attendre l’état Ouverte. Fournir session à chaque écriture.
 Les modifications restent dans cette copie. Fournir le lien url_revue pour voir la copie et la liste avant/après.
 voir_changements_session liste les identifiants ; retirer_changement_session remet une valeur à son état de départ dans la copie ouverte.
 preparer_annulation_publication prépare un lot inverse pour une nouvelle validation humaine.

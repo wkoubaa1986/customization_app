@@ -171,16 +171,28 @@ def _warranty_tool(tool, arguments):
     return sans_numero_prive(fonction(**arguments))
 
 
+def _read_tool(args):
+    from customization_app import mcp_articles as M
+
+    # La source vérifie son propre catalogue, jamais un indicateur envoyé par l'appelant.
+    tool = args.get("tool")
+    if tool not in M.OUTILS_COPIE or M.OUTILS_COPIE[tool][2] is not False:
+        raise frappe.PermissionError("Seuls les outils de lecture du catalogue sont admis sur la source.")
+    if sandbox.active() or args["user"] == "Guest" or not frappe.db.get_value("User", args["user"], "enabled"):
+        raise frappe.PermissionError("Lecture de la source publiée refusée.")
+    frappe.set_user(args["user"])
+    if tool in M.OUTILS_GARANTIES:
+        return _warranty_tool(tool, args["arguments"])
+    if tool in M.OUTILS_MEDIAS:
+        from .medias import appeler
+        return appeler(tool, args["arguments"])
+    return M._appeler_direct(tool, args["arguments"])
+
+
 def execute(args):
     operation = args["operation"]
-    if operation in {"published_warranty", "catalogue_audit"}:
-        if sandbox.active() or not frappe.db.get_value("User", args["user"], "enabled"):
-            raise frappe.PermissionError("Lecture de la source publiée refusée.")
-        frappe.set_user(args["user"])
-        if operation == "catalogue_audit":
-            from customization_app.mcp_articles import _appeler_direct
-            return _appeler_direct("detecter_erreurs_catalogue", args["arguments"])
-        return _warranty_tool("voir_garantie", args["arguments"])
+    if operation == "read_tool":
+        return _read_tool(args)
     if operation == "inverse_review":
         from .publication import inverse_review
         return inverse_review(args["session"], args["original_hash"], args["user"])
@@ -241,28 +253,29 @@ def execute(args):
 
 def main():
     args = json.load(sys.stdin)
-    audit = (args["operation"] == "catalogue_audit" or
-             (args["operation"] == "tool" and args.get("tool") == "detecter_erreurs_catalogue"))
+    source_read = args["operation"] == "read_tool"
+    read_only = source_read or (args["operation"] == "tool" and args.get("tool") == "detecter_erreurs_catalogue")
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             frappe.init(site=args["site"], sites_path=".")
             frappe.connect()
-            if audit:
+            if read_only:
                 frappe.flags.read_only = True
                 frappe.db.begin(read_only=True)
+                frappe.flags.articles_source_read = source_read
             if (args["operation"] in {"unit", "inverse_review"} or
                     (args["operation"] == "publish" and "unite" in args["review"]["plan"])):
                 # Connexion dédiée, avant la première lecture. Les lectures FOR UPDATE
                 # verrouillent aussi les intervalles où un mouvement pourrait être inséré.
                 frappe.db.sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             result = execute(args)
-            if not audit:
+            if not read_only:
                 frappe.db.commit()
         response = {"ok": True, "result": result}
     except Exception as exc:
         if getattr(frappe.local, "db", None):
             frappe.db.rollback()
-            if not audit and not isinstance(exc, (ValueError, frappe.ValidationError, frappe.PermissionError)):
+            if not read_only and not isinstance(exc, (ValueError, frappe.ValidationError, frappe.PermissionError)):
                 try:
                     frappe.log_error(title="Sessions Articles : erreur de processus",
                                      message=frappe.get_traceback(with_context=False))

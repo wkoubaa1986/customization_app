@@ -45,6 +45,22 @@ OUTILS_COPIE = {**OUTILS_METIER, **OUTILS_GARANTIES, **OUTILS_MEDIAS}
 OUTILS = {**OUTILS_COPIE, **T.OUTILS}
 
 
+def schema_session(outil):
+    """Les deux serveurs partagent le même contrat pour les outils du catalogue Articles."""
+    nom = outil["name"]
+    if nom not in OUTILS_COPIE:
+        return
+    ecriture = OUTILS_COPIE[nom][2]
+    schema = outil["inputSchema"]
+    schema["properties"]["session"] = {
+        "type": "string",
+        "description": ("Identifiant de la session Articles ouverte pour cette modification." if ecriture else
+                        "Identifiant de la copie à consulter. Omettre pour lire la source publiée sans créer de session."),
+    }
+    if ecriture:
+        schema["required"] = [*schema["required"], "session"]
+
+
 def liste():
     mode_sessions = T.enabled()
     if not mode_sessions and not mcp_dev.actif():
@@ -57,10 +73,8 @@ def liste():
                                 "openWorldHint": outil["name"] in {"image_article", "ajouter_images_article", "generer_fiches_techniques", "lancer_document_produit"}}
         if mode_sessions and outil["name"] in T.OUTILS_NON_TRANSFERABLES:
             outil["description"] += " En session, cet outil signale la migration distincte requise pour un changement de schéma."
-        if mode_sessions and outil["name"] in OUTILS_COPIE:
-            outil["inputSchema"]["properties"]["session"] = {"type": "string", "description": "Session isolée ouverte pour ce travail"}
-            if outil["name"] not in {"voir_garantie", "detecter_erreurs_catalogue"}:
-                outil["inputSchema"]["required"] = [*outil["inputSchema"]["required"], "session"]
+        if mode_sessions:
+            schema_session(outil)
     return UI.decorate(outils)
 
 
