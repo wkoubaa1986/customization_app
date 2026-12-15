@@ -16,7 +16,8 @@ if (typeof window !== "undefined") {
     lignes: {"Facture": 1}, stock: [{entrepot: "Principal", avant: "10", apres: "1"}],
     prix: [{liste: "Vente", avant: "1.5", apres: "15"}]};
   window.current = {session: "AS-1", titre: "Lot", source: "Test", etat: "En revue", revision: 1, review_hash: "1",
-    peut_valider: true, peut_reprendre: true, changements: [{doctype:"Item", name:"A", field:"description", id:"a"}],
+    peut_valider: true, peut_reprendre: true, peut_abandonner: true,
+    changements: [{doctype:"Item", name:"A", field:"description", id:"a"}],
     revue: {plan: {unites: [unit, {...unit, article: "B", facteur:"1"}]}}};
   window.confirm = () => true;
   window.frappe = {
@@ -40,6 +41,10 @@ if (typeof window !== "undefined") {
       }
       if (name === "preparer_revue_articles") {
         current.etat = "En revue"; current.peut_reprendre = true;
+        return {message: current};
+      }
+      if (name === "abandonner_session_articles" && current.peut_abandonner && args.session === current.session) {
+        current.etat = "Abandonnee"; current.peut_abandonner = current.peut_reprendre = false;
         return {message: current};
       }
       throw Error("Appel inattendu");
@@ -101,10 +106,16 @@ async function test() {
   await context.tick();
   assert.match(option(), /Approuvée/);
   assert.match(status.textContent, /Approuvée/);
+  assert.ok(button("Abandonner"));
+  current.peut_abandonner = false;
+  await context.tick();
+  assert.ok(!button("Abandonner") && button("Publier"));
   current.etat = "Ouverte";
+  current.peut_abandonner = true;
   current.peut_reprendre = false;
   await button("Publier").onclick();
   assert.ok(!button("Publier") && !context.calls.includes("publier_session_articles"));
+  assert.ok(button("Abandonner"));
   assert.match(status.textContent, /Ouverte/);
   await button("Préparer la revue").onclick();
   assert.match(option(), /En revue/);
@@ -131,12 +142,24 @@ async function test() {
   context.waitNext = true;
   context.focus();
   current.etat = "Publiee";
+  current.peut_abandonner = false;
   context.focus();
   context.release();
   await wait();
   assert.match(status.textContent, /Publiée/);
   assert.match(option(), /Publiée/);
-  assert.ok(!button("Publier") && !timers.size);
-  console.log("OK · 1, 2 et 20 articles, sélection, échec, retour, réponse tardive, arrêt et contrôle avant publication.");
+  assert.ok(!button("Publier") && !button("Abandonner") && !timers.size);
+  current.etat = "Approuvee";
+  current.peut_abandonner = true;
+  context.focus();
+  await wait();
+  context.confirm = () => false;
+  await button("Abandonner").onclick();
+  assert.ok(!context.calls.includes("abandonner_session_articles"));
+  context.confirm = () => true;
+  await button("Abandonner").onclick();
+  assert.match(status.textContent, /Abandonnée/);
+  assert.ok(!button("Abandonner") && !timers.size);
+  console.log("OK · 1, 2 et 20 articles, sélection, échec, retour, réponse tardive, arrêt, publication et abandon humain.");
 }
 if (typeof window === "undefined") test().catch(error => { console.error(error); process.exitCode = 1; });

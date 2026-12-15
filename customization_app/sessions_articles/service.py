@@ -5,6 +5,7 @@ import json
 import secrets
 import re
 from contextlib import contextmanager
+from contextvars import ContextVar
 
 import frappe
 from frappe.utils import get_url, now_datetime, escape_html
@@ -15,6 +16,10 @@ DT = "Session Articles MCP"
 TECHNIQUES = {"assistant.chatgpt@aquaworld.local", "articles.chatgpt@aquaworld.local", "Guest"}
 TERMINES = {"Publiee", "Abandonnee"}
 OUTILS_NON_TRANSFERABLES = {"creer_champ_article", "modifier_champ_article"}
+_VIA_MCP = ContextVar("articles_via_mcp", default=False)
+_ABANDON_APRES_VALIDATION = ("Demander à l’utilisateur de la publier, ou de l’abandonner lui-même "
+                            "sur l’écran de revue.")
+_ABANDON_MCP = "Ne jamais abandonner une session validée. " + _ABANDON_APRES_VALIDATION
 
 
 def config():
@@ -71,15 +76,20 @@ def _url_revue(session):
     return get_url("/sessions-articles?session=" + session)
 
 
+def _approval_protected(doc):
+    return doc.etat == "Approuvee" and (_VIA_MCP.get() or frappe.session.user in TECHNIQUES)
+
+
 def view(doc, details=False):
+    protected = _approval_protected(doc)
     result = {"session": doc.name, "titre": doc.titre, "etat": doc.etat, "source": doc.source_label,
               "copie_du": str(doc.snapshot_at) if doc.snapshot_at else None, "revision": doc.revision,
               "review_hash": doc.review_hash, "valide_par": doc.approved_by,
               "url_revue": _url_revue(doc.name),
               "message": doc.last_error or None,
               "peut_valider": frappe.session.user not in TECHNIQUES and "System Manager" in frappe.get_roles(),
-              "peut_reprendre": bool(doc.site_session and (doc.etat == "En revue" or
-                                     (doc.etat == "Approuvee" and frappe.session.user not in TECHNIQUES))),
+              "peut_reprendre": bool(doc.site_session and doc.etat in {"En revue", "Approuvee"} and not protected),
+              "peut_abandonner": doc.etat not in TERMINES and doc.etat != "Publication" and not protected,
               "peut_partager": frappe.session.user == doc.owner or "System Manager" in frappe.get_roles()}
     if doc.site_session and doc.etat in TERMINES and "System Manager" in frappe.get_roles():
         from .purge import retention, eligible
@@ -106,7 +116,8 @@ def _suite_session(doc):
         debut = "La reprendre avec reprendre_session_articles, attendre" if doc.site_session else "Attendre"
         return debut + " la validation humaine ou l’abandonner avec abandonner_session_articles."
     if doc.etat == "Approuvee":
-        return "Demander à l’utilisateur de publier ou de cliquer sur « Reprendre les modifications » pour la changer."
+        reprise = " Pour la corriger, il peut cliquer sur « Reprendre les modifications »." if doc.site_session else ""
+        return _ABANDON_MCP + reprise
     if doc.etat == "Publication":
         return "Attendre le résultat de la publication et consulter voir_session_articles."
     return "Consulter voir_session_articles ou l’abandonner avec abandonner_session_articles."
@@ -187,11 +198,13 @@ def call_worker(doc, operation, **args):
     return session_rpc(doc, operation, **args)
 
 
-def _protect_approval(doc):
-    if doc.etat == "Approuvee" and frappe.session.user in TECHNIQUES:
-        frappe.throw(f"La session est validée par {escape_html(doc.approved_by or 'un responsable')}. "
-                     "Demander à l’utilisateur de la publier, ou de cliquer « Reprendre les modifications » "
-                     "sur l’écran de revue s’il veut la changer.", frappe.PermissionError)
+def _protect_approval(doc, *, abandon=False):
+    if _approval_protected(doc):
+        action = _ABANDON_APRES_VALIDATION if abandon or not doc.site_session else (
+            "Demander à l’utilisateur de la publier, ou de cliquer sur « Reprendre les modifications » "
+            "sur l’écran de revue s’il veut la changer.")
+        frappe.throw(f"La session est validée par {escape_html(doc.approved_by or 'un responsable')}. {action}",
+                     frappe.PermissionError)
 
 
 @frappe.whitelist(methods=["POST"])
@@ -383,6 +396,7 @@ def reprendre_session_articles(session):
 @frappe.whitelist(methods=["POST"])
 def abandonner_session_articles(session):
     doc = load(session, lock=True)
+    _protect_approval(doc, abandon=True)
     if doc.etat == "Abandonnee":
         return view(doc)
     if doc.etat == "Publication":
@@ -440,6 +454,16 @@ def _resultat(nom, resultat, session=None):
 
 
 def dispatch(nom, arguments):
+    # Le MCP Articles accepte aussi une connexion ERPNext individuelle.
+    # Distinguer l’appel de l’agent d’une action humaine sur l’écran de revue.
+    token = _VIA_MCP.set(True)
+    try:
+        return _dispatch(nom, arguments)
+    finally:
+        _VIA_MCP.reset(token)
+
+
+def _dispatch(nom, arguments):
     """Seule l'absence de session sur une lecture désigne la source publiée."""
     from customization_app import mcp_chatgpt as M
     from customization_app import mcp_articles as R
@@ -497,7 +521,8 @@ OUTILS = {
         {"session": _S, "empreinte": ["string", "review_hash de la revue approuvée"]}, True, ["session", "empreinte"]),
     "reprendre_session_articles": ("Rouvrir une session En revue. Après validation, seul un humain peut la reprendre "
         "sur l’écran de revue avec « Reprendre les modifications ».", {"session": _S}, True, ["session"]),
-    "abandonner_session_articles": ("Fermer une session sans publier ses modifications. La copie est conservée pour audit.", {"session": _S}, True, ["session"]),
+    "abandonner_session_articles": ("Fermer une session avant validation avec l’accord de l’utilisateur, sans publier. "
+        "La copie est conservée pour audit. " + _ABANDON_MCP, {"session": _S}, True, ["session"]),
 }
 
 INSTRUCTIONS = f"""SESSIONS ARTICLES
@@ -506,7 +531,8 @@ Pour une recherche ou une consultation du catalogue publié, omettre session. Ne
 Pour lire les modifications en cours, fournir session. Préciser si le résultat vient de la source publiée ou de la copie.
 Pour modifier le catalogue, utiliser la session Ouverte du travail en cours. Si elle est en préparation, attendre.
 En revue, utiliser reprendre_session_articles pour la corriger ou attendre la validation humaine.
-Si elle est approuvée, demander à l’utilisateur de publier ou de cliquer sur « Reprendre les modifications » pour la changer.
+{_ABANDON_MCP}
+Pour modifier une session approuvée, demander à l’utilisateur de cliquer sur « Reprendre les modifications » dans la revue.
 Appeler preparer_changement_unite pour chaque article dans la même session. Une seule conversion par article à la fois.
 Si elle concerne un autre travail, demander à l’utilisateur comment le terminer avant de poursuivre.
 En l’absence de session active, appeler ouvrir_session_articles et attendre l’état Ouverte. Fournir session à chaque écriture.

@@ -158,7 +158,7 @@ frappe.ready(() => {
       await call("publier_session_articles", {session: session.session, empreinte: session.review_hash});
     }, true);
     if (session.peut_reprendre) button("Reprendre les modifications", () => call("reprendre_session_articles", {session: session.session}));
-    if (!["Publication", "Publiee", "Abandonnee"].includes(session.etat)) button("Abandonner", async () => {
+    if (session.peut_abandonner) button("Abandonner", async () => {
       if (confirm("Fermer cette session sans publier ?")) await call("abandonner_session_articles", {session: session.session});
     });
     if (session.peut_partager && ["Ouverte", "En revue", "Approuvee"].includes(session.etat)) button("Partager la session", async () => {

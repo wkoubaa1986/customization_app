@@ -192,6 +192,123 @@ class TestOuverture(unittest.TestCase):
         self.assertIn("Attendre", action)
         self.assertNotIn("abandonner", action)
 
+    def test_plafond_apres_validation_renvoie_vers_une_action_humaine(self):
+        doc = self.session("Approuvee")
+        self.db.get_values.return_value = [doc]
+        action = self.refus()["sessions_actives"][0]["action"]
+        self.assertIn("Reprendre les modifications", action)
+        self.assertIn("l’abandonner lui-même", action)
+        self.assertNotIn("abandonner_session_articles", action)
+        doc.site_session = None  # Lot inverse sans copie à rouvrir.
+        self.assertNotIn("Reprendre", self.refus()["sessions_actives"][0]["action"])
+
+
+class TestAbandon(unittest.TestCase):
+    def setUp(self):
+        self.doc = frappe._dict(name="AS-" + "a" * 24, etat="Approuvee", site_session="copie",
+                                approved_by="Responsable", review_hash="empreinte")
+        self.agent = next(iter(service.TECHNIQUES - {"Guest"}))
+        self.enterContext(patch.object(frappe, "session", frappe._dict(user=self.agent)))
+        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(in_test=False), create=True))
+        self.enterContext(patch.object(frappe, "get_roles", return_value=[]))
+        self.enterContext(patch.object(service, "get_url", lambda path: path))
+        self.enterContext(patch.object(service, "enabled", return_value=True))
+        self.enterContext(patch.object(D, "actif", return_value=True))
+        self.load = self.enterContext(patch.object(service, "load", return_value=self.doc))
+        self.worker = self.enterContext(patch.object(service, "call_worker"))
+        self.save = self.enterContext(patch.object(service, "save", side_effect=lambda doc, **kw: doc.update(kw)))
+
+        def throw(message, exc=frappe.ValidationError):
+            raise exc(message)
+
+        self.enterContext(patch.object(frappe, "throw", side_effect=throw))
+
+    def test_validation_protegee_avant_gel_ou_ecriture_meme_sans_copie(self):
+        for user in service.TECHNIQUES:
+            frappe.session.user = user
+            for site in ("copie", None):
+                with self.subTest(user=user, site=site):
+                    self.doc.site_session = site
+                    with self.assertRaisesRegex(frappe.PermissionError, "validée par Responsable.*l’abandonner lui-même"):
+                        service.abandonner_session_articles(self.doc.name)
+                    self.load.assert_called_with(self.doc.name, lock=True)
+                    self.assertFalse(service.view(self.doc)["peut_abandonner"])
+        self.worker.assert_not_called()
+        self.save.assert_not_called()
+
+    def test_mcp_meme_avec_un_compte_individuel_puis_ecran_humain(self):
+        for user in (self.agent, "humain"):
+            frappe.session.user = user
+            for appeler, catalogue in ((M._appeler, M.CATALOGUE), (D.appeler, D.CATALOGUE)):
+                with self.subTest(user=user, serveur=appeler.__module__):
+                    args = {"session": self.doc.name}
+                    vue = appeler("voir_session_articles", args)
+                    self.assertFalse(vue["peut_abandonner"])
+                    self.assertFalse(vue["peut_reprendre"])
+                    with self.assertRaises(frappe.PermissionError):
+                        appeler("reprendre_session_articles", args)
+                    requete = {"method": "tools/call", "params": {"name": "abandonner_session_articles", "arguments": args}}
+                    resultat = M.M.traiter(requete, appeler, catalogue)["result"]
+                    self.assertTrue(resultat["isError"])
+                    self.assertEqual(resultat["structuredContent"]["error_code"], "PERMISSION_DENIED")
+                    self.assertEqual(resultat["content"][0]["text"],
+                                     "La session est validée par Responsable. Demander à l’utilisateur de la publier, "
+                                     "ou de l’abandonner lui-même sur l’écran de revue.")
+        self.worker.assert_not_called()
+        self.save.assert_not_called()
+        self.assertTrue(service.view(self.doc)["peut_reprendre"])
+        self.assertTrue(service.view(self.doc)["peut_abandonner"])
+        self.assertEqual(service.abandonner_session_articles(self.doc.name)["etat"], "Abandonnee")
+        self.worker.assert_called_once_with(self.doc, "freeze", review_hash="abandonnee")
+        self.save.assert_called_once_with(self.doc, etat="Abandonnee", site_session="copie")
+
+    def test_autres_outils_ne_perdent_pas_la_validation(self):
+        for nom, args in (
+            ("preparer_revue_articles", {}),
+            ("retirer_changement_session", {"changement": "ligne"}),
+            ("preparer_changement_unite", dict(article="A", nouvelle_unite="Kg", facteur=1, motif="Test")),
+            ("editer_article", {"code": "A"}),
+            ("publier_session_articles", {"empreinte": "périmée"}),
+        ):
+            with self.subTest(nom=nom), self.assertRaises((frappe.PermissionError, frappe.ValidationError)):
+                M._appeler(nom, dict(session=self.doc.name, **args))
+        self.worker.assert_not_called()
+        self.save.assert_not_called()
+        with patch.object(frappe, "enqueue") as enqueue:
+            vue = M._appeler("publier_session_articles", dict(session=self.doc.name, empreinte="empreinte"))
+            self.assertEqual(vue["etat"], "Publication")
+            enqueue.assert_called_once()
+
+    def test_abandon_mcp_avant_validation_et_rejeu(self):
+        from customization_app.sessions_articles import provision
+        for etat in ("Preparation", "Ouverte", "En revue", "Erreur"):
+            with self.subTest(etat=etat), patch.object(provision, "site_interrompu", return_value=None), \
+                    patch.object(service, "config", return_value={}):
+                site = None if etat in {"Preparation", "Erreur"} else "copie"
+                self.doc.update(etat=etat, site_session=site, approved_by=None)
+                self.worker.reset_mock()
+                self.save.reset_mock()
+                self.assertTrue(service.view(self.doc)["peut_abandonner"])
+                for _ in range(2):
+                    vue = M._appeler("abandonner_session_articles", {"session": self.doc.name})
+                    self.assertEqual(vue["etat"], "Abandonnee")
+                    self.assertFalse(vue["peut_abandonner"])
+                self.save.assert_called_once_with(self.doc, etat="Abandonnee", site_session=site)
+                if site:
+                    self.worker.assert_called_once_with(self.doc, "freeze", review_hash="abandonnee")
+                else:
+                    self.worker.assert_not_called()
+
+    def test_publication_en_cours_ou_terminee_reste_protegee(self):
+        frappe.session.user = "humain"
+        for etat in ("Publication", "Publiee"):
+            self.doc.etat = etat
+            self.assertFalse(service.view(self.doc)["peut_abandonner"])
+            with self.assertRaises(frappe.ValidationError):
+                service.abandonner_session_articles(self.doc.name)
+        self.worker.assert_not_called()
+        self.save.assert_not_called()
+
 
 class TestCatalogueSessions(unittest.TestCase):
     def test_sans_configuration_articles(self):
@@ -248,6 +365,9 @@ class TestCatalogueSessions(unittest.TestCase):
                     self.assertEqual("SESSIONS ARTICLES" in texte, enabled)
                     if enabled:
                         descriptions = {t["name"]: t["description"] for t in module.liste()}
+                        for consigne in (texte, descriptions["abandonner_session_articles"]):
+                            self.assertIn("Ne jamais abandonner une session validée", consigne)
+                            self.assertIn("écran de revue", consigne)
                         for consigne in (texte, descriptions["ouvrir_session_articles"], descriptions["mes_sessions_articles"]):
                             self.assertIn("mes_sessions_articles", consigne)
                             self.assertIn("Une seule session active", consigne)

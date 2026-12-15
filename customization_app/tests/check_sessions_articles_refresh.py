@@ -18,6 +18,7 @@ def verifier(page):
     actions = page.locator("#as-actions")
     option = page.locator("select option:checked")
     publish = page.get_by_role("button", name="Publier les changements validés")
+    abandon = page.get_by_role("button", name="Abandonner")
     blocks = page.locator("#as-unit-data details")
     assert blocks.count() == 2 and page.locator("#as-unit-data details[open]").count() == 2
     assert "2 lignes historiques" in blocks.first.inner_text()
@@ -29,10 +30,12 @@ def verifier(page):
     assert not checkbox.is_checked() and page.get_by_text("Valider ce lot").is_disabled()
     page.evaluate("current.etat = 'Approuvee'; tick()")
     assert "Approuvée" in status.inner_text() and "Approuvée" in option.inner_text()
-    assert publish.is_visible()
-    page.evaluate("current.etat = 'Ouverte'; current.peut_reprendre = false")
+    assert publish.is_visible() and abandon.is_visible()
+    page.evaluate("current.peut_abandonner = false; tick()")
+    assert publish.is_visible() and not abandon.count()
+    page.evaluate("current.etat = 'Ouverte'; current.peut_reprendre = false; current.peut_abandonner = true")
     publish.click()
-    assert "Ouverte" in status.inner_text() and not publish.count()
+    assert "Ouverte" in status.inner_text() and not publish.count() and abandon.is_visible()
     assert "publier_session_articles" not in page.evaluate("calls")
     page.get_by_text("Préparer la revue").click()
     assert "En revue" in option.inner_text()
@@ -54,10 +57,10 @@ def verifier(page):
     page.evaluate("tick()")
     assert blocks.last.evaluate("b => b.open")
     page.evaluate("current.etat = 'Approuvee'; window.waitNext = true; window.dispatchEvent(new Event('focus'))")
-    page.evaluate("current.etat = 'Publiee'; window.dispatchEvent(new Event('focus'))")
+    page.evaluate("current.etat = 'Publiee'; current.peut_abandonner = false; window.dispatchEvent(new Event('focus'))")
     page.evaluate("release()")
     assert "Publiée" in status.inner_text() and "Publiée" in option.inner_text()
-    assert not publish.count() and not page.evaluate("timers.size")
+    assert not publish.count() and not abandon.count() and not page.evaluate("timers.size")
 
 
 if __name__ == "__main__":
