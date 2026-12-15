@@ -51,6 +51,8 @@ class TestReport(CopieSimulee):
                 rows["Item Price"][nom] = dict(name=nom, price_list=liste, item_code=source, uom=ancienne,
                                                 currency="TND", price_list_rate=montant, valid_from="2024-01-01",
                                                 buying=int(liste == ACHAT), selling=int(liste != ACHAT))
+        rows["Item"][SEL]["custom_seo_weight"] = "25"
+        rows["Item"]["A-C-25kg"]["custom_seo_weight"] = "0.1"
         rows["Sales Invoice Item"][SEL + "i"].update(stock_uom="Unité", uom="Unité")
         rows["Bin"][SEL + "b"]["actual_qty"] = "-104"
         self.state["headers"]["Sales Invoice"]["F1"]["total_qty"] = "15"
@@ -101,8 +103,10 @@ class TestReport(CopieSimulee):
         tarif = kg["prix"]["A-C" + ACHAT]
         self.assertEqual((tarif["avant"], tarif["apres_conversion"], tarif["apres"]), ("2.3", "23", "5.4"))
         self.assertEqual({t["apres"] for t in sac["prix"].values()}, {"135", "250"})
-        self.assertEqual(kg["unites_a_retirer"]["A-C2"], dict(unite="Pièce", facteur="0.1"))
-        self.assertEqual(len(sac["unites_a_retirer"]), 2)
+        self.assertEqual(sac["champs"]["custom_seo_weight"], dict(avant="0.1", apres=25))
+        for article in (kg, sel, sac):
+            self.assertEqual(article["unites_a_retirer"], {})
+        self.assertEqual(kg["unites_a_verifier_sans_retrait"]["A-C2"], dict(unite="Pièce", facteur="0.1"))
         self.assertEqual(sel["unites_a_verifier_sans_retrait"][SEL + "2"], dict(unite="Unité", facteur="1"))
         self.assertEqual(sel["conversion"]["historique_equivalent"], {"Unité": 1})
         self.assertEqual(sel["conversion"]["alertes"], self.state["alertes"])
@@ -126,8 +130,10 @@ class TestReport(CopieSimulee):
         self.assertEqual(self.state["headers"]["Sales Invoice"]["F1"]["grand_total"], "200")
         self.assertEqual(rows["Item"][KILO]["custom_seo_slug"], "acide-citrique-monohydrate-1-kg-ensign-e330")
         self.assertEqual(rows["Item"][KILO]["weight_per_unit"], 1)
-        for code, attendu in ((SEL, {UNITE_SAC: "1", "Unité": "1"}), (SAC, {UNITE_SAC: "1"}),
-                              (KILO, {"Kg": "1", "100 Gram": "0.1"})):
+        self.assertEqual(rows["Item"][SAC]["custom_seo_weight"], 25)
+        for code, attendu in ((SEL, {UNITE_SAC: "1", "Unité": "1"}),
+                              (SAC, {UNITE_SAC: "1", "100 Gram": "1", "Pièce": "1"}),
+                              (KILO, {"Kg": "1", "100 Gram": "0.1", "Pièce": "0.1"})):
             self.assertEqual({u["uom"]: u["conversion_factor"] for u in rows[c.UOMS].values()
                               if u["parent"] == code}, attendu)
         for ligne in rows["Item Price"].values():
@@ -165,16 +171,18 @@ class TestReport(CopieSimulee):
 
     def test_tarifs_personnels_expires_et_futurs_hors_forcage(self):
         tarifs = self.state["rows"]["Item Price"]
+        tarifs["piece"] = dict(tarifs["A-C" + ACHAT], name="piece", uom="Pièce", customer="Client")
         for cle, cas in enumerate((dict(customer="Client"), dict(supplier="Fournisseur"), dict(batch_no="Lot"),
                                   dict(valid_from="2026-12-16"), dict(valid_upto="2026-12-14"))):
             tarifs[str(cle)] = dict(tarifs["A-C" + ACHAT], name=str(cle), **cas)
         report.reporter(1)
+        self.assertEqual((tarifs["piece"]["uom"], tarifs["piece"]["price_list_rate"]), ("Pièce", "2.3"))
         for n in range(5):
             self.assertEqual(tarifs[str(n)]["price_list_rate"], "23")
 
     def test_refus_sans_aucune_ecriture(self):
         for cas in ("tarif absent", "tarif double", "devise", "code occupé", "stock inattendu", "refus moteur",
-                    "article absent", "unité utilisée", "champ absent"):
+                    "article absent", "unité du tarif général", "champ absent"):
             with self.subTest(cas=cas):
                 self.rollback()
                 rows = self.state["rows"]
@@ -194,8 +202,8 @@ class TestReport(CopieSimulee):
                     rows["Stock Ledger Entry"]["A-Cl"]["stock_uom"] = "Inconnue"
                 elif cas == "article absent":
                     del rows["Item"][SEL]
-                elif cas == "unité utilisée":
-                    tarifs["bis"] = dict(prix, name="bis", uom="Pièce", customer="Client")
+                elif cas == "unité du tarif général":
+                    prix["uom"] = "Pièce"
                 else:
                     del rows["Item"]["A-C"]["custom_seo_title"]
                 self.assertTrue(report.reporter()["refus"])

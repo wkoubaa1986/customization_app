@@ -25,11 +25,11 @@ CIBLES = {
 VENTES = ("Vente standard", "Technicien", "Quincaillerie", "Compte Pro", "Pro Grand Rayon")
 ACHAT = "Achat standard"
 PRIX = {SAC: {**dict.fromkeys(VENTES, "250"), ACHAT: "135"}, KILO: {ACHAT: "5.4"}}
-# Facteurs APRÈS conversion. Une autre combinaison reste sur la fiche pour décision.
-RETRAITS = {SAC: {"100 Gram": "1", "Pièce": "1"}, KILO: {"Pièce": "0.1"}}
+# Travail n° 64 · conserver toutes les unités après conversion, comme sur le DEV.
+RETRAITS = {}
 TEMOIN = "report-acide-sel-20261215"
 
-# Seules les valeurs finales des fiches sont reprises des pièces du travail 61.
+# Seules les valeurs finales des fiches sont reprises des pièces des travaux 61 et 64.
 # Les lignes, quantités, tarifs de départ et empreintes viennent du site courant.
 FICHES = {
     SEL: {
@@ -41,6 +41,7 @@ FICHES = {
         "item_name": "Acide citrique monohydraté – Sac de 25 kg",
         "description": "Acide citrique monohydraté ENSIGN (E330), en poudre cristalline blanche, "
                        "conditionné en sac de 25 kg.",
+        "custom_seo_weight": 25,
     },
     KILO: {
         "item_name": "Acide citrique monohydraté – 1 kg",

@@ -1,4 +1,4 @@
-"""Recette du n° 61, uniquement sur prodcopie.localhost restaurée à part.
+"""Recette des n° 61 et 64, uniquement sur prodcopie.localhost restaurée à part.
 
 Depuis frappe-bench/sites, sans -O, après installation du code et du schéma
 sur cette copie, sans ordonnanceur ni autres utilisateurs sur la copie :
@@ -18,6 +18,14 @@ from customization_app.sessions_articles import plan, unites
 
 SITE = "prodcopie.localhost"
 SITES = Path("/workspace/development/frappe-bench/sites")
+
+# Référence du DEV du 15/12, indépendante des consignes du report et de son aperçu.
+UNITES_DEV = {
+    "S-S25": {"Sac-25 Kg": 1, "Unité": 1},
+    "A-C-S25": {"Sac-25 Kg": 1, "100 Gram": 1, "Pièce": 1},
+    "A-C-1KG": {"Kg": 1, "100 Gram": Decimal("0.1"), "Pièce": Decimal("0.1")},
+}
+POIDS_SEO_DEV = {"S-S25": 25, "A-C-S25": 25, "A-C-1KG": 1}
 
 
 def _instantanes(apres=False):
@@ -68,19 +76,20 @@ def _verifier_catalogue(code, apercu, avant, apres):
     assert code == source or not frappe.db.exists("Item", source)
     fiche = apres["rows"]["Item"][code]
     assert fiche["stock_uom"] == cible and fiche["item_code"] == code
+    poids = Decimal(str(fiche["custom_seo_weight"]))
+    assert poids == POIDS_SEO_DEV[code], (code, "custom_seo_weight", poids, POIDS_SEO_DEV[code])
     for cle, valeur in report.FICHES[code].items():
         if isinstance(valeur, int):
             assert Decimal(str(fiche[cle])) == valeur, (code, cle)
         else:
             assert fiche[cle] == valeur, (code, cle)
-    facteurs = {u["uom"]: Decimal(u["conversion_factor"]) for u in apres["rows"][unites.conversion.UOMS].values()}
+    lignes = apres["rows"][unites.conversion.UOMS].values()
+    facteurs = {u["uom"]: Decimal(u["conversion_factor"]) for u in lignes}
+    assert len(facteurs) == len(lignes), (code, "Unité en double")
+    assert facteurs == UNITES_DEV[code], (code, "Unités différentes du DEV", facteurs)
     assert facteurs[cible] == 1
-    for unite, valeur in report.RETRAITS.get(code, {}).items():
-        assert facteurs.get(unite) != Decimal(valeur), (code, unite)
     for ligne in apercu["unites_a_verifier_sans_retrait"].values():
         assert facteurs[ligne["unite"]] == Decimal(ligne["facteur"])
-    if code == report.KILO:
-        assert facteurs["100 Gram"] == Decimal("0.1")
     tarifs = apres["rows"]["Item Price"]
     for liste, montant in report.PRIX.get(code, {}).items():
         assert any(p["price_list"] == liste and p["uom"] == cible and Decimal(p["price_list_rate"]) == Decimal(montant)
@@ -104,7 +113,9 @@ def recette():
         assert frappe.db.transaction_writes == ecritures, "Écriture pendant l’aperçu."
         assert not apercu["refus"], apercu["refus"]
         assert not apercu["applique"] and not apercu["deja_applique"]
+        assert apercu["articles"].keys() == UNITES_DEV.keys()
         for code, article in apercu["articles"].items():
+            assert not article["unites_a_retirer"], (code, "Retrait d’unité prévu")
             print(code, article["conversion"]["lignes"], article["conversion"]["alertes"], flush=True)
             print("Unités conservées à vérifier", list(article["unites_a_verifier_sans_retrait"].values()), flush=True)
         resultat = report.reporter(appliquer=1)
@@ -161,7 +172,8 @@ def main():
                 frappe.db.rollback()
     finally:
         frappe.destroy()
-    print("OK · aperçu, report, tarifs, unités, relance sans écriture, stock et valeur. Rollback vérifié.")
+    print("OK · aperçu, report, tarifs, unités et poids SEO du DEV, relance sans écriture, "
+          "stock et valeur. Rollback vérifié.")
 
 
 if __name__ == "__main__":
