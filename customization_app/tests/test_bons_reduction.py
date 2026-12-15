@@ -1,15 +1,210 @@
 """Bons de réduction (04/12/2026) : code, répartition sur la main d’œuvre d’entretien, validité, textes des SMS.
 
-Tests purs : `python -m unittest customization_app.tests.test_bons_reduction` dans le contexte du site.
+Tests purs sans site : `../../env/bin/python -m unittest customization_app.tests.test_bons_reduction`.
 """
 import random
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import frappe
 
 from customization_app import bons_reduction as B
+from customization_app import majoration_carte as carte
 from customization_app import modeles_sms as M
+
+
+def setUpModule():
+    if not getattr(frappe.local, "lang", None):
+        unittest.enterModuleContext(patch.object(frappe.local, "lang", "fr", create=True))
+
+
+class _Document(frappe._dict):
+    set = dict.__setitem__
+
+    def precision(self, champ):
+        return 3
+
+
+class TestBonValidation(unittest.TestCase):
+    """Les vrais hooks, dans leur ordre. Seuls le stockage et le calcul ERPNext sont remplacés."""
+
+    def setUp(self):
+        self.bon = frappe._dict(name="AWTEST2", client="C1", statut=B.EMIS, type_reduction=B.MONTANT_FIXE,
+                                montant=10, valable_jusquau="2027-01-31")
+        self.db = self.enterContext(patch.object(frappe, "db", Mock()))
+        self.db.get_value.return_value = self.bon
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
+        self.enterContext(patch.object(frappe, "get_meta", return_value=Mock()))
+        self.enterContext(patch.object(B, "_pris_ailleurs", return_value=None))
+        self.enterContext(patch.object(B, "_bon_en_attente", return_value=None))
+        self.libres = self.enterContext(patch.object(B, "bons_valides", return_value=[self.bon]))
+        self.enterContext(patch.object(frappe, "throw", side_effect=frappe.ValidationError))
+        self.mo = _Document(item_code="M-E-OD", qty=1, price_list_rate=30, rate=30, discount_percentage=0)
+        self.echeance = _Document(mode_of_payment="Espèces", invoice_portion=100, meta=Mock())
+        self.doc = _Document(doctype="Sales Order", docstatus=0, _action="save", meta=Mock(), customer="C1",
+                             transaction_date="2027-01-10", flags=frappe._dict(bon_sans_message=True),
+                             items=[self.mo], payment_schedule=[self.echeance], conversion_rate=1,
+                             is_new=lambda: not self.doc.name, get_doc_before_save=lambda: self.avant,
+                             calculate_taxes_and_totals=Mock(side_effect=self.totaux))
+        self.avant = None
+        self.prix_erpnext(30)
+
+    def totaux(self):
+        self.doc.grand_total = round(sum(l.rate * l.qty for l in self.doc.get("items")), 3)
+        self.doc.base_grand_total = self.doc.grand_total
+
+    def prix_erpnext(self, prix):
+        """Juste avant les hooks, ERPNext a refait le total et l’échéance au prix de la règle."""
+        self.mo.rate = prix
+        self.mo.discount_percentage = (1 - prix / self.mo.price_list_rate) * 100
+        self.totaux()
+        self.echeance.payment_amount = self.echeance.outstanding = self.doc.grand_total
+        self.echeance.base_payment_amount = self.echeance.base_outstanding = self.doc.grand_total
+
+    def brouillon(self):
+        B.appliquer_sur_commande(self.doc)
+        self.doc.name = "COMMANDE-TEST"
+        self.avant = {B.CHAMP_BON: self.doc.get(B.CHAMP_BON)}
+
+    def verifier(self, prix, montant):
+        self.assertEqual(self.mo.rate, prix)
+        self.assertEqual(self.doc.get(B.CHAMP_MONTANT), montant)
+        self.assertEqual(self.doc.grand_total, prix)
+        for champ in ("payment_amount", "base_payment_amount", "outstanding", "base_outstanding"):
+            self.assertEqual(self.echeance.get(champ), prix, champ)
+
+    def test_pose_automatique_et_retrait_au_brouillon(self):
+        self.brouillon()
+        self.assertEqual(self.doc.get(B.CHAMP_BON), self.bon.name)
+        self.verifier(20, 10)
+        self.doc.set(B.CHAMP_BON, None)
+        B.appliquer_sur_commande(self.doc)
+        self.verifier(30, 0)
+        self.libres.assert_called_once()
+
+    def test_regle_rejouee_puis_double_validation_et_utilisation(self):
+        self.mo.pricing_rules = '["REGLE"]'
+        self.prix_erpnext(27)
+        self.brouillon()
+        self.verifier(20, 10)
+        self.doc.update(docstatus=1, _action="submit")
+        self.prix_erpnext(27)
+        self.doc.set(B.CHAMP_MONTANT, 0)
+        B.appliquer_sur_commande(self.doc)
+        self.verifier(20, 10)
+        self.assertEqual(self.mo.discount_percentage, 33.333)
+        with patch.object(B, "_poser") as poser:
+            B.appliquer_sur_commande(self.doc)
+            poser.assert_not_called()
+        self.verifier(20, 10)
+        self.db.get_value.return_value = B.MONTANT_FIXE
+        with patch.object(B, "_trace_client"):
+            B.marquer_utilise(self.doc)
+        self.db.set_value.assert_called_once_with(B.DOCTYPE, self.bon.name, {
+            "statut": B.UTILISE, "commande": self.doc.name, "utilise_le": self.doc.transaction_date,
+            "montant_applique": 10})
+
+    def test_sans_regle_la_ligne_deja_reduite_ne_bouge_pas(self):
+        self.brouillon()
+        self.doc.update(docstatus=1, _action="submit")
+        self.doc.calculate_taxes_and_totals.reset_mock()
+        B.appliquer_sur_commande(self.doc)
+        self.verifier(20, 10)
+        self.doc.calculate_taxes_and_totals.assert_not_called()
+
+    def test_entretien_offert_la_piece_reste_payante(self):
+        self.bon.type_reduction = B.MO_OFFERTE
+        piece = _Document(item_code="FILTRE", qty=1, price_list_rate=12, rate=12)
+        self.doc.get("items").append(piece)
+        self.prix_erpnext(30)
+        self.brouillon()
+        self.doc.update(docstatus=1, _action="submit")
+        self.prix_erpnext(27)
+        B.appliquer_sur_commande(self.doc)
+        self.assertEqual((self.mo.rate, piece.rate, self.doc.get(B.CHAMP_MONTANT)), (0, 12, 30))
+        self.assertEqual((self.doc.grand_total, self.echeance.payment_amount), (12, 12))
+
+    def test_les_deux_paiements_retrouvent_leurs_montants_du_brouillon(self):
+        from erpnext.controllers.accounts_controller import AccountsController
+
+        self.brouillon()
+        self.echeance.update(invoice_portion=90, payment_amount=18)
+        cheque = _Document(mode_of_payment="Chèque", invoice_portion=10, payment_amount=2, meta=Mock())
+        self.doc.payment_schedule.append(cheque)
+        self.db.get_single_value.return_value = 0
+        self.doc.update(docstatus=1, _action="submit", party_account_currency="TND",
+                        get_order_details=lambda: (None, None, None),
+                        set_payment_schedule=lambda: AccountsController.set_payment_schedule(self.doc))
+        self.prix_erpnext(27)
+        self.doc.set_payment_schedule()
+        self.assertEqual([e.payment_amount for e in self.doc.payment_schedule], [24.3, 2.7])
+        B.appliquer_sur_commande(self.doc)
+        self.assertEqual([e.payment_amount for e in self.doc.payment_schedule], [18, 2])
+        self.assertEqual([e.outstanding for e in self.doc.payment_schedule], [18, 2])
+
+    def test_code_du_site_deja_saisi_sans_double_pourcentage(self):
+        self.bon.type_reduction = B.POURCENT_SITE
+        self.doc.set(B.CHAMP_BON, self.bon.name)
+        self.prix_erpnext(27)
+        self.brouillon()
+        self.verifier(24.3, 2.7)
+        self.doc.update(docstatus=1, _action="submit")
+        self.prix_erpnext(27)
+        for _ in range(2):
+            B.appliquer_sur_commande(self.doc)
+            self.verifier(24.3, 2.7)
+
+    def test_validation_directe_sans_bon_pas_de_pose_automatique(self):
+        self.doc.update(docstatus=1, _action="submit")
+        B.appliquer_sur_commande(self.doc)
+        self.assertIsNone(self.doc.get(B.CHAMP_BON))
+        self.assertEqual(self.mo.rate, 30)
+        self.libres.assert_not_called()
+
+    def test_un_bon_ajoute_seulement_a_la_validation_est_refuse(self):
+        self.avant = {B.CHAMP_BON: ""}
+        self.doc.update(name="COMMANDE-TEST", docstatus=1, _action="submit")
+        self.doc.set(B.CHAMP_BON, self.bon.name)
+        with self.assertRaises(frappe.ValidationError):
+            B.appliquer_sur_commande(self.doc)
+        self.db.get_value.assert_not_called()
+
+    def test_le_bon_du_brouillon_ne_peut_pas_etre_efface_ou_remplace_au_submit(self):
+        self.brouillon()
+        self.doc.update(docstatus=1, _action="submit")
+        for valeur in ("", "AWAUTRE"):
+            self.doc.set(B.CHAMP_BON, valeur)
+            with self.assertRaises(frappe.ValidationError):
+                B.appliquer_sur_commande(self.doc)
+            self.verifier(20, 10)
+
+    def test_commande_deja_validee_ou_annulee_hors_perimetre(self):
+        self.brouillon()
+        self.db.get_value.reset_mock()
+        for statut, action in ((1, None), (1, "update_after_submit"), (2, "cancel")):
+            self.doc.update(docstatus=statut, _action=action)
+            self.prix_erpnext(27)
+            B.appliquer_sur_commande(self.doc)
+            self.assertEqual(self.mo.rate, 27)
+        self.db.get_value.assert_not_called()
+
+    def test_carte_la_regle_a_ecrase_le_prix_mais_pas_la_trace_de_la_majoration(self):
+        self.mo.pricing_rules = '["REGLE"]'
+        self.echeance.mode_of_payment = carte.MODE_CARTE
+        self.enterContext(patch.object(carte, "taux_regle", return_value=2))
+        self.enterContext(patch.object(carte, "arrondi_regle", return_value=(0.1, True)))
+        self.prix_erpnext(27)
+        self.brouillon()
+        carte.appliquer(self.doc, prevenir=False)
+        self.verifier(20.4, 10)
+        self.doc.update(docstatus=1, _action="submit")
+        self.prix_erpnext(27)
+        for _ in range(2):
+            B.appliquer_sur_commande(self.doc)
+            etat = carte.appliquer(self.doc, prevenir=False)
+            self.assertEqual((etat["total_avant"], etat["majoration"]), (20, 0.4))
+            self.assertEqual(self.mo.get(carte.CHAMP_AVANT), 20)
+            self.verifier(20.4, 10)
 
 
 class TestCode(unittest.TestCase):

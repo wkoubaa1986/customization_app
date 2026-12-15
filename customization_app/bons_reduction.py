@@ -26,6 +26,8 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, flt, formatdate, getdate, now_datetime, nowdate
 
+from customization_app import majoration_carte
+
 DOCTYPE = "Bon de reduction"
 CONFIG = "Config Bons Reduction"
 CHAMP_BON = "custom_bon_de_reduction"
@@ -537,15 +539,11 @@ def _pris_ailleurs(bon: str, commande: str | None) -> str | None:
     return frappe.db.get_value("Sales Order", filtres, "name")
 
 
-def _bon_nouveau_sur(doc) -> bool:
-    """Le bon vient d'être posé à la main sur cette commande (il n'y était pas à l'enregistrement d'avant)."""
-    avant = doc.get_doc_before_save() if not doc.is_new() else None
-    return not avant or avant.get(CHAMP_BON) != doc.get(CHAMP_BON)
-
-
 def _base_actuelle(ligne) -> float:
-    """Le prix de la ligne AVANT la majoration carte, s'il y en a une (majoration_carte garde ce prix de base)."""
-    return flt(ligne.get("custom_prix_avant_carte")) or flt(ligne.rate)
+    """Une règle rejouée écrase le prix, mais laisse les deux anciens prix de la carte sur la ligne.
+    La carte et le bon doivent reconnaître la même base pour que le bon soit rétabli avant la majoration."""
+    return majoration_carte.prix_de_base(ligne.rate, ligne.get(majoration_carte.CHAMP_AVANT),
+                                         ligne.get(majoration_carte.CHAMP_AVEC))
 
 
 def _poser(ligne, prix: float):
@@ -555,21 +553,28 @@ def _poser(ligne, prix: float):
 
 
 def appliquer_sur_commande(doc, method=None):
-    """validate de la commande (brouillon), APRÈS ERPNext (prix de liste posés, règles de prix rejouées) et après la
-    marge minimale (prix HT d'un document exonéré), AVANT la majoration carte : pose, garde ou retire le bon sur la
-    main d’œuvre d’entretien, puis refait totaux et échéancier."""
-    if doc.doctype != "Sales Order" or doc.docstatus != 0 or not _champs_presents(doc):
+    """Après ERPNext et la marge minimale, avant la carte. À la validation, ERPNext a pu rejouer la règle
+    de prix. On rétablit le bon du brouillon en repartant du prix de liste pour la main d’œuvre."""
+    if doc.doctype != "Sales Order" or not majoration_carte._en_saisie(doc) or not _champs_presents(doc):
         return
+    bon_nom = doc.get(CHAMP_BON) or None
+    avant = doc.get_doc_before_save() if not doc.is_new() else None
+    bon_avant = (avant or {}).get(CHAMP_BON) or None
+    if doc.docstatus == 1:
+        # Laisser passer un retrait ici validerait un prix réduit sans que marquer_utilise voie le bon.
+        if bon_nom != bon_avant:
+            frappe.throw(_("Enregistrez le changement de bon de réduction au brouillon avant de valider la commande."))
+        if not bon_nom:
+            return
+
     lignes = _lignes_mo(doc)
-    bon_nom = doc.get(CHAMP_BON)
 
     # Bon retiré à la main d'un brouillon : la main d’œuvre revient à son prix de liste.
     if not bon_nom:
-        avant = doc.get_doc_before_save() if not doc.is_new() else None
-        if avant and avant.get(CHAMP_BON) and _code_site_pose(doc):
+        if bon_avant and _code_site_pose(doc):
             _retirer_code_site(doc)                  # c'était un code du site : chaque ligne reprend son prix d'avant
             return
-        if avant and avant.get(CHAMP_BON):
+        if bon_avant:
             change = False
             for l in lignes:
                 if flt(l.price_list_rate) > 0 and abs(_base_actuelle(l) - flt(l.price_list_rate)) > TOL:
@@ -609,7 +614,7 @@ def appliquer_sur_commande(doc, method=None):
             return
         bon_nom = choisi.name
         doc.set(CHAMP_BON, bon_nom)
-    elif _bon_nouveau_sur(doc):
+    elif bon_nom != bon_avant:
         attente = _bon_en_attente(doc.customer)
         if attente:
             frappe.throw(_("Bon de réduction {0} : {1}").format(bon_nom, attente), title=_("Bon de réduction"))
@@ -706,15 +711,15 @@ def _appliquer_code_site(doc, bon):
 
 
 def _refaire_totaux(doc, change: bool):
-    """ERPNext a déjà fait totaux et échéancier sur le prix plein : ils sont refaits, la dernière échéance absorbe
-    l'écart (même règle que la marge minimale)."""
+    """À la validation, retrouver les parts du brouillon avant d’imputer l’arrondi à la dernière échéance."""
     if not change:
         return
-    from customization_app.marge_minimale import _realigner_echeancier
-
-    avant = flt(doc.grand_total)
     doc.calculate_taxes_and_totals()
-    _realigner_echeancier(doc, flt(doc.grand_total) - avant)
+    if doc.docstatus == 1 and len(doc.get("payment_schedule") or []) > 1:
+        # ERPNext a réparti le prix de la règle entre les échéances. Enlever toute la différence
+        # à la dernière seule pourrait la rendre négative.
+        doc.set_payment_schedule()
+    majoration_carte._realigner_echeancier(doc, majoration_carte._total(doc), par_carte=[])
 
 
 def marquer_utilise(doc, method=None):
