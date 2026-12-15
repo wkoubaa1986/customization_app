@@ -1,7 +1,60 @@
 """Comparer le catalogue de la copie à celui de départ, conversion déjà appliquée."""
+from collections import defaultdict
 from copy import deepcopy
+from decimal import Decimal
 
 from . import conversion_unites as conversion, plan
+
+
+def header_deltas(groups):
+    """Une facture commune a un seul total, mais un écart indépendant par article."""
+    totals = defaultdict(Decimal)
+    seen = set()
+    for changes in groups:
+        for change in changes:
+            key = change["dt"], change["name"]
+            before, after = change["before"], change["after"]
+            if before and after and before.keys() == after.keys() == {"total_qty"}:
+                totals[key] += conversion.decimal(after["total_qty"]) - conversion.decimal(before["total_qty"])
+            elif key in seen or key in totals:
+                raise ValueError("Conversions incompatibles sur la même ligne · " + " ".join(key))
+            else:
+                seen.add(key)
+    if seen.intersection(totals):
+        raise ValueError("Conversions incompatibles sur un en-tête commun.")
+    return totals
+
+
+def total_with_delta(state, dt, row, delta):
+    return conversion.exact(conversion.decimal(row["total_qty"]) + delta, 1, state["precision"][dt]["total_qty"])
+
+
+def without_other_totals(state, totals, own=None):
+    """Comparer un article isolément sans masquer une modification externe du document."""
+    if not totals:
+        return state
+    headers = {}
+    for dt, records in state["headers"].items():
+        headers[dt] = records.copy()
+        for name, row in records.items():
+            delta = totals.get((dt, name), 0)
+            if own:
+                delta -= own.get((dt, name), 0)
+            if delta:
+                headers[dt][name] = dict(row, total_qty=total_with_delta(state, dt, row, -delta))
+    return dict(state, headers=headers)
+
+
+def combined_changes(groups, state):
+    """Additionner les écarts sur les totaux verrouillés, aussi pour le retrait et l’inverse."""
+    totals = header_deltas(groups)
+    result = [p for changes in groups for p in changes if (p["dt"], p["name"]) not in totals]
+    for (dt, name), delta in sorted(totals.items()):
+        row = state["headers"][dt][name]
+        if delta:
+            value = total_with_delta(state, dt, row, delta)
+            result.append(conversion.delta(dt, name, row, {"total_qty": value}))
+    return result
 
 
 def original_code(article, changes):

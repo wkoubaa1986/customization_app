@@ -4,6 +4,11 @@ frappe.ready(() => {
   const method = "customization_app.sessions_articles.service.";
   const states = {Preparation: "Préparation", Approuvee: "Approuvée", Publiee: "Publiée", Abandonnee: "Abandonnée", Publication: "Publication en cours"};
   let selected = new URLSearchParams(location.search).get("session"), timer, busy = false;
+  let generation = 0, rendered;
+  const select = document.createElement("select");
+  select.className = "form-control";
+  select.setAttribute("aria-label", "Session à consulter");
+  $("as-list").append(select);
   const show = (message) => { $("as-message").textContent = message || ""; };
   const text = (value) => value == null ? "—" : typeof value === "object" ? JSON.stringify(value, null, 2) : String(value);
   async function call(name, args = {}) {
@@ -11,16 +16,26 @@ frappe.ready(() => {
     if (result.exc) throw new Error("Opération refusée. Consulter le message ERPNext.");
     return result.message;
   }
+  async function run(action) {
+    if (busy) return;
+    busy = true;
+    ++generation;
+    clearTimeout(timer);
+    select.disabled = true;
+    $("as-actions").hidden = true;
+    show("Traitement en cours…");
+    let error = "";
+    try { await action(); }
+    catch (e) { error = e?.message || "L’opération a échoué."; }
+    finally {
+      busy = false;
+      await refresh(error);
+    }
+  }
   function button(label, action, primary = false) {
     const b = document.createElement("button");
     b.type = "button"; b.className = "btn " + (primary ? "btn-primary" : "btn-default"); b.textContent = label;
-    b.onclick = async () => {
-      if (busy) return;
-      busy = true; b.disabled = true; show("Traitement en cours…");
-      try { await action(); show(""); await refresh(); }
-      catch (e) { show(e.message || "L'opération a échoué."); }
-      finally { busy = false; b.disabled = false; }
-    };
+    b.onclick = () => run(action);
     $("as-actions").append(b);
     return b;
   }
@@ -35,9 +50,7 @@ frappe.ready(() => {
     });
     $("as-diff").querySelector("tbody").append(tr);
   }
-  function renderUnit(unit, inverse) {
-    $("as-unit").hidden = !unit;
-    if (!unit) return;
+  function renderUnit(unit, inverse, expanded) {
     function decimal(value, minimum = 0) {
       if (value == null) return "—";
       const [whole, fraction = ""] = String(value).split(".");
@@ -52,10 +65,17 @@ frappe.ready(() => {
       if (inverse) return `${lines} ${count === 1 ? "retrouvera son unité" : "retrouveront leur unité"} d’origine (${uom}).`;
       return `${lines} en ${uom} (équivalente 1:1) ${count === 1 ? "sera aussi convertie" : "seront aussi converties"}.`;
     });
-    $("as-unit-intent").textContent = [`${unit.article} · ${intent}.`, ...historicalLines, "Ce changement se valide en entier."].join(" ");
-    $("as-unit-reason").textContent = unit.motif;
-    const data = $("as-unit-data"), alerts = $("as-unit-alerts");
-    data.replaceChildren(); alerts.replaceChildren();
+    const block = document.createElement("details"), summary = document.createElement("summary");
+    block.open = expanded;
+    block.style.marginBottom = "1rem";
+    const warnings = [...unit.refus, ...unit.alertes];
+    summary.textContent = [unit.article, intent, ...historicalLines,
+      warnings.length ? warnings.length + " point(s) à vérifier" : ""].filter(Boolean).join(" · ");
+    const reason = document.createElement("p"), data = document.createElement("div"), alerts = document.createElement("ul");
+    reason.textContent = unit.motif;
+    data.style.overflow = "auto";
+    block.append(summary, reason, alerts, data);
+    $("as-unit-data").append(block);
     function table(caption, headings, rows) {
       if (!rows.length) return;
       const t = document.createElement("table");
@@ -80,7 +100,7 @@ frappe.ready(() => {
     table("Tarifs", ["Liste", "Devise", "Prix par " + before, "Prix par " + after],
       unit.prix.map(r => [r.liste, r.devise, decimal(r.avant, 2), decimal(r.apres, 2)]));
     table("Documents concernés", ["Type", "Lignes modifiées"], Object.entries(unit.lignes));
-    for (const message of [...unit.refus, ...unit.alertes]) {
+    for (const message of warnings) {
       const li = document.createElement("li"); li.textContent = message; alerts.append(li);
     }
   }
@@ -101,9 +121,12 @@ frappe.ready(() => {
       const a = document.createElement("a"); a.textContent = "Ouvrir la copie ERPNext"; a.href = session.url_dev;
       a.target = "_blank"; a.rel = "noopener"; a.className = "btn btn-default"; $("as-actions").append(a);
     }
-    const unit = session.revue?.plan?.unite;
-    renderUnit(unit, session.annulation_de);
-    const hasCatalogue = !unit || Boolean(session.changements?.length || session.revue?.excluded?.length || session.revue?.obstacles?.length);
+    const plan = session.revue?.plan;
+    const units = plan?.unites || (plan?.unite ? [plan.unite] : []);
+    $("as-unit").hidden = !units.length;
+    $("as-unit-data").replaceChildren();
+    units.forEach(unit => renderUnit(unit, session.annulation_de, units.length <= 2));
+    const hasCatalogue = !units.length || Boolean(session.changements?.length || session.revue?.excluded?.length || session.revue?.obstacles?.length);
     $("as-catalogue").hidden = !hasCatalogue;
     const editable = hasCatalogue && session.etat === "En revue" && (!session.annulation_de || session.peut_valider);
     let save, approve;
@@ -123,15 +146,18 @@ frappe.ready(() => {
     if (session.etat === "Publiee" && session.peut_valider && !session.annulation_de) {
       button("Préparer l’annulation", async () => {
         const inverse = await call("preparer_annulation_publication", {session: session.session});
-        selected = inverse.session;
-        history.replaceState(null, "", "?session=" + encodeURIComponent(selected));
+        choose(inverse.session);
       });
     }
     if (["Approuvee", "Publication"].includes(session.etat)) button(session.etat === "Publication" ? "Vérifier / reprendre la publication" : "Publier les changements validés", async () => {
+      const current = await call("voir_session_articles", {session: session.session});
+      if (current.etat !== session.etat || current.review_hash !== session.review_hash) {
+        throw new Error("La session a changé. Relisez son état avant de continuer.");
+      }
       if (!confirm(`Appliquer le lot validé sur ${session.source} ? Les conflits bloqueront la publication.`)) return;
       await call("publier_session_articles", {session: session.session, empreinte: session.review_hash});
     }, true);
-    if (!session.annulation_de && ["En revue", "Approuvee"].includes(session.etat)) button("Reprendre les modifications", () => call("reprendre_session_articles", {session: session.session}));
+    if (session.peut_reprendre) button("Reprendre les modifications", () => call("reprendre_session_articles", {session: session.session}));
     if (!["Publication", "Publiee", "Abandonnee"].includes(session.etat)) button("Abandonner", async () => {
       if (confirm("Fermer cette session sans publier ?")) await call("abandonner_session_articles", {session: session.session});
     });
@@ -174,30 +200,88 @@ frappe.ready(() => {
       }
       $("as-files").append(fichiers);
     }
-    clearTimeout(timer);
-    if (["Preparation", "Publication"].includes(session.etat)) timer = setTimeout(refresh, 6000);
   }
-  async function refresh() {
-    if (!selected) return;
-    const id = selected;
-    try {
-      const result = await call("voir_session_articles", {session: id});
-      if (selected === id) render(result);
+  function choose(id) {
+    selected = id;
+    history.replaceState(null, "", id ? "?session=" + encodeURIComponent(id) : location.pathname);
+    rendered = null;
+    $("as-detail").hidden = true;
+  }
+  function renderList(sessions, current) {
+    select.replaceChildren(new Option("Choisir une session existante", ""));
+    // Une ancienne session ouverte par lien peut être absente des cent plus récentes.
+    if (current && !sessions.some(s => s.session === current.session)) sessions.unshift(current);
+    for (const row of sessions) {
+      const session = row.session === current?.session ? current : row;
+      select.append(new Option(`${session.titre} — ${states[session.etat] || session.etat}`, session.session));
     }
-    catch (e) { show(e.message || "Lecture impossible."); }
+    select.value = selected || "";
   }
-  $("as-create").onsubmit = async (event) => {
-    event.preventDefault(); if (busy) return;
-    busy = true; show("Ouverture de la session…");
-    const form = event.currentTarget;
-    // Conserver la même clé tant que la réponse n'est pas reçue, même après une erreur réseau.
-    const demande = form.dataset.request || (form.dataset.request = crypto.randomUUID());
+  async function refresh(error = "") {
+    if (busy) return;
+    clearTimeout(timer);
+    const request = ++generation;
+    const id = selected;
+    $("as-actions").inert = true;
+    let delay = 15000;
     try {
+      const [list, detail] = await Promise.allSettled([
+        call("mes_sessions_articles"), id ? call("voir_session_articles", {session: id}) : null
+      ]);
+      if (generation !== request) return;
+      if (list.status === "fulfilled") renderList(list.value, detail.value);
+      else {
+        select.replaceChildren();
+        error = [error, "Impossible de charger les sessions."].filter(Boolean).join(" ");
+      }
+      if (detail.status === "rejected") throw detail.reason;
+      const session = detail.value;
+      if (id && session?.session !== id) throw new Error("État de la session indisponible.");
+      if (session) {
+        // Préserver les cases non enregistrées et les blocs dépliés sur une revue inchangée.
+        const signature = JSON.stringify(session);
+        if (signature !== rendered) {
+          render(session);
+          rendered = signature;
+        }
+        $("as-actions").hidden = false;
+        if (["Preparation", "Publication"].includes(session.etat)) delay = 6000;
+        if (["Publiee", "Abandonnee"].includes(session.etat) && list.status === "fulfilled") delay = 0;
+      }
+      show(error);
+    } catch (e) {
+      $("as-detail").hidden = true;
+      $("as-actions").replaceChildren();
+      rendered = null;
+      show([error, e?.message || "État de la session indisponible."].filter(Boolean).join(" "));
+    } finally {
+      if (generation === request) {
+        $("as-actions").inert = false;
+        select.disabled = false;
+        if (delay && !document.hidden) timer = setTimeout(refresh, delay);
+      }
+    }
+  }
+  function onReturn() {
+    if (busy) return;
+    clearTimeout(timer);
+    ++generation;
+    $("as-actions").hidden = true;
+    if (!document.hidden) refresh();
+  }
+  document.addEventListener("visibilitychange", onReturn);
+  window.addEventListener("focus", onReturn);
+  select.onchange = () => { choose(select.value); refresh(); };
+  $("as-create").onsubmit = (event) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    run(async () => {
+      // Conserver la même clé tant que la réponse n'est pas reçue, même après une erreur réseau.
+      const demande = form.dataset.request || (form.dataset.request = crypto.randomUUID());
       const session = await call("ouvrir_session_articles", {titre: new FormData(form).get("titre"), demande});
-      delete form.dataset.request; selected = session.session;
-      history.replaceState(null, "", "?session=" + encodeURIComponent(selected)); show(""); await refresh();
-    } catch (e) { show(e.message || "Création impossible."); }
-    finally { busy = false; }
+      delete form.dataset.request;
+      choose(session.session);
+    });
   };
   const orphans = $("as-orphans");
   if (orphans) orphans.ontoggle = async () => {
@@ -216,15 +300,5 @@ frappe.ready(() => {
       if (!result.message.length) list.textContent = "Aucune copie sans session connue.";
     } catch { list.textContent = "Lecture de l’inventaire impossible."; }
   };
-  call("mes_sessions_articles").then(sessions => {
-    const select = document.createElement("select"); select.className = "form-control";
-    const empty = document.createElement("option"); empty.textContent = "Choisir une session existante"; empty.value = ""; select.append(empty);
-    sessions.forEach(session => {
-      const option = document.createElement("option"); option.value = session.session;
-      option.textContent = `${session.titre} — ${states[session.etat] || session.etat}`; option.selected = session.session === selected; select.append(option);
-    });
-    select.onchange = () => { selected = select.value; if (selected) { history.replaceState(null, "", "?session=" + encodeURIComponent(selected)); refresh(); } };
-    $("as-list").append(select);
-  }).catch(() => show("Impossible de charger les sessions."));
   refresh();
 });

@@ -78,6 +78,8 @@ def view(doc, details=False):
               "url_revue": _url_revue(doc.name),
               "message": doc.last_error or None,
               "peut_valider": frappe.session.user not in TECHNIQUES and "System Manager" in frappe.get_roles(),
+              "peut_reprendre": bool(doc.site_session and (doc.etat == "En revue" or
+                                     (doc.etat == "Approuvee" and frappe.session.user not in TECHNIQUES))),
               "peut_partager": frappe.session.user == doc.owner or "System Manager" in frappe.get_roles()}
     if doc.site_session and doc.etat in TERMINES and "System Manager" in frappe.get_roles():
         from .purge import retention, eligible
@@ -87,7 +89,7 @@ def view(doc, details=False):
     if doc.review_json:
         review = json.loads(doc.review_json)
         rows = review["choices"] if "choices" in review else selection.lines(review["plan"])
-        result["nombre_modifications"] = len(rows) + int("unite" in review["plan"])
+        result["nombre_modifications"] = len(rows) + len(plan.units(review["plan"]))
         result["annulation_de"] = review.get("inverse_of")
         if details:
             result["revue"] = review
@@ -104,7 +106,7 @@ def _suite_session(doc):
         debut = "La reprendre avec reprendre_session_articles, attendre" if doc.site_session else "Attendre"
         return debut + " la validation humaine ou l’abandonner avec abandonner_session_articles."
     if doc.etat == "Approuvee":
-        return "Consulter la revue approuvée avant de publier ou d’abandonner la session."
+        return "Demander à l’utilisateur de publier ou de cliquer sur « Reprendre les modifications » pour la changer."
     if doc.etat == "Publication":
         return "Attendre le résultat de la publication et consulter voir_session_articles."
     return "Consulter voir_session_articles ou l’abandonner avec abandonner_session_articles."
@@ -185,10 +187,18 @@ def call_worker(doc, operation, **args):
     return session_rpc(doc, operation, **args)
 
 
+def _protect_approval(doc):
+    if doc.etat == "Approuvee" and frappe.session.user in TECHNIQUES:
+        frappe.throw(f"La session est validée par {escape_html(doc.approved_by or 'un responsable')}. "
+                     "Demander à l’utilisateur de la publier, ou de cliquer « Reprendre les modifications » "
+                     "sur l’écran de revue s’il veut la changer.", frappe.PermissionError)
+
+
 @frappe.whitelist(methods=["POST"])
 def preparer_changement_unite(session, article, nouvelle_unite, facteur, motif):
     from .conversion_unites import request
     doc = load(session, lock=True)
+    _protect_approval(doc)
     if doc.etat != "Ouverte":
         frappe.throw("Le changement d’unité exige une session ouverte.")
     req = request(article, nouvelle_unite, facteur, motif)
@@ -214,10 +224,9 @@ def preparer_revue_articles(session):
     return view(doc, details=True)
 
 
-def _unit_change(session, unit):
-    change = dict(id=plan.digest(unit), kind="unite", doctype="Item", name=unit["article"],
-                  before=unit["ancienne_unite"], after=unit["nouvelle_unite"])
-    return dict(session=session, changement_unite=unit, changements=[change])
+def _unit_change(unit):
+    return dict(id=plan.digest(unit), kind="unite", doctype="Item", name=unit["article"],
+                before=unit["ancienne_unite"], after=unit["nouvelle_unite"])
 
 
 @frappe.whitelist()
@@ -234,8 +243,12 @@ def voir_changements_session(session):
         frappe.throw("La session n’a pas encore de changements consultables.")
     if review is not None:
         lines = selection.lines(review)
-    result = (_unit_change(session, review["unite"]) if review and "unite" in review
-              else dict(session=session, changements=[]))
+    units = plan.units(review or {})
+    result = dict(session=session, changements=[_unit_change(u) for u in units])
+    if len(units) == 1:
+        result["changement_unite"] = units[0]
+    elif units:
+        result["changements_unite"] = units
     for line in lines:
         summary = {k: v for k, v in line.items() if k not in {"before", "after"}}
         for key in ("before", "after"):
@@ -249,6 +262,7 @@ def voir_changements_session(session):
 @frappe.whitelist(methods=["POST"])
 def retirer_changement_session(session, changement):
     doc = load(session, lock=True)
+    _protect_approval(doc)
     if doc.etat != "Ouverte":
         frappe.throw("Reprendre la session avant de retirer un changement de la copie.")
     return call_worker(doc, "withdraw", identifier=changement, user=frappe.session.user)
@@ -356,6 +370,7 @@ def publier_session_articles(session, empreinte):
 @frappe.whitelist(methods=["POST"])
 def reprendre_session_articles(session):
     doc = load(session, lock=True)
+    _protect_approval(doc)
     if doc.etat not in {"En revue", "Approuvee"}:
         frappe.throw("Reprise autorisée avant la publication seulement.")
     if not doc.site_session:
@@ -448,6 +463,7 @@ def dispatch(nom, arguments):
     if nom in OUTILS_NON_TRANSFERABLES:
         frappe.throw("Les changements de schéma nécessitent une migration distincte ; ils ne se publient pas dans un lot d'articles.")
     if writing and doc.etat != "Ouverte":
+        _protect_approval(doc)
         frappe.throw("Cette session est en revue ou figée. Reprendre la session avant toute nouvelle modification.")
     result = call_worker(doc, "tool", tool=nom, arguments=args, user=frappe.session.user, writing=writing)
     return _resultat(nom, result, doc.name)
@@ -458,6 +474,7 @@ _SESSION_UNIQUE = ("Une seule session active par utilisateur. Appeler mes_sessio
                    "Ne jamais en ouvrir une seconde, même pendant la revue.")
 OUTILS = {
     "preparer_changement_unite": ("Corriger l’unité de stock et les documents validés dans la même session que les autres corrections. "
+        "Plusieurs articles sont possibles dans la même session. Pour remplacer une conversion, retirer d’abord celle de cet article. "
         "Utiliser le code actuel de l’article, même après renommage. Pour une unité mal saisie, facteur 1 conserve quantités, prix et coûts. "
         "Une autre unité de stock historique est convertie seulement si son facteur dans la table des unités de l’article vaut exactement 1. "
         "Pour passer de 100 g à 1 kg, facteur 10. Ne jamais deviner le facteur. En cas de doute, le demander à l’utilisateur. "
@@ -478,7 +495,8 @@ OUTILS = {
     "preparer_revue_articles": ("Figer le lot à relire. La validation humaine se fait sur le lien de revue avec un compte ERPNext autorisé.", {"session": _S}, True, ["session"]),
     "publier_session_articles": ("Publier exactement une revue déjà approuvée par un humain. Contrôle des conflits et reprise idempotente côté cible.",
         {"session": _S, "empreinte": ["string", "review_hash de la revue approuvée"]}, True, ["session", "empreinte"]),
-    "reprendre_session_articles": ("Rouvrir une session avant publication ; annule la validation précédente.", {"session": _S}, True, ["session"]),
+    "reprendre_session_articles": ("Rouvrir une session En revue. Après validation, seul un humain peut la reprendre "
+        "sur l’écran de revue avec « Reprendre les modifications ».", {"session": _S}, True, ["session"]),
     "abandonner_session_articles": ("Fermer une session sans publier ses modifications. La copie est conservée pour audit.", {"session": _S}, True, ["session"]),
 }
 
@@ -488,6 +506,8 @@ Pour une recherche ou une consultation du catalogue publié, omettre session. Ne
 Pour lire les modifications en cours, fournir session. Préciser si le résultat vient de la source publiée ou de la copie.
 Pour modifier le catalogue, utiliser la session Ouverte du travail en cours. Si elle est en préparation, attendre.
 En revue, utiliser reprendre_session_articles pour la corriger ou attendre la validation humaine.
+Si elle est approuvée, demander à l’utilisateur de publier ou de cliquer sur « Reprendre les modifications » pour la changer.
+Appeler preparer_changement_unite pour chaque article dans la même session. Une seule conversion par article à la fois.
 Si elle concerne un autre travail, demander à l’utilisateur comment le terminer avant de poursuivre.
 En l’absence de session active, appeler ouvrir_session_articles et attendre l’état Ouverte. Fournir session à chaque écriture.
 Les modifications restent dans cette copie. Fournir le lien url_revue pour voir la copie et la liste avant/après.

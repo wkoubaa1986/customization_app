@@ -21,14 +21,13 @@
     <p id="as-status"></p>
     <p id="as-source"></p>
     <p id="as-error" style="color:#a23838"></p>
-    <div id="as-actions" style="display:flex;flex-wrap:wrap;gap:10px;margin:20px 0"></div>
+    <style>#as-actions:not([hidden]) { display:flex; flex-wrap:wrap; gap:10px; margin:20px 0 }</style>
+    <div id="as-actions"></div>
     <p id="as-approval"></p>
     <section id="as-unit" hidden>
-      <h3>Changement d’unité</h3>
-      <p id="as-unit-intent"></p>
-      <p id="as-unit-reason"></p>
-      <div id="as-unit-data" style="overflow:auto"></div>
-      <ul id="as-unit-alerts"></ul>
+      <h3>Changements d’unité</h3>
+      <p>Chaque conversion se valide en entier avec ce lot.</p>
+      <div id="as-unit-data"></div>
     </section>
     <div id="as-catalogue" style="overflow:auto">
       <table class="table table-bordered" id="as-diff">
@@ -39,5 +38,5 @@
     <div id="as-files"></div>
   </section>
 </main>
-<script src="/assets/customization_app/js/sessions_articles.js"></script>
+<script src="/assets/customization_app/js/sessions_articles.js?v=55"></script>
 {% endblock %}

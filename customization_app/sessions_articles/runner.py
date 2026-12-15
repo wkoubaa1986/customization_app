@@ -60,14 +60,14 @@ def sanitize(args):
 def changes_in_copy(saved=None):
     sandbox.lock()
     base = json.loads((directory() / "base.json").read_text())
-    if saved:
-        projection_unite.convert_base(base, saved["catalogue"])
+    for entry in unites.entries(saved):
+        projection_unite.convert_base(base, entry["catalogue"])
     current = catalogue.snapshot("Document Produit" in base["links"])
     events = [{"old": r.ancien_code, "new": r.nouveau_code} for r in frappe.get_all(
         "Renommage Session Articles", fields=["ancien_code", "nouveau_code"], order_by="creation asc, name asc")]
     changes = plan.build(base, current, events)
-    if saved:
-        unit = projection_unite.current_unit(saved["unite"], changes)
+    for entry in unites.entries(saved):
+        unit = projection_unite.current_unit(entry["unite"], changes)
         projection_unite.remove_mirrors(changes, current, unit["article"])
     return changes
 
@@ -91,9 +91,9 @@ def withdraw(identifier, saved=None):
     sandbox.ensure_open()
     if saved:
         changes = unites.copy_review(saved)["plan"]
-        unit = changes.pop("unite")
-        if identifier == plan.digest(unit):
-            return unites.withdraw_copy(saved, identifier, unit)
+        for unit in changes.pop("unites"):
+            if identifier == plan.digest(unit):
+                return unites.withdraw_copy(saved, identifier, unit)
     else:
         changes = changes_in_copy()
     lines = selection.lines(changes)
@@ -264,7 +264,7 @@ def main():
                 frappe.db.begin(read_only=True)
                 frappe.flags.articles_source_read = source_read
             if (args["operation"] in {"unit", "inverse_review"} or
-                    (args["operation"] == "publish" and "unite" in args["review"]["plan"])):
+                    (args["operation"] == "publish" and plan.units(args["review"]["plan"]))):
                 # Connexion dédiée, avant la première lecture. Les lectures FOR UPDATE
                 # verrouillent aussi les intervalles où un mouvement pourrait être inséré.
                 frappe.db.sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")

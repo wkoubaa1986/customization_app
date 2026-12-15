@@ -31,7 +31,7 @@ def verifier(session, avant):
     assert all(r["avant"] == r["apres"] for r in unite["prix"])
     assert all(r["avant"] == r["apres"] and r["taux_avant"] == r["taux_apres"] for r in unite["stock"])
     revue = service.preparer_revue_articles(session)
-    assert revue["revue"]["plan"] == unites.unit_plan(unite)["plan"]
+    assert revue["revue"]["plan"] == unites.unit_plan([unite])["plan"]
     assert plan.digest(unites.snapshot(ARTICLE, UNIT)) == plan.digest(avant)
 
     publier(revue)
@@ -56,11 +56,11 @@ def verifier(session, avant):
                 assert courant["uom"] == expected, (dt, name)
 
     audit = json.loads(frappe.db.get_value(publication.RECEIPT, session, "result_json"))["audit"]
-    assert {(p["dt"], p["name"]) for p in audit["changements"]
+    assert {(p["dt"], p["name"]) for p in audit["unites"][0]["changements"]
             if (p["before"] or {}).get("stock_uom") == "Unité"} == historiques
     inverse = service.preparer_annulation_publication(session)
     assert not inverse["revue"]["obstacles"]
-    assert inverse["revue"]["plan"]["unite"]["historique_equivalent"] == unite["historique_equivalent"]
+    assert inverse["revue"]["plan"]["unites"][0]["historique_equivalent"] == unite["historique_equivalent"]
     publier(inverse)
     retour = unites.snapshot(ARTICLE, UNIT)
     assert valeurs(retour) == rows, "Une unité d’origine ou une valeur métier n’a pas été rétablie."

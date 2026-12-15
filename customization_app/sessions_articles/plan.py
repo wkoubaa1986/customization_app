@@ -26,6 +26,21 @@ def review_hash(review):
     return digest({k: v for k, v in review.items() if k not in {"kept", "choices", "excluded"}})
 
 
+def normalized_units(changes):
+    """Comparer aussi les anciennes revues sans réécrire leur contenu signé."""
+    if "unite" not in changes:
+        return changes
+    if "unites" in changes:
+        raise ValueError("Deux formats de changement d’unité dans la même revue.")
+    result = changes.copy()
+    result["unites"] = [result.pop("unite")]
+    return result
+
+
+def units(changes):
+    return normalized_units(changes).get("unites", [])
+
+
 def clean(value, doctype=None):
     if isinstance(value, dict):
         return {k: clean(v) for k, v in value.items()

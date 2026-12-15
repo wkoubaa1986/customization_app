@@ -32,7 +32,7 @@ class TestHistoriqueMelange(SiteSimule):
         unit, _, _ = unites.prepare(dict(self.req, facteur=facteur))
         self.assertEqual(unit["refus"], [])
         self.assertEqual(unit["historique_equivalent"], {"Unité": 4})
-        review = dict(self.review, plan=unites.unit_plan(unit)["plan"])
+        review = dict(self.review, plan=unites.unit_plan([unit])["plan"])
         self.args.update(review=review, review_hash=plan.review_hash(review))
         publication.publish(self.args)
         rows = self.state["rows"]
@@ -43,7 +43,7 @@ class TestHistoriqueMelange(SiteSimule):
             self.assertEqual(rows["Sales Invoice Item"][key]["uom"], "Sac-25 Kg")
         self.assertEqual(rows["Sales Invoice Item"]["j"]["uom"], "Carton")
         audit = json.loads(self.receipts[self.args["session"]].result_json)["audit"]
-        before = {(p["dt"], p["name"]): p["before"] for p in audit["changements"]}
+        before = {(p["dt"], p["name"]): p["before"] for p in audit["unites"][0]["changements"]}
         self.assertEqual(before["Sales Invoice Item", "i"]["uom"], "Unité")
         self.assertEqual(before["Stock Ledger Entry", "l"]["stock_uom"], "Unité")
         self.assertEqual(before["Stock Ledger Entry", "recent"]["stock_uom"], "Pièce")
@@ -52,7 +52,7 @@ class TestHistoriqueMelange(SiteSimule):
     def annuler(self, original):
         session = self.args["session"]
         review = publication.inverse_review(session, self.args["review_hash"], "Responsable")
-        self.assertEqual(review["plan"]["unite"]["historique_equivalent"], {"Unité": 4})
+        self.assertEqual(review["plan"]["unites"][0]["historique_equivalent"], {"Unité": 4})
         publication.publish(dict(self.args, review=review, review_hash=plan.review_hash(review),
                                  session="AS-" + plan.digest(["annulation", session])[:24]))
         for group in ("rows", "headers"):
@@ -121,7 +121,7 @@ class TestHistoriqueMelange(SiteSimule):
         self.state["rows"][c.UOMS]["u3"]["conversion_factor"] = "1.000000001"
         self.assertNotEqual(unites.prepare(self.req)[0]["empreinte"], unit["empreinte"])
         with patch.object(unites, "apply") as write, self.assertRaisesRegex(Exception, "source diffère"):
-            publication._convert({"review": unites.unit_plan(unit), "session": self.args["session"]})
+            publication._convert({"review": unites.unit_plan([unit]), "session": self.args["session"]})
         write.assert_not_called()
 
     def test_description_outil(self):

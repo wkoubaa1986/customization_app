@@ -181,7 +181,7 @@ class TestParcours(unittest.TestCase):
         unit = c.make_plan(fixture(), request())[0]
         changed = fixture()
         changed["rows"]["Stock Ledger Entry"]["l"]["actual_qty"] = "-25"
-        args = dict(review=unites.unit_plan(unit), session="AS-test")
+        args = dict(review=unites.unit_plan([unit]), session="AS-test")
         db = Mock()
         with patch.object(unites, "snapshot", return_value=changed), patch.object(unites, "apply") as apply, \
                 patch.object(publication, "frappe", SimpleNamespace(db=db)), self.assertRaisesRegex(Exception, "source diffère"):
@@ -221,7 +221,7 @@ class SiteSimule(unittest.TestCase):
         self.enterContext(patch.object(unites, "snapshot", side_effect=lambda *a: copy.deepcopy(self.state)))
         req = request()
         self.unit = unites.prepare(req)[0]
-        self.review = dict(unites.unit_plan(self.unit), source="source", snapshot_at="12/12")
+        self.review = dict(unites.unit_plan([self.unit]), source="source", snapshot_at="12/12")
         self.args = dict(session="AS-" + "7"*24, review=self.review, review_hash=plan.review_hash(self.review), approved_by="Responsable")
 
     def get_doc(self, dt, name=None):
@@ -306,9 +306,9 @@ class TestPublicationComplete(SiteSimule):
         original = copy.deepcopy(self.state)
         unit = unites.prepare_copy(request())
         self.assertEqual(unit, unites.prepare_copy(request()))
-        self.assertEqual(unites.copy_review(saved)["plan"]["unite"], unit)
+        self.assertEqual(unites.copy_review(saved)["plan"]["unites"][0], unit)
         self.assertEqual(self.state["rows"]["Item"]["A-C"]["stock_uom"], "Kg")
-        identifier = service._unit_change("copie", unit)["changements"][0]["id"]
+        identifier = service._unit_change(unit)["id"]
         unites.withdraw_copy(saved, identifier)
         self.assertFalse(saved)
         self.assertEqual(original, self.state)

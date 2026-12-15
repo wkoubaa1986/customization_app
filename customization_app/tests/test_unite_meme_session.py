@@ -17,7 +17,7 @@ from customization_app.tests.test_changement_unite import SiteSimule
 OLD, NEW = "A-C-25kg", "A-C-S25"
 
 
-class TestLotMixte(SiteSimule):
+class CopieSimulee(SiteSimule):
     def setUp(self):
         super().setUp()
         rows = self.state["rows"]
@@ -55,7 +55,8 @@ class TestLotMixte(SiteSimule):
         self.enterContext(patch.object(sandbox, "lock"))
         self.enterContext(patch.object(sandbox, "ensure_open"))
         self.enterContext(patch.object(sandbox, "state", return_value="En revue"))
-        self.enterContext(patch.object(unites, "copy_state", side_effect=lambda: deepcopy(self.saved)))
+        self.db.get_value.side_effect = lambda dt, name, *a, **kw: (
+            plan.canonical(self.saved) if dt == service.DT else self.receipts.get(name))
         self.enterContext(patch.object(catalogue, "snapshot", side_effect=self.catalogue))
         self.enterContext(patch.object(catalogue, "document", side_effect=lambda doc: self.catalogue()["documents"][doc.dt][doc.name]))
         self.enterContext(patch.object(publication, "_live", side_effect=self.catalogue))
@@ -65,15 +66,16 @@ class TestLotMixte(SiteSimule):
 
     def catalogue(self, *args):
         rows = self.state["rows"]
-        name, = rows["Item"]
-        item = plan.clean(rows["Item"][name])
-        item["uoms"] = [dict(name=r["name"], uom=r["uom"], conversion_factor=float(r["conversion_factor"]))
-                        for r in rows[c.UOMS].values()]
-        price = plan.clean(rows["Item Price"]["p"])
-        price["price_list_rate"] = float(price["price_list_rate"])
+        items = {"Autre": dict(self.state["autre"])}
+        for name, row in rows["Item"].items():
+            items[name] = plan.clean(row)
+            items[name]["uoms"] = [dict(name=r["name"], uom=r["uom"], conversion_factor=float(r["conversion_factor"]))
+                                   for r in rows[c.UOMS].values() if r["parent"] == name]
+        prices = {k: dict(plan.clean(r), price_list_rate=float(r["price_list_rate"])) for k, r in rows["Item Price"].items()}
         return dict(schema="s", links={"Item Price": {"fields": ["item_code"]}},
-                    documents={"Item": {name: item, "Autre": dict(self.state["autre"])}, "Item Price": {"p": price}},
-                    identities={"Item": {name: "identité", "Autre": "autre"}, "Item Price": {"p": "tarif"}})
+                    documents={"Item": items, "Item Price": prices},
+                    identities={"Item": {k: r.get("creation") for k, r in rows["Item"].items()},
+                                "Item Price": {k: "tarif" for k in prices}})
 
     def write(self, dt, name, values, *args, **kw):
         if dt == service.DT:
@@ -107,9 +109,12 @@ class TestLotMixte(SiteSimule):
         row = rows[dt][name]
         row.update(fields, modified="édition", modified_by="Auteur")
         if dt == "Item":
-            rows["Item Price"]["p"].update(item_name=row["item_name"], item_description=row["description"])
+            for price in rows["Item Price"].values():
+                if price["item_code"] == name:
+                    price.update(item_name=row["item_name"], item_description=row["description"])
             for child in rows[c.UOMS].values():
-                child["modified"] = "édition"
+                if child["parent"] == name:
+                    child["modified"] = "édition"
         if dt == "Item Price":
             row["price_list_rate"] = c.number(row["price_list_rate"])
 
@@ -123,7 +128,7 @@ class TestLotMixte(SiteSimule):
         unit = unites.prepare_copy(req)
         self.assertFalse(unit["refus"])
         review = dict(runner.review(), source="source", snapshot_at="date")
-        self.assertEqual(unit, review["plan"]["unite"])
+        self.assertEqual(unit, review["plan"]["unites"][0])
         self.assertEqual(unit["article"], NEW)
         self.assertEqual(unit["article_source"], OLD)
         self.assertEqual(review, dict(runner.review(), source="source", snapshot_at="date"))
@@ -141,7 +146,7 @@ class TestLotMixte(SiteSimule):
 
     def inverse(self, args):
         review = publication.inverse_review(args["session"], args["review_hash"], "Responsable")
-        self.assertEqual(review["plan"]["unite"]["article"], OLD)
+        self.assertEqual(review["plan"]["unites"][0]["article"], OLD)
         return dict(args, review=review, review_hash=plan.review_hash(review),
                     session="AS-" + plan.digest(["annulation", args["session"]])[:24])
 
@@ -158,6 +163,8 @@ class TestLotMixte(SiteSimule):
         self.assertEqual(self.state["rows"]["Sales Invoice Item"]["i"]["stock_uom"], "Kg")
         self.assertEqual(len(self.receipts), 2)
 
+
+class TestLotMixte(CopieSimulee):
     def test_unite_puis_renommage_et_annulation(self):
         self.roundtrip(True)
 
@@ -172,7 +179,7 @@ class TestLotMixte(SiteSimule):
         (runner.directory() / "base.json").write_text(plan.canonical(self.catalogue()))
         self.checkpoint()
         review = self.prepare(False)
-        self.assertEqual(review["plan"]["unite"]["historique_equivalent"], {"Unité": 2})
+        self.assertEqual(review["plan"]["unites"][0]["historique_equivalent"], {"Unité": 2})
         args = self.publish(review)
 
         def verifier(code, unit):
@@ -204,7 +211,7 @@ class TestLotMixte(SiteSimule):
         chosen = selection.with_choices(review, keep)
         self.assertNotEqual(plan.review_hash(review), plan.review_hash(chosen))
         self.assertTrue(selection.approved_content(review, chosen))
-        self.assertEqual(chosen["plan"]["unite"], review["plan"]["unite"])
+        self.assertEqual(chosen["plan"]["unites"][0], review["plan"]["unites"][0])
         with self.assertRaisesRegex(ValueError, "renommage"):
             selection.with_choices(review, [])
         self.publish(chosen)
@@ -212,7 +219,7 @@ class TestLotMixte(SiteSimule):
 
     def test_retrait_unite_conserve_renommage_description_prix(self):
         review = self.prepare(True)
-        identifier = plan.digest(review["plan"]["unite"])
+        identifier = plan.digest(review["plan"]["unites"][0])
         unites.withdraw_copy(self.saved, identifier)
         self.assertFalse(self.saved)
         rows = self.state["rows"]
@@ -286,7 +293,7 @@ class TestLotMixte(SiteSimule):
         description = next(r for r in lines if r.get("field") == "description")
         runner.withdraw(description["id"], self.saved)
         remaining = runner.review()["plan"]
-        self.assertEqual(remaining["unite"], review["plan"]["unite"])
+        self.assertEqual(remaining["unites"][0], review["plan"]["unites"][0])
         self.assertNotIn("description", {r.get("field") for r in selection.lines(remaining)})
         self.assertEqual(self.state["rows"]["Item Price"]["p"]["item_description"], "Initiale")
 
@@ -339,7 +346,7 @@ class TestLotMixte(SiteSimule):
 
     def test_conversion_seule_sans_ligne_de_catalogue_parasite(self):
         unit = unites.prepare_copy(self.req)
-        self.assertEqual(runner.review(), unites.unit_plan(unit))
+        self.assertEqual(runner.review(), unites.unit_plan([unit]))
         with self.assertRaisesRegex(ValueError, "en entier"):
             selection.with_choices(runner.review(), [])
 

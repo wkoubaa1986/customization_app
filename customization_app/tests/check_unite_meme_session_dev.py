@@ -7,13 +7,13 @@ DEV et les deux reçus partagent une transaction annulée, même en cas d'échec
 """
 import os
 from pathlib import Path
+from time import perf_counter
 from types import SimpleNamespace
 from unittest.mock import patch
 
 import frappe
 from frappe.utils import cint
 
-from customization_app import mcp_articles
 from customization_app.sessions_articles import plan, provision, publication, purge, service, unites, worker
 
 SITE = "mysite.localhost"
@@ -32,11 +32,13 @@ def source_dev(operation, **args):
 def publier(revue):
     session, empreinte = revue["session"], revue["review_hash"]
     service.approuver(session, empreinte)
+    debut = perf_counter()
     service.publier_session_articles(session, empreinte)
     worker.publier(session)
     etat = service.voir_session_articles(session)
     assert etat["etat"] == "Publiee", etat["message"]
     assert frappe.db.exists(publication.RECEIPT, session)
+    return perf_counter() - debut
 
 
 def valeurs(etat, groupe="rows"):
@@ -45,6 +47,8 @@ def valeurs(etat, groupe="rows"):
 
 
 def verifier(session, avant):
+    from customization_app import mcp_articles
+
     def appliquer(outil, **args):
         arguments = dict(session=session, **args)
         apercu = mcp_articles._appeler(outil, arguments)["resultat"]
@@ -62,7 +66,7 @@ def verifier(session, avant):
     assert frappe.db.exists("Item", OLD) and not frappe.db.exists("Item", NEW)
     revue = service.preparer_revue_articles(session)
     lot = revue["revue"]["plan"]
-    assert lot["unite"] == unite and lot["renames"][0]["new"] == NEW
+    assert lot["unites"][0] == unite and lot["renames"][0]["new"] == NEW
     assert {r.get("field") for r in revue["changements"]} >= {"item_name", "description"}
     assert not {"stock_uom", "uom", "uoms", "price_list_rate"} & {r.get("field") for r in revue["changements"]}
     publier(revue)
@@ -107,8 +111,8 @@ def nettoyer(session, cfg):
     assert not path.exists()
 
 
-def recette(numero, article, ancienne_unite, scenario, nouveau_code=None):
-    """Partager les garde-fous du DEV et le nettoyage entre les deux recettes de sacs."""
+def recette(numero, article, ancienne_unite, scenario, nouveau_code=None, autres=None):
+    """Partager les garde-fous du DEV et le nettoyage entre les recettes d’unités."""
     if not __debug__ or Path.cwd().resolve() != SITES or worker.bench() != SITES.parent:
         raise ValueError("Lancer sans -O depuis frappe-bench/sites dans le DEV Aqua World.")
     cfg = dict(enabled=True, source_site=SITE, source_label=f"DEV recette {numero}", max_sessions_per_user=100,
@@ -130,16 +134,20 @@ def recette(numero, article, ancienne_unite, scenario, nouveau_code=None):
                 raise ValueError("L’article de départ ou le code cible ne permet pas cette recette.")
             if not frappe.db.exists("UOM", {"name": UNIT, "enabled": 1}):
                 raise ValueError("L’unité Sac-25 Kg doit déjà être active sur le DEV.")
+            cibles = autres() if autres else []
             session = service.ouvrir_session_articles(f"Recette n° {numero} · article en sac")["session"]
             worker.preparer(session)
             etat = service.voir_session_articles(session)
             assert etat["etat"] == "Ouverte", etat["message"]
             avant = unites.snapshot(article, UNIT)
-            inverse = scenario(session, avant)
+            temoins = [unites.snapshot(code, cible) for code, cible in cibles]
+            inverse = scenario(session, avant, *temoins)
             frappe.db.rollback()
             for ident in (session, inverse):
                 assert not frappe.db.exists(service.DT, ident) and not frappe.db.exists(publication.RECEIPT, ident)
             assert plan.digest(unites.snapshot(article, UNIT)) == plan.digest(avant)
+            for (code, cible), temoin in zip(cibles, temoins, strict=True):
+                assert plan.digest(unites.snapshot(code, cible)) == plan.digest(temoin)
             if nouveau_code:
                 assert not frappe.db.exists("Item", nouveau_code)
     finally:

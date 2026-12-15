@@ -80,7 +80,7 @@ def select(changes, ids, references):
         raise ValueError("La sélection contient un changement inconnu ou périmé. Relire le lot.")
     chosen = set(ids)
     omitted = [line for line in all_lines if line["id"] not in chosen]
-    if "unite" in changes and not all_lines:
+    if plan.units(changes) and not all_lines:
         raise ValueError("Le changement d’unité se valide en entier.")
     if not omitted:
         return changes, []
@@ -153,7 +153,7 @@ def select(changes, ids, references):
             raise ValueError(f"{dt} {name} utilise une pièce jointe écartée. Garder la pièce ou retirer son lien.")
         operations.append(op)
     result = dict(changes, renames=renames, operations=operations)
-    if "unite" in changes and ("Item", changes["unite"]["article"]) in missing:
+    if any(("Item", unit["article"]) in missing for unit in plan.units(changes)):
         raise ValueError("Garder le renommage dont dépend le changement d’unité ou le retirer dans la copie.")
     return result, omitted
 
@@ -209,4 +209,5 @@ def approved_content(current, review):
             current = project(current, review["kept"])
         except ValueError:
             return False
-    return all(current.get(k, []) == review.get(k, []) for k in ("plan", "files", "excluded", "obstacles"))
+    return (plan.normalized_units(current["plan"]) == plan.normalized_units(review["plan"])
+            and all(current.get(k, []) == review.get(k, []) for k in ("files", "excluded", "obstacles")))
