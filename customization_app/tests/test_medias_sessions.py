@@ -146,3 +146,109 @@ class MediasSessions(unittest.TestCase):
         for line in (version, pdf):
             with self.assertRaisesRegex(ValueError, "référence"):
                 selection.select(plan_inverse, [line["id"]], refs)
+
+    def test_garde_photo_sur_le_meme_article_et_retrait(self):
+        from customization_app.sessions_articles import sandbox
+        old = frappe._dict(doctype="File", name="F", attached_to_doctype="Item", attached_to_name="A",
+                           file_name="vue.png", file_url="/private/files/vue.png", is_private=1, attached_to_field=None)
+        doc = frappe._dict(old, is_new=lambda: False, attached_to_field="image")
+        flags = frappe._dict()
+        with patch.object(sandbox, "active", return_value=True), patch.object(sandbox, "ensure_catalogue_open"), \
+                patch.object(frappe, "flags", flags), patch.object(frappe, "get_doc", return_value=old), \
+                patch.object(frappe, "throw", side_effect=ValueError):
+            sandbox.guard_document(doc)
+            for field, value in (("attached_to_name", "B"), ("attached_to_doctype", "Document Produit"),
+                                 ("file_url", "/files/autre.png"), ("is_private", 0), ("attached_to_field", "pdf")):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    sandbox.guard_document(frappe._dict(doc, **{field: value}))
+            old.attached_to_field, doc.attached_to_field = "image", None
+            with self.assertRaises(ValueError):
+                sandbox.guard_document(doc)
+            flags.articles_withdraw_image_field = ("File", "F")
+            sandbox.guard_document(doc)
+            old.attached_to_doctype = doc.attached_to_doctype = "Document Produit"
+            with self.assertRaises(ValueError):
+                sandbox.guard_document(doc)
+
+    def test_revue_photo_existante_selection_conflits_et_inverse(self):
+        from copy import deepcopy
+        from customization_app.assistant_editeur_articles import ErreurEdition
+        from customization_app.sessions_articles import publication, selection
+        photo = dict(name="F", file_name="photo.png", file_url="/private/files/photo.png", is_private=1,
+                     attached_to_doctype="Item", attached_to_name="A", attached_to_field="")
+        base = dict(schema="s", links={}, identities={"File": {"F": "origine"}},
+                    documents={"Item": {"A": {"image": "/files/avant.png"}}, "File": {"F": photo}})
+        copie = deepcopy(base)
+        copie["documents"]["Item"]["A"]["image"] = photo["file_url"]
+        copie["documents"]["File"]["F"]["attached_to_field"] = "image"
+        changes = plan.build(base, copie)
+        item, fichier = changes["operations"]
+        self.assertEqual(item["changes"]["image"], {"before": "/files/avant.png", "after": photo["file_url"]})
+        self.assertEqual(fichier["changes"], {"attached_to_field": {"before": "", "after": "image"}})
+        publication._check_file_update(fichier, inverse=False)
+        self.assertFalse(plan.conflicts(changes, base))
+        for field, value in (("attached_to_name", "B"), ("attached_to_doctype", "Dossier Produit"),
+                             ("file_url", "/files/autre.png"), ("is_private", 0)):
+            live = deepcopy(base)
+            live["documents"]["File"]["F"][field] = value
+            self.assertEqual(plan.conflicts(changes, live)[0]["reason"], "attachment")
+            forged = dict(fichier, changes={**fichier["changes"], field: {"before": photo[field], "after": value}})
+            with self.assertRaises(ErreurEdition):
+                publication._check_file_update(forged, inverse=False)
+        with self.assertRaises(ErreurEdition):
+            publication._check_file_update(dict(fichier, attachment={}), inverse=False)
+        with self.assertRaisesRegex(ValueError, "Garder ensemble"):
+            selection.select(changes, [selection.lines(changes)[0]["id"]], lambda *args: [])
+        inverse, obstacles = annulation.build(dict(before=base, after=copie, renames=[]), lambda *args: "")
+        self.assertFalse(obstacles)
+        item, fichier = inverse["operations"]
+        self.assertEqual(item["changes"]["image"]["after"], "/files/avant.png")
+        self.assertEqual(fichier["changes"]["attached_to_field"], {"before": "image", "after": ""})
+        publication._check_file_update(fichier, inverse=True)
+        with self.assertRaises(ErreurEdition):
+            publication._check_file_update(fichier, inverse=False)
+        with self.assertRaisesRegex(ValueError, "Garder ensemble"):
+            selection.select(inverse, [selection.lines(inverse)[1]["id"]], lambda *args: [])
+
+    def test_hook_attach_image_reutilise_la_piece_revue(self):
+        from unittest.mock import Mock
+        from frappe.core.doctype.file import utils
+        from customization_app.sessions_articles import publication
+        doc = Mock(doctype="Item")
+        doc.name = "A"
+        valeurs = {"image": "/files/a.png", "notice": "/files/notice.pdf"}
+        doc.meta.fields = [frappe._dict(fieldname=k, fieldtype="Attach") for k in valeurs]
+        doc.get = valeurs.get
+        doc.set = valeurs.__setitem__
+        doc.update = valeurs.update
+        photo = dict(attached_to_doctype="Item", attached_to_name="A", file_url=valeurs["image"])
+        item = dict(doctype="Item", name="A", action="update", changes={"image": {}})
+        operations = [dict(doctype="File", action="create", after=photo),
+                      dict(doctype="File", action="update", attachment=photo)]
+        def hook(doc, method):
+            self.assertIsNone(doc.get("image"))
+            self.assertEqual(doc.get("notice"), "/files/notice.pdf")
+        for op, inverse in (([operations[0]], False), ([operations[1]], False), ([item], True)):
+            with patch.object(utils, "attach_files_to_document", hook), publication._attachment_hooks(op, {}, inverse):
+                utils.attach_files_to_document(doc, "on_update")
+            self.assertEqual(valeurs["image"], "/files/a.png")
+
+    def test_retrait_du_rattachement_retablit_le_champ_initial(self):
+        from unittest.mock import Mock
+        from customization_app.sessions_articles import publication, runner, sandbox
+        photo = frappe._dict(name="F", doctype="File", attached_to_doctype="Item", attached_to_name="A",
+                             file_name="vue.png", file_url="/files/vue.png", is_private=0, attached_to_field="image")
+        doc = frappe._dict(photo, is_new=lambda: False, check_permission=Mock())
+        doc.save = lambda: sandbox.guard_document(doc)
+        changes = dict(renames=[], operations=[dict(doctype="File", name="F", action="update",
+                       attachment=plan.file_attachment(photo), changes={"attached_to_field": {"before": "", "after": "image"}})])
+        line = runner.selection.lines(changes)[0]
+        flags = frappe._dict()
+        with patch.object(frappe, "flags", flags), patch.object(sandbox, "active", return_value=True), \
+                patch.object(sandbox, "ensure_open"), patch.object(sandbox, "ensure_catalogue_open"), \
+                patch.object(runner, "changes_in_copy", side_effect=[changes, dict(changes, operations=[])]), \
+                patch.object(frappe, "get_doc", side_effect=[doc, photo]), \
+                patch.object(publication, "_set_values", side_effect=lambda d, values: d.update(values)):
+            self.assertEqual(runner.withdraw(line["id"]), {"retire": line["id"]})
+        self.assertEqual(doc.attached_to_field, "")
+        self.assertIsNone(flags.articles_withdraw_image_field)

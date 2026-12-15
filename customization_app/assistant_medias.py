@@ -200,10 +200,15 @@ def _lier_principale(f):
         f.save()
 
 
+def est_photo_article(f):
+    return (f.get("attached_to_doctype") == "Item" and bool(f.get("attached_to_name")) and bool(f.get("file_url"))
+            and PurePosixPath((f.get("file_name") or "").lower()).suffix in EXTENSIONS)
+
+
 def definir_image_principale(code, fichier, appliquer=0, modifie_le=None):
     d = _article(code, True, modifie_le)
     f = _fichier(fichier)
-    if (f.attached_to_doctype, f.attached_to_name) != ("Item", code) or PurePosixPath(f.file_name.lower()).suffix not in EXTENSIONS:
+    if f.attached_to_name != code or not est_photo_article(f):
         frappe.throw("Choisir une image déjà jointe à cet article.")
     if appliquer not in (0, 1):
         frappe.throw("appliquer : 0 ou 1.")

@@ -80,6 +80,10 @@ def renamed_snapshot(snapshot, renames):
     return result
 
 
+def file_attachment(values):
+    return {k: values.get(k) for k in ("attached_to_doctype", "attached_to_name", "file_url", "is_private", "file_name")}
+
+
 def build(base, current, events=()):
     if base.get("schema") != current.get("schema"):
         raise ValueError("Le schéma du catalogue a changé : une migration distincte est nécessaire.")
@@ -100,8 +104,11 @@ def build(base, current, events=()):
                        for field in sorted(before[name].keys() | after[name].keys())
                        if field != "name" and before[name].get(field) != after[name].get(field)}
             if changes:
-                operations.append({"action": "update", "doctype": doctype, "name": name, "changes": changes,
-                                   "identity": normalized.get("identities", {}).get(doctype, {}).get(name)})
+                operation = {"action": "update", "doctype": doctype, "name": name, "changes": changes,
+                             "identity": normalized.get("identities", {}).get(doctype, {}).get(name)}
+                if doctype == "File":
+                    operation["attachment"] = file_attachment(before[name])
+                operations.append(operation)
     return {"format": 1, "schema": base["schema"], "links": base.get("links", {}),
             "renames": renames, "operations": operations}
 
@@ -128,6 +135,9 @@ def conflicts(plan, live):
             errors.append({"doctype": doctype, "name": name, "reason": "missing"})
         elif operation.get("identity") and normalized.get("identities", {}).get(doctype, {}).get(name) != operation["identity"]:
             errors.append({"doctype": doctype, "name": name, "reason": "replaced"})
+        elif "attachment" in operation and file_attachment(doc) != operation["attachment"]:
+            errors.append({"doctype": doctype, "name": name, "reason": "attachment",
+                           "message": "Le rattachement de la photo a changé depuis la copie."})
         elif operation["action"] == "delete":
             if doc != operation["before"]:
                 errors.append({"doctype": doctype, "name": name, "reason": "modified"})

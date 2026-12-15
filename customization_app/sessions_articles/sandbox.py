@@ -98,8 +98,14 @@ def guard_document(doc, method=None, *args, **kwargs):
             frappe.throw("La suppression n'est pas transférable dans une session Articles. Désactiver l'article ou conserver la pièce jointe.")
         if doc.doctype == "File" and not doc.is_new():
             old = frappe.get_doc("File", doc.name)
-            fields = ("file_url", "is_private", "attached_to_doctype", "attached_to_name", "attached_to_field")
-            if any(doc.get(field) != old.get(field) for field in fields):
+            if doc.attached_to_field != old.attached_to_field:
+                from customization_app.assistant_medias import est_photo_article
+                retrait = frappe.flags.articles_withdraw_image_field == ("File", doc.name)
+                champ_image = old.attached_to_field if retrait else doc.attached_to_field
+                if (champ_image != "image" or not est_photo_article(old)
+                        or plan.file_attachment(doc) != plan.file_attachment(old)):
+                    frappe.throw("Seul le choix de l’image principale sur le même article est autorisé.")
+            elif any(doc.get(k) != old.get(k) for k in ("file_url", "is_private", "attached_to_doctype", "attached_to_name")):
                 frappe.throw("Ajouter une nouvelle pièce jointe au lieu de déplacer un fichier existant.")
     elif doc.doctype in {"Journal IA", "Observation Photo Produit"} and frappe.flags.articles_document_job:
         ensure_catalogue_open()

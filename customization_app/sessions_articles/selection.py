@@ -86,6 +86,23 @@ def select(changes, ids, references):
     for line in all_lines:
         if line["id"] in chosen:
             groups.setdefault((line["doctype"], line["name"], line["kind"] == "rename"), []).append(line)
+    # La sauvegarde native de Item.image rattacherait elle-même un second File
+    # si la sélection écartait le rattachement de la photo déjà jointe.
+    images_kept = {(r["name"], r["after"]) for r in all_lines if r["id"] in chosen
+                   and r["doctype"] == "Item" and r.get("field") == "image"}
+    images_omitted = {(r["name"], r["before"]) for r in omitted
+                      if r["doctype"] == "Item" and r.get("field") == "image"}
+    for op in changes["operations"]:
+        attachment = op.get("attachment")
+        if not attachment or "attached_to_field" not in op.get("changes", {}):
+            continue
+        key = (attachment["attached_to_name"], attachment["file_url"])
+        fields = groups.get(("File", op["name"], False), [])
+        linked = any(r.get("field") == "attached_to_field" for r in fields)
+        delta = op["changes"]["attached_to_field"]
+        if ((not linked and delta["after"] == "image" and key in images_kept)
+                or (linked and delta["before"] == "image" and key in images_omitted)):
+            raise ValueError("Garder ensemble l’image principale et le rattachement de sa pièce jointe.")
     operations = []
     renames = [r for r in changes["renames"] if ("Item", r["new"], True) in groups]
     missing = {(line["doctype"], line["name"]) for line in omitted if line["kind"] in {"create", "rename"}}
@@ -126,7 +143,7 @@ def select(changes, ids, references):
                 continue
             op = dict(op, changes=deltas)
         values = op.get("after") or {k: v["after"] for k, v in op.get("changes", {}).items()}
-        deps = ({(dt, name)} | set(references(dt, values))) & missing
+        deps = ({(dt, name)} | set(references(dt, {**op.get("attachment", {}), **values}))) & missing
         if deps:
             target = ", ".join(f"{d} {n}" for d, n in sorted(deps))
             raise ValueError(f"{dt} {name} dépend de {target}. Garder la dépendance ou retirer aussi ce changement.")

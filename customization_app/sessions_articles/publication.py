@@ -141,15 +141,28 @@ def _ordered_creations(operations):
             yield pending.pop(key)
 
 
+def _check_file_update(op, inverse):
+    from customization_app.assistant_medias import est_photo_article
+    fields = op["changes"]
+    if (set(fields) != {"attached_to_field"} or not est_photo_article(op.get("attachment") or {})
+            or fields["attached_to_field"]["before" if inverse else "after"] != "image"):
+        _fail("Seul le choix de l’image principale sur le même article est autorisé.")
+
+
 @contextmanager
-def _attachment_hooks(operations, comments):
+def _attachment_hooks(operations, comments, inverse=False):
     """Les File nommés du lot assurent eux-mêmes le rattachement natif."""
     from frappe.core.doctype.file import utils
     from frappe.core.doctype.file.file import File
     from frappe.model.document import Document
-    explicit = {(v.get("attached_to_doctype"), v.get("attached_to_name"), v.get("file_url"))
-                for op in operations if op["doctype"] == "File" and op["action"] == "create"
-                for v in [op["after"]]}
+    explicit = set()
+    for op in operations:
+        if op["doctype"] == "File" and op["action"] in {"create", "update"}:
+            values = op["after"] if op["action"] == "create" else op["attachment"]
+            explicit.add((values.get("attached_to_doctype"), values.get("attached_to_name"), values.get("file_url")))
+    # Le reçu peut rétablir une ancienne URL sans File lié au champ image.
+    restored_images = {op["name"] for op in operations if inverse and op["doctype"] == "Item"
+                       and "image" in op.get("changes", {})}
     deleting = {(o["doctype"], o["name"]) for o in operations if o["action"] == "delete"}
     native_attach, native_note = utils.attach_files_to_document, Document.add_comment
     native_file_note = File.add_comment_in_reference_doc
@@ -157,7 +170,8 @@ def _attachment_hooks(operations, comments):
     def attach(doc, event):
         managed = {df.fieldname: doc.get(df.fieldname) for df in doc.meta.fields
                    if df.fieldtype in {"Attach", "Attach Image"}
-                   and (doc.doctype, doc.name, doc.get(df.fieldname)) in explicit}
+                   and ((doc.doctype, doc.name, doc.get(df.fieldname)) in explicit or
+                        (doc.doctype == "Item" and df.fieldname == "image" and doc.name in restored_images))}
         try:
             for field in managed:
                 doc.set(field, None)
@@ -349,8 +363,9 @@ def publish(args):
         allowed = {"update", "delete"} if inverse else {"create", "update"}
         if any(o["doctype"] not in plan.DOCTYPES or o["action"] not in allowed for o in changes["operations"]):
             _fail("Opération hors du catalogue autorisé.")
-        if any(o["doctype"] == "File" and o["action"] != ("delete" if inverse else "create") for o in changes["operations"]):
-            _fail("Une pièce jointe existante ne se déplace pas dans un lot.")
+        for op in changes["operations"]:
+            if op["doctype"] == "File" and op["action"] == "update":
+                _check_file_update(op, inverse)
         if not inverse:
             verified_urls = {f["url"] for f in review.get("files", [])}
             for op in changes["operations"]:
@@ -359,7 +374,7 @@ def publish(args):
                     for field in ("pdf", "source_latex", "archive_latex"):
                         if fields.get(field) and not fields[field].startswith("/private/files/"):
                             _fail("Les documents générés doivent rester dans les fichiers privés du site.")
-                if op["doctype"] == "File":
+                if op["doctype"] == "File" and op["action"] == "create":
                     values = op["after"]
                     if "Document Produit" in changes.get("links", {}) and values.get("file_url") not in verified_urls:
                         _fail("L’empreinte de la nouvelle pièce jointe manque dans la revue.")
@@ -381,7 +396,7 @@ def publish(args):
                 {"doctype": op["doctype"], "name": op["name"]} for op in changes["operations"]]}
             # Un hook qui tente un commit intermédiaire doit faire échouer le lot, pas le publier partiellement.
             with patch.object(frappe.db, "commit", side_effect=RuntimeError("Commit intermédiaire interdit pendant la publication")), \
-                    _attachment_hooks(changes["operations"], comments):
+                    _attachment_hooks(changes["operations"], comments, inverse=bool(inverse)):
                 for rename in changes["renames"]:
                     frappe.rename_doc("Item", rename["old"], rename["new"], merge=False,
                                       show_alert=False, rebuild_search=False)

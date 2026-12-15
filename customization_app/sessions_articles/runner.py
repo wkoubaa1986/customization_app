@@ -114,7 +114,15 @@ def withdraw(identifier):
         if dt == "Document Produit":
             doc.flags.document_produit_interne = True
         _set_values(doc, {field: value})
-        doc.save()
+        if dt == "File" and field == "attached_to_field":
+            previous = frappe.flags.articles_withdraw_image_field
+            frappe.flags.articles_withdraw_image_field = (dt, name)
+            try:
+                doc.save()
+            finally:
+                frappe.flags.articles_withdraw_image_field = previous
+        else:
+            doc.save()
     if changes_in_copy() != remaining:
         raise ValueError("Le retrait modifierait d’autres changements de la copie. Retirer d’abord ses dépendances.")
     return {"retire": identifier}
