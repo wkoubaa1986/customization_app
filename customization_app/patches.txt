@@ -286,3 +286,5 @@ customization_app.patches.confirmation_appels_active
 customization_app.patches.paie_civp_badis_nasri
 # Congé de Sadok du 07/12/2026 : congé payé, et non sans solde (saisi par erreur).
 customization_app.patches.conge_sadok_20261207_paye
+# CIVP de Mohamed Amine Ferchichi : 700 DT, fiches de paie à partir du début du contrat (04/12/2026).
+customization_app.patches.paie_civp_mohamed_amine_ferchichi
