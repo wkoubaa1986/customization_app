@@ -124,7 +124,8 @@ class TestScriptsVersionnes(unittest.TestCase):
         import os
 
         chemin = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fixtures", "server_script.json")
-        cls.scripts = {s["name"]: s for s in json.load(open(chemin, encoding="utf-8"))}
+        with open(chemin, encoding="utf-8") as fichier:
+            cls.scripts = {s["name"]: s for s in json.load(fichier)}
 
     def test_un_script_d_evenement_n_annule_ni_ne_valide_la_transaction(self):
         # `frappe.db.rollback`, `commit` et `set_single_value` n'existent pas dans un script d'événement : le
@@ -148,20 +149,8 @@ class TestScriptsVersionnes(unittest.TestCase):
         self.assertTrue(fin.endswith("raise"))
         self.assertIn("except Exception as e_enc:", fin)
 
-
-class TestMietteSurCommandeFacturee(unittest.TestCase):
-    """Chèque 9746703 de BEN Sassi BIOAQUA (27/11/2026) : 0,001 du chèque posé sur une commande facturée à 100 %
-    faisait échouer tout l'encaissement. Les deux boucles (chèques, traites) laissent ce millime non affecté."""
-
-    def test_les_deux_boucles_laissent_la_miette(self):
-        import json
-        import os
-
-        chemin = os.path.join(os.path.dirname(os.path.dirname(__file__)), "fixtures", "server_script.json")
-        script = next(s for s in json.load(open(chemin, encoding="utf-8")) if s["name"] == "Traitement des encaissement")["script"]
-        self.assertEqual(script.count("for ipay in unique_ref:"), 2)
-        self.assertEqual(script.count('frappe.utils.flt(unique_ref[ipay][3])<0.01'), 2)
-        self.assertEqual(script.count('"per_billed"))>=99.99'), 2)
-        # La garde précède la création de la référence, dans chaque boucle.
-        for bloc in script.split("for ipay in unique_ref:")[1:]:
-            self.assertLess(bloc.index("continue"), bloc.index('frappe.new_doc("Payment Entry Reference")'))
+    def test_le_filtre_des_commandes_remplace_la_version_limitee_aux_arrondis(self):
+        # Le comportement des deux boucles, y compris le millime du 27/11, est exercé
+        # dans test_caisse_encaissement_dettes. La fixture doit aussi être réimportée.
+        script = self.scripts["Traitement des encaissement"]
+        self.assertGreater(script["modified"], "2026-11-27 19:00:00")

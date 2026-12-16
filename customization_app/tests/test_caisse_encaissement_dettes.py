@@ -17,11 +17,13 @@ se vérifie en recette sur des cas réels.
 from __future__ import annotations
 
 import ast
+import copy
 import inspect
 import json
 import os
 import types
 import unittest
+from unittest.mock import Mock
 
 import frappe
 
@@ -565,6 +567,139 @@ class TestPurgeDesAvancesMortes(unittest.TestCase):
         self.assertEqual(_purger_avances([], self.documents), [])
 
 
+class TestRecopieDesPaiements(unittest.TestCase):
+    """Joue le script entier, sans dette à créer et avec un seul titre à encaisser."""
+
+    def setUp(self):
+        self.commandes = {}
+        self.messages = []
+        self.soumis = []
+        self.frappe = _FrappeFactice({})
+        self.frappe.utils.nowdate = lambda: "2026-12-16"
+        self.frappe.msgprint = self.messages.append
+        self.frappe.exists = lambda dt, nom: dt == "Payment Entry" and nom == "PE"
+        self.frappe.get_value = self.lire_commande
+        self.frappe.delete_doc = Mock()
+        self.frappe.new_doc = self.nouveau
+        self.reglages = frappe._dict(so_required="Yes", dn_required="Yes", save=Mock())
+        self.frappe.get_doc = self.document
+
+    def document(self, dt, nom=None):
+        if dt == "Sales Order":
+            return self.commandes[nom]
+        if dt == "Payment Schedule":
+            return self.echeance
+        return {"Selling Settings": self.reglages, "Payment Entry": self.original}[dt]
+
+    def nouveau(self, dt):
+        piece = frappe._dict(name="COPIE", insert=Mock(), save=Mock(), references=[])
+        if dt == "Payment Schedule":
+            self.echeance = piece
+        piece.set = piece.__setitem__
+        piece.append = lambda champ, ligne: piece[champ].append(ligne)
+        piece.submit = lambda: self.soumis.append(piece)
+        return piece
+
+    def lire_commande(self, dt, nom, champs, as_dict):
+        self.assertEqual(self.original.docstatus, 2, "relire l'avance après annulation")
+        self.assertEqual(dt, "Sales Order")
+        self.assertTrue(as_dict)
+        if nom in self.commandes:
+            return frappe._dict({k: self.commandes[nom].get(k) for k in champs})
+
+    def encaisser(self, branche, lignes, statut="Versé"):
+        self.soumis.clear()
+        self.messages.clear()
+        refs = [frappe._dict(reference_doctype="Sales Invoice" if nom.startswith("INV") else "Sales Order",
+                             reference_name=nom, allocated_amount=montant,
+                             total_amount=montant, outstanding_amount=montant) for nom, montant in lignes]
+        total = round(sum(r.allocated_amount for r in refs), 3)
+        self.original = frappe._dict(name="PE", references=refs, flags=frappe._dict(), docstatus=1,
+                                     payment_type="Receive", paid_amount=total, received_amount=total,
+                                     party="Client", reference_no="REF")
+        self.original.cancel = lambda: self.original.update(docstatus=2)
+
+        def copier(original):
+            piece = self.nouveau("Payment Entry")
+            piece.update(references=copy.deepcopy(original.references), reference_no=original.reference_no,
+                         paid_amount=original.paid_amount, received_amount=original.received_amount)
+            return piece
+
+        self.frappe.copy_doc = copier
+        doc = frappe._dict(chèques_a_encaisser=[], traite_bancaire_a_encaissées=[],
+                           livraison_aramex_a_encaisser=[], dette_client=[], dettes_a_encaisser=[])
+        ligne = frappe._dict(ref_paiement="PE", statut=statut, bon_remise="BR", date="2026-12-16",
+                             type=branche, n_virement="V", n_chèque="C", banque="B", valeur_du_cheque=total)
+        if branche == "chèque":
+            doc.chèques_a_encaisser.append(ligne)
+        elif branche == "traite":
+            doc.traite_bancaire_a_encaissées.append(ligne)
+        else:
+            doc.livraison_aramex_a_encaisser.append(ligne)
+        exec(compile(_script(), NOM_SCRIPT, "exec"), {"frappe": self.frappe}, {"doc": doc})  # noqa: S102
+        piece, = self.soumis
+        self.assertEqual((piece.paid_amount, piece.received_amount), (total, total))
+        return piece
+
+    def test_cheque_et_traite_seules_les_commandes_facturees_restent_non_affectees(self):
+        self.commandes = {
+            "SO-1": dict(status="Completed", per_billed=100),
+            "SO-2": dict(status="To Deliver", per_billed=99.99),
+            "SO-3": dict(status="To Bill", per_billed=0, grand_total=10, advance_paid=8),
+        }
+        for branche in ("chèque", "traite"):
+            with self.subTest(branche=branche):
+                piece = self.encaisser(branche, [("SO-1", 1.001), ("SO-2", .001), ("SO-3", 2),
+                                                 ("INV-1", 3), ("INV-1", 4)])
+                self.assertEqual([(r.reference_name, r.allocated_amount) for r in piece.references],
+                                 [("SO-3", 2), ("INV-1", 7)])
+                self.assertEqual(round(piece.paid_amount - sum(r.allocated_amount for r in piece.references), 3),
+                                 1.002)
+                self.assertIn("1,001 laissé non affecté : la commande SO-1 est déjà facturée.", self.messages)
+
+    def test_reste_insuffisant_apres_cumul_et_commande_cloturee_ou_absente(self):
+        self.commandes = {
+            "SO-1": dict(status="To Bill", per_billed=0, grand_total=10, advance_paid=9),
+            "SO-2": dict(status="Closed", per_billed=0),
+        }
+        piece = self.encaisser("chèque", [("SO-1", .5), ("SO-1", .501), ("SO-2", 4), ("SO-3", 8)])
+        self.assertFalse(piece.references)
+        self.assertIn("1,001 laissé non affecté : la commande SO-1 a un reste insuffisant.", self.messages)
+
+    def test_aramex_virement_et_cheque_ne_reprennent_pas_une_commande_soldee(self):
+        self.commandes = {"SO-1": dict(status="Completed", per_billed=100)}
+        for mode in ("Virement", "Chèque"):
+            with self.subTest(mode=mode):
+                piece = self.encaisser(mode, [("SO-1", 20)])
+                self.assertFalse(piece.references)
+                self.assertIn("20,000 laissé non affecté : la commande SO-1 est déjà facturée.", self.messages)
+
+    def test_aramex_conserve_la_commande_ouverte_et_son_echeancier(self):
+        for mode in ("Virement", "Chèque"):
+            with self.subTest(mode=mode):
+                commande = frappe._dict(name="SO-1", status="To Bill", per_billed=0,
+                                        grand_total=25, advance_paid=5, save=Mock())
+                self.commandes = {"SO-1": commande}
+                piece = self.encaisser(mode, [("SO-1", 20)])
+                self.assertEqual(piece.references[0].reference_name, "SO-1")
+                self.assertEqual(commande.advance_paid, 5)
+                self.assertEqual(commande.payment_schedule[0].payment_amount, 20)
+
+    def test_le_compte_partenaire_est_conserve_meme_si_la_commande_est_ecartee(self):
+        affectation = next(n for n in ast.parse(_script()).body if isinstance(n, ast.Assign)
+                           and n.targets[0].id == "user_partener")
+        partenaire, compte = next(iter(ast.literal_eval(affectation.value).items()))
+        self.commandes = {"SO-1": dict(status="Completed", per_billed=100, owner=partenaire)}
+        piece = self.encaisser("traite", [("SO-1", 10)])
+        self.assertFalse(piece.references)
+        self.assertEqual(piece.paid_to, compte)
+
+    def test_un_impaye_garde_son_compte(self):
+        piece = self.encaisser("chèque", [("INV-1", 10)], statut="Sans provision")
+        self.assertEqual(piece.paid_to, "Chèques sans provision - A&S")
+        self.assertEqual(piece.references[0].reference_name, "INV-1")
+
+
 class TestFixtureTraitementDesEncaissements(unittest.TestCase):
     """Le Server Script de la fixture — le code qui a levé « Impossible de lier le
     document annulé » en production."""
@@ -577,15 +712,16 @@ class TestFixtureTraitementDesEncaissements(unittest.TestCase):
         compile(self.script, NOM_SCRIPT, "exec")
 
     def test_les_reglages_de_vente_sont_restaures_meme_en_cas_d_echec(self):
-        """01/10/2026 : l'encaissement de BEN Sassi a échoué après une écriture commitée, « commande
-        obligatoire » est resté à Non en prod. Le corps est sous try ; l'except remet les deux réglages,
-        commite, et relance l'erreur."""
-        s = self.script
-        self.assertLess(s.index("selling_settings.save()"), s.index("\ntry:\n"))
-        fin = s[s.rindex("except Exception as e_enc:"):]
-        for attendu in ("frappe.db.rollback()", "set_single_value('Selling Settings', 'so_required', original_so)",
-                        "set_single_value('Selling Settings', 'dn_required', original_bl)", "frappe.db.commit()", "raise"):
-            self.assertIn(attendu, fin)
+        """Le script d'événement restaure les réglages et laisse l'appelant annuler la transaction."""
+        sauvegardes = []
+        reglages = frappe._dict(so_required="Yes", dn_required="Yes")
+        reglages.save = lambda: sauvegardes.append((reglages.so_required, reglages.dn_required))
+        faux = _FrappeFactice({})
+        faux.get_doc = Mock(side_effect=[reglages, Refus("échec du chèque")])
+        doc = frappe._dict(chèques_a_encaisser=[frappe._dict(ref_paiement="PE")])
+        with self.assertRaisesRegex(Refus, "échec du chèque"):
+            exec(compile(self.script, NOM_SCRIPT, "exec"), {"frappe": faux}, {"doc": doc})  # noqa: S102
+        self.assertEqual(sauvegardes, [("No", "No"), ("Yes", "Yes")])
 
     def test_le_script_compile_dans_le_bac_a_sable(self):
         """Le compilateur de Frappe (RestrictedPython) est plus strict que `compile` :
