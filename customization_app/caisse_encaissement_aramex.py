@@ -42,6 +42,7 @@ grisés, « en cours de rapprochement ».
 import base64
 import json
 import re
+from uuid import uuid4
 
 import frappe
 from frappe import _
@@ -55,6 +56,7 @@ ROLES = ("System Manager", "Accounts Manager", "Accounts User",
 MODE_ATTENTE = "Dette non payée"
 CHAMP_NUMERO_ECHEANCIER = "custom__n_chèque__transaction"
 COMPTE_DETTES = "Dettes - A&S"
+SUJET_PIECE = "Pièce de remise Aramex "
 
 #: Les trois modes de remise d'Aramex, avec le paiement qu'ils produisent.
 #:   mode      : le Mode of Payment du nouveau paiement (et de la ligne d'échéancier) ;
@@ -313,6 +315,22 @@ def _valider_pieces(paiements, dispense=False):
 def _piece_libelle(piece):
     """« Traite N° 4521 - Amen Bank » / « Chèque N° 1234567 - BIAT » / « Virement N: FT… »."""
     return libelle_reference(piece["mode"], piece["numero"], piece["banque"], "x").split(" / ", 1)[1]
+
+
+def _tracer_piece(piece, paiements):
+    """Un identifiant par papier saisi, commun à ses portions et à son éventuel avoir.
+
+    Garder la trace sur chaque paiement, même avec dispense de photo. Le numéro bancaire et
+    le bordereau du colis restent inchangés. Deux remises distinctes ont deux identifiants.
+    """
+    sujet = SUJET_PIECE + uuid4().hex
+    texte = _("Remise Aramex de {0} DT répartie sur {1} paiement(s).").format(
+        "%.3f" % piece["montant"], len(paiements))
+    for nom in paiements:
+        frappe.get_doc({
+            "doctype": "Comment", "comment_type": "Info", "subject": sujet,
+            "reference_doctype": "Payment Entry", "reference_name": nom, "content": texte,
+        }).insert(ignore_permissions=True)
 
 
 def _nouvelle_ligne_echeancier(modele, valeurs, idx):
@@ -596,6 +614,8 @@ def encaisser(colis, paiements=None, mode=None, n_piece=None, banque=None, date=
         cibles = [x["nom"] for cv in conversions for x in cv["paiements"]
                   if x["piece"] == _piece_libelle(p)]
         cibles += [a["nom"] for a in avoirs if a["piece"] == _piece_libelle(p)]
+        if MODES[p["mode"]]["papier"]:
+            _tracer_piece(p, cibles)
         if p.get("photo"):
             contenu = base64.b64decode(p["photo"].split(",", 1)[-1])
             prefixe = {"Chèque": "cheque", "Traite bancaire": "traite"}.get(p["mode"], "remise")

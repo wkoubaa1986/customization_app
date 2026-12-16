@@ -295,21 +295,14 @@ def _mesures(caisse, date, reprendre=False):
         "debut": str(debut),
         "data": data,
         "repris": repris,
-        "pieces_attendues": pieces_attendues(data, caisse),
     }
 
 
 def pieces_attendues(data, caisse):
     """{"Chèque": {nb, total}, "Traite": {nb, total}} : ce que la caisse a encaissé en chèques et en traites sur sa
-    période, d'après le rapport — ce qu'elle doit remettre (affiché APRÈS la saisie, comme les espèces). Pure."""
-    out = {"Chèque": {"nb": 0, "total": 0.0}, "Traite": {"nb": 0, "total": 0.0}}
-    from customization_app import caisse_paiements as CP
-    for l in CP.pris_par(data, caisse) if caisse != CAISSE_GLOBALE else []:
-        cle = "Chèque" if l["mode"] == "Chèque" else "Traite" if l["mode"] == "Traite bancaire LC" else None
-        if cle:
-            out[cle]["nb"] += 1
-            out[cle]["total"] = flt(out[cle]["total"] + l["montant"], 3)
-    return out
+    période, d'après le même regroupement que le pointage de la remise."""
+    from customization_app import caisse_pointage as PP
+    return PP.totaux(PP.attendu_pour(caisse, {"data": data}) if caisse != CAISSE_GLOBALE else {})
 
 
 def lire_montants(texte):
@@ -988,13 +981,38 @@ def etat(caisse, date):
                     "saisi_le": (p.get("orphelin") or {}).get("saisi_le"), "saisi_par": p.get("saisi_par_reel") or ""}
                    for p in m.get("repris") or []],
         # Ce que la caisse doit remettre en chèques / traites (montré APRÈS la saisie, comme les espèces).
-        "pieces_attendues": m.get("pieces_attendues"),
+        "pieces_attendues": pieces_attendues(m["data"], caisse),
         "deja_validee": deja,
         "pdf_url": pdf_url,
         # Le rapprochement chèques/traites/dettes ne vaut que pour la GLOBALE :
         # le portefeuille est physique et commun, l'encours dettes est comptable.
         "rapprochement": (_rapprochement(date) if caisse == CAISSE_GLOBALE else None),
     }
+
+
+def _verrouiller_paiements(lignes, cloture=None):
+    """Relire les PE à leur valeur courante, même si le rapport a été lu avant un autre comptage.
+
+    FOR UPDATE attend le premier comptage et garde les verrous jusqu'au commit de valider, liaison
+    comprise. Refuser toute la sélection avant d'écrire le brouillon ou sa photo si une PE manque.
+    Une réouverture peut garder les paiements de son propre brouillon.
+    """
+    if not lignes:
+        return
+    noms = tuple(sorted(l["name"] for l in lignes))
+    prises = {p.name: p for p in frappe.db.sql(
+        """SELECT name, custom_cloture_caisse, mode_of_payment, paid_amount
+           FROM `tabPayment Entry` WHERE name IN %s AND docstatus = 1
+           ORDER BY name FOR UPDATE""", (noms,), as_dict=True)}
+    for ligne in lignes:
+        pe = prises.get(ligne["name"])
+        if pe and pe.custom_cloture_caisse and pe.custom_cloture_caisse != cloture:
+            frappe.throw(_("Un autre comptage vient de prendre le paiement {0}. "
+                           "Rechargez la caisse et recommencez le comptage.").format(pe.name))
+        if (not pe or (pe.mode_of_payment or "") != ligne["mode"]
+                or flt(pe.paid_amount, 3) != ligne["montant"]):
+            frappe.throw(_("Le paiement {0} a changé ou n'est plus validé. "
+                           "Rechargez la caisse et recommencez le comptage.").format(ligne["name"]))
 
 
 @frappe.whitelist()
@@ -1148,17 +1166,20 @@ def valider(caisse, date, especes_comptees=None, note=None, justifications=None,
         **champs_rap,
         **(_champs_tiroir(tiroir) if tiroir else {}),
     }
+    if caisse != CAISSE_GLOBALE:
+        from customization_app import caisse_paiements as CP
+        paiements = CP.pris_par(m["data"], caisse)
+        _verrouiller_paiements(paiements, existante.name if existante else None)
     justifs_avant = existante.controles if existante else None
     if existante:
         doc = CC.rouvrir_comptage(existante, valeurs)
     else:
         doc = frappe.get_doc({"doctype": "Cloture Caisse", **valeurs})
         doc.insert(ignore_permissions=True)
-    CC.enregistrer_photo_remise(doc, photo, photo_nom)
     # Chaque paiement compté ici est PRIS par ce comptage (25/11/2026) : il ne comptera nulle part ailleurs.
     if caisse != CAISSE_GLOBALE:
-        from customization_app import caisse_paiements as CP
-        CP.lier(doc, CP.pris_par(m["data"], caisse))
+        CP.lier(doc, paiements)
+    CC.enregistrer_photo_remise(doc, photo, photo_nom)
     # Les justifications vont aussi sur les commandes / tâches concernées (06/10/2026) ; à la
     # réouverture, seulement si elles ont changé (sinon la pastille 💬 changerait de date pour rien).
     if not existante or (justifs_avant or "") != (controles_txt or ""):

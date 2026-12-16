@@ -24,6 +24,7 @@ Les fonctions pures n'utilisent pas `frappe.utils.flt` (hors site, il rend 0).
 from __future__ import annotations
 
 import json
+import re
 
 TYPES = (("Chèque", "chèque", "chèques"), ("Traite", "traite", "traites"))
 MODE_DU_TYPE = {"Chèque": "Chèque", "Traite": "Traite bancaire LC"}
@@ -101,6 +102,30 @@ def totaux(attendu) -> dict:
             for cle, _un, _des in TYPES}
 
 
+def par_piece(lignes, cles) -> dict:
+    """Additionner les portions d'un même papier parmi les seules PE retenues. PURE.
+    Sans preuve commune, deux paiements de même montant restent deux pièces."""
+    montants = {cle: {} for cle, _un, _des in TYPES}
+    for ligne in lignes:
+        groupe = montants[ligne["type"]]
+        nom = ligne["name"]
+        cle = cles.get(nom, ("paiement", nom))
+        groupe[cle] = _m(groupe.get(cle, 0) + _m(ligne["montant"]))
+    return {cle: list(groupe.values()) for cle, groupe in montants.items()}
+
+
+def _cle_photo(pe):
+    """Anciennes remises : même photo privée ET même libellé de pièce, société et date.
+    Le bordereau et le client peuvent changer d'un colis à l'autre."""
+    if not pe.content_hash or not pe.reference_date or not pe.company:
+        return None
+    match = re.fullmatch(
+        r"(?:Aramex N: \d{6,}|Avoir client — excédent de la remise Aramex \([\d, ]+\)) / "
+        r"(Chèque N° \d{7} - .+|Traite N° \d{4,20}(?: - .+)?)", pe.reference_no or "")
+    if match:
+        return ("photo", pe.company, pe.reference_date, match[1], pe.content_hash)
+
+
 def en_texte(pointage) -> str:
     return json.dumps(pointage, ensure_ascii=False)
 
@@ -114,6 +139,40 @@ def lire(texte):
 
 
 # --------------------------------------------------------------------------------------------------------- avec le site
+def _cles_aramex(noms):
+    """Lire en un lot les identifiants posés à l'encaissement, à défaut la photo des anciennes remises."""
+    if len(noms) < 2:
+        return {}
+    import frappe
+    from customization_app.caisse_encaissement_aramex import SUJET_PIECE
+
+    preuves = {}
+    for pe in frappe.db.sql(
+            """SELECT pe.name, pe.company, pe.reference_no, pe.reference_date, c.subject, f.content_hash
+               FROM `tabPayment Entry` pe
+               LEFT JOIN `tabComment` c ON c.reference_doctype = 'Payment Entry' AND c.reference_name = pe.name
+                   AND c.comment_type = 'Info' AND c.subject LIKE %s
+               LEFT JOIN `tabFile` f ON c.name IS NULL AND f.attached_to_doctype = 'Payment Entry'
+                   AND f.attached_to_name = pe.name AND f.is_private = 1 AND f.is_folder = 0
+               WHERE pe.name IN %s AND pe.payment_type = 'Receive'""",
+            (SUJET_PIECE + "%", tuple(noms)), as_dict=True):
+        if pe.subject:
+            cle = ("remise", pe.subject) if re.fullmatch(SUJET_PIECE + r"[0-9a-f]{32}", pe.subject) else None
+        else:
+            cle = _cle_photo(pe)
+        preuves.setdefault(pe.name, set()).add(cle)
+    # Plusieurs photos ou identifiants différents sur une PE : conserver la pièce séparée.
+    return {nom: next(iter(choix)) for nom, choix in preuves.items() if len(choix) == 1 and None not in choix}
+
+
+def _aramex_du_rapport(data):
+    """Repérer les références Aramex sans élargir la sélection faite par pris_par."""
+    paiements = [p for e in data.get("employees") or [] for o in e.get("orders") or []
+                 for p in o.get("payments") or []]
+    paiements.extend((data.get("anciens") or {}).get("paiements") or [])
+    return {p["name"] for p in paiements if "Aramex" in (p.get("reference_no") or "")}
+
+
 def attendu_pour(caisse, mesures, tiroir=None) -> dict:
     """Ce que le comptage de cette caisse doit pointer : {"Chèque": [montants], "Traite": [montants], source}.
     `source` : « main » (le collecteur principal : toutes les pièces qu'il a en main) ou « jour » (les pièces que la
@@ -124,17 +183,16 @@ def attendu_pour(caisse, mesures, tiroir=None) -> dict:
         from frappe.utils import nowdate
 
         pf = A._portefeuille(nowdate(), CC.config())
-        out = {cle: [] for cle, _un, _des in TYPES}
-        for p in pf["pieces"]:
-            if p["chez_principal"] and not p["depose_le"] and p["type"] in out:
-                out[p["type"]].append(_m(p["montant"]))
-        return dict(out, source="main")
-    from customization_app import caisse_paiements as CP
+        lignes = [p for p in pf["pieces"]
+                  if p["chez_principal"] and not p["depose_le"] and p["type"] in MODE_DU_TYPE]
+        aramex = {p["name"] for p in lignes if "Aramex" in (p.get("numero") or "")}
+    else:
+        from customization_app import caisse_paiements as CP
 
-    out = {cle: [] for cle, _un, _des in TYPES}
-    par_mode = {mode: cle for cle, mode in MODE_DU_TYPE.items()}
-    for l in CP.pris_par((mesures or {}).get("data"), caisse):
-        cle = par_mode.get(l["mode"])
-        if cle:
-            out[cle].append(_m(l["montant"]))
-    return dict(out, source="jour")
+        data = (mesures or {}).get("data") or {}
+        par_mode = {mode: cle for cle, mode in MODE_DU_TYPE.items()}
+        lignes = [dict(p, type=par_mode[p["mode"]]) for p in CP.pris_par(data, caisse)
+                  if p["mode"] in par_mode]
+        aramex = _aramex_du_rapport(data) if len(lignes) > 1 else set()
+    cles = _cles_aramex([p["name"] for p in lignes if p["name"] in aramex])
+    return dict(par_piece(lignes, cles), source="main" if tiroir else "jour")
