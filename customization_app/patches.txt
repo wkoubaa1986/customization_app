@@ -282,3 +282,5 @@ customization_app.patches.visites_sadok_vers_badis
 customization_app.patches.centre_information
 # Conserver la liste d’appels de confirmation tant qu’elle n’a pas été décochée.
 customization_app.patches.confirmation_appels_active
+# CIVP de Badis Nasri : fiches de paie à partir du début du contrat (27/11/2026).
+customization_app.patches.paie_civp_badis_nasri
