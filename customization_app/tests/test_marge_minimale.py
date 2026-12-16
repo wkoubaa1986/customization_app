@@ -3,11 +3,13 @@ plancher ; la ligne relevée garde la trace. Tout dans un savepoint, rien n'est 
 from __future__ import annotations
 
 import unittest
+from unittest.mock import patch
 
 from customization_app import marge_minimale as M
 
 
 class TestCalculs(unittest.TestCase):
+    @patch("frappe.get_system_settings", new=lambda key: "Banker's Rounding (legacy)")
     def test_plancher_et_marge(self):
         self.assertAlmostEqual(M.plancher_ht(85, 15), 100.0, places=6)                  # 15 % du prix de vente
         self.assertAlmostEqual(M.marge(100, 85), 15.0, places=6)

@@ -7,14 +7,33 @@ import frappe
 from frappe.utils import cint, flt, today
 
 TVA_PAR_DEFAUT = 19.0
+LISTE_SITE = "Vente standard"
 
 
-def prix_en_vigueur(liste=None, codes=None, *, toutes_unites=False):
+def articles_site(serveur, item_code=None):
+    """Liens tarifés par ce serveur, communs au rapport et à la synchronisation des prix."""
+    return frappe.db.sql("""
+        SELECT l.name AS lien, i.name AS item_code, i.variant_of, i.item_group, i.item_name,
+               l.woocommerce_server, l.woocommerce_id, modele.woocommerce_id AS id_modele
+        FROM `tabItem WooCommerce Server` l
+        JOIN tabItem i ON i.name=l.parent
+        LEFT JOIN `tabItem WooCommerce Server` modele
+          ON modele.parent=i.variant_of AND modele.parenttype='Item' AND modele.parentfield='woocommerce_servers'
+          AND modele.woocommerce_server=l.woocommerce_server AND modele.enabled=1
+        WHERE l.parenttype='Item' AND l.parentfield='woocommerce_servers'
+          AND l.woocommerce_server=%(serveur)s AND l.enabled=1 AND IFNULL(l.woocommerce_id,'')!=''
+          AND i.disabled=0 AND i.has_variants=0
+          AND (%(article)s IS NULL OR i.name=%(article)s OR i.variant_of=%(article)s)
+        ORDER BY i.name
+    """, {"serveur": serveur, "article": item_code}, as_dict=True)
+
+
+def prix_en_vigueur(liste=None, codes=None, *, toutes_unites=False, jour=None):
     """Dernier prix de vente en vigueur par article et liste. Jamais de tarif nominatif."""
     if codes is not None and not codes:
         return []
     conditions = []
-    params = {"jour": today()}
+    params = {"jour": jour or today()}
     if liste:
         conditions.append("p.price_list = %(liste)s")
         params["liste"] = liste
@@ -64,7 +83,7 @@ def portee(mixte, apply_on, titre, groupes, codes):
     return None
 
 
-def paliers(items, liste, *, site=False):
+def paliers(items, liste, *, site=False, commande=False, jour=None):
     """Règles actives sur code ou famille (ancêtres compris), de la liste ou sans liste.
 
     Sur le site une règle réservée à une catégorie de clients ne devient jamais publique.
@@ -74,7 +93,10 @@ def paliers(items, liste, *, site=False):
         return {}
     regles = frappe.db.sql("""
         SELECT p.name, p.title, p.apply_on, p.min_qty, p.max_qty, p.rate_or_discount,
-               p.discount_percentage, p.discount_amount, p.rate, p.mixed_conditions, p.valid_from, p.valid_upto
+               p.discount_percentage, p.discount_amount, p.rate, p.mixed_conditions, p.valid_from, p.valid_upto,
+               p.applicable_for, p.customer_group, p.territory, p.sales_partner, p.campaign, p.company,
+               p.warehouse, p.currency, p.coupon_code_based, p.min_amt, p.max_amt, p.`condition`,
+               p.apply_rule_on_other, p.is_cumulative
         FROM `tabPricing Rule` p
         WHERE p.disable=0 AND p.selling=1 AND p.price_or_product_discount='Price'
           AND (IFNULL(p.for_price_list, '') = '' OR p.for_price_list = %(liste)s)
@@ -85,7 +107,7 @@ def paliers(items, liste, *, site=False):
           AND ((p.rate_or_discount='Discount Percentage' AND p.discount_percentage>0)
             OR (p.rate_or_discount='Discount Amount' AND p.discount_amount>0)
             OR (p.rate_or_discount='Rate' AND p.rate>0))
-    """, {"liste": liste, "jour": today(), "site": int(site)}, as_dict=True)
+    """, {"liste": liste, "jour": jour or today(), "site": int(site)}, as_dict=True)
     if not regles:
         return {}
     noms = [r.name for r in regles]
@@ -102,7 +124,16 @@ def paliers(items, liste, *, site=False):
         palier = dict(min_qty=flt(r.min_qty) or 1, max_qty=flt(r.max_qty) or None,
                       pct=flt(r.discount_percentage) if r.rate_or_discount == "Discount Percentage" else 0,
                       regle=n, mixte=int(bool(texte)), portee=texte)
-        if texte:
+        if commande:
+            # Ne jamais donner accès à une remise réservée en remplaçant une autre règle.
+            # Ces restrictions restent côté serveur. ERPNext valide la règle d'origine.
+            palier["restrictions"] = {k: r.get(k) for k in (
+                "applicable_for", "customer_group", "territory", "sales_partner", "campaign", "company",
+                "warehouse", "currency", "condition", "apply_rule_on_other", "is_cumulative",
+                "min_amt", "max_amt", "coupon_code_based") if r.get(k)}
+            if r.mixed_conditions:
+                palier["mixte"] = 1
+        if palier["mixte"]:
             # La portée, indépendante du taux et du seuil, sert au cumul même quand un
             # article ne peut pas bénéficier de cette remise. Aucun palier caché à exposer.
             scope = (r.apply_on, sorted(groupes[n]), sorted(codes[n]))
@@ -121,7 +152,7 @@ def paliers(items, liste, *, site=False):
                 par_groupe[g][n] = palier
     resultat = {}
     for it in items:
-        code, groupe = it["item_code"], it.get("item_group")
+        code, groupe = it.get("item_code"), it.get("item_group")
         candidats = dict(par_code[code])
         vus = set()
         while groupe and groupe not in vus:

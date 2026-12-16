@@ -48,6 +48,13 @@ class TestAffichage(unittest.TestCase):
         self.assertEqual(calcul(13, 10, r=r)["prix_ttc"], 14.5)
         self.assertEqual(calcul(14.28, 10, r=r)["prix_ttc"], 14.28)
 
+    def test_unitaire_arrondi_sous_le_seuil(self):
+        # Seuil 31,3502. Le montant théorique 31,3503 passe mais le prix sur la ligne ne passe plus.
+        offre = dict(min_qty=1, montant=1.6497)
+        cout = 31.3502 / 1.4
+        self.assertEqual(calcul(cout=cout, paliers=[offre])["paliers"], [offre])
+        self.assertFalse(calcul(cout=cout, paliers=[offre], arrondi_vente="Banker's Rounding (legacy)")["paliers"])
+
     def test_ensemble_en_lot_et_source(self):
         def lignes(dt, **kw):
             if dt == "Item":
@@ -103,7 +110,7 @@ class TestRapport(unittest.TestCase):
         with patch.object(R, "frappe") as f, patch.object(M, "reglage", return_value=CONFIG), \
                 patch.object(M, "Affichage", return_value=a), patch.object(T, "prix_en_vigueur", return_value=lignes), \
                 patch.object(T, "taux_tva", return_value={}), patch.object(T, "paliers", return_value={"A": PALIERS}):
-            f.get_all.return_value = ["B"]
+            f.get_all.side_effect = lambda dt, **kw: ["B"] if dt == "Item WooCommerce Server" else []
             for utilisateur, roles in [(R.ALLOWED_USER, []), ("test", ["System Manager"])]:
                 f.session.user = utilisateur
                 f.get_roles.return_value = roles
@@ -114,3 +121,22 @@ class TestRapport(unittest.TestCase):
                 self.assertEqual(y["plancher"], 42)
             f.db.set_value.assert_not_called()
             f.db.commit.assert_not_called()
+
+    def test_site_tous_les_prix_et_garde_fou_en_lecture_seule(self):
+        codes = ["P-P-400-L", "T-PEX-16", "Tuy-024", "CTX", "A", "B", "C"]
+        calcul = M.Affichage([], CONFIG)
+        calcul.couts = dict(zip(codes, [350.009, 7.973, 3.353, 63.866, 1, 9.2, 9.3]))
+        prix = dict(zip(codes, [375, 5, 1.2, 77.5, 10, 10, 10]))
+        articles = [frappe._dict(item_code=c) for c in codes]
+        with patch.object(R, "frappe") as f, patch.object(M, "Affichage", return_value=calcul), \
+                patch.object(T, "articles_site", return_value=articles), patch.object(T, "prix", return_value=prix), \
+                patch.object(T, "taux_tva", return_value={"P-P-400-L": 7}):
+            f.get_all.return_value = [frappe._dict(name="site", price_list=T.LISTE_SITE)]
+            lignes = R._site(None)
+            self.assertEqual([x["prix_liste"] for x in lignes], list(prix.values()))
+            self.assertEqual([x["prix_envoye"] for x in lignes], [441, None, None, 89.5, 10, 13, None])
+            self.assertEqual([x["article"] for x in lignes if x["bloque_garde_fou"]], ["T-PEX-16", "Tuy-024", "C"])
+            self.assertEqual(lignes[1]["statut"], "bloqué par le garde-fou")
+            self.assertEqual(lignes[1]["prix_commande"], 11.5)
+            f.db.set_value.assert_not_called()
+            f.log_error.assert_not_called()

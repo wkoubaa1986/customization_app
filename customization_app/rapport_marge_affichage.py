@@ -42,4 +42,25 @@ def rapport(liste=None):
                                    marge_base=d["marge_base"], prix_releve=d["releve"], plancher=d["plancher"],
                                    paliers_caches=d["caches"], sur_le_site=code in web))
         listes[nom] = ecarts
-    return {"actif": True, "taux": r["taux"], "base": r["base"], "listes": listes}
+    return {"actif": True, "taux": r["taux"], "base": r["base"], "listes": listes, "site": _site(liste)}
+
+
+def _site(liste):
+    """Prix prévus, y compris les bases inchangées. Aucun appel à WooCommerce."""
+    filtres = {"enable_sync": 1, "enable_price_list_sync": 1, "price_list": liste or tarifs.LISTE_SITE}
+    lignes = []
+    for serveur in frappe.get_all("WooCommerce Server", filters=filtres, fields=["name", "price_list"]):
+        articles = tarifs.articles_site(serveur.name)
+        prix = marge.prix_site(articles, serveur.price_list)
+        for a in articles:
+            d = prix[a.item_code]
+            statut = "bloqué par le garde-fou" if d["bloque_garde_fou"] else "à synchroniser"
+            if d["prix_liste"] is None:
+                statut = "sans tarif"
+            elif a.variant_of and not a.id_modele:
+                statut = "lien du modèle manquant"
+            lignes.append(dict(serveur=serveur.name, liste=serveur.price_list, article=a.item_code,
+                               prix_liste=d["prix_liste"], prix_commande=d["prix_commande"],
+                               prix_envoye=None if statut != "à synchroniser" else d["prix_envoye"],
+                               cout_ht=d["cout_ht"], bloque_garde_fou=d["bloque_garde_fou"], statut=statut))
+    return lignes

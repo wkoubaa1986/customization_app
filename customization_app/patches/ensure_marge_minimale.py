@@ -19,6 +19,9 @@ def execute():
         # quelqu'un a retapé un prix depuis. Technique, jamais affiché.
         {"fieldname": M.CHAMP_POSE, "label": "Prix plancher posé", "fieldtype": "Currency",
          "insert_after": M.CHAMP_AVANT, "read_only": 1, "hidden": 1, "no_copy": 1, "options": "currency", "print_hide": 1},
+        {"fieldname": M.CHAMP_MOTIF, "label": "Motif de la correction de marge", "fieldtype": "Small Text",
+         "insert_after": M.CHAMP_POSE, "read_only": 1, "no_copy": 1, "print_hide": 1,
+         "depends_on": "eval:doc.%s" % M.CHAMP_FLAG},
     ]
     create_custom_fields({"Sales Order Item": champs, "Quotation Item": champs}, ignore_validate=True, update=True)
     if frappe.db.exists("DocType", M.CONFIG) and not frappe.db.get_single_value(M.CONFIG, "taux"):

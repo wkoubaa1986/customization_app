@@ -3,9 +3,9 @@
 Une commande client ne vend jamais un article sous une marge plancher, réglable (15 % par défaut, réglage
 « Config Marge Minimale »). À chaque enregistrement, pour chaque ligne : on prend le prix tel que la liste de
 prix ET sa règle de prix l'ont posé (ERPNext vient de le recalculer dans `validate`), on le compare au coût de
-l'article, et s'il laisse moins que la marge plancher, le prix de la ligne est relevé au prix qui donne
-exactement cette marge. Sinon le prix reste celui de la liste. La ligne relevée garde la trace : case
-« Prix relevé (marge mini) » cochée et prix d'origine conservé ; le formulaire les met en évidence.
+l'article. Une remise insuffisante revient au meilleur palier atteint qui assure la marge exacte, sinon
+au tarif sans remise. Seuls une base insuffisante et un prix manuel relèvent du plancher arrondi.
+La ligne garde son prix d'origine et le motif de la correction.
 
 Pourquoi dans `validate` et pas avant : ERPNext ré-applique la règle de prix (remise) à chaque validation
 (`set_missing_item_details`), puis recalcule `rate` à partir de la remise. Relever le prix avant serait
@@ -13,8 +13,8 @@ Pourquoi dans `validate` et pas avant : ERPNext ré-applique la règle de prix (
 puis on refait les totaux (`calculate_taxes_and_totals`).
 
 Les prix de vente sont TTC (TVA incluse dans le prix, `included_in_print_rate`) ; les coûts sont HT. La marge
-se mesure donc sur `net_rate` (HT), et le plancher TTC se déduit du rapport rate / net_rate de la ligne, qui
-porte la TVA de l'article (7 %, 19 %…). Le coût d'un ensemble (Product Bundle) est la somme des coûts de ses
+se mesure sur le prix hors taxe avant ristourne, avec la TVA de l'article (7 %, 19 %…).
+Le coût d'un ensemble (Product Bundle) est la somme des coûts de ses
 composants (`packed_items`).
 
 EN TEMPS RÉEL AUSSI : le formulaire (public/js/sales_order_marge.js) appelle `plancher_ligne` dès qu'un article,
@@ -54,15 +54,19 @@ from __future__ import annotations
 
 import json
 import math
+from collections import defaultdict
 
 import frappe
 from frappe import _
 from frappe.utils import flt
 
+from customization_app import tarifs_affichage as tarifs
+
 CONFIG = "Config Marge Minimale"
 CHAMP_FLAG = "custom_marge_corrigee"
 CHAMP_AVANT = "custom_prix_avant_marge"
 CHAMP_POSE = "custom_prix_plancher_pose"
+CHAMP_MOTIF = "custom_motif_marge"
 BASE_PRIX = "Prix de vente HT"
 BASE_COUT = "Coût d'achat"
 SOURCE_VALO = "Valorisation du stock"
@@ -258,7 +262,7 @@ def _choisir_cout(valo, achat, source):
     return next((c for c in ordre if c > 0), 0.0)
 
 
-def cout_ligne(doc, ligne, source: str) -> float:
+def cout_ligne(doc, ligne, source: str, *, formulaire=False) -> float:
     """Coût unitaire HT de la ligne : l'article lui-même s'il est suivi en stock, sinon la somme des
     composants de l'ensemble (packed_items) ramenée à l'unité. 0 = pas de coût connu (service…)."""
     if frappe.get_cached_value("Item", ligne.item_code, "is_stock_item"):
@@ -267,10 +271,26 @@ def cout_ligne(doc, ligne, source: str) -> float:
     composants = [p for p in (doc.get("packed_items") or [])
                   if (p.get("parent_detail_docname") and p.parent_detail_docname == ligne.name)
                   or (not p.get("parent_detail_docname") and p.parent_item == ligne.item_code)]
-    if not composants or not flt(ligne.qty):
+    if not flt(ligne.qty):
         return 0.0
-    total = sum(_cout_article(p.item_code, p.get("warehouse") or ligne.get("warehouse"), source) * flt(p.qty)
-                for p in composants)
+    # ERPNext ne refait packed_items qu'à l'enregistrement. À l'écran la table peut encore
+    # être vide ou contenir les quantités de la saisie précédente.
+    if formulaire or not composants:
+        from erpnext.stock.doctype.packed_item.packed_item import get_product_bundle_items
+
+        composition = get_product_bundle_items(ligne.item_code)
+        if composition:
+            entrepots = {p.item_code: p.get("warehouse") for p in composants}
+            return cout_ensemble(
+                [(p.item_code, p.qty) for p in composition],
+                lambda code: _cout_article(code, entrepots.get(code) or ligne.get("warehouse"), source),
+            ) * (flt(ligne.get("conversion_factor")) or 1)
+    total = 0.0
+    for p in composants:
+        cout = _cout_article(p.item_code, p.get("warehouse") or ligne.get("warehouse"), source)
+        if cout <= 0:
+            return 0.0
+        total += cout * flt(p.qty)
     return total / flt(ligne.qty)
 
 
@@ -339,21 +359,115 @@ def convertir_prix_ht(doc) -> list[dict]:
     return faites
 
 
-def analyser(doc, r: dict | None = None) -> list[dict]:
+def _regles(ligne):
+    """Les identifiants liés par ERPNext, en JSON ou séparés par des virgules."""
+    valeur = ligne.get("pricing_rules") or []
+    if isinstance(valeur, str):
+        if valeur.strip() == "null":
+            return set()
+        try:
+            valeur = json.loads(valeur) if valeur.lstrip().startswith("[") else valeur.split(",")
+        except ValueError:
+            return set()
+    return {n.strip() for n in valeur if isinstance(n, str) and n.strip()}
+
+
+def _quantite(ligne):
+    return flt(ligne.get("stock_qty")) or flt(ligne.get("qty")) * (flt(ligne.get("conversion_factor")) or 1)
+
+
+def _paliers_document(doc, lignes):
+    """Lire les règles une fois. Compter aussi les lignes dont la remise sera masquée."""
+    liste, jour = doc.get("selling_price_list"), doc.get("transaction_date")
+    if not liste or doc.get("ignore_pricing_rule") or not any(_regles(l) for l in lignes):
+        return {}, {}, {}
+    regles = tarifs.paliers(lignes, liste, commande=True, jour=jour)
+    cumuls = defaultdict(float)
+    fixes = set()
+    for l in lignes:
+        candidats = regles.get(l.item_code, ())
+        for cle in {p.get("cumul") or p["regle"] for p in candidats if p.get("mixte")}:
+            cumuls[cle] += _quantite(l)
+        if any(p.get("fixe") and p["regle"] in _regles(l) for p in candidats):
+            fixes.add(l.item_code)
+    # Une règle « Rate » a remplacé price_list_rate lui-même. Retrouver la liste avant remise.
+    tarifs_fixes = {(p.item_code, p.uom or p.stock_uom): flt(p.price_list_rate)
+                    for p in tarifs.prix_en_vigueur(liste, fixes, toutes_unites=True, jour=jour)} if fixes else {}
+    return regles, cumuls, tarifs_fixes
+
+
+def _remise(avant, apres, palier):
+    pct = (palier or {}).get("pct") or round(100 * (1 - apres / avant), 3)
+    return ("−%g %%" % pct).replace(".", ",")
+
+
+def _prix_standard(fiche, doc, cout, r, regles, cumuls, tarifs_fixes):
+    """Prix hors carte avant ristourne. Seule une remise de règle peut revenir à un autre palier."""
+    ligne, base = fiche["ligne"], fiche["base"]
+    code, liste = ligne.item_code, doc.get("selling_price_list")
+    facteur = facteur_tva(ligne.get("item_tax_rate"), doc.get("taxes"))
+    plr = flt(ligne.get("price_list_rate"))
+    noms = set() if doc.get("ignore_pricing_rule") else _regles(ligne)
+    appliquees = [p for p in regles if p["regle"] in noms]
+    if any(p.get("fixe") for p in appliquees):
+        plr = tarifs_fixes.get((code, ligne.get("uom") or ligne.get("stock_uom")), plr)
+    origine = appliquees[0] if len(appliquees) == 1 else None
+    theorique = prix_palier(plr, origine) if origine else None
+    # Une demi-unité de la dernière décimale peut être arrondie dans les deux sens.
+    tolerance = TOLERANCE + 1e-9
+    # En revenant de 30 à 10, la règle peut maintenant donner exactement le dernier prix posé.
+    if fiche["par_nous"] and theorique is not None and abs(theorique - fiche["prix"]) <= tolerance:
+        base = fiche["base"] = fiche["prix"]
+        fiche["par_nous"] = False
+    # Un prix retapé peut encore porter l'identifiant de la règle dans le formulaire.
+    automatique = plr > 0 and bool(noms) and base < plr and (
+        theorique is None or abs(theorique - base) <= tolerance)
+    if plr <= 0 or (not automatique and abs(base - plr) > TOLERANCE):
+        minimum, = prix_cibles([dict(plancher_ht=plancher_ht(cout, r["taux"], r["base"]), tva=facteur)],
+                               pas=r.get("arrondi", 0))
+        fiche["plancher"] = minimum
+        return max(base, minimum), "Prix saisi relevé au plancher de marge."
+    restrictions = [p.get("restrictions", {}) for p in appliquees]
+    candidats = [p for p in regles if _accessible(p, restrictions)]
+    d = prix_affichables(code, liste, plr, (facteur - 1) * 100, cout, candidats, r,
+                         arrondi_vente=_mode_arrondi() if candidats else None)
+    if d["releve"]:
+        return d["prix_ttc"], "Prix de liste relevé au plancher de marge."
+    # Ne pas remonter une remise valable au pas d'arrondi, même si ce pas est supérieur à son prix.
+    if not automatique or (base + 1e-9 >= d["seuil"]
+                           and not any(p["regle"] in noms for p in d["caches"])):
+        return base, ""
+    atteint, _ = palier_pour(d["paliers"], _quantite(ligne), cumuls, plr)
+    cible = min(plr, prix_unitaire_palier(plr, atteint or {}))
+    motif = "Remise ramenée à " + _remise(plr, cible, atteint) if cible < plr else "Prix de liste sans remise"
+    return cible, f"{motif} car la remise de {_remise(plr, base, origine)} ne respecte pas la marge minimale."
+
+
+def _accessible(palier, restrictions):
+    """Un autre palier ne peut pas exiger une condition qu'ERPNext n'a pas déjà vérifiée."""
+    exige = palier.get("restrictions")
+    if not exige:
+        return True
+    return not exige.get("coupon_code_based") and any(exige.items() <= r.items() for r in restrictions)
+
+
+def analyser(doc, r: dict | None = None, *, formulaire=False) -> list[dict]:
     """Une fiche par ligne de la commande, dans l'ordre : {ligne, prix (hors carte), base (prix d'origine), cible
     (prix à porter), action}. Actions : « relever » (poser `cible`, garder la trace), « retablir » (le prix
     d'origine revient, la trace s'efface), « oublier » (trace à effacer, prix inchangé), « rien ».
     Ne modifie rien : le hook et le formulaire appliquent."""
     r = r or reglage()
     exonere = est_exonere(doc.get("taxes"))
+    lignes = doc.get("items") or []
+    regles, cumuls, fixes = ({}, {}, {}) if exonere else _paliers_document(doc, lignes)
     fiches = []
-    for l in doc.get("items") or []:
+    for l in lignes:
         prix = prix_hors_carte(l)
         releve, pose, avant = bool(l.get(CHAMP_FLAG)), flt(l.get(CHAMP_POSE)), flt(l.get(CHAMP_AVANT))
         par_nous = releve and (not pose or abs(prix - pose) <= TOLERANCE)
         fiche = {"ligne": l, "prix": prix, "releve": releve, "par_nous": par_nous,
                  "base": avant if (par_nous and avant > 0) else prix,
-                 "plancher_ht": 0.0, "tva": 1.0, "cible": None, "eligible": False}
+                 "motif": "", "cible": None, "eligible": False}
         fiches.append(fiche)
         if not l.item_code or l.get("is_free_item"):
             continue
@@ -361,29 +475,24 @@ def analyser(doc, r: dict | None = None) -> list[dict]:
             continue
         if r["groupes_exclus"] and l.get("item_group") in r["groupes_exclus"]:
             continue
-        cout = cout_ligne(doc, l, r["source_cout"])
+        cout = cout_ligne(doc, l, r["source_cout"], formulaire=formulaire)
         if cout <= 0:
             continue
         fiche["eligible"] = True
         if exonere:
-            fiche["cible"] = max(fiche["base"], plancher_exonere(
-                cout, taux_tva_article(l.item_code, l.get("item_tax_rate")), r, l.precision("rate") or 3))
+            fiche["motif"] = "Prix hors taxe relevé au plancher de marge."
+            precision = l.precision("rate") if callable(getattr(l, "precision", None)) else 3
+            fiche["plancher"] = plancher_exonere(
+                cout, taux_tva_article(l.item_code, l.get("item_tax_rate")), r, precision or 3)
+            fiche["cible"] = max(fiche["base"], fiche["plancher"])
         else:
-            fiche["plancher_ht"] = plancher_ht(cout, r["taux"], r["base"])
-            fiche["tva"] = facteur_tva(l.get("item_tax_rate"), doc.get("taxes"))
-    if not exonere:
-        # La remise supplémentaire de la commande (ristourne) n'entre pas dans le calcul : la marge d'abord.
-        cibles = prix_cibles([{"base": f["base"] if f["eligible"] else f["prix"], "qty": flt(f["ligne"].qty),
-                               "plancher_ht": f["plancher_ht"], "tva": f["tva"]} for f in fiches],
-                             pas=r.get("arrondi", 0))
-        for f, c in zip(fiches, cibles):
-            if f["eligible"]:
-                f["cible"] = c
+            fiche["cible"], fiche["motif"] = _prix_standard(
+                fiche, doc, cout, r, regles.get(l.item_code, ()), cumuls, fixes)
     for f in fiches:
         if not f["eligible"]:
             f["cible"], f["action"] = f["prix"], ("oublier" if f["releve"] else "rien")
         elif f["cible"] > f["base"] + TOLERANCE:              # sous le plancher à son prix d'origine
-            deja = f["releve"] and abs(f["prix"] - f["cible"]) <= TOLERANCE
+            deja = f["par_nous"] and abs(f["prix"] - f["cible"]) <= TOLERANCE
             f["action"] = "rien" if deja else "relever"
         elif f["par_nous"] and f["prix"] > f["base"] + TOLERANCE:
             f["cible"], f["action"] = f["base"], "retablir"   # le plancher est repassé sous le prix d'origine
@@ -403,6 +512,8 @@ def appliquer(doc) -> list[dict]:
     corrections, change = [], False
     for f in analyser(doc, r):
         l = f["ligne"]
+        if f["eligible"] and f["cible"] > f["base"] + TOLERANCE:
+            l.set(CHAMP_MOTIF, f["motif"])
         if f["action"] == "oublier":
             _oublier(l)
         elif f["action"] == "retablir":
@@ -416,7 +527,8 @@ def appliquer(doc) -> list[dict]:
             l.set(CHAMP_POSE, f["cible"])
             change = True
             if abs(f["prix"] - f["cible"]) > TOLERANCE:
-                corrections.append({"item_code": l.item_code, "item_name": l.item_name, "avant": f["base"], "apres": f["cible"]})
+                corrections.append({"item_code": l.item_code, "item_name": l.item_name, "avant": f["base"],
+                                    "apres": f["cible"], "motif": f["motif"]})
         elif f["releve"] and f["eligible"] and not flt(l.get(CHAMP_POSE)):
             l.set(CHAMP_POSE, f["prix"])                      # ligne relevée avant que le prix posé ne soit retenu
     if change:
@@ -442,8 +554,9 @@ def planchers_commande(doc) -> dict:
     if not r["actif"] or r["taux"] <= 0 or (r["ignorer_web"] and donnees.get("woocommerce_id")):
         return out
     copie = frappe.get_doc(donnees)
-    out["lignes"] = [{"name": f["ligne"].name, "action": f["action"], "cible": flt(f["cible"], 3), "base": flt(f["base"], 3)}
-                     for f in analyser(copie, r)]
+    out["lignes"] = [{"name": f["ligne"].name, "action": f["action"], "cible": round(f["cible"], 3),
+                      "base": round(f["base"], 3), "motif": f["motif"] if f["cible"] > f["base"] + TOLERANCE else ""}
+                     for f in analyser(copie, r, formulaire=True)]
     return out
 
 
@@ -478,6 +591,7 @@ def _oublier(l):
     if l.get(CHAMP_FLAG) or l.get(CHAMP_AVANT) or l.get(CHAMP_POSE):
         l.set(CHAMP_FLAG, 0)
         l.set(CHAMP_AVANT, 0)
+        l.set(CHAMP_MOTIF, "")
         if l.meta.has_field(CHAMP_POSE):
             l.set(CHAMP_POSE, 0)
 
@@ -505,9 +619,10 @@ def _relever(l, prix: float):
 
 
 def _prevenir(corrections: list[dict], taux: float):
-    lignes = "".join("<li>%s : %s → <b>%s</b></li>" % (
+    lignes = "".join("<li>%s : %s → <b>%s</b> — %s</li>" % (
         frappe.utils.escape_html("%s%s" % (c["item_code"], " — " + c["item_name"] if c.get("item_name") else "")),
-        frappe.format(c["avant"], {"fieldtype": "Currency"}), frappe.format(c["apres"], {"fieldtype": "Currency"}))
+        frappe.format(c["avant"], {"fieldtype": "Currency"}), frappe.format(c["apres"], {"fieldtype": "Currency"}),
+        frappe.utils.escape_html(c["motif"]))
         for c in corrections)
     frappe.msgprint(_("Prix relevés à la marge minimale ({0} %) :").format(flt(taux)) + "<ul>%s</ul>" % lignes,
                     title=_("Marge minimale"), indicator="orange")
@@ -515,10 +630,9 @@ def _prevenir(corrections: list[dict], taux: float):
 
 @frappe.whitelist()
 def plancher_ligne(ligne, taxes=None, woocommerce_id=None) -> dict:
-    """Temps réel (formulaire) : le prix TTC minimal d'une ligne telle qu'elle est à l'écran, ou None si la
-    ligne n'est jamais relevée. `ligne` : {item_code, warehouse, qty, conversion_factor, item_tax_rate, item_group,
-    is_free_item, rate, composants: [{item_code, qty, warehouse}] (ensemble)} ; `taxes` : les lignes de taxes du
-    document (account_head, rate, charge_type, included_in_print_rate)."""
+    """Décision pour une ligne, avec price_list, price_list_rate, pricing_rules et autres_lignes
+    pour le cumul des règles mixtes. Le formulaire demande la conversion seule avant de faire
+    calculer toutes les lignes ensemble par planchers_commande."""
     ligne = json.loads(ligne) if isinstance(ligne, str) else (ligne or {})
     taxes = json.loads(taxes) if isinstance(taxes, str) else (taxes or [])
     r = reglage()
@@ -530,23 +644,23 @@ def plancher_ligne(ligne, taxes=None, woocommerce_id=None) -> dict:
         # `prix_liste_ht` : le prix de liste à poser sur la ligne (HT en exonération, TTC au retour en standard).
         out["prix_liste_ht"] = prix_liste_cible(ligne["item_code"], ligne["price_list"], ligne.get("uom"),
                                                 ligne.get("item_tax_rate"), out["exonere"], flt(ligne.get("price_list_rate")))
-    if r["taux"] <= 0 or (r["ignorer_web"] and woocommerce_id):
+    if ligne.get("conversion_seule") or r["taux"] <= 0 or (r["ignorer_web"] and woocommerce_id):
         return out
     if ligne.get("is_free_item") or (r["ignorer_prix_zero"] and flt(ligne.get("rate")) <= 0):
         return out
     groupe = ligne.get("item_group") or frappe.get_cached_value("Item", ligne["item_code"], "item_group")
     if r["groupes_exclus"] and groupe in r["groupes_exclus"]:
         return out
-    doc_like = frappe._dict(packed_items=[frappe._dict(c, parent_detail_docname="x") for c in ligne.get("composants") or []])
-    l = frappe._dict(ligne, name="x")
-    cout = cout_ligne(doc_like, l, r["source_cout"])
-    if cout <= 0:
-        return out
-    if out["exonere"]:
-        out["plancher"] = plancher_exonere(cout, taux_tva_article(ligne["item_code"], ligne.get("item_tax_rate")), r)
-    else:
-        # La TVA seule : la remise supplémentaire de la commande (ristourne) ne compte pas dans la marge.
-        out["plancher"] = plancher_ttc(cout, facteur_tva(ligne.get("item_tax_rate"), taxes), r)
+    l = frappe._dict(ligne, name="x", item_group=groupe)
+    # Les autres lignes contribuent aux seuils mixtes sans déclencher de lecture de leur coût.
+    autres = [frappe._dict(c, is_free_item=1) for c in ligne.get("autres_lignes") or []]
+    doc = frappe._dict(items=[l, *autres], taxes=taxes, selling_price_list=l.price_list,
+                       transaction_date=l.transaction_date, ignore_pricing_rule=l.ignore_pricing_rule,
+                       packed_items=[frappe._dict(c, parent_detail_docname="x") for c in l.composants or []])
+    f = analyser(doc, r, formulaire=True)[0]
+    if f["eligible"]:
+        out.update(plancher=f.get("plancher", f["cible"]), cible=f["cible"], action=f["action"], base=f["base"],
+                   motif=f["motif"] if f["cible"] > f["base"] + TOLERANCE else "")
     return out
 
 
@@ -554,12 +668,14 @@ def plancher_ligne(ligne, taxes=None, woocommerce_id=None) -> dict:
 def etat_commande(name: str, doctype: str = "Sales Order") -> dict:
     """Les lignes relevées d'une commande (ou d'un devis), et le taux en vigueur."""
     r = reglage()
-    lignes = frappe.get_all(doctype + " Item", filters={"parent": name, CHAMP_FLAG: 1},
-                            fields=["name", "idx", "item_code", "item_name", "rate", CHAMP_AVANT])
+    champs = ["name", "idx", "item_code", "item_name", "rate", CHAMP_AVANT]
+    if frappe.get_meta(doctype + " Item").has_field(CHAMP_MOTIF):
+        champs.append(CHAMP_MOTIF)
+    lignes = frappe.get_all(doctype + " Item", filters={"parent": name, CHAMP_FLAG: 1}, fields=champs)
     return {"taux": r.get("taux"), "actif": r.get("actif"), "lignes": lignes}
 
 
-# ----------------------------------------------------------------- affichage, sans toucher à la commande
+# ----------------------------------------------------------------- calcul commun à la fiche, à la commande et au site
 
 def prix_palier(prix_ttc, palier):
     """Chaque palier porte sur le tarif d'origine, jamais sur un prix déjà relevé ou remisé."""
@@ -570,7 +686,37 @@ def prix_palier(prix_ttc, palier):
     return flt(prix_ttc) * (1 - flt(palier.get("pct")) / 100)
 
 
-def prix_affichables(article, liste, prix_ttc, tva, cout_ht, paliers, r, *, groupe=None, decimales=None):
+def _mode_arrondi():
+    """Même réglage qu'ERPNext. Hors site, utiliser la valeur par défaut de Frappe."""
+    mode = frappe.get_system_settings("rounding_method") if getattr(frappe.local, "site", None) else None
+    return mode or "Banker's Rounding (legacy)"
+
+
+def prix_unitaire_palier(prix_ttc, palier):
+    """La commande arrondit le prix unitaire au millime avant de multiplier par la quantité."""
+    return flt(prix_palier(prix_ttc, palier), 3, rounding_method=_mode_arrondi())
+
+
+def palier_pour(paliers, qte, cumuls=None, prix=100):
+    """Meilleur palier atteint et prochain seuil visible. Les paliers sont triés par minimum.
+
+    Un palier atteint reste disponible si la tranche suivante a été masquée pour cet article.
+    Une même famille compte une seule fois par ligne, indépendamment des paliers visibles.
+    """
+    atteint = prochain = None
+    for p in paliers or ():
+        cle = p.get("cumul") or p.get("regle")
+        quantite = (cumuls or {}).get(cle, qte) if p.get("mixte") else qte
+        if flt(p.get("min_qty")) <= flt(quantite):
+            if not atteint or prix_palier(prix, p) < prix_palier(prix, atteint):
+                atteint = p
+        elif prochain is None:
+            prochain = p
+    return atteint, prochain
+
+
+def prix_affichables(article, liste, prix_ttc, tva, cout_ht, paliers, r, *, groupe=None, decimales=None,
+                     arrondi_vente=None):
     """PURE. Paliers de cette liste et de cet article, y compris les règles mixtes.
 
     Le seuil est exact. Seul un prix de base insuffisant est relevé au pas de la commande.
@@ -578,12 +724,13 @@ def prix_affichables(article, liste, prix_ttc, tva, cout_ht, paliers, r, *, grou
     Les diagnostics restent internes au rapport, ne jamais renvoyer ce dict au client.
     """
     resultat = dict(article=article, liste=liste, prix_ttc=prix_ttc, releve=False,
-                    paliers=list(paliers or []), caches=[], marge_base=None, plancher=None)
-    if (not r.get("actif") or flt(prix_ttc) <= 0 or flt(cout_ht) <= 0
+                    paliers=list(paliers or []), caches=[], marge_base=None, plancher=None, seuil=None)
+    if (not r.get("actif") or flt(r.get("taux")) <= 0 or flt(prix_ttc) <= 0 or flt(cout_ht) <= 0
             or groupe in (r.get("groupes_exclus") or ())):
         return resultat
     facteur = 1 + flt(tva) / 100
     seuil = plancher_ht(cout_ht, r["taux"], r["base"]) * facteur
+    resultat["seuil"] = seuil
     resultat["marge_base"] = marge(flt(prix_ttc) / facteur, cout_ht, r["base"])
     resultat["plancher"] = plancher_ttc(cout_ht, facteur, r)
     if flt(prix_ttc) + 1e-9 < seuil:
@@ -592,7 +739,9 @@ def prix_affichables(article, liste, prix_ttc, tva, cout_ht, paliers, r, *, grou
     for p in resultat["paliers"]:
         prix = prix_palier(prix_ttc, p)
         transmis = round(prix, decimales) if decimales is not None else prix
-        if min(prix, transmis) + 1e-9 >= seuil:
+        if arrondi_vente:
+            transmis = flt(prix, 3, rounding_method=arrondi_vente)
+        if not resultat["releve"] and min(prix, transmis) + 1e-9 >= seuil:
             visibles.append(p)
         else:
             resultat["caches"].append(dict(p, prix=transmis, marge=marge(transmis / facteur, cout_ht, r["base"])))
@@ -665,4 +814,32 @@ class Affichage:
     def prix(self, article, liste, prix_ttc, tva, paliers=(), *, uom=None, decimales=None):
         groupe = (self.articles.get(article) or {}).get("item_group")
         return prix_affichables(article, liste, prix_ttc, tva, self.cout(article, uom), paliers, self.r,
-                                groupe=groupe, decimales=decimales)
+                                groupe=groupe, decimales=decimales,
+                                arrondi_vente=_mode_arrondi() if paliers and decimales is None else None)
+
+
+def prix_site(articles, liste, regles=None):
+    """Lecture seule commune au rapport, à la création, aux prix et aux remises du site.
+
+    Comme la fiche client, une variante sans tarif propre hérite de celui du modèle.
+    Son coût et sa TVA restent les siens. Seule Vente standard peut être relevée.
+    """
+    codes = {a.item_code for a in articles}
+    if not codes or not liste:
+        return {}
+    modeles = {a.variant_of for a in articles if a.variant_of}
+    prix = tarifs.prix(codes | modeles, liste)
+    taxes = tarifs.taux_tva(codes)
+    calcul = Affichage(codes)
+    resultat = {}
+    for a in articles:
+        code = a.item_code
+        base = prix.get(code, prix.get(a.variant_of))
+        taux = taxes.get(code, tarifs.TVA_PAR_DEFAUT)
+        d = calcul.prix(code, liste, base, taux, (regles or {}).get(code), decimales=2)
+        releve = liste == tarifs.LISTE_SITE and d["releve"]
+        bloque = releve and d["prix_ttc"] > flt(base) * 1.30 + 1e-9
+        resultat[code] = dict(prix_liste=base, prix_commande=d["prix_ttc"], cout_ht=calcul.cout(code),
+                              prix_envoye=None if bloque else (d["prix_ttc"] if releve else base),
+                              bloque_garde_fou=bloque, releve=releve, paliers=d["paliers"])
+    return resultat

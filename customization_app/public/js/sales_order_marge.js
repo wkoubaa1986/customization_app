@@ -12,6 +12,7 @@
 //     sur le prix HORS majoration carte, qui se refait par-dessus.
 (() => {
     const FLAG = "custom_marge_corrigee", AVANT = "custom_prix_avant_marge", POSE = "custom_prix_plancher_pose", TOL = 0.0005, DELAI = 450;
+    const MOTIF = "custom_motif_marge";
     const minuteries = {};
     const DOCTYPES = ["Sales Order", "Quotation"];
 
@@ -34,7 +35,8 @@
         if (exo) parts.push(`<span class="so-exonere">🧾 Document exonéré de TVA : les prix de liste sont posés <b>hors taxe</b> (TTC ÷ (1 + TVA de l’article)).</span>`);
         if (lignes.length) {
             const detail = lignes.map((l) => `Ligne ${l.idx} — ${frappe.utils.escape_html(l.item_name || l.item_code)} : `
-                + `<span dir="ltr">${format_currency(l[AVANT], frm.doc.currency)}</span> → <b dir="ltr">${format_currency(l.rate, frm.doc.currency)}</b>`).join("<br>");
+                + `<span dir="ltr">${format_currency(l[AVANT], frm.doc.currency)}</span> → <b dir="ltr">${format_currency(l.rate, frm.doc.currency)}</b>`
+                + (l[MOTIF] ? " — " + frappe.utils.escape_html(l[MOTIF]) : "")).join("<br>");
             parts.push(`<span class="so-marge-bandeau"><b>⬆ ${lignes.length} prix relevé(s) à la marge minimale</b> — le prix laissait moins que la marge plancher.<br>${detail}</span>`);
         }
         // set_intro : bandeau sous le titre, visible quel que soit l'onglet du formulaire.
@@ -50,23 +52,20 @@
                 .find(".grid-static-col").css("background", on ? "#fff7ed" : "");
             const $c = r.wrapper.find('.grid-static-col[data-fieldname="item_code"]').first();
             $c.find(".so-marge-puce").remove();
-            if (on) $c.append(`<span class="so-marge-puce" title="Prix relevé à la marge minimale (avant : ${format_currency(r.doc[AVANT], frm.doc.currency)})" style="margin-left:4px;font-size:11px;color:#b45309">⬆ marge</span>`);
+            if (on) {
+                const titre = r.doc[MOTIF] || __("Prix relevé à la marge minimale");
+                $c.append($('<span class="so-marge-puce" style="margin-left:4px;font-size:11px;color:#b45309">⬆ marge</span>').attr("title", titre));
+            }
         });
     }
 
     function peindre(frm) { bandeau(frm); colorer(frm); }
 
-    /** Les composants d'un ensemble (Product Bundle) tels que le formulaire les connaît. */
-    function composants(frm, l) {
-        return (frm.doc.packed_items || [])
-            .filter((p) => (p.parent_detail_docname ? p.parent_detail_docname === l.name : p.parent_item === l.item_code))
-            .map((p) => ({ item_code: p.item_code, qty: p.qty, warehouse: p.warehouse || l.warehouse }));
-    }
-
     /** Vérifie UNE ligne (après un court délai : ERPNext finit d'abord de poser prix de liste et règle de prix). */
     function verifier(frm, cdn, delai = DELAI) {
         if (frm.doc.docstatus !== 0) return;
         const cdt = frm.doctype + " Item";
+        ++tourCommande; // Une réponse en vol pourrait encore porter les quantités précédentes.
         clearTimeout(minuteries[cdn]);
         minuteries[cdn] = setTimeout(async () => {
             const l = locals[cdt] && locals[cdt][cdn];
@@ -74,15 +73,14 @@
             let rep;
             try {
                 rep = await frappe.xcall("customization_app.marge_minimale.plancher_ligne", {
-                    ligne: { item_code: l.item_code, warehouse: l.warehouse, qty: l.qty, conversion_factor: l.conversion_factor,
-                        item_tax_rate: l.item_tax_rate, item_group: l.item_group, is_free_item: l.is_free_item, rate: l.rate,
-                        price_list: frm.doc.selling_price_list, uom: l.uom, price_list_rate: l.price_list_rate, composants: composants(frm, l) },
+                    ligne: { item_code: l.item_code, item_tax_rate: l.item_tax_rate, conversion_seule: true,
+                        price_list: frm.doc.selling_price_list, uom: l.uom, price_list_rate: l.price_list_rate },
                     taxes: (frm.doc.taxes || []).map((t) => ({ account_head: t.account_head, rate: t.rate, charge_type: t.charge_type, included_in_print_rate: t.included_in_print_rate })),
                     woocommerce_id: frm.doc.woocommerce_id || null,
                 });
             } catch (e) { return; }
             const l2 = locals[cdt] && locals[cdt][cdn];
-            if (!l2) return;
+            if (!l2 || frm.doc.docstatus !== 0 || !rep) return;
             // Document exonéré : le prix de liste passe en HT ; le prix de la ligne suit (remise de règle gardée
             // en %, prix tapé à la main gardé), puis le prix de liste déclenche une nouvelle vérification.
             if (rep && rep.prix_liste_ht != null && Math.abs(flt(l2.price_list_rate) - flt(rep.prix_liste_ht)) > TOL) {
@@ -91,32 +89,23 @@
                 const releve = !!l2[FLAG];
                 const manuel = !releve && !l2.pricing_rules && (flt(l2.discount_percentage) !== 0 || l2.margin_type);
                 const rateAvant = flt(l2.rate);
-                if (releve) { await frappe.model.set_value(cdt, cdn, FLAG, 0); await frappe.model.set_value(cdt, cdn, AVANT, 0); }
+                if (releve) oublier(frm, l2);
                 await frappe.model.set_value(cdt, cdn, "price_list_rate", flt(rep.prix_liste_ht));
                 if (manuel) await frappe.model.set_value(cdt, cdn, "rate", rateAvant);
                 else if (releve) await frappe.model.set_value(cdt, cdn, "rate", flt(rep.prix_liste_ht));
                 peindre(frm);
                 return;
             }
-            if (!rep) return;
-            if (rep.plancher == null && rep.exonere) { if (l2[FLAG]) oublier(frm, l2); return; }
-            // Document standard : un seul calcul pour toute la commande, côté serveur (le même que l'enregistrement).
-            // Document exonéré : le plancher de la ligne, rendu par l'appel ci-dessus.
-            if (!rep.exonere) { verifierCommande(frm); return; }
-            const prix = prixHorsCarte(l2), plancher = flt(rep.plancher);
-            const parNous = !!l2[FLAG] && (!flt(l2[POSE]) || Math.abs(prix - flt(l2[POSE])) <= TOL);
-            const base = parNous && flt(l2[AVANT]) > 0 ? flt(l2[AVANT]) : prix;
-            const cible = Math.max(base, plancher);
-            if (cible > base + TOL) appliquer(frm, l2, { action: l2[FLAG] && Math.abs(prix - cible) <= TOL ? "rien" : "relever", cible, base }, rep.taux);
-            else if (parNous && prix > base + TOL) appliquer(frm, l2, { action: "retablir", cible: base, base }, rep.taux);
-            else if (l2[FLAG]) appliquer(frm, l2, { action: "oublier" }, rep.taux);
-        }, DELAI);
+            // Une seule décision côté serveur, avec toutes les quantités pour les règles mixtes.
+            verifierCommande(frm);
+        }, delai);
     }
 
     /** Applique à une ligne ce que le calcul a décidé : {action, cible, base}. */
     function appliquer(frm, l, c, taux) {
         const prix = prixHorsCarte(l);
         if (c.action === "oublier") { if (l[FLAG]) oublier(frm, l); return; }
+        l[MOTIF] = c.motif || "";
         if (c.action === "retablir") {
             // Le plancher est repassé sous le prix d'origine : ce prix revient.
             frappe.model.set_value(l.doctype, l.name, FLAG, 0);
@@ -144,7 +133,7 @@
         });
     }
 
-    // Le calcul de TOUTE la commande (document standard) : une seule demande à la fois, la plus récente gagne.
+    // Le calcul de TOUTE la commande ou du devis : une seule demande à la fois, la plus récente gagne.
     let minuterieCommande = null, tourCommande = 0;
     function verifierCommande(frm, delai = DELAI) {
         if (frm.doc.docstatus !== 0) return;
@@ -164,6 +153,7 @@
         frappe.model.set_value(l.doctype, l.name, FLAG, 0);
         frappe.model.set_value(l.doctype, l.name, AVANT, 0);
         l[POSE] = 0;
+        l[MOTIF] = "";
         peindre(frm);
     }
 
@@ -171,8 +161,8 @@
 
     const ligne = {};
     ["item_code", "qty", "uom", "conversion_factor", "warehouse", "rate", "price_list_rate", "discount_percentage",
-     "discount_amount", "margin_rate_or_amount", "item_tax_template"].forEach((f) => { ligne[f] = (frm, cdt, cdn) => verifier(frm, cdn); });
-    ligne.items_remove = (frm) => peindre(frm);
+     "discount_amount", "margin_rate_or_amount", "item_tax_template", "pricing_rules"].forEach((f) => { ligne[f] = (frm, cdt, cdn) => verifier(frm, cdn); });
+    ligne.items_remove = (frm) => { peindre(frm); verifierCommande(frm); };
     const entete = {
         refresh(frm) { peindre(frm); },
         items_on_form_rendered(frm) { colorer(frm); },
