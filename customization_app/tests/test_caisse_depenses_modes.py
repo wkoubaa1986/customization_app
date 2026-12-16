@@ -31,9 +31,10 @@ class TestReglesDeSaisie(unittest.TestCase):
         self.assertEqual(CD.motif_refus_reglement("Chèque", "1234567", "BIAT", "p"), "")
 
     def test_le_virement_accepte_une_reference_vide(self):
-        self.assertEqual(CD.motif_refus_reglement("Virement", "", "", None), "")
-        self.assertEqual(CD.motif_refus_reglement("Virement", "FT26260ABCDE", "", None), "")
-        self.assertIn("3 à 30", CD.motif_refus_reglement("Virement", "a b", "", None))
+        # La banque d'où il part, elle, est exigée (16/12/2026, cf. test_caisse_banque_depense).
+        self.assertEqual(CD.motif_refus_reglement("Virement", "", "BIAT", None), "")
+        self.assertEqual(CD.motif_refus_reglement("Virement", "FT26260ABCDE", "Zitouna", None), "")
+        self.assertIn("3 à 30", CD.motif_refus_reglement("Virement", "a b", "BIAT", None))
 
     def test_la_traite_exige_numero_et_echeance(self):
         self.assertIn("4 à 20", CD.motif_refus_reglement("Traite bancaire", "12", "", None,
@@ -44,16 +45,20 @@ class TestReglesDeSaisie(unittest.TestCase):
 
     def test_especes_et_carte_sans_contrainte(self):
         self.assertEqual(CD.motif_refus_reglement("Espèces", "", "", None), "")
-        self.assertEqual(CD.motif_refus_reglement("Carte de crédit", "", "", None), "")
+        # La carte : rien d'autre que la banque d'où part le paiement (16/12/2026).
+        self.assertEqual(CD.motif_refus_reglement("Carte de crédit", "", "Zitouna", None), "")
+        self.assertIn("Zitouna ou BIAT", CD.motif_refus_reglement("Carte de crédit", "", "", None))
 
 
 class TestComptes(unittest.TestCase):
     def test_la_traite_attend_sur_le_decouvert(self):
         self.assertEqual(CD.compte_credit("Traite bancaire"), CD.COMPTE_DECOUVERT)
 
-    def test_les_autres_modes_bancaires_vont_a_zitouna(self):
+    def test_les_autres_modes_bancaires_vont_a_leur_banque(self):
+        """Plus de Zitouna par défaut (16/12/2026) : chaque règlement va au compte de SA banque."""
         for mode in ("Chèque", "Carte de crédit", "Virement"):
-            self.assertEqual(CD.compte_credit(mode), CD.COMPTE_BANQUE, mode)
+            self.assertEqual(CD.compte_credit(mode, "Zitouna"), CD.COMPTE_ZITOUNA, mode)
+            self.assertEqual(CD.compte_credit(mode, "BIAT"), CD.COMPTE_BIAT, mode)
 
     def test_les_especes_sortent_de_la_caisse(self):
         self.assertEqual(CD.compte_credit("Espèces"), CD.COMPTE_ESPECES)

@@ -11,9 +11,10 @@ ChatGPT en en-tête `Authorization: token clé:secret`. Garde-fous : plafond par
 compte de charge parmi ceux de la caisse, mode de paiement connu, tout est tracé « via ChatGPT ».
 
 LA DÉPENSE suit les règles de la caisse (caisse_depenses) : débit du compte de charge (HT) et de la TVA de son taux,
-crédit du compte du mode (Espèces → caisse ; carte, virement, chèque → Zitouna), référence préfixée « Dépense caisse — »
-pour que la caisse journalière la voie comme les autres. En BROUILLON par défaut : l'utilisateur la valide dans ERPNext ;
-`valider=1` la soumet directement.
+crédit du compte du mode (Espèces → caisse ; carte, virement, chèque → la banque d'où part le paiement, Zitouna ou
+BIAT, que l'assistant DOIT demander : `banque` est exigée pour ces modes, jamais supposée — décision du 16/12/2026),
+référence préfixée « Dépense caisse — » pour que la caisse journalière la voie comme les autres. En BROUILLON par
+défaut : l'utilisateur la valide dans ERPNext ; `valider=1` la soumet directement.
 """
 from __future__ import annotations
 
@@ -36,8 +37,10 @@ MAX_RESULTATS = 10
 
 # ── Règles pures ─────────────────────────────────────────────────────────────
 
-def verifier_depense(date, libelle, montant_ttc, compte_charge, mode, tva, comptes_autorises, aujourd_hui) -> list[str]:
-    """Les refus, en clair (vide = acceptable). Pure."""
+def verifier_depense(date, libelle, montant_ttc, compte_charge, mode, tva, comptes_autorises, aujourd_hui,
+                     banque=None) -> list[str]:
+    """Les refus, en clair (vide = acceptable). Pure.
+    Carte, virement, chèque : `banque` (Zitouna ou BIAT) est EXIGÉE — l'assistant la demande, il ne la suppose pas."""
     e = []
     try:
         d = getdate(date)
@@ -61,20 +64,25 @@ def verifier_depense(date, libelle, montant_ttc, compte_charge, mode, tva, compt
         e.append(_("Compte de charge « {0} » inconnu : choisissez-le dans la liste des comptes de charge.").format(compte_charge))
     if mode not in MODES:
         e.append(_("Mode de paiement « {0} » inconnu : {1}.").format(mode, ", ".join(MODES)))
+    elif mode in CD.MODES_BANQUE and not CD.banque_societe(banque):
+        e.append(_("Mode « {0} » : la banque d'où part le paiement est obligatoire, Zitouna ou BIAT{1}. "
+                   "Demandez-la à l'utilisateur (ne la devinez pas), puis rappelez avec banque=Zitouna ou banque=BIAT.")
+                 .format(mode, (" (reçu : « %s »)" % banque) if (banque or "").strip() else ""))
     t = flt(tva, 3)
     if t < 0 or (m > 0 and t >= m):
         e.append(_("La TVA ({0}) doit rester inférieure au montant TTC ({1}).").format(t, m))
     return e
 
 
-def lignes_depense(montant_ttc, tva, taux_tva, compte_charge, mode) -> list[dict]:
-    """Les lignes de l'écriture : charge HT, TVA à son taux, crédit du mode. Pure (comptes de la caisse)."""
+def lignes_depense(montant_ttc, tva, taux_tva, compte_charge, mode, banque=None) -> list[dict]:
+    """Les lignes de l'écriture : charge HT, TVA à son taux, crédit du mode (et de SA banque pour carte, virement,
+    chèque). Pure (comptes de la caisse)."""
     m, t = flt(montant_ttc, 3), flt(tva, 3)
     lignes = [{"account": compte_charge, "debit_in_account_currency": flt(m - t, 3), "cost_center": CD.CC}]
     if t > 0:
         lignes.append({"account": CD.COMPTE_TVA_7 if flt(taux_tva) == 7 else CD.COMPTE_TVA_19,
                        "debit_in_account_currency": t, "cost_center": CD.CC})
-    lignes.append({"account": CD.compte_credit(mode), "credit_in_account_currency": m, "cost_center": CD.CC})
+    lignes.append({"account": CD.compte_credit(mode, banque), "credit_in_account_currency": m, "cost_center": CD.CC})
     return lignes
 
 
@@ -177,28 +185,32 @@ def stock_article(texte):
 
 @frappe.whitelist(methods=["POST"])
 def saisir_depense(date, libelle, montant_ttc, compte_charge, mode="Espèces", tva=0, taux_tva=0, fournisseur=None,
-                   reference=None, valider=0):
-    """Une dépense (charge) : écriture de journal selon les règles de la caisse, en BROUILLON sauf `valider=1`."""
+                   reference=None, valider=0, banque=None):
+    """Une dépense (charge) : écriture de journal selon les règles de la caisse, en BROUILLON sauf `valider=1`.
+    `banque` : Zitouna ou BIAT, obligatoire pour carte, virement et chèque (16/12/2026)."""
     _acces()
     comptes = set(CD.comptes_classifiables())
-    erreurs = verifier_depense(date, libelle, montant_ttc, compte_charge, mode, tva, comptes, nowdate())
+    erreurs = verifier_depense(date, libelle, montant_ttc, compte_charge, mode, tva, comptes, nowdate(), banque)
     if erreurs:
         frappe.throw(" ".join(erreurs))
+    banque = CD.banque_societe(banque) if mode in CD.MODES_BANQUE else None
     libelle = (libelle or "").strip()
     remarque = libelle + ((" — " + fournisseur.strip()) if (fournisseur or "").strip() else "") \
         + ((" — réf. " + reference.strip()) if (reference or "").strip() else "")
     je = frappe.get_doc({
         "doctype": "Journal Entry", "voucher_type": "Journal Entry", "company": CD.COMPANY, "posting_date": getdate(date),
         "cheque_no": (CD.PREFIXE_CAISSE + libelle)[:140], "cheque_date": getdate(date),
-        "user_remark": "%s\n%s par %s (%s%s)" % (remarque, MARQUE, frappe.session.user, mode,
-                                                 (", TVA %s à %s %%" % (flt(tva, 3), flt(taux_tva))) if flt(tva) > 0 else ""),
-        "accounts": lignes_depense(montant_ttc, tva, taux_tva, compte_charge, mode)})
+        # La banque répondue, sur sa propre ligne (même mention que la caisse) : `_RX_MODE` lit la ligne d'avant.
+        "user_remark": "%s\n%s par %s (%s%s)%s" % (remarque, MARQUE, frappe.session.user, mode,
+                                                   (", TVA %s à %s %%" % (flt(tva, 3), flt(taux_tva))) if flt(tva) > 0 else "",
+                                                   ("\n" + CD.MENTION_BANQUE + banque) if banque else ""),
+        "accounts": lignes_depense(montant_ttc, tva, taux_tva, compte_charge, mode, banque)})
     je.flags.ignore_permissions = True
     je.insert()
     if cint(valider):
         je.submit()
     return dict(_fiche(je), libelle=libelle, montant_ttc=flt(montant_ttc, 3), tva=flt(tva, 3), compte_charge=compte_charge,
-                mode=mode, credit=CD.compte_credit(mode))
+                mode=mode, banque=banque, credit=CD.compte_credit(mode, banque))
 
 
 @frappe.whitelist(methods=["POST"])
@@ -452,10 +464,14 @@ def lire_ecriture(je: dict) -> dict:
         return dict(base, type="inconnu", libelle=libelle, montant=flt(sum(flt(a["credit"]) for a in credits), 3),
                     lignes=[{"compte": a["account"], "debit": flt(a.get("debit"), 3), "credit": flt(a.get("credit"), 3)} for a in comptes])
     mode_devine = "Espèces" if credits[0]["account"] in caisses else "Carte de crédit"
+    # La banque d'une dépense par carte / virement / chèque : celle du compte crédité, mais SEULEMENT si elle a été
+    # répondue (mention « Payé depuis », 16/12/2026). Avant, Zitouna était supposée : une correction la redemande.
+    banque = CD.banque_societe(credits[0]["account"]) if credits[0]["account"] in banques \
+        and CD.MENTION_BANQUE in remarque else None
     return dict(base, type=TYPE_DEPENSE, libelle=libelle.replace(CD.PREFIXE_CAISSE, "", 1),
                 montant_ttc=flt(sum(flt(a["credit"]) for a in credits), 3), compte_charge=charge["account"] if charge else None,
                 tva=flt(tva["debit"], 3) if tva else 0, taux_tva=7 if tva and "7" in tva["account"] else (19 if tva else 0),
-                mode=m.group(1) if m else mode_devine)
+                mode=m.group(1) if m else mode_devine, banque=banque)
 
 
 JETON_MINUTES = 10
@@ -582,7 +598,8 @@ def corriger_ecriture(ecriture, motif, date=None, montant=None, banque=None, com
         r = saisir_depense_euros(p["date"], p["libelle"], p["montant_eur"], p.get("compte_charge"), p.get("taux"))
     else:
         r = saisir_depense(p["date"], p["libelle"], p["montant_ttc"], p["compte_charge"], p.get("mode") or "Espèces",
-                           p.get("tva") or 0, p.get("taux_tva") or 0, p.get("fournisseur"), p.get("reference"), valider=valider)
+                           p.get("tva") or 0, p.get("taux_tva") or 0, p.get("fournisseur"), p.get("reference"), valider=valider,
+                           banque=p.get("banque"))
     r["ancienne_ecriture"] = ecriture
     r["ancienne"] = resultat
     r["avant"] = avant
@@ -679,6 +696,8 @@ OUTILS = {
         "montant_ttc": ["number", "Montant TTC en dinars"],
         "compte_charge": ["string", "Nom exact d'un compte renvoyé par comptes_de_charge"],
         "mode": ["string", "Espèces, Carte de crédit, Virement ou Chèque (Espèces par défaut)"],
+        "banque": ["string", "Carte de crédit, Virement ou Chèque : la banque d'où part le paiement, Zitouna ou BIAT. "
+                             "OBLIGATOIRE pour ces modes : demandez-la à l'utilisateur, ne la devinez jamais"],
         "tva": ["number", "Montant de TVA inclus dans le TTC, 0 si inconnu"],
         "taux_tva": ["number", "Taux de TVA : 19 ou 7 (0 si inconnu)"],
         "fournisseur": ["string", "Nom du fournisseur tel que lu sur la pièce"],
@@ -723,7 +742,8 @@ OUTILS = {
         "ecriture": ["string", "Numéro de l'écriture à corriger"], "motif": ["string", "Pourquoi, cinq caractères au moins"],
         "confirmation": ["string", "Jeton reçu à la première demande, après accord explicite de l'humain"],
         "date": ["string", "Nouvelle date AAAA-MM-JJ"], "montant": ["number", "Nouveau montant (versement)"],
-        "banque": ["string", "Nouvelle banque (versement)"], "compte_especes": ["string", "Nouvelle caisse d'origine (versement)"],
+        "banque": ["string", "Nouvelle banque : versement = compte exact renvoyé par banques ; dépense par carte, virement ou chèque = Zitouna ou BIAT"],
+        "compte_especes": ["string", "Nouvelle caisse d'origine (versement)"],
         "reference": ["string", "Nouvelle référence"], "libelle": ["string", "Nouveau libellé (dépense)"],
         "compte_charge": ["string", "Nouveau compte de charge (dépense)"], "mode": ["string", "Nouveau mode (dépense)"],
         "tva": ["number", "Nouvelle TVA (dépense)"], "taux_tva": ["number", "Nouveau taux de TVA (dépense)"],
@@ -801,8 +821,10 @@ VERROU : si une écriture répond « Verrouillé », demande à l'utilisateur so
 proposes), appelle deverrouiller(code), puis rappelle l'écriture avec le jeton reçu dans `jeton`. Garde ce jeton pour les écritures
 suivantes de la conversation ; s'il a expiré, redemande le code. Ne redemande pas le code pour une lecture.
 Quand on t'envoie une photo de facture ou de reçu : lis fournisseur, date, montant TTC, TVA et son taux, numéro de pièce.
-Appelle comptes_de_charge pour choisir le compte exact. Récapitule en une ligne (date, libellé, TTC, TVA, compte, mode) et
-demande confirmation AVANT d'appeler saisir_depense. Mode « Espèces » sauf indication. Laisse en brouillon (valider=0) sauf
+Appelle comptes_de_charge pour choisir le compte exact. Récapitule en une ligne (date, libellé, TTC, TVA, compte, mode, banque) et
+demande confirmation AVANT d'appeler saisir_depense. Mode « Espèces » sauf indication. Carte de crédit, Virement ou Chèque :
+demande TOUJOURS de quelle banque part le paiement (Zitouna ou BIAT) et passe-la dans `banque` — ne la devine jamais, le serveur
+refuse sans elle. Laisse en brouillon (valider=0) sauf
 si on te dit « valide ». Après la saisie, donne le numéro d'écriture et son lien. Ne devine jamais un montant illisible :
 demande. Pour le stock ou un client, utilise stock_article / chercher_client et réponds brièvement.
 Dépense payée en euros (pub Google, abonnement) : saisir_depense_euros, le taux du jour est pris automatiquement.

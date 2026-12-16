@@ -23,9 +23,11 @@ class TestVerifier(unittest.TestCase):
         l = lignes_depense(119, 19, 19, "Frais de Marketing - A&S", "Espèces")
         self.assertEqual([(x["account"], x.get("debit_in_account_currency"), x.get("credit_in_account_currency")) for x in l],
                          [("Frais de Marketing - A&S", 100, None), ("TVA 19% - A&S", 19, None), ("Espèces - A&S", None, 119)])
-        l = lignes_depense(107, 7, 7, "Frais Téléphoniques - A&S", "Carte de crédit")
+        # Carte, virement, chèque : la banque dite par l'utilisateur (16/12/2026), jamais Zitouna supposée.
+        l = lignes_depense(107, 7, 7, "Frais Téléphoniques - A&S", "Carte de crédit", "Zitouna")
         self.assertEqual((l[1]["account"], l[2]["account"]), ("TVA 7% - A&S", "STE430127B - Zitouna - A&S"))
-        self.assertEqual(len(lignes_depense(50, 0, 0, "Frais de Marketing - A&S", "Virement")), 2)
+        l = lignes_depense(50, 0, 0, "Frais de Marketing - A&S", "Virement", "BIAT")
+        self.assertEqual((len(l), l[1]["account"]), (2, "BIAT - A&S"))
 
     def test_schema(self):
         s = schema_openapi("https://exemple.tn")

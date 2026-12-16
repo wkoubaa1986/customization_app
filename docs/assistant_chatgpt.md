@@ -64,7 +64,7 @@ bench --site <site> execute customization_app.verrou_chatgpt.retirer_code
 | `comptes_de_charge` | comptes de charge acceptés par la caisse |
 | `chercher_fournisseur`, `chercher_client` | par nom, matricule ou téléphone, mots dans n'importe quel ordre |
 | `stock_article` | stock par entrepôt et prix de vente standard |
-| `saisir_depense` | écriture de journal selon les règles de la caisse, **brouillon** par défaut, `valider=1` pour soumettre |
+| `saisir_depense` | écriture de journal selon les règles de la caisse, **brouillon** par défaut, `valider=1` pour soumettre. Carte de crédit, Virement, Chèque : `banque` = **Zitouna** ou **BIAT** obligatoire (le compte crédité), refus explicite sans elle — l'assistant la demande, jamais de Zitouna par défaut (16/12/2026) |
 | `mes_saisies` | les dernières écritures passées par l'assistant |
 | `saisir_depense_euros` | dépense payée depuis le compte en euros, taux du jour automatique (même cœur que la page Banque › Dépenses en euros), écriture validée |
 | `banques`, `verser_en_banque` | versement d'espèces d'une caisse (Sabah Espèces par défaut) vers Zitouna ou BIAT, avec la référence, validé par défaut |
@@ -76,7 +76,8 @@ bench --site <site> execute customization_app.verrou_chatgpt.retirer_code
 | `creer_rendez_vous` | réserve comme l'opératrice au téléphone : tâche au calendrier, SMS et e-mail de confirmation au client |
 
 Garde-fous : plafond 5 000 DT par dépense, date dans les 90 jours, compte parmi ceux de la caisse, modes Espèces /
-Carte de crédit / Virement / Chèque. Le rôle « Assistant ChatGPT » n'a aucune permission de doctype : l'API REST
+Carte de crédit / Virement / Chèque ; pour carte, virement et chèque, la banque d'où part le paiement (Zitouna ou BIAT)
+est exigée — la remarque la garde (« Payé depuis : BIAT »). Le rôle « Assistant ChatGPT » n'a aucune permission de doctype : l'API REST
 ordinaire lui répond « non autorisé ». Chaque écriture porte « Saisie via ChatGPT » en remarque et le préfixe
 « Dépense caisse — » de la caisse journalière.
 
@@ -85,8 +86,10 @@ ordinaire lui répond « non autorisé ». Chaque écriture porte « Saisie via 
 ```
 Tu es l'assistant ERPNext d'Aqua World & Servicing (Tunisie, dinars TND). Tu parles français.
 Quand on t'envoie une photo de facture ou de reçu : lis fournisseur, date, montant TTC, TVA et son taux, numéro de pièce.
-Appelle comptes_de_charge pour choisir le compte exact. Récapitule en une ligne (date, libellé, TTC, TVA, compte, mode) et
-demande confirmation AVANT d'appeler saisir_depense. Mode « Espèces » sauf indication. Laisse en brouillon (valider=0) sauf
+Appelle comptes_de_charge pour choisir le compte exact. Récapitule en une ligne (date, libellé, TTC, TVA, compte, mode, banque) et
+demande confirmation AVANT d'appeler saisir_depense. Mode « Espèces » sauf indication. Carte de crédit, Virement ou Chèque :
+demande TOUJOURS de quelle banque part le paiement (Zitouna ou BIAT) et passe-la dans `banque` — ne la devine jamais, le serveur
+refuse sans elle. Laisse en brouillon (valider=0) sauf
 si on te dit « valide ». Après la saisie, donne le numéro d'écriture et son lien. Ne devine jamais un montant illisible :
 demande. Pour le stock ou un client, utilise stock_article / chercher_client et réponds brièvement.
 ```

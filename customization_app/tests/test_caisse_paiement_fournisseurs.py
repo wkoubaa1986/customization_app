@@ -237,7 +237,8 @@ class TestValidationDesReglements(_SansSite, unittest.TestCase):
             self._valider({"mode": "Virement", "montant": 500})
 
     def test_un_virement_avec_reference_passe_sans_photo(self):
-        lignes = self._valider({"mode": "Virement", "montant": 500, "n_piece": "VIR-2026-88"})
+        lignes = self._valider({"mode": "Virement", "montant": 500, "n_piece": "VIR-2026-88",
+                                "banque": "Zitouna"})
         self.assertEqual(lignes[0]["numero"], "VIR-2026-88")
         self.assertIsNone(lignes[0]["photo"])
 
@@ -248,8 +249,8 @@ class TestValidationDesReglements(_SansSite, unittest.TestCase):
              "banque": "Zitouna", "photo": "data:image/jpeg;base64,xx"},
             {"mode": "Chèque", "montant": 300, "n_piece": "2222222",
              "banque": "BIAT", "photo": "data:image/jpeg;base64,xx"},
-            {"mode": "Virement", "montant": 400, "n_piece": "VIR-1"},
-            {"mode": "Virement", "montant": 500, "n_piece": "VIR-2"})
+            {"mode": "Virement", "montant": 400, "n_piece": "VIR-1", "banque": "Zitouna"},
+            {"mode": "Virement", "montant": 500, "n_piece": "VIR-2", "banque": "BIAT"})
         self.assertEqual([l["mode"] for l in lignes],
                          ["Espèces", "Chèque", "Chèque", "Virement", "Virement"])
 

@@ -2897,9 +2897,128 @@ function rcj_confirmer_autre_facture(alerte, continuer) {
   }, __("C’est une autre facture"));
 }
 
+// ── La banque d'un règlement bancaire (16/12/2026) ─────────────────────────────
+// La société a deux banques, Zitouna et la BIAT. Virement et carte : « Payé depuis » est une question
+// OBLIGATOIRE, sans valeur par défaut — c'est le défaut silencieux sur Zitouna qui a passé ACC-JV-2026-01202
+// (virement de 1 667 payé par la BIAT) sur le mauvais compte (décision : « si c'est virement ou carte, demande autre
+// question sur la banque »). Le chèque, lui, porte sa banque : c'est NOTRE chèque, tiré sur Zitouna ou sur la BIAT.
+// Miroir de caisse_depenses.banque_societe / motif_banque — le serveur fait foi.
+const RCJ_BANQUES_SOCIETE = ["Zitouna", "BIAT"];
+const RCJ_MODES_BANQUE_A_CHOISIR = ["Virement", "Carte de crédit"];
+
+// « Zitouna », « BIAT » ou "" : laquelle des deux banques de la société ce texte désigne (« Banque Zitouna »,
+// « BIAT - Agence Soukra »…). « BIAT » en mot entier ; un texte qui nomme les deux, ou aucune, rend "".
+function rcj_banque_societe(texte) {
+  const brut = String(texte || "");
+  const plat = brut.normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toUpperCase()
+    .replace(/[^A-Z0-9]+/g, " ").trim();
+  const biat = plat.split(" ").includes("BIAT") || plat.includes("BANQUE INTERNATIONALE ARABE")
+    || /العربي الدولي|بيات/.test(brut);
+  const zitouna = /ZITOUNA|ZITTOUNA|ZEITOUNA/.test(plat) || /الزيتونة|زيتونة/.test(brut);
+  if (biat === zitouna) return "";
+  return biat ? "BIAT" : "Zitouna";
+}
+
+// La banque que porte une ligne de règlement : la réponse « Payé depuis » (virement, carte), sinon le champ
+// banque (chèque, traite). Deux champs distincts : passer d'un chèque BIAT à un virement ne répond pas à sa place.
+function rcj_banque_de_ligne(p) {
+  return RCJ_MODES_BANQUE_A_CHOISIR.includes(p.mode) ? (p.banque_paiement || "") : (p.banque || "");
+}
+
+// Pourquoi la banque de ce règlement est refusée — "" si elle va.
+function rcj_motif_banque(mode, banque) {
+  const b = String(banque || "").trim();
+  if (RCJ_MODES_BANQUE_A_CHOISIR.includes(mode) && !rcj_banque_societe(b)) {
+    const quoi = mode === "Virement" ? __("le virement") : __("le paiement par carte");
+    return b ? __("Banque « {0} » inconnue : {1} part de Zitouna ou de la BIAT.", [b, quoi])
+      : __("Choisissez la banque d’où part {0} : Zitouna ou BIAT.", [quoi]);
+  }
+  if (mode === "Chèque" && b && !rcj_banque_societe(b)) {
+    return __("Un chèque émis par la société est tiré sur Zitouna ou sur la BIAT (banque choisie : {0}) : corrigez la banque du chèque.", [b]);
+  }
+  return "";
+}
+
+// Le premier règlement dont la banque manque ou ne va pas -> { raison, cible }, null si tout va.
+// `paiement` : { mode, fractionne, banque_paiement, banque, lignes } ; `cible_ligne(i)` : le sélecteur d'une ligne
+// du fractionné. Une ligne à 0 ne part pas : elle n'est pas exigée.
+function rcj_obstacle_banque(paiement, cible_ligne) {
+  if (!paiement) return null;
+  if (!paiement.fractionne) {
+    const choix = RCJ_MODES_BANQUE_A_CHOISIR.includes(paiement.mode);
+    const raison = rcj_motif_banque(paiement.mode, choix ? paiement.banque_paiement : paiement.banque);
+    if (!raison) return null;
+    return { raison, cible: choix ? '[data-fieldname="zone_banque_paiement"]' : '[data-fieldname="banque"]' };
+  }
+  const lignes = paiement.lignes || [];
+  for (let i = 0; i < lignes.length; i++) {
+    if (!(flt(lignes[i].montant) > 0)) continue;
+    const raison = rcj_motif_banque(lignes[i].mode, rcj_banque_de_ligne(lignes[i]));
+    if (raison) {
+      return { raison: __("Règlement {0} : {1}", [i + 1, raison]),
+               cible: cible_ligne ? cible_ligne(i) : `.rcj-pay-l[data-i="${i}"]` };
+    }
+  }
+  return null;
+}
+
+// Les deux gros boutons « Payé depuis : Zitouna / BIAT » — rien de choisi d'avance. Lisibles sur téléphone :
+// moitié de largeur chacun, 48 px de haut. `compact` : dans une cellule de tableau (40 px, sans titre).
+function rcj_html_choix_banque(choisie, compact) {
+  const bouton = (b) => {
+    const actif = choisie === b;
+    return `<button type="button" class="rcj-banque-btn" data-banque="${b}" aria-pressed="${actif ? "true" : "false"}"
+      style="flex:1 1 0;min-width:${compact ? "64px" : "0"};min-height:${compact ? "40px" : "48px"};padding:6px 8px;
+             font-size:${compact ? "14px" : "17px"};font-weight:700;border-radius:10px;cursor:pointer;
+             border:2px solid ${actif ? "#1f5fbf" : "#c9d1db"};background:${actif ? "#1f5fbf" : "#fff"};
+             color:${actif ? "#fff" : "#1f2933"}">${actif ? "✓ " : ""}${b}</button>`;
+  };
+  const titre = compact ? "" : `<div style="font-weight:600;margin-bottom:6px">${__("Payé depuis :")}${
+    choisie ? "" : ` <span style="color:#934000;font-weight:500">${__("à choisir")}</span>`}</div>`;
+  return `<div class="rcj-banque-choix" style="margin:${compact ? "0" : "6px 0 10px"}">${titre}
+    <div style="display:flex;gap:${compact ? "6px" : "10px"}">${RCJ_BANQUES_SOCIETE.map(bouton).join("")}</div></div>`;
+}
+
+// La ligne orange « ↑ Pour enregistrer — … » des fenêtres de paiement, même geste que la dépense (cf. maj_bouton
+// de rcj_depense) : tant que `obstacle()` rend { raison, cible }, le bouton reste désactivé et un clic sur la ligne
+// amène au champ. Retourne maj() ; maj.montrer() renvoie true (et montre) s'il reste un obstacle.
+function rcj_guider_bouton(d, obstacle) {
+  const $raison = $(`<button type="button" class="rcj-raison-depense" aria-live="polite"
+    style="display:none;flex:0 0 100%;margin-bottom:8px;padding:7px 10px;text-align:left;white-space:normal;
+           font-size:13px;font-weight:500;color:#934000;background:#fff4e5;border:1px solid #ffc787;border-radius:6px;cursor:pointer"></button>`)
+    .prependTo(d.footer);
+  const $bouton = d.get_primary_btn();
+  const $acces = $bouton.wrap('<span style="display:inline-block"></span>').parent();
+  const maj = () => {
+    const o = obstacle();
+    const raison = o ? o.raison : "";
+    $bouton.prop("disabled", !!o).attr("title", raison).css("pointer-events", o ? "none" : "");
+    $acces.attr("title", raison).css("cursor", o ? "pointer" : "");
+    $raison.text(o ? "↑ " + __("Pour enregistrer") + " — " + raison : "").toggle(!!o);
+    return o;
+  };
+  maj.montrer = () => {
+    const o = maj();
+    if (!o) return false;
+    const element = d.$wrapper.find(o.cible).filter(":visible")[0];
+    if (element) {
+      const reduit = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      element.scrollIntoView({ behavior: reduit ? "instant" : "smooth", block: "center", inline: "nearest" });
+      element.animate?.([{ outline: "3px solid #ef8300" }, { outline: "3px solid transparent" }],
+        { duration: reduit ? 1200 : 650, iterations: reduit ? 1 : 2 });
+    }
+    return true;
+  };
+  $raison.on("click", maj.montrer);
+  $acces.on("click", (e) => { if (e.target === e.currentTarget) maj.montrer(); });
+  return maj;
+}
+
 // Le premier obstacle détermine à la fois le verrou, le texte et la cible du clic.
 // La retenue à zéro se confirme à l'enregistrement, elle ne verrouille jamais le bouton.
-function rcj_etat_bouton_depense(etat, { type, avec_bls, achat, montant, tva }) {
+// `paiement` (16/12/2026) : le règlement à l'écran ({ mode, fractionne, banque_paiement, banque, lignes }) — sa
+// banque passe après la facture, dans l'ordre de la fenêtre (cf. rcj_obstacle_banque).
+function rcj_etat_bouton_depense(etat, { type, avec_bls, achat, montant, tva, paiement }) {
   const bloquer = (raison, cible) => ({ bloque: true, raison, cible });
   const articles = '[data-fieldname="zone_articles"]';
   const bls = '[data-fieldname="zone_bls"]';
@@ -2935,6 +3054,8 @@ function rcj_etat_bouton_depense(etat, { type, avec_bls, achat, montant, tva }) 
   if (avec_choix && etat.choix_stock === "achat" && !rcj_articles_coches(etat).length && !(etat.bls_coches || []).length) {
     return bloquer(__("Cochez au moins un article à mettre en stock, ou choisissez « Seulement dépense »."), articles);
   }
+  const banque = rcj_obstacle_banque(paiement);
+  if (banque) return bloquer(banque.raison, banque.cible);
   return { bloque: false, raison: "", cible: "" };
 }
 
@@ -2970,7 +3091,9 @@ function rcj_depense(rapport, initial, refaire) {
                // BL déjà reçus que la facture couvre (25/11/2026) : ceux qu'elle cite, le rapprochement du serveur
                // (caisse_bl), et les fiches cochées « couvert ».
                bls_cites: [], bls: null, bls_coches: [], bls_chargement: false, reproposition: false,
-               achat_sans_bl: false, achat_avec_lignes: false };
+               achat_sans_bl: false, achat_avec_lignes: false,
+               // « Payé depuis » d'un virement / d'une carte (16/12/2026) : null tant que l'employé n'a pas répondu.
+               banque_paiement: null };
 
   const d = new frappe.ui.Dialog({
     title: initial ? __("✏️ Corriger la dépense {0}", [initial.name])
@@ -3061,6 +3184,13 @@ function rcj_depense(rapport, initial, refaire) {
         fieldtype: "Select", fieldname: "mode", label: __("Mode de paiement"),
         options: "Espèces\nChèque\nCarte de crédit\nVirement\nTraite bancaire", default: "Espèces", reqd: 1,
         depends_on: "eval:!doc.fractionne",
+        // Aussi quand le mode est posé par programme (photo lue, correction) : la question de la banque suit.
+        onchange: () => { if (etat.apres_mode) etat.apres_mode(); },
+      },
+      // Virement ou carte : « Payé depuis : Zitouna / BIAT », obligatoire, rien de choisi d'avance (16/12/2026).
+      {
+        fieldtype: "HTML", fieldname: "zone_banque_paiement",
+        depends_on: 'eval:["Virement","Carte de crédit"].includes(doc.mode) && !doc.fractionne',
       },
       // L'un paie, l'autre saisit (24/11/2026) : la dépense compte dans la caisse de celui qui a PAYÉ, qui la
       // confirme à son comptage. Par défaut : sa propre caisse.
@@ -3079,9 +3209,11 @@ function rcj_depense(rapport, initial, refaire) {
         mandatory_depends_on: 'eval:["Chèque","Traite bancaire"].includes(doc.mode) && !doc.fractionne',
       },
       {
+        // Chèque : la banque sur laquelle NOTRE chèque est tiré — Zitouna ou BIAT — et donc le compte débité.
         fieldtype: "Select", fieldname: "banque", label: __("Banque"),
         depends_on: 'eval:["Chèque","Traite bancaire"].includes(doc.mode) && !doc.fractionne',
         mandatory_depends_on: 'eval:doc.mode=="Chèque" && !doc.fractionne',
+        onchange: () => { if (etat.apres_banque) etat.apres_banque(); },
       },
       // Traite : l'ÉCHÉANCE est ce que l'identification bancaire suit — elle est obligatoire.
       {
@@ -3180,7 +3312,8 @@ function rcj_depense(rapport, initial, refaire) {
           compte: v.compte, description: v.description, fournisseur: v.fournisseur,
           tva: v.tva || 0, taux_tva: v.taux_tva || 0,
           numero_facture: etat.numero, date_facture: etat.date_facture,
-          n_cheque: v.n_cheque, banque: v.banque,
+          // Virement / carte : la réponse « Payé depuis » ; chèque / traite : leur banque.
+          n_cheque: v.n_cheque, banque: RCJ_MODES_BANQUE_A_CHOISIR.includes(v.mode) ? (etat.banque_paiement || null) : v.banque,
           photo_facture: etat.facture, photo_facture_nom: etat.facture_nom,
           coins_facture: etat.facture_coins ? JSON.stringify(etat.facture_coins) : null,
           supplier: etat.supplier || null, matricule: etat.matricule || null,
@@ -3463,6 +3596,8 @@ function rcj_depense(rapport, initial, refaire) {
     const etape = rcj_etat_bouton_depense(etat, {
       type: type_depense_courant(), avec_bls: rcj_type_avec_bls(d), achat: rcj_achat_bl_en_jeu(d, etat),
       montant: d.get_value("montant"), tva: d.get_value("tva"),
+      paiement: { mode: d.get_value("mode"), fractionne: !!d.get_value("fractionne") && d.get_value("mode") !== "Pas payé",
+                  banque_paiement: etat.banque_paiement, banque: d.get_value("banque"), lignes: etat.paiements },
     });
     const { bloque, raison } = etape;
     $bouton.prop("disabled", bloque).attr("title", raison).css("pointer-events", bloque ? "none" : "");
@@ -3825,6 +3960,21 @@ function rcj_depense(rapport, initial, refaire) {
   };
   d.fields_dict.mode.$input.on("change", () => { basculer_cheque(); maj_libelles_mode(); maj_retenue(); });
 
+  // « Payé depuis : Zitouna / BIAT » (16/12/2026) : deux gros boutons, aucun choisi d'avance ; tant qu'il manque,
+  // la ligne orange du pied le dit et amène ici (maj_bouton).
+  const rendre_banque_paiement = () => {
+    const $z = d.fields_dict.zone_banque_paiement.$wrapper;
+    $z.html(rcj_html_choix_banque(etat.banque_paiement));
+    $z.find(".rcj-banque-btn").on("click", (e) => {
+      etat.banque_paiement = $(e.currentTarget).attr("data-banque");
+      rendre_banque_paiement();
+      maj_bouton();
+    });
+  };
+  etat.apres_mode = () => { rendre_banque_paiement(); maj_bouton(); };
+  etat.apres_banque = () => maj_bouton();
+  rendre_banque_paiement();
+
   // Paiement fractionné : lignes de règlement rendues dans zone_paiements.
   // « Pas payé » possible par ligne pour les DEUX types facturés (paiement
   // partiel — la part non payée part en dette).
@@ -3835,6 +3985,7 @@ function rcj_depense(rapport, initial, refaire) {
     () => flt(d.get_value("montant")) - flt(d.get_value("retenue") || 0),
     ["Espèces", "Chèque", "Carte de crédit", "Virement", "Traite bancaire", "Pas payé"]);
   d.fields_dict.fractionne.$input.on("change", () => { basculer_cheque(); rendre_paiements(); maj_retenue(); });
+  d.fields_dict.fractionne.$input.on("change", () => maj_bouton());   // la banque attendue change de place
   d.fields_dict.montant.$input.on("change", () => rendre_paiements.recalculer());
 
   frappe.call({
@@ -3843,8 +3994,9 @@ function rcj_depense(rapport, initial, refaire) {
       etat.banques = r.message || [];
       d.set_df_property("banque", "options",
         [""].concat(etat.banques).join("\n"));
-      if (initial && initial.banque) d.set_value("banque", initial.banque);
-      if (refaire && refaire.banque) d.set_value("banque", refaire.banque);
+      // La banque d'un virement / d'une carte va à « Payé depuis » (pré-remplissage), jamais au champ du chèque.
+      const origine = initial || refaire;
+      if (origine && origine.banque && !RCJ_MODES_BANQUE_A_CHOISIR.includes(origine.mode)) d.set_value("banque", origine.banque);
     },
   });
 
@@ -3884,7 +4036,11 @@ function rcj_depense(rapport, initial, refaire) {
     basculer_cheque();
     maj_libelles_mode();
     await d.set_value("n_cheque", x.n_cheque || "");
-    if (x.banque) await d.set_value("banque", x.banque);
+    // Virement / carte : la banque n'est reprise que si elle avait été RÉPONDUE (le serveur ne la rend pas sinon) —
+    // une ancienne saisie passée d'office sur Zitouna repose la question.
+    if (RCJ_MODES_BANQUE_A_CHOISIR.includes(x.mode)) etat.banque_paiement = rcj_banque_societe(x.banque) || null;
+    else if (x.banque) await d.set_value("banque", x.banque);
+    rendre_banque_paiement();
     if (x.echeance) await d.set_value("echeance", x.echeance);
     if (flt(x.retenue) > 0) { retenue_touchee = true; await d.set_value("retenue", x.retenue); }
     if (x.montant_paye) { await d.set_value("montant_paye", x.montant_paye); paye_touche = true; }
@@ -3934,7 +4090,11 @@ function rcj_depense(rapport, initial, refaire) {
     basculer_cheque();
     maj_libelles_mode();
     await d.set_value("n_cheque", i.n_cheque || "");
-    if (i.banque) await d.set_value("banque", i.banque);
+    // Virement / carte : la banque répondue à la saisie (mention « Payé depuis ») ; sans elle (saisie d'avant le
+    // 16/12/2026, Zitouna posée d'office), la question est reposée.
+    if (RCJ_MODES_BANQUE_A_CHOISIR.includes(i.mode)) etat.banque_paiement = rcj_banque_societe(i.banque) || null;
+    else if (i.banque) await d.set_value("banque", i.banque);
+    rendre_banque_paiement();
     if (i.echeance) await d.set_value("echeance", i.echeance);
     // La retenue d'origine est tenue pour une saisie (elle ne sera pas écrasée par la
     // proposition) ; le montant réellement payé d'origine prime, comme à la saisie.
@@ -5320,6 +5480,7 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
       $c.attr("style", "width:110px;text-align:right;" + style_case(p)).attr("title", titre_case(p));
     });
     $w().find(".rcj-pay-somme").replaceWith(bilan());
+    if (d.rcj_maj_bouton) d.rcj_maj_bouton();   // une ligne passée de 0 à un montant doit avoir sa banque
   }
 
   function rendre() {
@@ -5369,6 +5530,8 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
           <span class="text-muted" style="font-size:11px">${p.photo ? "✓ " + esc(p.photo_nom || __("photo")) : __("échéance obligatoire, photo facultative")}</span>
         ` : ""}
         <button type="button" class="btn btn-default btn-xs rcj-pay-suppr" title="${__("Retirer")}">🗑</button>
+        ${RCJ_MODES_BANQUE_A_CHOISIR.includes(p.mode) ? `
+          <div style="flex:1 1 100%">${rcj_html_choix_banque(p.banque_paiement)}</div>` : ""}
       </div>`).join("");
     $w().html(`
       <div style="margin:4px 0">
@@ -5407,6 +5570,12 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
     });
     $w().find(".rcj-pay-banque").on("change", (e) => {
       etat.paiements[ligne_de(e)].banque = $(e.currentTarget).val();
+      if (d.rcj_maj_bouton) d.rcj_maj_bouton();
+    });
+    // Virement / carte : « Payé depuis » de CETTE ligne (16/12/2026), obligatoire.
+    $w().find(".rcj-banque-btn").on("click", (e) => {
+      etat.paiements[ligne_de(e)].banque_paiement = $(e.currentTarget).attr("data-banque");
+      rendre();
     });
     $w().find(".rcj-pay-echeance").on("change", (e) => {
       etat.paiements[ligne_de(e)].echeance = $(e.currentTarget).val();
@@ -5449,6 +5618,7 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
       etat.paiements.push({ mode: "Chèque", montant: 0 });
       rendre();
     });
+    if (d.rcj_maj_bouton) d.rcj_maj_bouton();
   }
   rendre.recalculer = recalculer;
   return rendre;
@@ -5495,10 +5665,16 @@ function rcj_collecter_paiements(etat, montant, dispense) {
       frappe.msgprint(__("La référence d'un virement comporte de 3 à 30 lettres ou chiffres."));
       return null;
     }
+    // La banque (16/12/2026) : « Payé depuis » de chaque virement / carte, Zitouna ou BIAT pour chaque chèque.
+    const motif = rcj_motif_banque(p.mode, rcj_banque_de_ligne(p));
+    if (motif) {
+      frappe.msgprint(__("Règlement {0} : {1}", [etat.paiements.indexOf(p) + 1, motif]));
+      return null;
+    }
   }
   return lignes.map((p) => ({
     mode: p.mode, montant: flt(p.montant), n_cheque: p.n_cheque || null,
-    banque: p.banque || null, echeance: p.echeance || null,
+    banque: rcj_banque_de_ligne(p) || null, echeance: p.echeance || null,
     photo_cheque: p.photo || null, photo_cheque_nom: p.photo_nom || null,
   }));
 }
@@ -5565,7 +5741,8 @@ function rcj_depenses_a_payer(rapport) {
 
 function rcj_payer_depense(fiche, rapport) {
   const API = "customization_app.caisse_depenses";
-  const etat = { cheque: null, cheque_nom: null, paiements: [], banques: [] };
+  // `banque_paiement` : « Payé depuis » d'un virement / d'une carte (16/12/2026), null tant que pas répondu.
+  const etat = { cheque: null, cheque_nom: null, paiements: [], banques: [], banque_paiement: null };
   const d = new frappe.ui.Dialog({
     title: __("💸 Payer — {0}", [fiche.description || fiche.name]),
     size: "large",
@@ -5580,12 +5757,17 @@ function rcj_payer_depense(fiche, rapport) {
         label: __("Paiement fractionné (plusieurs chèques, ou espèces + chèque…)") },
       { fieldtype: "Select", fieldname: "mode", label: __("Mode de paiement"),
         options: "Espèces\nChèque\nCarte de crédit\nVirement\nTraite bancaire", default: "Espèces", reqd: 1,
-        depends_on: "eval:!doc.fractionne" },
+        depends_on: "eval:!doc.fractionne",
+        onchange: () => { if (etat.apres_mode) etat.apres_mode(); } },
+      // Virement ou carte : « Payé depuis : Zitouna / BIAT », obligatoire, rien de choisi d'avance (16/12/2026).
+      { fieldtype: "HTML", fieldname: "zone_banque_paiement",
+        depends_on: 'eval:["Virement","Carte de crédit"].includes(doc.mode) && !doc.fractionne' },
       { fieldtype: "Column Break" },
       { fieldtype: "Data", fieldname: "n_cheque", label: __("N° de chèque (7 chiffres)"),
         depends_on: 'eval:["Chèque","Traite bancaire","Virement"].includes(doc.mode) && !doc.fractionne' },
       { fieldtype: "Select", fieldname: "banque", label: __("Banque"),
-        depends_on: 'eval:["Chèque","Traite bancaire"].includes(doc.mode) && !doc.fractionne' },
+        depends_on: 'eval:["Chèque","Traite bancaire"].includes(doc.mode) && !doc.fractionne',
+        onchange: () => { if (etat.apres_mode) etat.apres_mode(); } },
       { fieldtype: "Date", fieldname: "echeance", label: __("Échéance de la traite"),
         depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne',
         mandatory_depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne' },
@@ -5595,6 +5777,8 @@ function rcj_payer_depense(fiche, rapport) {
     ],
     primary_action_label: __("💸 Enregistrer le paiement"),
     primary_action(v) {
+      // La banque du règlement manque (ou ne va pas) : la ligne orange amène au champ.
+      if (d.rcj_maj_bouton && d.rcj_maj_bouton.montrer()) return;
       const dispense = !!(v.code_sans_photo || "").trim();
       let paiements = null;
       if (v.fractionne) {
@@ -5631,7 +5815,9 @@ function rcj_payer_depense(fiche, rapport) {
         method: API + ".solder_depense",
         args: {
           fiche: fiche.name, date_reglement: v.date_reglement,
-          mode: v.mode, n_cheque: v.n_cheque, banque: v.banque,
+          // Virement / carte : la réponse « Payé depuis » ; chèque / traite : leur banque.
+          mode: v.mode, n_cheque: v.n_cheque,
+          banque: RCJ_MODES_BANQUE_A_CHOISIR.includes(v.mode) ? (etat.banque_paiement || null) : v.banque,
           photo_cheque: !paiements && v.mode === "Chèque" ? etat.cheque : null,
           photo_cheque_nom: etat.cheque_nom,
           paiements: paiements ? JSON.stringify(paiements) : null,
@@ -5690,9 +5876,24 @@ function rcj_payer_depense(fiche, rapport) {
           : __("N° de chèque (7 chiffres)"));
   };
 
+  // La banque du règlement (16/12/2026) : même ligne orange que la dépense, tant qu'elle manque.
+  d.rcj_maj_bouton = rcj_guider_bouton(d, () => rcj_obstacle_banque({
+    mode: d.get_value("mode"), fractionne: !!d.get_value("fractionne"), banque_paiement: etat.banque_paiement,
+    banque: d.get_value("banque"), lignes: etat.paiements }));
+  const rendre_banque_paiement = () => {
+    const $z = d.fields_dict.zone_banque_paiement.$wrapper;
+    $z.html(rcj_html_choix_banque(etat.banque_paiement));
+    $z.find(".rcj-banque-btn").on("click", (e) => {
+      etat.banque_paiement = $(e.currentTarget).attr("data-banque");
+      rendre_banque_paiement();
+      d.rcj_maj_bouton();
+    });
+  };
+  etat.apres_mode = () => { rendre_banque_paiement(); d.rcj_maj_bouton(); };
+
   const rendre_paiements = rcj_zone_paiements(d, etat, () => flt(fiche.montant));
-  d.fields_dict.mode.$input.on("change", () => { basculer_cheque(); maj_libelles_mode(); });
-  d.fields_dict.fractionne.$input.on("change", () => { basculer_cheque(); rendre_paiements(); });
+  d.fields_dict.mode.$input.on("change", () => { basculer_cheque(); maj_libelles_mode(); d.rcj_maj_bouton(); });
+  d.fields_dict.fractionne.$input.on("change", () => { basculer_cheque(); rendre_paiements(); d.rcj_maj_bouton(); });
 
   frappe.call({
     method: "customization_app.caisse_encaissement_dettes.banques",
@@ -5705,7 +5906,9 @@ function rcj_payer_depense(fiche, rapport) {
   d.show();
   rcj_masquer_code(d);
   basculer_cheque();
+  rendre_banque_paiement();
   rendre_paiements();
+  d.rcj_maj_bouton();
 }
 
 
@@ -6028,6 +6231,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
     paiements: [{ mode: "Espèces", montant: total_sel, n_piece: "", banque: "",
                   photo: null, photo_nom: null }],
   };
+  let guide = null;   // la ligne orange de la banque (posée sous la fenêtre, cf. plus bas)
 
   const d = new frappe.ui.Dialog({
     title: __("💸 Payer {0} ({1} facture(s))", [supplier, factures.length]),
@@ -6040,6 +6244,8 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
     ],
     primary_action_label: __("💸 Payer"),
     primary_action(v) {
+      // La banque d'un virement / d'un chèque manque ou ne va pas : la ligne orange amène à la ligne.
+      if (guide && guide.montrer()) return;
       const dispense = !!((v && v.code_sans_photo) || "").trim();
       if (!etat.paiements.length) {
         frappe.msgprint(__("Ajoutez au moins un règlement."));
@@ -6080,6 +6286,12 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
           frappe.msgprint(__("{0} : la référence du virement est obligatoire.", [no]));
           return;
         }
+        // La banque (16/12/2026) : « Payé depuis » du virement, Zitouna ou BIAT pour le chèque.
+        const motif = rcj_motif_banque(p.mode, rcj_banque_de_ligne(p));
+        if (motif) {
+          frappe.msgprint(__("{0} : {1}", [no, motif]));
+          return;
+        }
       }
       const total = etat.paiements.reduce((s, p) => s + (p.montant || 0), 0);
       if (total > total_sel + 0.001) {
@@ -6094,7 +6306,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
           factures: JSON.stringify(factures.map((f) => f.nom)),
           paiements: JSON.stringify(etat.paiements.map((p) => ({
             mode: p.mode, montant: p.montant, n_piece: p.n_piece,
-            banque: p.banque, photo: p.photo, photo_nom: p.photo_nom }))),
+            banque: rcj_banque_de_ligne(p), photo: p.photo, photo_nom: p.photo_nom }))),
           code_sans_photo: (v && v.code_sans_photo) || null,
         },
         freeze: true, freeze_message: __("Règlement des factures…"),
@@ -6137,7 +6349,8 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
                    placeholder="${p.mode === "Chèque" ? __("7 chiffres") : __("Référence")}"
                    value="${esc(p.n_piece || "")}">` : "—"}</td>
         <td>${p.mode === "Chèque" ? `<select class="form-control input-sm rcj-r-banque">${
-                   opts_banque(p.banque)}</select>` : "—"}</td>
+                   opts_banque(p.banque)}</select>`
+          : p.mode === "Virement" ? rcj_html_choix_banque(p.banque_paiement, true) : "—"}</td>
         <td style="white-space:nowrap">${piece ? `
           <button type="button" class="btn btn-default btn-xs rcj-r-photo">📷</button>
           <span class="text-muted" style="font-size:11px">${p.photo
@@ -6153,7 +6366,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
         <thead><tr><th style="min-width:130px">${__("Mode")}</th>
                    <th style="min-width:110px;text-align:right">${__("Montant")}</th>
                    <th style="min-width:120px">${__("N° / référence")}</th>
-                   <th style="min-width:130px">${__("Banque")}</th>
+                   <th style="min-width:160px">${__("Banque")}</th>
                    <th>${__("Photo")}</th><th></th></tr></thead>
         <tbody>${lignes}</tbody>
       </table></div>
@@ -6171,7 +6384,12 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       maj_total();
     });
     $z.find(".rcj-r-numero").on("input", function () { ligne_de(this).n_piece = $(this).val(); });
-    $z.find(".rcj-r-banque").on("change", function () { ligne_de(this).banque = $(this).val(); });
+    $z.find(".rcj-r-banque").on("change", function () { ligne_de(this).banque = $(this).val(); if (guide) guide(); });
+    // Virement : « Payé depuis » de CETTE ligne (16/12/2026), obligatoire, rien de choisi d'avance.
+    $z.find(".rcj-banque-btn").on("click", function () {
+      ligne_de(this).banque_paiement = $(this).attr("data-banque");
+      render_paiements();
+    });
     $z.find(".rcj-r-photo").on("click", function () {
       $(this).closest("td").find("input[type=file]").trigger("click");
     });
@@ -6208,6 +6426,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       render_paiements();
     });
     maj_total();
+    if (guide) guide();
   }
 
   function maj_total() {
@@ -6253,6 +6472,10 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
     // entre dans les dépenses du jour).
     if (rapport && rapport._fetch) rapport._fetch();
   }
+
+  // La banque de chaque règlement (16/12/2026) : même ligne orange que la dépense, tant qu'elle manque.
+  guide = rcj_guider_bouton(d, () => rcj_obstacle_banque(
+    { fractionne: true, lignes: etat.paiements }, (i) => `tr[data-i="${i}"]`));
 
   // La MÊME liste de banques que l'encaissement des dettes — une seule source.
   frappe.call({
