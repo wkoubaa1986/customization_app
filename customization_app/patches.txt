@@ -284,3 +284,5 @@ customization_app.patches.centre_information
 customization_app.patches.confirmation_appels_active
 # CIVP de Badis Nasri : fiches de paie à partir du début du contrat (27/11/2026).
 customization_app.patches.paie_civp_badis_nasri
+# Congé de Sadok du 07/12/2026 : congé payé, et non sans solde (saisi par erreur).
+customization_app.patches.conge_sadok_20261207_paye
