@@ -134,9 +134,14 @@ class TestRapport(unittest.TestCase):
             f.get_all.return_value = [frappe._dict(name="site", price_list=T.LISTE_SITE)]
             lignes = R._site(None)
             self.assertEqual([x["prix_liste"] for x in lignes], list(prix.values()))
-            self.assertEqual([x["prix_envoye"] for x in lignes], [441, None, None, 89.5, 10, 13, None])
+            self.assertEqual([x["prix_envoye"] for x in lignes], [441, 5, 1.2, 89.5, 10, 13, 10])
             self.assertEqual([x["article"] for x in lignes if x["bloque_garde_fou"]], ["T-PEX-16", "Tuy-024", "C"])
             self.assertEqual(lignes[1]["statut"], "bloqué par le garde-fou")
             self.assertEqual(lignes[1]["prix_commande"], 11.5)
+            articles[1].variant_of = "Modèle sans lien"
+            prix.pop("CTX")
+            lignes = R._site(None)
+            self.assertIsNone(lignes[1]["prix_envoye"])
+            self.assertIsNone(lignes[3]["prix_envoye"])
             f.db.set_value.assert_not_called()
             f.log_error.assert_not_called()

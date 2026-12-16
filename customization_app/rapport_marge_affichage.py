@@ -55,12 +55,14 @@ def _site(liste):
         for a in articles:
             d = prix[a.item_code]
             statut = "bloqué par le garde-fou" if d["bloque_garde_fou"] else "à synchroniser"
+            prix_envoye = d["prix_envoye"]
             if d["prix_liste"] is None:
                 statut = "sans tarif"
             elif a.variant_of and not a.id_modele:
                 statut = "lien du modèle manquant"
+                prix_envoye = None
             lignes.append(dict(serveur=serveur.name, liste=serveur.price_list, article=a.item_code,
                                prix_liste=d["prix_liste"], prix_commande=d["prix_commande"],
-                               prix_envoye=None if statut != "à synchroniser" else d["prix_envoye"],
+                               prix_envoye=prix_envoye,
                                cout_ht=d["cout_ht"], bloque_garde_fou=d["bloque_garde_fou"], statut=statut))
     return lignes

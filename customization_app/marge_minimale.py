@@ -840,6 +840,6 @@ def prix_site(articles, liste, regles=None):
         releve = liste == tarifs.LISTE_SITE and d["releve"]
         bloque = releve and d["prix_ttc"] > flt(base) * 1.30 + 1e-9
         resultat[code] = dict(prix_liste=base, prix_commande=d["prix_ttc"], cout_ht=calcul.cout(code),
-                              prix_envoye=None if bloque else (d["prix_ttc"] if releve else base),
+                              prix_envoye=d["prix_ttc"] if releve and not bloque else base,
                               bloque_garde_fou=bloque, releve=releve, paliers=d["paliers"])
     return resultat
