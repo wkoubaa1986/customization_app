@@ -2473,8 +2473,8 @@ function rcj_achat_bls_en_double(etat) {
 // rapport à ce qui est écrit est vérifié ? »). Miroir de caisse_facture_bl.partage_hors_ht / ecart_admis : réceptions
 // (BL déjà reçus + lignes à recevoir) + TVA + timbre face au TTC lu ; quelques millimes = arrondi ; au-delà de
 // max(1 DT, 1 % du TTC) le serveur refuse. -> {recalcule, ttc, timbre, arrondi, ecart, refuse}
-function rcj_achat_controle_total(d, etat) {
-  const ttc = flt(d.get_value("montant")), tva = flt(d.get_value("tva"));
+function rcj_achat_controle_total(etat, montant, montant_tva) {
+  const ttc = flt(montant), tva = flt(montant_tva);
   const ht = rcj_articles_coches(etat).reduce((t, a) => t + a.qty * a.rate, 0)
     + rcj_bls_coches_infos(etat).filter((b) => b.recu).reduce((t, b) => t + b.valeur, 0);
   const reste = Math.round((ttc - tva - ht) * 1000) / 1000;
@@ -2743,7 +2743,7 @@ function rcj_rendre_articles(d, etat, $z) {
         m.push(`<span class="text-danger">⚠ ${__("{0} ligne(s) sans article : choisissez l'article de chaque ligne. Si une ligne n'est pas de la marchandise, saisissez la pièce en « Dépense avec facture ».", [manque])}</span>`);
       }
       if (!doubles.length && !manque) {
-        const c = rcj_achat_controle_total(d, etat);
+        const c = rcj_achat_controle_total(etat, montant, d.get_value("tva"));
         m.push(c.refuse
           ? `<span class="text-danger">⛔ ${__("Total NON vérifié : {0} recalculé (réceptions + TVA + timbre) pour {1} écrit sur la facture — écart {2}. Vérifiez les quantités, les prix et les BL cochés.", [rcj_dt(c.recalcule), rcj_dt(c.ttc), rcj_dt(c.ecart)])}</span>`
           : c.ecart
@@ -2895,6 +2895,47 @@ function rcj_confirmer_autre_facture(alerte, continuer) {
     transmis = true;
     continuer(alerte.empreinte);
   }, __("C’est une autre facture"));
+}
+
+// Le premier obstacle détermine à la fois le verrou, le texte et la cible du clic.
+// La retenue à zéro se confirme à l'enregistrement, elle ne verrouille jamais le bouton.
+function rcj_etat_bouton_depense(etat, { type, avec_bls, achat, montant, tva }) {
+  const bloquer = (raison, cible) => ({ bloque: true, raison, cible });
+  const articles = '[data-fieldname="zone_articles"]';
+  const bls = '[data-fieldname="zone_bls"]';
+  if (type !== "Dépense non facturée" && !etat.analyse_faite) {
+    return bloquer(__("Analysez d'abord la facture (bouton 🤖)."), ".rcj-analyser");
+  }
+  if (avec_bls && (etat.bls_chargement || etat.reproposition)) {
+    return bloquer(__("Recherche des BL déjà reçus du fournisseur…"), bls);
+  }
+  // Le partage est un choix explicite, sauf en correction (11/11/2026).
+  const depense = type === "Dépense avec facture";
+  const avec_choix = depense && !etat.sans_choix_stock;
+  if (avec_choix && !etat.choix_stock) {
+    return bloquer(__("Choisissez d'abord « Seulement dépense » ou « En partie achat »."), articles);
+  }
+  if ((depense || (achat && !etat.articles_lus)) && etat.lecture_articles) {
+    return bloquer(__("Lecture des articles de la pièce en cours…"), articles);
+  }
+  // Facture d'achat sur BL : les lignes doivent être lues, identifiées et le total vérifié.
+  if (achat) {
+    const achat_non_lu = !etat.articles_lus;
+    if (achat_non_lu) return bloquer(__("Les articles de la facture ne sont pas lus : « Relire », ou « Sans les BL »."), articles);
+    const achat_double = rcj_achat_bls_en_double(etat).length > 0;
+    if (achat_double) return bloquer(__("Un BL de la facture est déjà saisi : cochez-le (ses articles sont déjà en stock), ou « Sans les BL »."), bls);
+    const achat_sans_article = rcj_achat_lignes_sans_article(etat) > 0;
+    if (achat_sans_article) return bloquer(__("Choisissez l'article de chaque ligne à recevoir."), articles);
+    if (!(etat.articles || []).length && !(etat.bls_coches || []).length) {
+      return bloquer(__("Rien à facturer : cochez le BL que la facture couvre, ou « Sans les BL »."), bls);
+    }
+    const achat_ecart = rcj_achat_controle_total(etat, montant, tva).refuse;
+    if (achat_ecart) return bloquer(__("Le total recalculé ne tombe pas sur le TTC de la facture : vérifiez les quantités, les prix et les BL cochés."), ".rcj-art-totaux");
+  }
+  if (avec_choix && etat.choix_stock === "achat" && !rcj_articles_coches(etat).length && !(etat.bls_coches || []).length) {
+    return bloquer(__("Cochez au moins un article à mettre en stock, ou choisissez « Seulement dépense »."), articles);
+  }
+  return { bloque: false, raison: "", cible: "" };
 }
 
 // ── Dépenses de caisse ───────────────────────────────────────────────────────
@@ -3056,6 +3097,8 @@ function rcj_depense(rapport, initial, refaire) {
     primary_action_label: initial ? __("Enregistrer la correction")
       : refaire ? __("Défaire l'ancienne et enregistrer") : __("Enregistrer la dépense"),
     primary_action(v) {
+      // Frappe peut aussi déclencher le clic par programme, même sur un bouton désactivé.
+      if (montrer_etape_manquante()) return;
       const dispense = !!(v.code_sans_photo || "").trim();
       if (v.type_depense !== "Dépense non facturée") {
         // En correction, la photo d'origine est reconduite par le serveur si on n'en reprend pas.
@@ -3377,9 +3420,14 @@ function rcj_depense(rapport, initial, refaire) {
     rendre_paiements.recalculer();
     // Fiches proches du nom lu : l'employé choisira (ici, ou au moment d'enregistrer).
     etat.retenue_candidats = r.supplier ? [] : (r.fournisseur_candidats || []);
-    const avert = (r.avertissements || []).map(
-      (a) => `<div class="rcj-warn-banner" style="margin-top:6px">⚠️ ${frappe.utils.escape_html(a)}</div>`
-    ).join("") + (r.infos || []).map(
+    const avert = (r.avertissements || []).map((a) => {
+      // Garder les montants du serveur et les autres avertissements (ex. chèque supérieur au TTC).
+      const texte = r.alerte_sans_retenue ? a.replace(
+        "Confirmez que le fournisseur n'est pas assujetti, ou saisissez le montant du chèque.",
+        __("Il vous sera demandé de confirmer à l’enregistrement que le fournisseur n’est pas assujetti. Sinon, saisissez le montant du chèque.")
+      ) : a;
+      return `<div class="rcj-warn-banner" style="margin-top:6px">⚠️ ${frappe.utils.escape_html(texte)}</div>`;
+    }).join("") + (r.infos || []).map(
       (a) => `<div style="margin-top:6px;padding:6px 10px;border-radius:6px;background:#e6f4ea;color:#135200;font-size:12.5px">✅ ${
         frappe.utils.escape_html(a)}</div>`
     ).join("") + (etat.retenue_candidats.length && !etat.nouveau_fournisseur
@@ -3403,46 +3451,41 @@ function rcj_depense(rapport, initial, refaire) {
     brancher_choix();
   }, 350);
 
-  // ⚠️ ENREGISTRER VERROUILLÉ TANT QUE L'ANALYSE N'EST PAS FAITE pour les
-  // types facturés (décision utilisateur 24/08) — le msgprint ne suffisait pas.
+  // Dans le pied fixe, au-dessus des actions, le motif reste accessible sur téléphone.
+  const $raison = $(`<button type="button" class="rcj-raison-depense" aria-live="polite"
+    style="display:none;flex:0 0 100%;margin-bottom:8px;padding:7px 10px;text-align:left;white-space:normal;
+           font-size:13px;font-weight:500;color:#934000;background:#fff4e5;border:1px solid #ffc787;border-radius:6px;cursor:pointer"></button>`)
+    .prependTo(d.footer);
+  // Le bouton reste réellement désactivé. Son enveloppe reçoit alors le clic et le survol.
+  const $bouton = d.get_primary_btn();
+  const $acces = $bouton.wrap('<span style="display:inline-block"></span>').parent();
   const maj_bouton = () => {
-    const type = type_depense_courant();
-    const bloque = type !== "Dépense non facturée" && !etat.analyse_faite;
-    // Dépense avec facture : tant que les lignes d'articles ne sont pas lues, on ne sait pas
-    // encore ce qui part en stock — enregistrer attend (demande utilisateur 10/11/2026).
-    const lecture = type === "Dépense avec facture" && etat.lecture_articles;
-    // Le partage se décide par un choix explicite (demande utilisateur 11/11/2026) : tant que
-    // l'employé n'a pas dit « Seulement dépense » ou « En partie achat », on n'enregistre pas ;
-    // et « En partie achat » sans aucun article coché n'est pas un choix abouti.
-    const avec_choix = type === "Dépense avec facture" && !etat.sans_choix_stock;
-    const sans_choix = avec_choix && !etat.choix_stock;
-    const rien_coche = avec_choix && etat.choix_stock === "achat" && !rcj_articles_coches(etat).length
-      && !(etat.bls_coches || []).length;
-    const recherche_bls = rcj_type_avec_bls(d) && !!(etat.bls_chargement || etat.reproposition);
-    // « Facture d'achat sur BL » (26/11/2026) : on attend la lecture des lignes ; chaque ligne à recevoir a son article ;
-    // et il y a quelque chose à facturer (un BL coché, ou une ligne).
-    const achat = rcj_achat_bl_en_jeu(d, etat);
-    const achat_lecture = achat && !etat.articles_lus && !!etat.lecture_articles;
-    const achat_non_lu = achat && !etat.articles_lus && !etat.lecture_articles;
-    const achat_sans_article = achat && !!etat.articles_lus && rcj_achat_lignes_sans_article(etat) > 0;
-    const achat_vide = achat && !!etat.articles_lus && !(etat.articles || []).length && !(etat.bls_coches || []).length;
-    const achat_double = achat && !!etat.articles_lus && rcj_achat_bls_en_double(etat).length > 0;
-    const achat_ecart = achat && !!etat.articles_lus && !achat_double && !achat_sans_article && !achat_vide
-      && rcj_achat_controle_total(d, etat).refuse;
-    // ⚠️ Toujours un BOOLÉEN : `prop("disabled", undefined)` ne change rien, et le bouton restait verrouillé.
-    d.get_primary_btn().prop("disabled", !!(bloque || lecture || sans_choix || rien_coche || recherche_bls
-                                             || achat_lecture || achat_non_lu || achat_sans_article || achat_vide || achat_double || achat_ecart))
-      .attr("title", bloque ? __("Analysez d'abord la facture (bouton 🤖).")
-        : recherche_bls ? __("Recherche des BL déjà reçus du fournisseur…")
-        : sans_choix ? __("Choisissez d'abord « Seulement dépense » ou « En partie achat ».")
-        : lecture || achat_lecture ? __("Lecture des articles de la pièce en cours…")
-        : achat_non_lu ? __("Les articles de la facture ne sont pas lus : « Relire », ou « Sans les BL ».")
-        : achat_double ? __("Un BL de la facture est déjà saisi : cochez-le (ses articles sont déjà en stock), ou « Sans les BL ».")
-        : achat_sans_article ? __("Choisissez l'article de chaque ligne à recevoir.")
-        : achat_ecart ? __("Le total recalculé ne tombe pas sur le TTC de la facture : vérifiez les quantités, les prix et les BL cochés.")
-        : achat_vide ? __("Rien à facturer : cochez le BL que la facture couvre, ou « Sans les BL ».")
-        : rien_coche ? __("Cochez au moins un article à mettre en stock, ou choisissez « Seulement dépense ».") : "");
+    const etape = rcj_etat_bouton_depense(etat, {
+      type: type_depense_courant(), avec_bls: rcj_type_avec_bls(d), achat: rcj_achat_bl_en_jeu(d, etat),
+      montant: d.get_value("montant"), tva: d.get_value("tva"),
+    });
+    const { bloque, raison } = etape;
+    $bouton.prop("disabled", bloque).attr("title", raison).css("pointer-events", bloque ? "none" : "");
+    $acces.attr("title", raison).css("cursor", bloque ? "pointer" : "");
+    $raison.text(bloque ? "↑ " + __("Pour enregistrer") + " — " + raison : "").toggle(bloque);
+    return etape;
   };
+  const montrer_etape_manquante = () => {
+    const { bloque, cible } = maj_bouton();
+    if (!bloque) return false;
+    // Le contenu des zones est remplacé après chaque lecture. Sans BL affiché ou sans
+    // ligne de total, « Sans les BL » et le détail de la lecture sont dans les articles.
+    const element = d.$wrapper.find(cible).filter(":visible:not(:empty)")[0] || d.fields_dict.zone_articles.$wrapper[0];
+    const reduit = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // Même avec un long tableau, le choix « Changer » doit rester à portée de main.
+    const repere = element.querySelector(".rcj-choix-changer") || element;
+    repere.scrollIntoView({ behavior: reduit ? "instant" : "smooth", block: "center", inline: "nearest" });
+    element.animate?.([{ outline: "3px solid #ef8300" }, { outline: "3px solid transparent" }],
+      { duration: reduit ? 1200 : 650, iterations: reduit ? 1 : 2 });
+    return true;
+  };
+  $raison.on("click", montrer_etape_manquante);
+  $acces.on("click", (e) => { if (e.target === e.currentTarget) montrer_etape_manquante(); });
   d.rcj_maj_bouton = maj_bouton;
   const raz_choix_stock = () => {
     etat.choix_stock = null; etat.articles = []; etat.articles_lus = false; etat.lecture_articles = false;
