@@ -672,7 +672,7 @@ class RapportCaisseJournaliere {
       .map(m => `<span class="mtag">${frappe.utils.escape_html(m)}: ${this._fmt(emp.totaux_par_mode[m])}</span>`)
       .join("");
 
-    const rows = (emp.orders || []).map(o => this._order_rows(o)).join("");
+    const rows = (emp.orders || []).map(o => this._order_rows(o, emp.employe)).join("");
 
     return `<div class="rcj-emp">
       <div class="rcj-emp-head">
@@ -694,10 +694,17 @@ class RapportCaisseJournaliere {
     </div>`;
   }
 
-  _order_rows(o) {
+  _order_rows(o, caisse) {
     const du_jour = (o.payments || []).filter(p => !p.hors_periode && !p.deja_compte);
     const modes = [...new Set(du_jour.map(p => p.mode).filter(Boolean))];
     let modeChips = modes.map(m => this._chip(m, RCJ_MODE[m])).join(" ") || '<span class="rcj-empty">—</span>';
+    // Réglée par une pièce comptée sous une AUTRE commande (un chèque pour plusieurs commandes, 16/12/2026).
+    (o.paiements_ailleurs || []).forEach(p => {
+      const sous = p.compte_sous || {};
+      modeChips += ` <span class="rcj-chip" style="background:#e8f0fb;color:#1d4e89" title="${frappe.utils.escape_html(
+        __("Même pièce que la commande {0} (caisse de {1}) : comptée là-bas, une seule fois", [sous.commande || "?", sous.caisse || "?"]))}">🔗 ${
+        frappe.utils.escape_html(p.mode || "?")} ${this._fmt(p.part)}</span>`;
+    });
     const av = o.avance_anterieure || {};
     if (av.total) {
       modeChips += ` <span class="rcj-chip" style="background:#fff3cd;color:#8a6d1f"
@@ -741,7 +748,7 @@ class RapportCaisseJournaliere {
       <div class="rcj-detail-inner">
         <div>
           <h6>💳 Paiements — payé ${this._fmt(o.total_paid)} / ${this._fmt(o.grand_total)} DT</h6>
-          ${this._payments_table(o.payments)}
+          ${this._payments_table(o.payments, o, caisse)}
         </div>
         <div>
           <h6>🚚 Bons de livraison</h6>
@@ -759,14 +766,17 @@ class RapportCaisseJournaliere {
     return main + warnRow + detail;
   }
 
-  _payments_table(pays) {
-    if (!pays || !pays.length) return '<div class="rcj-empty">Aucun paiement</div>';
+  _payments_table(pays, o, caisse) {
+    const ailleurs = (o && o.paiements_ailleurs) || [];
+    if ((!pays || !pays.length) && !ailleurs.length) return '<div class="rcj-empty">Aucun paiement</div>';
+    pays = pays || [];
+    const so = o && o.sales_order;
     // Une AVANCE reçue hors période reste visible (elle explique le solde de la
     // commande) mais grisée et marquée : elle ne compte pas dans la caisse du jour.
     // Un paiement déjà PRIS par la clôture d'une autre caisse ou d'un autre jour (25/11/2026) : visible, grisé, hors
     // des totaux de cette vue — il compte dans sa clôture à lui.
     const rows = pays.map(p => `<tr${p.hors_periode || p.deja_compte ? ' style="opacity:.55"' : ""}>
-      <td>${this._link("Payment Entry", p.name, true)}</td>
+      <td>${this._link("Payment Entry", p.name, true)}${this._saisi_par(p.auteur, caisse)}</td>
       <td class="rcj-muted">${p.date || ""}${p.hors_periode
         ? ' <span style="color:#b9770e;font-size:10px;font-weight:700">hors période</span>' : ""}${p.deja_compte
         ? ` <span style="color:#6c757d;font-size:10px;font-weight:700">${__("déjà compté : caisse de {0} du {1}", [
@@ -776,10 +786,45 @@ class RapportCaisseJournaliere {
       <td>${this._chip(p.mode || "?", RCJ_MODE[p.mode])}</td>
       <td class="num">${this._fmt(p.amount)}</td>
       <td style="font-size:10.5px;">${frappe.utils.escape_html(p.reference_no || "")}</td>
-    </tr>`).join("");
+    </tr>${this._repartition_row(p, so)}`).join("");
+    // La part de cette commande dans une pièce comptée sous une autre commande : visible, jamais comptée ici.
+    const rows_ailleurs = ailleurs.map(p => {
+      const sous = p.compte_sous || {};
+      return `<tr style="opacity:.6">
+      <td>${this._link("Payment Entry", p.name, true)}${this._saisi_par(p.auteur, caisse)}</td>
+      <td colspan="2" style="font-size:10.5px;font-weight:700;color:#1d4e89">🔗 ${__("même pièce que la commande {0}, comptée là-bas (caisse de {1})", [
+        this._link("Sales Order", sous.commande, true), frappe.utils.escape_html(sous.caisse || "?")])}</td>
+      <td class="num">${this._fmt(p.part)}</td>
+      <td style="font-size:10.5px;">${__("part de cette commande")}</td>
+    </tr>`;
+    }).join("");
     return `<table class="rcj-sub">
       <thead><tr><th>Réf.</th><th>Date</th><th>Mode</th><th class="num">Montant</th><th>Info</th></tr></thead>
-      <tbody>${rows}</tbody></table>`;
+      <tbody>${rows}${rows_ailleurs}</tbody></table>`;
+  }
+
+  // « saisi par X » quand ce n'est pas la personne de cette caisse (16/12/2026) : la caisse reste celle du vendeur ou du
+  // technicien, on montre seulement qui a tapé le paiement.
+  _saisi_par(auteur, caisse) {
+    if (!auteur || !caisse || auteur === caisse) return "";
+    return `<div style="font-size:10px;color:#6c757d">${__("saisi par {0}", [frappe.utils.escape_html(auteur)])}</div>`;
+  }
+
+  // Une pièce qui règle plusieurs commandes ou factures (FM WATER PLUS, 16/12/2026) : sa répartition, sous sa ligne.
+  _repartition_row(p, so) {
+    const lignes = p.repartition || [];
+    const non_affecte = parseFloat(p.non_affecte) || 0;
+    const part = parseFloat(p.part), montant = parseFloat(p.amount) || 0;
+    if (lignes.length < 2 && !(non_affecte > 0.0005) && !(Math.abs((isNaN(part) ? montant : part) - montant) > 0.0005)) return "";
+    const morceaux = lignes.map(l => {
+      const ici = (l.commandes || []).includes(so);
+      return `${this._fmt(l.montant)} ${this._link(l.doctype, l.name, true)}${
+        l.date ? ` <span class="rcj-muted">(${frappe.datetime.str_to_user(l.date)})</span>` : ""}${
+        ici ? ` <b>${__("cette commande")}</b>` : ""}`;
+    });
+    if (non_affecte > 0.0005) morceaux.push(`${this._fmt(non_affecte)} ${__("non affecté")}`);
+    return `<tr><td colspan="5" style="font-size:10.5px;color:#1d4e89;padding-left:16px">↳ ${
+      __("Cette pièce de {0} règle :", [this._fmt(montant)])} ${morceaux.join(" + ")}</td></tr>`;
   }
 
   _doc_list(list, doctype) {
@@ -854,13 +899,14 @@ class RapportCaisseJournaliere {
       const pieces = (p.pieces || []).length
         ? p.pieces.map(x =>
             `<a href="/app/${frappe.router.slug(x.doctype)}/${encodeURIComponent(x.name)}" target="_blank">${esc(x.name)}</a>` +
-            (x.date ? ` <span class="rcj-muted">(${frappe.datetime.str_to_user(x.date)})</span>` : "")
+            (x.date ? ` <span class="rcj-muted">(${frappe.datetime.str_to_user(x.date)})</span>` : "") +
+            ((p.pieces || []).length > 1 && x.montant ? ` <b>${this._fmt(x.montant)}</b>` : "")
           ).join("<br>")
         : '<span class="rcj-empty">aucune pièce liée</span>';
       return `<tr${exclu ? ' style="opacity:.5"' : ""}>
         <td style="white-space:nowrap">${p.date ? frappe.datetime.str_to_user(p.date) : "—"}
           ${p.antidate ? `<br><span style="color:#c0392b;font-size:11px">⚠ saisi le ${frappe.datetime.str_to_user(p.creation_date)}</span>` : ""}</td>
-        <td>${esc(p.saisi_par || "")}${p.tache_technicien ? `<div style="font-size:10.5px;color:#8a4b1f">${__("validé par le système : rangé chez le technicien de la tâche {0}", [esc(p.tache_technicien)])}</div>` : ""}</td>
+        <td>${esc(p.saisi_par || "")}${p.tache_technicien ? "" : this._saisi_par(p.saisi_par_reel, p.saisi_par)}${p.tache_technicien ? `<div style="font-size:10.5px;color:#8a4b1f">${__("validé par le système : rangé chez le technicien de la tâche {0}", [esc(p.tache_technicien)])}</div>` : ""}</td>
         <td>${esc(p.customer_name || "")}</td>
         <td><span class="rcj-badge" style="background:${mode_style.bg};color:${mode_style.fg}">${esc(p.mode)}</span></td>
         <td>${esc(p.compte || "")}</td>
@@ -870,7 +916,9 @@ class RapportCaisseJournaliere {
           p.exclu ? '<br><span class="rcj-chip" style="background:#e2e3e5;color:#41464b">exclu de la caisse</span>' : ""}${
           p.deja_compte ? `<br><span class="rcj-chip" style="background:#e2e3e5;color:#41464b">${__("déjà compté : caisse de {0} du {1}", [
             esc(p.deja_compte.caisse), frappe.datetime.str_to_user(p.deja_compte.date)])}</span>` : ""}${
-          p.repris ? `<br><span class="rcj-chip" style="background:#fff3cd;color:#8a6d1f">${__("repris : saisi après le comptage de son jour")}</span>` : ""}</td>
+          p.repris ? `<br><span class="rcj-chip" style="background:#fff3cd;color:#8a6d1f">${p.repris.deplace
+            ? __("compté dans cette clôture ({0}) ; le rapport le range aujourd'hui ailleurs", [esc(p.repris.cloture || "")])
+            : __("repris : saisi après le comptage de son jour")}</span>` : ""}</td>
         <td>${pieces}</td>
         <td><button class="btn btn-xs ${exclu ? "btn-default" : "btn-warning"} rcj-exclure"
               data-pe="${esc(p.name)}" data-exclure="${exclu ? 0 : 1}"

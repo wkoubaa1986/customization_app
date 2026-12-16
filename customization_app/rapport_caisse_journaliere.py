@@ -130,11 +130,12 @@ def noms_caisses():
 
 
 def _unbilled_sos(user, start_date, end_date):
-    conds = ["so.transaction_date BETWEEN %s AND %s"]
-    vals = [start_date, end_date]
-    if user:
-        conds.append("so.owner = %s")
-        vals.append(user)
+    # Une fiche Employé sans compte n'a créé aucune commande : sans ce garde-fou, la requête sans filtre sur l'auteur lui
+    # donnait les commandes magasin de TOUS les vendeurs parcourus après elle (audit n° 76, 16/12/2026).
+    if not user:
+        return []
+    conds = ["so.transaction_date BETWEEN %s AND %s", "so.owner = %s"]
+    vals = [start_date, end_date, user]
     conds.append(
         "NOT EXISTS (SELECT 1 FROM `tabTache de travail` tt "
         "WHERE tt.commande_client = so.name AND tt.docstatus < 2)"
@@ -185,7 +186,7 @@ def _links(sales_order):
         ph = ",".join(["%s"] * len(si_names))
         inv_pes = frappe.db.sql(
             f"""SELECT DISTINCT pe.name, pe.posting_date, DATE(pe.creation) AS creation_date,
-                pe.paid_amount, pe.mode_of_payment, pe.reference_no
+                pe.paid_amount, pe.mode_of_payment, pe.reference_no, pe.owner
                 FROM `tabPayment Entry` pe
                 INNER JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
                 WHERE per.reference_doctype = 'Sales Invoice' AND per.reference_name IN ({ph})
@@ -197,7 +198,7 @@ def _links(sales_order):
             pes.append(pe)
         direct = frappe.db.sql(
             f"""SELECT DISTINCT pe.name, pe.posting_date, DATE(pe.creation) AS creation_date,
-                pe.paid_amount, pe.mode_of_payment, pe.reference_no
+                pe.paid_amount, pe.mode_of_payment, pe.reference_no, pe.owner
                 FROM `tabPayment Entry` pe
                 INNER JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
                 WHERE per.reference_doctype = 'Sales Order' AND per.reference_name = %s
@@ -210,7 +211,7 @@ def _links(sales_order):
     else:
         direct = frappe.db.sql(
             """SELECT DISTINCT pe.name, pe.posting_date, DATE(pe.creation) AS creation_date,
-                pe.paid_amount, pe.mode_of_payment, pe.reference_no
+                pe.paid_amount, pe.mode_of_payment, pe.reference_no, pe.owner
                FROM `tabPayment Entry` pe
                INNER JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
                WHERE per.reference_doctype = 'Sales Order' AND per.reference_name = %s
@@ -222,6 +223,52 @@ def _links(sales_order):
         pes.append(pe)
 
     return sis, dns, pes
+
+
+def _repartitions(noms):
+    """{paiement: {"lignes": [...], "non_affecte": x}} : sur quelles pièces chaque paiement est ventilé
+    (`Payment Entry Reference.allocated_amount`), dans l'ordre de saisie. Une ligne sur une facture porte aussi les
+    commandes que la facture règle ; une ligne sur une commande, la commande elle-même."""
+    noms = sorted({n for n in noms or [] if n})
+    if not noms:
+        return {}
+    refs = frappe.db.sql(
+        """SELECT per.parent, per.reference_doctype, per.reference_name, per.allocated_amount,
+                  so.transaction_date AS so_date, si.posting_date AS si_date
+           FROM `tabPayment Entry Reference` per
+           LEFT JOIN `tabSales Order` so ON per.reference_doctype = 'Sales Order' AND so.name = per.reference_name
+           LEFT JOIN `tabSales Invoice` si ON per.reference_doctype = 'Sales Invoice' AND si.name = per.reference_name
+           WHERE per.parent IN %s ORDER BY per.parent, per.idx""", (tuple(noms),), as_dict=True)
+    factures = sorted({r.reference_name for r in refs if r.reference_doctype == "Sales Invoice"})
+    commandes_de = {}
+    if factures:
+        for r in frappe.db.sql(
+                """SELECT DISTINCT parent, sales_order FROM `tabSales Invoice Item`
+                   WHERE parent IN %s AND IFNULL(sales_order, '') != ''""", (tuple(factures),), as_dict=True):
+            commandes_de.setdefault(r.parent, set()).add(r.sales_order)
+    out = {r.name: {"lignes": [], "non_affecte": flt(r.unallocated_amount, 3)} for r in frappe.db.sql(
+        "SELECT name, unallocated_amount FROM `tabPayment Entry` WHERE name IN %s", (tuple(noms),), as_dict=True)}
+    for r in refs:
+        if r.reference_doctype == "Sales Order":
+            commandes = [r.reference_name]
+        elif r.reference_doctype == "Sales Invoice":
+            commandes = sorted(commandes_de.get(r.reference_name) or ())
+        else:
+            commandes = []
+        out.setdefault(r.parent, {"lignes": [], "non_affecte": 0.0})["lignes"].append({
+            "doctype": r.reference_doctype, "name": r.reference_name, "date": str(r.so_date or r.si_date or ""),
+            "montant": flt(r.allocated_amount, 3), "commandes": commandes,
+        })
+    return out
+
+
+def part_de_la_commande(repartition, sales_order, montant_piece) -> float:
+    """Ce qu'un paiement règle de `sales_order` : ses lignes sur la commande ou sur une facture de la commande. Sans
+    ventilation lisible, le montant de la pièce. Une facture qui regroupe plusieurs commandes donne sa ligne entière à
+    chacune (aucune ventilation plus fine n'existe). Fonction pure."""
+    lignes = (repartition or {}).get("lignes") or []
+    part = sum(flt(l.get("montant")) for l in lignes if sales_order in (l.get("commandes") or ()))
+    return flt(part if lignes and part else montant_piece, 3)
 
 
 def _dans_periode(valeur, d1, d2):
@@ -262,6 +309,11 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
     reste visible dans le détail mais est marqué `hors_periode` — il ne doit
     jamais entrer dans les totaux du jour."""
     sis, dns, pes = _links(so_name)
+    # Un paiement peut régler plusieurs commandes (« Encaisser une dette » : un chèque pour la commande du jour et une
+    # ancienne, FM WATER PLUS 16/12/2026) : la commande ne compte que SA part ; la pièce garde son montant (`amount`).
+    repartition = _repartitions([p.get("name") for p in pes])
+    for p in pes:
+        p["part"] = part_de_la_commande(repartition.get(p.get("name")), so_name, p.get("paid_amount"))
 
     ptt = so_meta.get("payment_terms_template")
     is_aramex = (ptt == "Livraison Aramex")
@@ -271,7 +323,7 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
     if is_aramex and has_dette:
         intervention = "Livraison Aramex"
 
-    total_paid = sum(flt(p.get("paid_amount")) for p in pes)
+    total_paid = flt(sum(flt(p.get("part")) for p in pes), 3)
     gt = flt(so_meta.get("grand_total"))
     if total_paid < gt - 0.5:
         alert = "underpaid"
@@ -365,7 +417,14 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
                 "name": p.get("name"),
                 "date": str(p.get("posting_date") or ""),
                 "mode": p.get("mode_of_payment") or "",
+                # La PIÈCE reçue (ce qui se compte) ; `part` : ce qu'elle règle de cette commande ; `repartition` :
+                # toutes ses lignes (commandes, factures) quand elle en règle plusieurs.
                 "amount": flt(p.get("paid_amount")),
+                "part": flt(p.get("part"), 3),
+                "repartition": (repartition.get(p.get("name")) or {}).get("lignes") or [],
+                "non_affecte": flt((repartition.get(p.get("name")) or {}).get("non_affecte"), 3),
+                # Qui l'a saisi (16/12/2026) : la caisse reste celle du vendeur ou du technicien ; on le montre.
+                "auteur": frappe.utils.get_fullname(p.get("owner")) if p.get("owner") else "",
                 "reference_no": p.get("reference_no") or "",
                 "link_type": p.get("link_type"),
                 "creation_date": str(p.get("creation_date") or ""),
@@ -375,7 +434,7 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
             for p in pes
         ],
         "avance_anterieure": {
-            "total": flt(sum(flt(p.get("paid_amount")) for p in pes
+            "total": flt(sum(flt(p.get("part")) for p in pes
                              if _hors_periode(p, d1, d2)), 3),
             "modes": sorted({(p.get("mode_of_payment") or "?") for p in pes
                              if _hors_periode(p, d1, d2)}),
@@ -504,7 +563,7 @@ def _paiements_anciennes_commandes(d1, d2, exclude_names):
     names = [p.name for p in pes]
     ph = ",".join(["%s"] * len(names))
     refs = frappe.db.sql(
-        f"""SELECT per.parent, per.reference_doctype, per.reference_name,
+        f"""SELECT per.parent, per.reference_doctype, per.reference_name, per.allocated_amount,
                    so.transaction_date AS so_date, si.posting_date AS si_date
             FROM `tabPayment Entry Reference` per
             LEFT JOIN `tabSales Order` so
@@ -520,6 +579,7 @@ def _paiements_anciennes_commandes(d1, d2, exclude_names):
             "doctype": r.reference_doctype,
             "name": r.reference_name,
             "date": str(r.so_date or r.si_date or ""),
+            "montant": flt(r.allocated_amount, 3),
         })
 
     # qui a saisi le paiement (nom lisible)
@@ -800,6 +860,53 @@ def _depenses_caisse(d1, d2, noms_par_user):
     return lignes
 
 
+def choisir_porteur(occurrences) -> int:
+    """Sous quelle commande compter un paiement qui en règle plusieurs du rapport. `occurrences` : [{employe,
+    sales_order, part, auteur}] dans l'ordre du rapport. Celle de la caisse de son AUTEUR quand il en est (il a reçu la
+    pièce pour toutes), sinon la plus grosse part, sinon la première. Fonction pure."""
+    for i, o in enumerate(occurrences):
+        if o.get("auteur") and o.get("employe") == o.get("auteur"):
+            return i
+    return max(range(len(occurrences)), key=lambda i: (flt(occurrences[i].get("part")), -i))
+
+
+def une_ligne_par_piece(employes) -> None:
+    """Une pièce n'est comptée qu'une fois (audit n° 76, 16/12/2026) : avant, chaque commande réglée par le même
+    chèque le portait en entier — deux commandes dans la même caisse attendaient 2 × 1 700,500 pour un chèque, deux
+    caisses l'attendaient chacune. Le paiement reste sous la commande choisie (`choisir_porteur`) ; chez les autres, il
+    passe dans `paiements_ailleurs` (affiché, jamais compté), avec la commande et la caisse qui le comptent.
+    Modifie `employes` en place. Fonction pure."""
+    vus = {}
+    for e in employes:
+        for o in e.get("orders") or []:
+            for p in o.get("payments") or []:
+                vus.setdefault(p["name"], []).append((e, o, p))
+    for liste in vus.values():
+        if len(liste) < 2:
+            continue
+        i = choisir_porteur([{"employe": e.get("employe"), "sales_order": o.get("sales_order"), "part": p.get("part"),
+                              "auteur": p.get("auteur")} for e, o, p in liste])
+        e_porteur, o_porteur, _p = liste[i]
+        for j, (e, o, p) in enumerate(liste):
+            if j == i:
+                continue
+            o["payments"] = [x for x in o["payments"] if x is not p]
+            o.setdefault("paiements_ailleurs", []).append(
+                dict(p, compte_sous={"commande": o_porteur.get("sales_order"), "caisse": e_porteur.get("employe")}))
+
+
+def totaux_des_commandes(orders) -> dict:
+    """{mode: montant} que la caisse compte pour ses commandes : chaque pièce une fois, sauf l'avance reçue AVANT la
+    période. Fonction pure."""
+    totaux = {}
+    for o in orders or []:
+        for p in o.get("payments") or []:
+            if p.get("hors_periode"):
+                continue
+            totaux[p["mode"]] = flt(totaux.get(p["mode"], 0)) + flt(p["amount"])
+    return totaux
+
+
 def selection_caisses(employe, employes) -> set:
     """Les caisses à montrer. PURE. `employes` : la sélection multiple de la page (liste, ou JSON d'une liste) ; vide →
     `employe` seul ; rien du tout → toutes (ensemble vide)."""
@@ -865,7 +972,6 @@ def get_data(d1, d2, employe=None, employes=None):
         ]
 
         orders = []
-        totaux = {}
         for so_name in so_names:
             if so_name in seen_so:
                 continue
@@ -880,26 +986,19 @@ def get_data(d1, d2, employe=None, employes=None):
             order = _build_order(so_name, tasks_by_so.get(so_name), meta,
                                  d1=start_date, d2=end_date)
             orders.append(order)
-            for p in order["payments"]:
-                # L'avance reçue AVANT la période ne compte pas dans la caisse du jour.
-                if p.get("hors_periode"):
-                    continue
-                totaux[p["mode"]] = flt(totaux.get(p["mode"], 0)) + flt(p["amount"])
 
         if not orders:
             return
 
-        for m, v in totaux.items():
-            grand_par_mode[m] = flt(grand_par_mode.get(m, 0)) + flt(v)
-
         # tri : commandes en alerte / tâche open d'abord, puis par date décroissante
         orders.sort(key=lambda o: (0 if (o["task_open"] or o["alert"]) else 1, o["date"]), reverse=False)
 
+        # Les totaux sont calculés quand toutes les caisses sont lues (une pièce, une seule ligne : ci-dessous).
         result_employees.append({
             "employe": display_name,
             "orders": orders,
-            "totaux_par_mode": totaux,
-            "total": flt(sum(totaux.values())),
+            "totaux_par_mode": {},
+            "total": 0.0,
             "nb_commandes": len(orders),
         })
 
@@ -959,6 +1058,14 @@ def get_data(d1, d2, employe=None, employes=None):
             continue
         processed_users.add(u.name)
         process(u.full_name, None, u.name)
+
+    # Un paiement qui règle plusieurs commandes du rapport : UNE ligne, sous une seule commande (16/12/2026).
+    une_ligne_par_piece(result_employees)
+    for e in result_employees:
+        e["totaux_par_mode"] = totaux_des_commandes(e["orders"])
+        e["total"] = flt(sum(e["totaux_par_mode"].values()))
+        for m, v in e["totaux_par_mode"].items():
+            grand_par_mode[m] = flt(grand_par_mode.get(m, 0)) + flt(v)
 
     # paiements encaissés sur la période mais hors commandes du rapport
     # (= règlements d'anciennes commandes à tracer dans la caisse du jour)

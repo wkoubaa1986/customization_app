@@ -95,7 +95,13 @@ def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None):
         l = lien_de.get(p["name"])
         if not a_sa_place(l, p.get("saisi_par"), d1, d2):
             p["deja_compte"] = l
-    # Les paiements qu'une clôture de la période a repris (saisis après le comptage de leur jour).
+    # Les paiements qu'une clôture de la période a pris et que ce rapport ne montre pas à leur place : repris (saisis
+    # après le comptage de leur jour), ou rangés depuis dans une AUTRE caisse (règle changée, commande ou tâche
+    # réattribuée). Avant le 16/12/2026, un paiement présent dans le rapport était toujours sauté, même s'il n'y était
+    # que « déjà compté » chez l'autre : il ne comptait plus NULLE PART alors que la clôture l'avait pris (audit n° 76,
+    # point C2). Un paiement présent hors période (copie d'une remise en banque, datée après) reste sauté, comme avant.
+    a_leur_place = {p["name"] for e in employes for o in e["orders"] for p in o["payments"] if not p.get("deja_compte")}
+    a_leur_place |= {p["name"] for p in anciens.get("paiements") or [] if not p.get("deja_compte")}
     conditions, valeurs = ["c.docstatus < 2", "c.caisse != %s", "c.date_cloture BETWEEN %s AND %s"], [CAISSE_GLOBALE, d1, d2]
     if filtre:
         conditions.append("c.caisse = %s")
@@ -106,7 +112,7 @@ def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None):
                       c.date_cloture, IFNULL(pe.custom_exclu_caisse, 0) AS exclu
                FROM `tabPayment Entry` pe JOIN `tabCloture Caisse` c ON c.name = pe.custom_cloture_caisse
                WHERE pe.docstatus = 1 AND """ + " AND ".join(conditions), tuple(valeurs), as_dict=True):
-        if r.name in noms:
+        if r.name in a_leur_place:
             continue
         anciens.setdefault("paiements", []).append({
             "exclu": bool(r.exclu), "name": r.name, "date": str(r.posting_date or ""),
@@ -114,7 +120,8 @@ def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None):
             "saisi_par": r.caisse, "saisi_par_reel": frappe.utils.get_fullname(r.owner),
             "customer": r.party, "customer_name": r.party_name or r.party, "mode": r.mode_of_payment or "",
             "compte": r.paid_to, "amount": flt(r.paid_amount), "reference_no": r.reference_no or "", "pieces": [],
-            "repris": {"cloture": r.cloture, "caisse": r.caisse, "date": str(r.date_cloture)},
+            # `deplace` : présent dans ce rapport, mais rangé chez une autre caisse que celle de sa clôture.
+            "repris": {"cloture": r.cloture, "caisse": r.caisse, "date": str(r.date_cloture), "deplace": r.name in noms},
         })
     compter = [p for p in anciens.get("paiements") or [] if not p.get("exclu") and not p.get("deja_compte")]
     par_mode = {}
