@@ -15,10 +15,10 @@ Règles :
   est contrôlé dans l'entrepôt de chaque ligne (ERPNext refuserait de toute façon).
 - Valeur : la valeur des articles obtenus = valeur des articles consommés
   (taux réels du grand livre, relevés après insertion du brouillon). Elle est
-  répartie sur les articles obtenus au prorata de leur taux de valorisation
-  actuel ; un taux saisi à la main sur une ligne est respecté, le reste de la
-  valeur se répartit sur les autres lignes. ERPNext exige un taux manuel dès
-  qu'il y a plusieurs articles obtenus : on le pose toujours.
+  répartie selon les références de stock ou d'achat. Une seule ligne libre
+  sans référence peut prendre le reste, les taux saisis sont respectés.
+  ERPNext exige un taux manuel dès qu'il y a plusieurs articles obtenus.
+  On le pose toujours.
 - L'écriture est soumise directement ; « Annuler » depuis la page annule
   l'écriture (ERPNext remet quantités et valeurs).
 """
@@ -26,11 +26,13 @@ Règles :
 from __future__ import annotations
 
 import json
+from html import escape
 
 import frappe
 from frappe import _
 from frappe.utils import cint, flt, nowdate
 
+from customization_app import stock_reconditionnement as repack
 from customization_app.zones_magasin import _societe as societe_courante
 from customization_app.zones_magasin import entrepots_de_sortie
 
@@ -57,7 +59,8 @@ def repartir_valeur(total: float, lignes: list[dict]) -> list[float]:
     partis sur les coudes (609 pièce). Désormais, quand au moins une ligne libre n'a PAS de
     référence, les lignes qui en ont une GARDENT leur taux habituel et tout le reste va aux
     lignes sans référence (à parts égales par unité) : l'article nouveau est celui qu'on
-    fabrique, c'est lui qui porte la valeur."""
+    fabrique, c'est lui qui porte la valeur. La page refuse en amont plusieurs
+    lignes libres sans référence."""
     total = flt(total)
     fixe = sum(flt(l["qty"]) * flt(l["taux_fixe"]) for l in lignes if l.get("taux_fixe") is not None)
     restant = max(total - fixe, 0.0)
@@ -75,7 +78,8 @@ def repartir_valeur(total: float, lignes: list[dict]) -> list[float]:
             for l in lignes:
                 if l.get("taux_fixe") is not None:
                     taux.append(flt(l["taux_fixe"], PRECISION))
-                elif flt(l.get("taux_ref")) > 0:
+                    continue  # poids ne contient que les lignes libres
+                if flt(l.get("taux_ref")) > 0:
                     taux.append(flt(l["taux_ref"], PRECISION))
                 else:
                     valeur = restant_inconnu * poids[i] / somme
@@ -158,43 +162,32 @@ def _sorties_autorisees() -> list[str]:
     return [w.name for w in entrepots_de_sortie()]
 
 
-def _infos_articles(codes: list[str], warehouses) -> dict[str, dict]:
-    """image, nom, unité, sortie principale, et par entrepôt demandé : stock et taux de
-    valorisation (repli : taux de l'article). `warehouses` : un nom ou une liste."""
+def _infos_articles(codes: list[str], stocks) -> dict[str, dict]:
+    """Image, nom, unité, sortie principale et relevé des stocks par entrepôt."""
     if not codes:
         return {}
-    if isinstance(warehouses, str):
-        warehouses = [warehouses]
-    warehouses = sorted({w for w in warehouses if w})
     items = frappe.db.sql("""
         SELECT i.name, i.item_name, i.image, i.stock_uom, i.valuation_rate AS taux_article, i.has_variants,
                (SELECT COUNT(*) FROM `tabProduct Bundle` pb WHERE pb.new_item_code = i.name) AS est_bundle
         FROM `tabItem` i WHERE i.name IN %(codes)s
     """, {"codes": tuple(codes)}, as_dict=True)
-    bins = frappe.db.sql("""
-        SELECT item_code, warehouse, actual_qty, valuation_rate FROM `tabBin`
-        WHERE item_code IN %(codes)s AND warehouse IN %(ws)s
-    """, {"codes": tuple(codes), "ws": tuple(warehouses)}, as_dict=True) if warehouses else []
-    par_bin = {(b.item_code, b.warehouse): b for b in bins}
     sorties = _sorties_principales(codes)
     out = {}
     for r in items:
-        stocks = {}
-        for w in warehouses:
-            b = par_bin.get((r.name, w))
-            stocks[w] = {"stock": flt(b.actual_qty if b else 0, PRECISION),
-                         "taux": flt((b.valuation_rate if b else 0) or r.taux_article, PRECISION)}
         out[r.name] = {
             "item_code": r.name, "item_name": r.item_name, "image": r.image or "", "uom": r.stock_uom,
-            "sortie": sorties.get(r.name, ""), "stocks": stocks, "taux_article": flt(r.taux_article, PRECISION),
+            "sortie": sorties.get(r.name, ""), "stocks": stocks.get(r.name, {}),
+            "taux_article": flt(r.taux_article, PRECISION),
             "est_bundle": bool(r.est_bundle), "modele": bool(r.has_variants),
         }
     return out
 
 
 def _stock_dans(info: dict, warehouse: str) -> dict:
-    """{stock, taux} d'un article dans un entrepôt (taux de l'article si jamais stocké là)."""
-    return (info or {}).get("stocks", {}).get(warehouse) or {"stock": 0.0, "taux": flt((info or {}).get("taux_article"), PRECISION)}
+    """Stock disponible et taux indicatif de consommation. Les obtenus ont leur propre référence."""
+    b = info.get("stocks", {}).get(warehouse)
+    return {"stock": flt(b.actual_qty if b else 0, PRECISION),
+            "taux": flt((b.valuation_rate if b else 0) or info.get("taux_article"), PRECISION)}
 
 
 @frappe.whitelist()
@@ -220,8 +213,7 @@ def rechercher(txt, warehouse=None):
         ORDER BY (name = %(t)s) DESC, (name LIKE %(p)s) DESC, LENGTH(name), name
         LIMIT %(n)s
     """, params)
-    sorties = _sorties_principales(codes)
-    infos = _infos_articles(codes, [warehouse, *sorties.values()])
+    infos = _infos_articles(codes, repack.stocks_par_article(codes))
     out = []
     for c in codes:
         if c not in infos:
@@ -254,9 +246,8 @@ def _lire(lignes) -> list[dict]:
     for l in lignes or []:
         if not l.get("item_code") or flt(l.get("qty")) <= 0:
             continue
-        taux = l.get("taux_fixe")
         out.append({"item_code": l["item_code"], "qty": flt(l["qty"]),
-                    "taux_fixe": flt(taux) if taux not in (None, "", 0, "0") else None,
+                    "taux_fixe": flt(l.get("taux_fixe")) or None,
                     "warehouse": (l.get("warehouse") or "").strip() or None})
     return out
 
@@ -267,12 +258,12 @@ def simuler(consommes, obtenus, warehouse=None):
     _verifier_acces()
     warehouse = warehouse or MAGASIN_DEFAUT
     consommes, obtenus = _lire(consommes), _lire(obtenus)
-    codes = [l["item_code"] for l in consommes + obtenus]
-    sorties = _sorties_principales(codes)
+    codes = sorted({l["item_code"] for l in consommes + obtenus})
+    stocks = repack.stocks_par_article(codes)
+    infos = _infos_articles(codes, stocks)
     for l in consommes + obtenus:
-        l["sortie"] = sorties.get(l["item_code"], "")
+        l["sortie"] = infos.get(l["item_code"], {}).get("sortie", "")
         l["warehouse"] = resoudre_entrepot(l, l["sortie"], warehouse)
-    infos = _infos_articles(codes, [l["warehouse"] for l in consommes + obtenus])
     for l in consommes:
         i = infos.get(l["item_code"], {})
         s = _stock_dans(i, l["warehouse"])
@@ -280,24 +271,34 @@ def simuler(consommes, obtenus, warehouse=None):
                   "stock": s["stock"], "taux": s["taux"], "est_bundle": i.get("est_bundle", False)})
         l["valeur"] = flt(l["qty"] * l["taux"], PRECISION)
     total_conso = flt(sum(l["valeur"] for l in consommes), PRECISION)
+    refs = repack._valo({(l["item_code"], l["warehouse"]) for l in obtenus}, stocks)
     for l in obtenus:
         i = infos.get(l["item_code"], {})
         s = _stock_dans(i, l["warehouse"])
+        taux_ref, source = refs[l["item_code"], l["warehouse"]]
         l.update({"item_name": i.get("item_name"), "image": i.get("image"), "uom": i.get("uom"),
-                  "stock": s["stock"], "taux_ref": s["taux"], "est_bundle": i.get("est_bundle", False)})
-    taux = repartir_valeur(total_conso, obtenus)
+                  "stock": s["stock"], "taux_ref": taux_ref, "source_ref": source, "est_bundle": i.get("est_bundle", False)})
+    alertes = alertes_stock(consommes)
+    inconnues = [f"{n}. {l['item_code']} ({l['warehouse']})" for n, l in enumerate(obtenus, 1)
+                 if l["taux_fixe"] is None and not l["taux_ref"]]
+    if len(inconnues) > 1:
+        alertes.append(_("Lignes sans référence dans « J’obtiens » : {0}. "
+                         "Saisissez un taux pour chacune de ces lignes sauf une, qui prendra le reste.")
+                       .format(", ".join(inconnues)))
+        # Aucune proposition arbitraire, même dans l'aperçu.
+        taux = [l["taux_fixe"] for l in obtenus]
+    else:
+        taux = repartir_valeur(total_conso, obtenus)
     for l, t in zip(obtenus, taux):
         l["taux"] = t
-        l["valeur"] = flt(l["qty"] * t, PRECISION)
-        l["ecart_pct"] = ecart_taux(t, l["taux_ref"])
-    total_obt = flt(sum(l["valeur"] for l in obtenus), PRECISION)
-    alertes = alertes_stock(consommes)
-    from customization_app.stock_reconditionnement import anomalies_repack
-    refs = {l["item_code"]: flt(l["taux_ref"]) for l in obtenus}
-    alertes += anomalies_repack(
+        l["valeur"] = flt(l["qty"] * t, PRECISION) if t is not None else None
+        l["ecart_pct"] = ecart_taux(t, l["taux_ref"]) if t is not None else None
+    total_obt = flt(sum(l["valeur"] for l in obtenus), PRECISION) if len(inconnues) <= 1 else None
+    alertes += repack.anomalies_repack(
         [{"item_code": l["item_code"], "qty": l["qty"], "basic_rate": l["taux"],
-          "is_finished_item": 1, "set_basic_rate_manually": 1} for l in obtenus],
-        lambda code: refs.get(code, 0.0), valeur_consommee=total_conso)
+          "taux_ref": l["taux_ref"], "source_ref": l["source_ref"],
+          "is_finished_item": 1, "set_basic_rate_manually": 1} for l in obtenus if l["taux"] is not None],
+        valeur_consommee=total_conso)
     if consommes and not obtenus:
         alertes.append(_("Aucun article obtenu : ajoutez au moins un article dans « J’obtiens »."))
     if obtenus and not consommes:
@@ -308,7 +309,7 @@ def simuler(consommes, obtenus, warehouse=None):
             ", ".join(sorted(f"{c} ({w})" for c, w in memes))))
     return {"warehouse": warehouse, "consommes": consommes, "obtenus": obtenus,
             "total_consomme": total_conso, "total_obtenu": total_obt,
-            "ecart_valeur": flt(total_conso - total_obt, PRECISION), "alertes": alertes,
+            "ecart_valeur": flt(total_conso - total_obt, PRECISION) if total_obt is not None else None, "alertes": alertes,
             "valide": not alertes and bool(consommes) and bool(obtenus)}
 
 
@@ -335,8 +336,10 @@ def valider(consommes, obtenus, warehouse=None, posting_date=None, remarque=None
     warehouse = warehouse or MAGASIN_DEFAUT
     sim = simuler(consommes, obtenus, warehouse)
     if not sim["valide"]:
-        frappe.throw("<br>".join(sim["alertes"]) or _("Rien à transformer."))
+        frappe.throw("<br>".join(escape(a) for a in sim["alertes"]) or _("Rien à transformer."))
     doc = frappe.new_doc("Stock Entry")
+    doc.flags.references_repack = {(l["item_code"], l["warehouse"]): (l["taux_ref"], l["source_ref"])
+                                   for l in sim["obtenus"]}
     doc.update({
         "stock_entry_type": _assurer_type_ecriture(), "purpose": PURPOSE,
         "posting_date": posting_date or nowdate(), "set_posting_time": 1 if posting_date else 0,

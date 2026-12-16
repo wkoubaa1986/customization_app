@@ -73,7 +73,7 @@ class TransformationArticles {
   }
 
   _magasin() { return this.$root.find("#ta-magasin").val(); }
-  _fmt(v) { return format_number(v || 0, null, 3); }
+  _fmt(v) { return v === null ? "—" : format_number(v || 0, null, 3); }
 
   _bind() {
     let timer = null;
@@ -238,16 +238,19 @@ class TransformationArticles {
     h = "";
     if (!s.obtenus.length) h = '<div class="ta-empty">Aucun article. Cherchez à gauche puis « + Obtenir ».</div>';
     else {
-      h = '<table class="ta-tbl"><thead><tr><th></th><th>Article</th><th>Entrepôt</th><th class="num">Stock</th><th class="num">Quantité</th><th class="num">Taux proposé</th><th class="num">Taux habituel</th><th class="num">Valeur</th><th></th></tr></thead><tbody>';
+      h = '<table class="ta-tbl"><thead><tr><th></th><th>Article</th><th>Entrepôt</th><th class="num">Stock</th><th class="num">Quantité</th><th class="num">Taux proposé</th><th class="num">Référence</th><th class="num">Valeur</th><th></th></tr></thead><tbody>';
       s.obtenus.forEach((l, i) => {
         const fixe = this.obt[i] && this.obt[i].taux_fixe;
+        const source = frappe.utils.escape_html(l.source_ref || "Sans référence");
         const ecart = l.ecart_pct === null || l.ecart_pct === undefined ? "" :
           `<div class="${Math.abs(l.ecart_pct) > 20 ? "ta-neg" : "ta-muted"}" style="font-size:10.5px">${l.ecart_pct > 0 ? "+" : ""}${l.ecart_pct} %</div>`;
         h += `<tr><td class="ta-photo">${img(l)}</td><td>${nom(l)}</td><td>${this._select_wh("obt", i, l)}</td><td class="num">${this._fmt(l.stock)}</td>
           <td class="num"><input type="number" step="any" min="0" class="form-control ta-qty" data-cible="obt" data-idx="${i}" value="${l.qty}"></td>
-          <td class="num"><input type="number" step="any" min="0" class="form-control ta-taux" data-idx="${i}" value="${l.taux}" title="Modifier pour fixer ce taux ; le reste de la valeur se répartit sur les autres lignes">
+          <td class="num"><input type="number" step="any" min="0" class="form-control ta-taux" data-idx="${i}" value="${l.taux ?? ""}" title="Modifier pour fixer ce taux ; le reste de la valeur se répartit sur les autres lignes">
             ${fixe ? `<div style="font-size:10.5px"><a href="#" class="ta-taux-auto" data-idx="${i}">fixé · revenir en auto</a></div>` : ""}</td>
-          <td class="num">${this._fmt(l.taux_ref)}${ecart}</td><td class="num"><b>${this._fmt(l.valeur)}</b></td>
+          <td class="num">${l.taux_ref ? this._fmt(l.taux_ref) : "—"}
+            <div style="font-size:11px;white-space:normal;overflow-wrap:anywhere">${source}</div>${ecart}</td>
+          <td class="num"><b>${this._fmt(l.valeur)}</b></td>
           <td><span class="ta-del" data-cible="obt" data-idx="${i}" title="Retirer">✕</span></td></tr>`;
       });
       h += `<tr class="ta-tot"><td colspan="7">Total obtenu</td><td class="num">${this._fmt(s.total_obtenu)}</td><td></td></tr></tbody></table>`;
@@ -262,7 +265,7 @@ class TransformationArticles {
     const ecart = flt(s.ecart_valeur);
     this.$root.find("#ta-bilan").html(s.consommes.length || s.obtenus.length ? `
       <span>Consommé <b>${this._fmt(s.total_consomme)}</b></span><span>Obtenu <b>${this._fmt(s.total_obtenu)}</b></span>
-      <span>Écart <b class="${Math.abs(ecart) > 0.005 ? "ta-neg" : "ta-pos"}">${this._fmt(ecart)}</b>${Math.abs(ecart) > 0.005 ? ' <span class="ta-muted">(taux fixés : la différence partira en écart de stock)</span>' : ""}</span>
+      <span>Écart <b class="${Math.abs(ecart) > 0.005 ? "ta-neg" : "ta-pos"}">${this._fmt(s.ecart_valeur)}</b>${Math.abs(ecart) > 0.005 ? ' <span class="ta-muted">(la différence partira en écart de stock)</span>' : ""}</span>
       <span class="ta-muted">${this.ctx ? this.ctx.currency : ""}</span>` : "");
     this.$root.find("#ta-alertes").html(s.alertes.map((a) => `<div class="ta-alerte ko">⚠️ ${frappe.utils.escape_html(a)}</div>`).join(""));
     this.$root.find("[data-action='valider']").prop("disabled", !s.valide);

@@ -2,11 +2,18 @@
 from __future__ import annotations
 
 import unittest
+from unittest.mock import Mock, patch
+
+import frappe
 
 from customization_app import transformation_articles as TA
 
 
 class TestRegles(unittest.TestCase):
+    def setUp(self):
+        # Hors site, flt(x, 3) ne peut pas lire le mode d'arrondi et renvoie zéro.
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
+
     def test_repartition_prorata(self):
         taux = TA.repartir_valeur(1218.1, [
             {"qty": 2, "taux_fixe": None, "taux_ref": 52.6},
@@ -82,6 +89,134 @@ class TestRegles(unittest.TestCase):
         self.assertEqual(len(TA.alertes_stock([{"item_code": "A", "qty": 4, "stock": 3}])), 1)
         self.assertEqual(TA.ecart_taux(113.8, 46.6), 144.2)
         self.assertIsNone(TA.ecart_taux(10, 0))
+
+
+class TestReferencesTransformation(unittest.TestCase):
+    """Aperçu et validation, sans site. Les requêtes et l'écriture de stock sont simulées."""
+
+    def setUp(self):
+        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(in_test=False), create=True))
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
+        self.enterContext(patch.object(TA, "_verifier_acces"))
+        self.sorties = self.enterContext(patch.object(TA, "_sorties_principales", return_value={}))
+        self.db = self.enterContext(patch.object(frappe, "db", Mock()))
+        self.db.sql.side_effect = self.lire
+        self.nouveau = self.enterContext(patch.object(frappe, "new_doc"))
+        self.bins, self.achats, self.prix = [], [], []
+        self.conso = [{"item_code": "CONS", "qty": 1}]
+
+    def lire(self, requete, params, as_dict):
+        if "`tabBin`" in requete:
+            return self.bins
+        if "`tabPurchase Invoice Item`" in requete:
+            return self.achats
+        if "`tabItem Price`" in requete:
+            return self.prix
+        self.assertIn("`tabItem`", requete)
+        # Le taux de la fiche ne doit jamais devenir la référence d'un obtenu.
+        return [frappe._dict(name=c, stock_uom="Unité", taux_article=999) for c in params["codes"]]
+
+    def stock(self, code, taux, qte=1, entrepot="M"):
+        self.bins.append(frappe._dict(item_code=code, warehouse=entrepot, actual_qty=qte,
+                                      valuation_rate=taux, stock_value=taux * qte))
+
+    def test_00295_machine_prend_le_reste(self):
+        self.stock("CONS", 1906.164)
+        self.stock("M-400-B-FR", 21.941, 4)
+        self.stock("PO-400", 46.897, 2, "Hall")
+        obt = [{"item_code": "M-400-B-FR", "qty": 2}, {"item_code": "PO-400", "qty": 2},
+               {"item_code": "AP-BF-TDS-5-1200GPD", "qty": 1}]
+        sim = TA.simuler(self.conso, obt, "M")
+        self.assertTrue(sim["valide"], sim["alertes"])
+        self.assertEqual([(l["taux"], l["source_ref"]) for l in sim["obtenus"]],
+                         [(21.941, "stock M"), (46.897, "moyenne"), (1768.488, "")])
+        self.assertEqual(sim["ecart_valeur"], 0)
+        self.assertEqual(self.db.sql.call_count, 4)
+        self.sorties.assert_called_once()
+
+    def test_00334_prorata_sur_achats_apres_inventaire_a_zero(self):
+        self.stock("CONS", 474.827)
+        self.stock("R-L", 22.611, 0)
+        self.achats = [frappe._dict(item_code=c, facture="ACC-PINV-1", posting_date="2023-02-01",
+                                    net_rate=t, conversion_factor=f)
+                       for c, t, f in [("R-L", 147, 20), ("Ad-MB-30L", 766.966, 1)]]
+        obt = [{"item_code": "R-L", "qty": 20}, {"item_code": "Ad-MB-30L", "qty": 1}]
+        sim = TA.simuler(self.conso, obt, "M")
+        self.assertTrue(sim["valide"], sim["alertes"])
+        self.assertEqual([(l["taux_ref"], l["taux"]) for l in sim["obtenus"]],
+                         [(7.35, 3.818), (766.966, 398.457)])
+        self.assertEqual(sim["obtenus"][0]["source_ref"], "achat ACC-PINV-1 du 01/02/2023")
+        self.assertEqual(sim["ecart_valeur"], 0.010)  # arrondi du taux au millime × 20 L
+        self.assertEqual(self.db.sql.call_count, 3)
+
+    def test_aucun_partage_aveugle_meme_en_validation_directe(self):
+        self.stock("CONS", 150)
+        self.prix = [frappe._dict(item_code="B", price_list_rate=20)]
+        obt = [{"item_code": "A", "qty": 1}, {"item_code": "B", "qty": 1}, {"item_code": "C", "qty": 1}]
+        sim = TA.simuler(self.conso, obt, "M")
+        self.assertFalse(sim["valide"])
+        self.assertIsNone(sim["total_obtenu"])
+        self.assertIsNone(sim["obtenus"][0]["taux"])
+        self.assertEqual(len(sim["alertes"]), 1)
+        self.assertIn("1. A (M), 3. C (M)", sim["alertes"][0])
+        with patch.object(frappe, "throw", side_effect=ValueError) as refus, self.assertRaises(ValueError):
+            TA.valider(self.conso, obt, "M")
+        refus.assert_called_once_with(sim["alertes"][0])
+        self.nouveau.assert_not_called()
+        # Le taux fixé précède l'inconnue, il ne décale pas les poids des lignes libres.
+        obt[0]["taux_fixe"] = 30
+        sim = TA.simuler(self.conso, obt, "M")
+        self.assertTrue(sim["valide"], sim["alertes"])
+        self.assertEqual([l["taux"] for l in sim["obtenus"]], [30, 20, 100])
+        self.assertEqual(sim["obtenus"][1]["source_ref"], "Achat standard")
+
+    def test_trois_inconnues_exigent_deux_taux_et_ignorent_les_references_du_navigateur(self):
+        self.stock("CONS", 150)
+        obt = [{"item_code": code, "qty": 1, "taux_ref": 99, "taux_fixe": "0.000"} for code in "ABC"]
+        obt[0]["taux_fixe"] = 20
+        sim = TA.simuler(self.conso, obt, "M")
+        self.assertFalse(sim["valide"])
+        self.assertIn("2. B (M), 3. C (M)", sim["alertes"][0])
+        obt[1]["taux_fixe"] = 30
+        sim = TA.simuler(self.conso, obt, "M")
+        self.assertTrue(sim["valide"], sim["alertes"])
+        self.assertEqual([l["taux"] for l in sim["obtenus"]], [20, 30, 100])
+
+    def test_meme_article_deux_entrepots_reference_et_controle_par_ligne(self):
+        self.stock("CONS", 200)
+        self.stock("A", 10, entrepot="Hall")
+        self.stock("A", 100)
+        self.sorties.return_value = {"A": "Hall"}
+        obt = [{"item_code": "A", "qty": 1, "taux_fixe": 100},
+               {"item_code": "A", "qty": 1, "warehouse": "M"}]
+        sim = TA.simuler(self.conso, obt, "M")
+        self.assertEqual([l["taux_ref"] for l in sim["obtenus"]], [10, 100])
+        self.assertFalse(sim["valide"])
+        self.assertIn("stock Hall", sim["alertes"][0])
+        self.assertEqual(self.db.sql.call_count, 2)
+
+    def test_validation_reutilise_les_references_meme_apres_recalage(self):
+        self.stock("CONS", 110)
+        self.achats = [frappe._dict(item_code="A", facture="F", posting_date="2026-01-02",
+                                    net_rate=20, conversion_factor=2)]
+        obt = [{"item_code": "A", "qty": 1}, {"item_code": "B", "qty": 1}]
+        doc = self.nouveau.return_value
+        doc.items, doc.flags = [], frappe._dict()
+        doc.update.side_effect = lambda champs: doc.__dict__.update(champs)
+        doc.get.side_effect = lambda cle: getattr(doc, cle)
+        doc.append.side_effect = lambda cle, l: doc.items.append(frappe._dict(l))
+
+        def valider_ecriture():
+            doc.items[0].basic_amount = 120  # coût réel du grand livre
+            TA.repack.stock_entry_validate(doc)
+
+        doc.insert.side_effect = doc.save.side_effect = doc.submit.side_effect = valider_ecriture
+        with patch.object(TA, "_assurer_type_ecriture", return_value="Repack"):
+            res = TA.valider(self.conso, obt, "M", posting_date="2026-01-02")
+        self.assertEqual(res["total_obtenu"], 120)
+        self.assertEqual([d.basic_rate for d in doc.items[1:]], [10, 110])
+        self.assertEqual(self.db.sql.call_count, 4)  # stocks, articles, factures et liste, une fois chacun
+        doc.submit.assert_called_once()
 
 
 class TestEntrepotParLigne(unittest.TestCase):
@@ -199,6 +334,7 @@ class TestModeles(unittest.TestCase):
     """Modèle unitaire enregistré puis appliqué × N."""
 
     def test_multiplier(self):
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
         self.assertEqual(TA.multiplier_lignes([{"item_code": "A", "qty": 1}, {"item_code": "B", "qty": 2.5, "warehouse": "Hall - A&S"}], 3),
                          [{"item_code": "A", "qty": 3.0, "warehouse": None}, {"item_code": "B", "qty": 7.5, "warehouse": "Hall - A&S"}])
         self.assertEqual(TA.multiplier_lignes([{"item_code": "A", "qty": 1}], 0), [{"item_code": "A", "qty": 1.0, "warehouse": None}])

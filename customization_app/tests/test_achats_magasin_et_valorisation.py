@@ -5,6 +5,9 @@ from __future__ import annotations
 import inspect
 import os
 import unittest
+from unittest.mock import Mock, patch
+
+import frappe
 
 from customization_app import achats_magasin as A, marge_minimale as M, stock_reconditionnement as R
 
@@ -65,6 +68,61 @@ class TestReconditionnement(unittest.TestCase):
     def test_un_reconditionnement_sain_passe(self):
         sorties = [{"item_code": "AP-BF-TDS2-5-1500GPD", "qty": 1, "basic_rate": 1224.474, "is_finished_item": 1}]
         self.assertEqual(R.anomalies_repack(sorties, lambda c: 0.0, valeur_consommee=1224.474), [])
+
+
+class TestReferencesRepack(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
+        self.db = self.enterContext(patch.object(frappe, "db", Mock()))
+
+    def test_stock_de_la_ligne_puis_moyenne_des_seuls_stocks_positifs(self):
+        self.db.sql.return_value = [
+            frappe._dict(item_code="A", warehouse=w, actual_qty=q, valuation_rate=t, stock_value=q * t)
+            for w, q, t in [("Hall - AS", 1, 4), ("Magasin", 3, 8), ("Vide", 0, 620), ("Négatif", -2, 50)]
+        ]
+        refs = R._valo({("A", w) for w in ["Hall - AS", "Vide", "Négatif", "Autre"]})
+        self.assertEqual(refs["A", "Hall - AS"], (4, "stock Hall"))
+        for w in ["Vide", "Négatif", "Autre"]:
+            self.assertEqual(refs["A", w], (7, "moyenne"))
+        self.db.sql.assert_called_once()
+
+    def test_achats_par_lot_conversion_et_repli_sur_la_liste(self):
+        self.db.sql.side_effect = [
+            [frappe._dict(item_code="A", warehouse="W", actual_qty=0, valuation_rate=999, stock_value=0)],
+            [frappe._dict(item_code="A", facture="ACC-PINV-1", posting_date="2024-04-07",
+                          net_rate=480.17, conversion_factor=10)],
+            [frappe._dict(item_code="B", price_list_rate=12), frappe._dict(item_code="B", price_list_rate=9)],
+        ]
+        refs = R._valo({("A", "W"), ("A", "X"), ("B", "W"), ("C", "W")})
+        self.assertEqual(refs["A", "W"], (48.017, "achat ACC-PINV-1 du 07/04/2024"))
+        self.assertEqual(refs["A", "W"], refs["A", "X"])
+        self.assertEqual(refs["B", "W"], (12, "Achat standard"))
+        self.assertEqual(refs["C", "W"], (0, ""))
+        self.assertEqual(self.db.sql.call_count, 3)
+        self.assertEqual(set(self.db.sql.call_args.args[1]["codes"]), {"B", "C"})
+
+    def test_formulaire_standard_signale_la_facture_sans_changer_les_seuils(self):
+        self.db.sql.side_effect = [
+            [], [frappe._dict(item_code="PO-400", facture="ACC-PINV-2", posting_date="2024-04-07",
+                              net_rate=48.017, conversion_factor=1)],
+        ]
+        ligne = frappe._dict(item_code="PO-400", t_warehouse="Hall", qty=2, basic_rate=620.761,
+                             is_finished_item=1, set_basic_rate_manually=1)
+        doc = frappe._dict(purpose="Repack", items=[ligne])
+        with patch.object(frappe, "throw") as refus:
+            R.stock_entry_validate(doc)
+        refus.assert_called_once()
+        message = refus.call_args.args[0]
+        for detail in ("PO-400", "620.761", "48.017", "achat ACC-PINV-2 du 07/04/2024", "plus de 3 fois"):
+            self.assertIn(detail, message)
+        self.assertEqual(self.db.sql.call_count, 2)
+
+    def test_seuils_et_source_de_la_ligne(self):
+        ligne = dict(item_code="A", taux_ref=5, source_ref="Achat standard", qty=2, basic_rate=15)
+        self.assertEqual(R.anomalies_repack([ligne]), [])  # exactement trois fois
+        self.assertEqual(R.anomalies_repack([dict(ligne, qty=1, basic_rate=24.99)]), [])
+        alertes = R.anomalies_repack([dict(ligne, qty=1, basic_rate=25)])
+        self.assertIn("Achat standard", alertes[0])
 
 
 class TestValorisationMoyenne(unittest.TestCase):
