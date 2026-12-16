@@ -44,10 +44,17 @@ class TestLigneApercu(unittest.TestCase):
         self.assertEqual(A.ligne_apercu(fiche, {**ligne, "prix_ttc_promo": "8.5"})["prix_promo"], 8.5)
         self.assertIsNone(A.ligne_apercu(fiche, {**ligne, "prix_ttc_promo": ""})["prix_promo"])
 
-    def test_articles_pour_promotions(self):
-        # la forme que lit le Server Script « gener_list_prix » : le prix est celui de la liste, TTC
-        self.assertEqual(A.articles_pour_promotions([{"item_code": "A", "item_group": "G", "prix_ttc": 10.0, "image": "x"}]),
-                         [{"item_code": "A", "item_group": "G", "price": 10.0}])
+    def test_apercu_et_promotion_prennent_les_memes_paliers(self):
+        from unittest.mock import patch
+        fiche = dict(item_code="A", item_group="G", prix_ttc=33, prix_ht=27.731, tva=19, item_name="A",
+                     stock_uom="U", brand="", remises_quantite=[dict(min_qty=10, pct=5, regle="R")])
+        with patch.object(A, "_fiches", return_value=[fiche]):
+            c = A._calcul([dict(item_code="A", qte=30)], "Pro")
+        ligne = c["lignes"][0]
+        self.assertEqual(ligne["prix_ttc_promo"], "31.35")
+        self.assertEqual(ligne["custom_total_ttc"], "940.5")
+        self.assertEqual(ligne["custom_prochain_palier"], "")
+        self.assertEqual(c["promo_json"]["paliers_par_article"]["A"], fiche["remises_quantite"])
 
     def test_modele_et_rang_des_variantes(self):
         fiche = {"item_code": "V2", "item_name": "Art", "item_group": "G", "prix_ttc": 10.0, "modele": "M", "rang": 3}

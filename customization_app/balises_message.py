@@ -107,20 +107,38 @@ def jour(v) -> str | None:
     return "%s/%s/%s" % (texte[8:10], texte[5:7], texte[0:4])
 
 
-def texte_remises(paliers: list | None) -> str | None:
-    """[{min_qty, pct}, …] → « -5 % dès 3, -10 % dès 8, -15 % dès 15 ». Un seuil par quantité (la meilleure remise),
-    et seulement les seuils qui font gagner plus que le précédent. None s'il n'y a rien à annoncer. PURE."""
+def texte_remises(paliers: list | None, prix=100) -> str | None:
+    """Un seuil par quantité, seulement quand il fait gagner plus que le précédent."""
+    from customization_app.marge_minimale import prix_palier
+
     par_seuil = {}
     for p in paliers or []:
-        seuil, pct = float(p.get("min_qty") or 1), float(p.get("pct") or 0)
-        if pct > par_seuil.get(seuil, 0):
-            par_seuil[seuil] = pct
-    morceaux, mieux = [], 0.0
-    for seuil in sorted(par_seuil):
-        if par_seuil[seuil] > mieux:
-            mieux = par_seuil[seuil]
-            morceaux.append("-%s %% dès %s" % (taux(mieux), taux(seuil)))
+        seuil = float(p.get("min_qty") or 1)
+        essai = prix_palier(prix, p)
+        if seuil not in par_seuil or essai < par_seuil[seuil][0]:
+            par_seuil[seuil] = (essai, p)
+    morceaux, meilleur = [], prix or 0
+    for seuil, (essai, p) in sorted(par_seuil.items()):
+        if essai >= meilleur:
+            continue
+        meilleur = essai
+        if p.get("montant"):
+            texte = "-%s DT" % montant(p["montant"])
+        elif p.get("fixe"):
+            texte = "%s DT" % montant(p["fixe"])
+        else:
+            texte = "-%s %%" % taux(p["pct"])
+        morceaux.append("%s dès %s" % (texte, taux(seuil)))
     return ", ".join(morceaux) or None
+
+
+def prix_pour(prix, paliers, quantite):
+    """Le même palier que la liste du client, même si le seuil suivant est masqué."""
+    from booking_ristourne.catalogue_client import _palier_pour
+    from customization_app.marge_minimale import prix_palier
+
+    atteint, _ = _palier_pour(paliers, quantite, prix=prix)
+    return round(prix_palier(prix, atteint or {}), 3)
 
 
 def remise_pour(paliers: list | None, qte) -> float:
@@ -199,13 +217,18 @@ def _nom_article(code: str) -> str:
     return m[code]
 
 
-def _prix_liste(code: str, liste: str) -> float | None:
-    from booking_ristourne.catalogue_client import _prix
+def _fiche_tarif(code, liste):
+    from booking_ristourne.catalogue_client import _lignes_liste
 
-    m = _memoire("prix")
+    m = _memoire("fiches_tarif")
     if (liste, code) not in m:
-        m[(liste, code)] = _prix([code], liste).get(code)
-    return m[(liste, code)]
+        fiches = _lignes_liste([code], liste)
+        m[liste, code] = fiches[0] if fiches else {}
+    return m[liste, code]
+
+
+def _prix_liste(code: str, liste: str) -> float | None:
+    return _fiche_tarif(code, liste).get("prix_ttc")
 
 
 def _liste_du_client(client: str) -> str:
@@ -218,14 +241,7 @@ def _liste_du_client(client: str) -> str:
 
 
 def _paliers(code: str, liste: str) -> list:
-    """Les remises par quantité de l'article dans cette liste de prix : les règles de la fiche client."""
-    from booking_ristourne.catalogue_client import _remises_quantite
-
-    m = _memoire("paliers")
-    if (liste, code) not in m:
-        groupe = frappe.db.get_value("Item", code, "item_group")
-        m[(liste, code)] = _remises_quantite([{"item_code": code, "item_group": groupe}], liste).get(code) or []
-    return m[(liste, code)]
+    return _fiche_tarif(code, liste).get("remises_quantite") or []
 
 
 def _fonctions(client: str) -> dict:
@@ -259,7 +275,7 @@ def _fonctions(client: str) -> dict:
     def remises_quantite(code):
         code, liste = str(code), _liste_du_client(client)
         _nom_article(code)
-        texte = texte_remises(_paliers(code, liste))
+        texte = texte_remises(_paliers(code, liste), _prix_liste(code, liste))
         if not texte:
             raise ValeurAbsente(_("pas de remise par quantité sur {0} dans sa liste « {1} »").format(code, liste))
         return texte
@@ -276,7 +292,7 @@ def _fonctions(client: str) -> dict:
         p = _prix_liste(code, liste)
         if not p:
             raise ValeurAbsente(_("pas de prix pour {0} dans sa liste « {1} »").format(code, liste))
-        return montant(round(p * (1 - remise_pour(_paliers(code, liste), quantite) / 100.0), 3))
+        return montant(prix_pour(p, _paliers(code, liste), quantite))
 
     return {"article": article, "prix": prix, "prix_public": prix_public, "remise": remise,
             "remises_quantite": remises_quantite, "prix_quantite": prix_quantite}
@@ -362,7 +378,7 @@ def exemple_article(article: str, quantite=None) -> dict:
         paliers = _paliers(article, liste)
         r = remise_sur_public(p, public) if liste != LISTE_PUBLIQUE else None
         lignes.append({"liste": liste, "prix": montant(p) if p else None, "remise": taux(r) if r else None,
-                       "remises_quantite": texte_remises(paliers),
-                       "prix_quantite": montant(round(p * (1 - remise_pour(paliers, quantite) / 100.0), 3))
+                       "remises_quantite": texte_remises(paliers, p),
+                       "prix_quantite": montant(prix_pour(p, paliers, quantite))
                        if p and quantite > 0 else None})
     return {"article": article, "nom": nom, "quantite": quantite or None, "lignes": lignes}

@@ -121,7 +121,11 @@ def arrondir_sup(v: float, pas: float = 0.0, decimales: int = 3) -> float:
     redescend jamais sous le plancher."""
     pas = flt(pas)
     if pas > 0:
-        return flt(math.ceil(flt(v) / pas - 1e-9) * pas, decimales)
+        multiple = math.ceil(flt(v) / pas - 1e-9)
+        # Un pas exprimable en millimes donne un multiple exact, sans lecture des réglages Frappe.
+        if pas == round(pas, decimales):
+            return multiple * round(pas * 10 ** decimales) / 10 ** decimales
+        return flt(multiple * pas, decimales)
     f = 10 ** decimales
     return math.ceil(flt(v) * f - 1e-9) / f
 
@@ -246,6 +250,10 @@ def _cout_article(item_code: str, warehouse: str | None, source: str) -> float:
     if not valo:
         valo = flt(frappe.db.get_value("Item", item_code, "valuation_rate"))
     achat = flt(frappe.db.get_value("Item", item_code, "last_purchase_rate"))
+    return _choisir_cout(valo, achat, source)
+
+
+def _choisir_cout(valo, achat, source):
     ordre = (achat, valo) if source == SOURCE_ACHAT else (valo, achat)
     return next((c for c in ordre if c > 0), 0.0)
 
@@ -549,3 +557,112 @@ def etat_commande(name: str, doctype: str = "Sales Order") -> dict:
     lignes = frappe.get_all(doctype + " Item", filters={"parent": name, CHAMP_FLAG: 1},
                             fields=["name", "idx", "item_code", "item_name", "rate", CHAMP_AVANT])
     return {"taux": r.get("taux"), "actif": r.get("actif"), "lignes": lignes}
+
+
+# ----------------------------------------------------------------- affichage, sans toucher à la commande
+
+def prix_palier(prix_ttc, palier):
+    """Chaque palier porte sur le tarif d'origine, jamais sur un prix déjà relevé ou remisé."""
+    if palier.get("fixe"):
+        return flt(palier["fixe"])
+    if palier.get("montant"):
+        return max(0.0, flt(prix_ttc) - flt(palier["montant"]))
+    return flt(prix_ttc) * (1 - flt(palier.get("pct")) / 100)
+
+
+def prix_affichables(article, liste, prix_ttc, tva, cout_ht, paliers, r, *, groupe=None, decimales=None):
+    """PURE. Paliers de cette liste et de cet article, y compris les règles mixtes.
+
+    Le seuil est exact. Seul un prix de base insuffisant est relevé au pas de la commande.
+    Si la destination arrondit (WooCommerce), vérifier aussi le montant réellement envoyé.
+    Les diagnostics restent internes au rapport, ne jamais renvoyer ce dict au client.
+    """
+    resultat = dict(article=article, liste=liste, prix_ttc=prix_ttc, releve=False,
+                    paliers=list(paliers or []), caches=[], marge_base=None, plancher=None)
+    if (not r.get("actif") or flt(prix_ttc) <= 0 or flt(cout_ht) <= 0
+            or groupe in (r.get("groupes_exclus") or ())):
+        return resultat
+    facteur = 1 + flt(tva) / 100
+    seuil = plancher_ht(cout_ht, r["taux"], r["base"]) * facteur
+    resultat["marge_base"] = marge(flt(prix_ttc) / facteur, cout_ht, r["base"])
+    resultat["plancher"] = plancher_ttc(cout_ht, facteur, r)
+    if flt(prix_ttc) + 1e-9 < seuil:
+        resultat.update(prix_ttc=resultat["plancher"], releve=True)
+    visibles = []
+    for p in resultat["paliers"]:
+        prix = prix_palier(prix_ttc, p)
+        transmis = round(prix, decimales) if decimales is not None else prix
+        if min(prix, transmis) + 1e-9 >= seuil:
+            visibles.append(p)
+        else:
+            resultat["caches"].append(dict(p, prix=transmis, marge=marge(transmis / facteur, cout_ht, r["base"])))
+    resultat["paliers"] = visibles
+    return resultat
+
+
+def cout_ensemble(composants, cout):
+    """Pour une unité de l'ensemble, sans deviner le prix d'un composant manquant."""
+    total = 0.0
+    for code, quantite in composants:
+        part = flt(cout(code)) * flt(quantite)
+        if part <= 0:
+            return 0.0
+        total += part
+    return total
+
+
+class Affichage:
+    """Réglage et coûts en lecture seule, partagés entre les listes d'un même calcul.
+
+    En catalogue il n'y a pas d'entrepôt de ligne. Comme _cout_article(code, None, source),
+    on utilise les Bin uniquement pour la moyenne pondérée. Lecture par lot, y compris les packs.
+    """
+
+    def __init__(self, codes, r=None):
+        self.r = r if r is not None else reglage()
+        self.couts = {}
+        self.composants = {}
+        self.articles = {}
+        self.conversions = {}
+        codes = set(codes)
+        if not codes or not self.r.get("actif"):
+            return
+        a_lire = codes
+        while a_lire:
+            for ligne in frappe.db.sql("""
+                SELECT b.new_item_code AS article, c.item_code, c.qty
+                FROM `tabProduct Bundle` b JOIN `tabProduct Bundle Item` c ON c.parent=b.name
+                WHERE b.disabled=0 AND b.new_item_code IN %(codes)s
+            """, {"codes": tuple(a_lire)}, as_dict=True):
+                self.composants.setdefault(ligne.article, []).append((ligne.item_code, ligne.qty))
+            a_lire = {c for a in a_lire for c, _ in self.composants.get(a, [])} - codes
+            codes.update(a_lire)
+        self.articles = {it.name: it for it in frappe.get_all(
+            "Item", filters={"name": ["in", list(codes)]},
+            fields=["name", "item_group", "is_stock_item", "stock_uom", "valuation_rate", "last_purchase_rate"])}
+        bins = {}
+        if self.r["source_cout"] == SOURCE_MOYENNE:
+            for b in frappe.get_all("Bin", filters={"item_code": ["in", list(codes)]},
+                                    fields=["item_code", "actual_qty", "stock_value"]):
+                bins.setdefault(b.item_code, []).append(b)
+        for code, it in self.articles.items():
+            if it.is_stock_item:
+                valo = moyenne_ponderee(bins.get(code)) or flt(it.valuation_rate)
+                self.couts[code] = _choisir_cout(valo, flt(it.last_purchase_rate), self.r["source_cout"])
+
+    def cout(self, code, uom=None):
+        if code not in self.couts:
+            self.couts[code] = 0.0  # une référence circulaire rend le coût inconnu
+            self.couts[code] = cout_ensemble(self.composants.get(code, []), self.cout)
+        it = self.articles.get(code)
+        if not uom or not it or it.stock_uom == uom:
+            return self.couts[code]
+        if (code, uom) not in self.conversions:
+            self.conversions[code, uom] = flt(frappe.db.get_value(
+                "UOM Conversion Detail", {"parent": code, "parenttype": "Item", "uom": uom}, "conversion_factor"))
+        return self.couts[code] * self.conversions[code, uom]
+
+    def prix(self, article, liste, prix_ttc, tva, paliers=(), *, uom=None, decimales=None):
+        groupe = (self.articles.get(article) or {}).get("item_group")
+        return prix_affichables(article, liste, prix_ttc, tva, self.cout(article, uom), paliers, self.r,
+                                groupe=groupe, decimales=decimales)

@@ -73,6 +73,25 @@ class TestRemises(unittest.TestCase):
         self.assertEqual(BM.remise_pour(PALIERS, 500), 15.0)
         self.assertEqual(BM.remise_pour([], 10), 0.0)
 
+    def test_montant_et_pourcentage_au_meme_seuil(self):
+        paliers = [dict(min_qty=10, pct=5), dict(min_qty=10, montant=2)]
+        self.assertEqual(BM.texte_remises(paliers, 33), "-2 DT dès 10")
+        self.assertEqual(BM.prix_pour(33, paliers, 10), 31)
+
+    def test_seule_la_fiche_filtree_est_annoncee(self):
+        from unittest.mock import patch
+        from booking_ristourne import catalogue_client as C
+
+        fiche = {"prix_ttc": 33, "remises_quantite": [dict(min_qty=10, max_qty=29, pct=5)]}
+        with patch.object(C, "_lignes_liste", return_value=[fiche]) as lire, \
+                patch.object(BM, "_memoire", return_value={}), patch.object(BM, "_nom_article"), \
+                patch.object(BM, "_liste_du_client", return_value="Pro"):
+            fonctions = BM._fonctions("C")
+            self.assertEqual(fonctions["prix"]("A"), "33")
+            self.assertEqual(fonctions["remises_quantite"]("A"), "-5 % dès 10")
+            self.assertEqual(fonctions["prix_quantite"]("A", 30), "31,350")
+            lire.assert_called_once_with(["A"], "Pro")
+
     def test_la_remise_du_client_sur_le_prix_public(self):
         self.assertEqual(BM.remise_sur_public(95, 120), 20.8)
         self.assertIsNone(BM.remise_sur_public(120, 120))        # même prix : pas de remise à annoncer
