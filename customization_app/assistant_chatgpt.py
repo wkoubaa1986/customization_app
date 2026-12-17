@@ -130,12 +130,15 @@ def _mots(texte: str, colonnes: list[str]) -> tuple[str, list]:
 def moi():
     """Qui parle, et ce que l'assistant sait faire."""
     _acces()
+    from customization_app.cloture_lecture import identite
     return {"utilisateur": frappe.session.user, "societe": CD.COMPANY, "aujourd_hui": nowdate(), "plafond_dt": PLAFOND_DT,
+            "site": frappe.local.site, "cloture": identite(),
             "modes_de_paiement": list(MODES),
             "verrou": bool(frappe.conf.get("assistant_chatgpt_code")),
             "actions": ["deverrouiller", "comptes_de_charge", "chercher_fournisseur", "chercher_client", "stock_article", "saisir_depense", "mes_saisies",
                         "saisir_depense_euros", "banques", "verser_en_banque", "valider_ecriture", "annuler_ecriture", "corriger_ecriture",
-                        "rendez_vous", "creneaux_rendez_vous", "creer_rendez_vous", "deplacer_rendez_vous", "annuler_rendez_vous"]}
+                        "rendez_vous", "creneaux_rendez_vous", "creer_rendez_vous", "deplacer_rendez_vous", "annuler_rendez_vous",
+                        *OUTILS_CLOTURE]}
 
 
 @frappe.whitelist()
@@ -766,6 +769,34 @@ OUTILS = {
 }
 
 
+def rapport_cloture(mois):
+    from customization_app.cloture_lecture import rapport
+    return rapport(mois)
+
+
+def detail_cloture(mois, rubrique, page=1, taille=25):
+    from customization_app.cloture_lecture import rapport
+    return rapport(mois, rubrique, page, taille)
+
+
+# MCP de gestion uniquement. Ni méthode REST publique, ni extension du catalogue Articles.
+from customization_app.cloture_analyse import RUBRIQUES
+
+_MOIS = ["string", "Mois clos AAAA-MM. Pour la clôture mensuelle, prendre moi.cloture.mois_precedent.",
+         {"pattern": "^[0-9]{4}-(0[1-9]|1[0-2])$"}]
+OUTILS_CLOTURE = {
+    "rapport_cloture": ("Lire la synthèse de clôture comptable, les anomalies et les limites des preuves. "
+                         "Diagnostic 0,5 indicatif hors mensuels. Aucune génération ni envoi.",
+                         {"mois": _MOIS}, False, ["mois"]),
+    "detail_cloture": ("Lire les références d'une rubrique de clôture. Suivre suivante jusqu'à null.", {
+        "mois": _MOIS, "rubrique": ["string", "Rubrique du rapport", {"enum": list(RUBRIQUES)}],
+        "page": ["integer", "Première page 1", {"minimum": 1, "maximum": 100000}],
+        "taille": ["integer", "25 lignes par défaut", {"minimum": 1, "maximum": 50}],
+    }, False, ["mois", "rubrique"]),
+}
+OUTILS.update(OUTILS_CLOTURE)
+
+
 def _op(fn: str, summary: str, params: dict, post: bool = False, requis: list | None = None) -> dict:
     props = {k: {"type": v[0], "description": v[1]} for k, v in params.items()}
     if post:
@@ -787,7 +818,8 @@ def schema_openapi(serveur: str) -> dict:
         "info": {"title": "Aqua World ERP — assistant", "version": "1.1.0",
                  "description": "Actions étroites sur ERPNext d'Aqua World & Servicing : dépenses, versements, comptes de charge, fournisseurs, clients, stock, rendez-vous."},
         "servers": [{"url": serveur}],
-        "paths": {base + nom: _op(nom, resume, params, post, requis) for nom, (resume, params, post, requis) in OUTILS.items()},
+        "paths": {base + nom: _op(nom, resume, params, post, requis)
+                  for nom, (resume, params, post, requis) in OUTILS.items() if nom not in OUTILS_CLOTURE},
         "components": {"securitySchemes": {"cleApi": {"type": "apiKey", "in": "header", "name": "Authorization",
                                                        "description": "token <clé>:<secret> de l'utilisateur assistant"}}},
         "security": [{"cleApi": []}],
@@ -802,6 +834,9 @@ def outils_mcp(outils: dict | None = None) -> list[dict]:
         props = {k: dict({"type": v[0], "description": v[1]}, **(v[2] if len(v) > 2 else {})) for k, v in params.items()}
         out.append({"name": nom, "description": resume,
                     "inputSchema": {"type": "object", "properties": props, "required": list(params) if requis is None else requis}})
+        if nom in OUTILS_CLOTURE:
+            out[-1]["annotations"] = {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False}
+            out[-1]["inputSchema"]["additionalProperties"] = False
     return out
 
 
