@@ -30,6 +30,14 @@ def _interdit(*a, **k):
     raise AssertionError("envoi réel tenté pendant un essai")
 
 
+def _commandes_de_nuit(commandes=()):
+    def lire(cfg, de=None, a=None, commande=None, activation=None):
+        # Simuler des livraisons validées dès l’activation du suivi et relire des lignes neuves chaque nuit.
+        return [frappe._dict(c, livraison_creee_le=activation) for c in commandes]
+
+    return mock.patch.object(U, "commandes_a_traiter", lire)
+
+
 class _SansTrace(unittest.TestCase):
     def setUp(self):
         frappe.set_user("Administrator")
@@ -81,8 +89,11 @@ class _SansTrace(unittest.TestCase):
         (l'origine d'une devinette, sinon commande_vend_la_famille la garde)."""
         if not hasattr(self, "_libres"):
             couvertes = U.commandes_couvertes()
-            self._libres = [so for so in frappe.db.sql_list("select name from `tabSales Order` where docstatus = 1 order by creation desc limit 400")
-                            if so not in couvertes]
+            # La nuit relit le suivi sous verrou. Ne pas emprunter une commande déjà traitée ou présélectionnée.
+            libres = frappe.db.sql_list("""select name from `tabSales Order` where docstatus = 1
+                                          and ifnull(custom_suivi_entretien, '') = '' and ifnull(custom_appareils_entretien, '') = ''
+                                          order by creation desc limit 400""")
+            self._libres = [so for so in libres if so not in couvertes]
         choisies = [so for so in self._libres
                     if sans_famille is None or U.commande_vend_la_famille(so, sans_famille, self.fams, {}) is False][:n]
         if len(choisies) < n:
@@ -367,7 +378,7 @@ class TestPasDeSysteme(_SansTrace):
         commandes = [{"sales_order": so_machine, "customer": client, "delivery_date": getdate("2026-09-01"), "items": OSMOSEUR},
                      {"sales_order": so_cartouche, "customer": client, "delivery_date": getdate("2026-10-01"), "items": CHARBON},
                      {"sales_order": so_nouvelle, "customer": client, "delivery_date": getdate("2026-11-27"), "items": OSMOSEUR}]
-        with mock.patch.object(U, "commandes_a_traiter", lambda cfg, de=None, a=None: [frappe._dict(c) for c in commandes]), \
+        with _commandes_de_nuit(commandes), \
                 mock.patch.object(U, "prolonger_echeanciers_epuises", lambda *a, **k: 0), \
                 mock.patch.object(U, "requalifier_clients_silencieux", lambda *a, **k: 0):
             n1 = U.run_maintenance_planning()["summary"]
@@ -408,7 +419,7 @@ class TestPasDeSysteme(_SansTrace):
         def panne(*a, **k):
             raise RuntimeError("lecture en panne")
 
-        with mock.patch.object(U, "commandes_a_traiter", lambda cfg, de=None, a=None: []), \
+        with _commandes_de_nuit(), \
                 mock.patch.object(U, "prolonger_echeanciers_epuises", lambda *a, **k: 0), \
                 mock.patch.object(U, "requalifier_clients_silencieux", lambda *a, **k: 0), \
                 mock.patch.object(U, "clients_pas_de_systeme", panne):
@@ -514,7 +525,7 @@ class TestDevinetteApresAnnulation(_SansTrace):
 class TestDeuxNuits(_SansTrace):
     def _nuits(self, commandes, n, entre=None):
         out = []
-        with mock.patch.object(U, "commandes_a_traiter", lambda cfg, de=None, a=None: [frappe._dict(c) for c in commandes]), \
+        with _commandes_de_nuit(commandes), \
                 mock.patch.object(U, "prolonger_echeanciers_epuises", lambda *a, **k: 0), \
                 mock.patch.object(U, "requalifier_clients_silencieux", lambda *a, **k: 0):
             for i in range(n):
@@ -527,17 +538,23 @@ class TestDeuxNuits(_SansTrace):
         client = self.client("Non")
         so_machine, so_entretien, so_cartouche = self.commandes(3)
         commandes = [{"sales_order": so_machine, "customer": client, "delivery_date": getdate("2026-08-01"), "items": OSMOSEUR},
-                     {"sales_order": so_entretien, "customer": client, "delivery_date": getdate("2026-07-20"), "items": "M-E-OD"},
+                     {"sales_order": so_entretien, "customer": client, "delivery_date": getdate("2026-07-20"),
+                      "items": "M-E-OD", "quantites_livrees": {"M-E-OD": 1}},
                      {"sales_order": so_cartouche, "customer": client, "delivery_date": getdate("2026-11-01"), "items": CHARBON}]
         photos = []
         n1, n2 = self._nuits(commandes, 2, entre=lambda: photos.append(self.photo([client])))
         self.assertEqual((n1["new_ms_created"], n1["new_ms_non_interesses"]), (1, 1))
-        self.assertEqual(n1["achats_anterieurs"], 1)                       # l'entretien du 20/07 précède la machine du 01/08
-        self.assertEqual(n1["avances_evitees"], 1)                         # la cartouche du 01/11, visite en janvier/février
-        self.assertEqual(n2["new_ms_created"] + n2["updated_from_consumables"] + n2["guessed"], 0)
+        # L’entretien du 20/07 précède la machine du 01/08. La cartouche du 01/11 laisse une trace sans solder de visite.
+        self.assertEqual((n1["entretiens_a_controler"], n1["pieces_achetees"], n1["errors"]), (1, 1, 0))
+        self.assertEqual(frappe.db.get_value("Sales Order", so_entretien, "custom_suivi_entretien"), U.AP.CONTROLE)
+        self.assertEqual(frappe.db.get_value("Sales Order", so_cartouche, "custom_suivi_entretien"), U.AP.PIECES)
+        _, visites_faites, _ = photos[0]
+        self.assertFalse(visites_faites)
+        self.assertEqual((n2["new_ms_created"], n2["updated_from_consumables"], n2["guessed"], n2["errors"]), (0, 0, 0, 0))
+        self.assertEqual((n2["entretiens_a_controler"], n2["pieces_achetees"]), (0, 0))
         self.assertEqual(self.photo([client]), photos[0])
         self.assertEqual([s for s, _c in self.notes], ["nuit", "nuit"])
-        self.assertIn("avances_evitees", self.notes[0][1])
+        self.assertEqual(self.notes[0][1]["pieces_achetees"], 1)
 
     def test_trois_nuits_avec_des_annulations_sans_boucle(self):
         # Relecture du 26/11/2026 : la preuve de non-boucle doit contenir des ANNULATIONS — une devinette remplacée par la
@@ -559,7 +576,9 @@ class TestDeuxNuits(_SansTrace):
             photos.append(self.photo([oui, non, pro]))
 
         n1, n2, n3 = self._nuits(commandes, 3, entre=a_la_main)
-        self.assertEqual((n1["new_ms_created"], n1["guessed"], n1["devines_annules"], n1["new_ms_non_interesses"]), (2, 1, 1, 1))
+        # La cartouche crée une fiche supposée avec une trace de pièces, sans entretien soldé à sa naissance.
+        self.assertEqual((n1["new_ms_created"], n1["pieces_achetees"], n1["devines_annules"], n1["new_ms_non_interesses"]), (2, 1, 1, 1))
+        self.assertEqual((n1["guessed"], n1["errors"]), (0, 0))
         self.assertGreaterEqual(n1["cleanup"]["annules"], 1)
         self.assertEqual(frappe.db.get_value("Maintenance Schedule", ms_b2b.name, "docstatus"), 2)
         self.assertEqual(frappe.db.get_value("Maintenance Schedule", self.ms_de(so_conso), "docstatus"), 2)   # la devinette
@@ -581,7 +600,7 @@ class TestDeuxNuits(_SansTrace):
         def panne(*a, **k):
             raise RuntimeError("requête de prolongation en panne")
 
-        with mock.patch.object(U, "commandes_a_traiter", lambda cfg, de=None, a=None: commandes), \
+        with _commandes_de_nuit(commandes), \
                 mock.patch.object(U, "prolonger_echeanciers_epuises", panne), \
                 mock.patch.object(U, "requalifier_clients_silencieux", panne):
             s = U.run_maintenance_planning()["summary"]
@@ -590,7 +609,7 @@ class TestDeuxNuits(_SansTrace):
         self.assertEqual([x for x, _c in self.notes], ["nuit"])                    # et le compte rendu noté quand même
 
     def test_un_entonnoir_en_panne_n_arrete_pas_la_nuit(self):
-        with mock.patch.object(U, "commandes_a_traiter", lambda cfg, de=None, a=None: []), \
+        with _commandes_de_nuit(), \
                 mock.patch.object(U, "prolonger_echeanciers_epuises", lambda *a, **k: 0), \
                 mock.patch.object(U, "requalifier_clients_silencieux", lambda *a, **k: 0), \
                 mock.patch.object(U, "verify_data_base", lambda cfg=None: {"corriges": 0, "annules": 0, "supprimes": 0, "erreurs": 0}), \
