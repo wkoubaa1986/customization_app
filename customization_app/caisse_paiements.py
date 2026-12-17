@@ -102,6 +102,8 @@ def _instantanes(conditions, valeurs):
 
 def _jour_compte(p, caisse, jours, d1, d2, jour_commande=None):
     """Une écriture libre peut encore entrer par sa date de saisie si seul le jour comptable était fermé."""
+    if p.get("jour_reception"):
+        return jours.get((caisse, p["jour_reception"]))
     dates = {j for j in (p.get("date"), p.get("creation_date")) if j and d1 <= j <= d2}
     if not dates:
         dates = {jour_commande if jour_commande and d1 <= jour_commande <= d2 else d1}
@@ -113,7 +115,7 @@ def _meme_ligne(prise, mode, montant):
     return prise and prise["mode"] == mode and flt(prise["montant"], 3) == flt(montant, 3)
 
 
-def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None, *, figer=True):
+def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None, *, figer=True, lien_de=None):
     """Relire les prises enregistrées sans déplacer une pièce ni confondre une copie avec une nouvelle entrée.
 
     Au premier comptage et à la réouverture explicite, seules les écritures vivantes peuvent être verrouillées.
@@ -130,7 +132,8 @@ def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None, *
     jours = {(c["caisse"], c["date"]): c for c in instantanes.values()}
     noms = {p["name"] for e in employes for o in e["orders"] for p in o["payments"]}
     noms |= {p["name"] for p in anciens.get("paiements") or []}
-    lien_de = liens(noms)
+    if lien_de is None:
+        lien_de = liens(noms)
     a_leur_place = set()
 
     def retenir(p, caisse, jour_commande=None):

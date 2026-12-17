@@ -482,6 +482,7 @@ class ArgentLiquide {
         const echue = traite && !p.depose_le && p.date_piece && p.date_piece <= s.date;
         const chez = p.depose_le
           ? `🏦 ${__("à la banque depuis le {0}", [jour(p.depose_le)])}${p.bordereau ? `<div class="muet">${esc(p.bordereau)}</div>` : ""}`
+          : p.sans_caisse ? `⚠️ ${__("À vérifier · Sans caisse")}`
           : (p.chez_principal ? esc(p.chez) : `👤 ${esc(p.chez)}<div class="muet">${__("sa caisse n’est pas encore collectée")}</div>`);
         return `<tr${vieille ? ' class="vieille"' : ""}><td><b>${esc(p.numero || "—")}</b></td>
           <td>${esc(p.client)}</td>

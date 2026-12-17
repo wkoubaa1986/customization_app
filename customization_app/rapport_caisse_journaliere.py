@@ -427,7 +427,7 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
                 "part": flt(p.get("part"), 3),
                 "repartition": (repartition.get(p.get("name")) or {}).get("lignes") or [],
                 "non_affecte": flt((repartition.get(p.get("name")) or {}).get("non_affecte"), 3),
-                # Qui l'a saisi (16/12/2026) : la caisse reste celle du vendeur ou du technicien ; on le montre.
+                # L'auteur affiché peut être différent du technicien ou du détenteur au comptage.
                 "auteur": frappe.utils.get_fullname(p.get("owner")) if p.get("owner") else "",
                 "reference_no": p.get("reference_no") or "",
                 "link_type": p.get("link_type"),
@@ -470,40 +470,6 @@ def ne_de_la_validation(cree_le, valide_le, delai=DELAI_VALIDATION_S) -> bool:
     if not cree_le or not valide_le:
         return False
     return abs((cree_le - valide_le).total_seconds()) < delai
-
-
-def _techniciens_des_paiements_systeme(pes, owner_names, refs_by_pe) -> dict:
-    """{paiement: {caisse, tache}} pour les paiements créés par un compte sans caisse, au moment de la validation d'une
-    commande liée à une tâche. Ne regarde que ceux-là : presque toujours aucun (un seul cas du 05/10 au 27/11/2026)."""
-    from customization_app import caisse_collecte as CC
-
-    out = {}
-    for p in pes:
-        auteur = owner_names.get(p.owner) or p.owner
-        if auteur not in CC.CAISSES_TECHNIQUES and p.owner not in CC.CAISSES_TECHNIQUES:
-            continue
-        commande = next((r["name"] for r in refs_by_pe.get(p.name, []) if r["doctype"] == "Sales Order"), None)
-        if not commande:
-            continue
-        valide_le = frappe.db.sql(
-            """SELECT MIN(creation) FROM `tabVersion` WHERE ref_doctype = 'Sales Order' AND docname = %s
-               AND data LIKE %s""", (commande, '%"docstatus",0,1%'))[0][0]
-        cree_le = frappe.db.get_value("Payment Entry", p.name, "creation")
-        if not ne_de_la_validation(cree_le, valide_le):
-            continue
-        # La tâche de la commande : la dernière commencée au plus tard le jour du paiement, sinon la première.
-        taches = frappe.db.sql(
-            """SELECT t.name, e.employee_name, DATE(t.starts_on) AS jour FROM `tabTache de travail` t
-               JOIN `tabEmployee` e ON e.name = t.custom_choix_du_staff
-               WHERE t.commande_client = %s AND t.docstatus < 2 AND IFNULL(t.status, '') != 'Cancelled'
-               ORDER BY t.starts_on""", commande, as_dict=True)
-        if not taches:
-            continue
-        passees = [t for t in taches if t.jour and str(t.jour) <= str(p.posting_date)]
-        t = (passees or taches)[-1 if passees else 0]
-        if t.employee_name and t.employee_name not in CC.CAISSES_TECHNIQUES:
-            out[p.name] = {"caisse": t.employee_name, "tache": t.name}
-    return out
 
 
 def _paiements_anciennes_commandes(d1, d2, exclude_names):
@@ -584,15 +550,6 @@ def _paiements_anciennes_commandes(d1, d2, exclude_names):
     owners = {p.owner for p in pes}
     owner_names = {u.name: u.full_name for u in frappe.get_all(
         "User", filters={"name": ("in", list(owners))}, fields=["name", "full_name"])}
-    # VALIDÉ PAR LE SYSTÈME (27/11/2026) : le paiement né de la validation d'une commande sous un compte sans caisse
-    # (« ✅ Valider » de la fenêtre de clôture d'une tâche) va dans la caisse du technicien de la tâche.
-    # FILET : la caisse journalière ne doit pas dépendre de cette règle ; en cas d'échec, chacun garde ses paiements.
-    try:
-        techniciens = _techniciens_des_paiements_systeme(pes, owner_names, refs_by_pe)
-    except Exception:
-        frappe.log_error(title="Caisse : paiements validés par le système, calcul en échec", message=frappe.get_traceback())
-        techniciens = {}
-
     paiements, par_mode = [], {}
     for p in pes:
         # Une CORRECTION DE SAISIE exclue par l'utilisateur reste visible (et
@@ -607,10 +564,9 @@ def _paiements_anciennes_commandes(d1, d2, exclude_names):
             "creation_date": str(p.creation_date or ""),
             "antidate": bool(p.posting_date and p.creation_date
                              and str(p.posting_date) != str(p.creation_date)),
-            "saisi_par": caisse_du_paiement(owner_names.get(p.owner) or p.owner, techniciens.get(p.name)),
-            # Qui l'a réellement créé, et la tâche qui le range chez son technicien (None : rangé chez l'auteur).
+            "saisi_par": owner_names.get(p.owner) or p.owner,
+            # L'attribution commune aux deux chemins peut ensuite changer la caisse.
             "saisi_par_reel": owner_names.get(p.owner) or p.owner,
-            "tache_technicien": (techniciens.get(p.name) or {}).get("tache"),
             "customer": p.party,
             "customer_name": p.party_name or p.party,
             "mode": p.mode_of_payment or "",
@@ -868,29 +824,89 @@ def choisir_porteur(occurrences) -> int:
     return max(range(len(occurrences)), key=lambda i: (flt(occurrences[i].get("part")), -i))
 
 
-def une_ligne_par_piece(employes) -> None:
-    """Une pièce n'est comptée qu'une fois (audit n° 76, 16/12/2026) : avant, chaque commande réglée par le même
-    chèque le portait en entier — deux commandes dans la même caisse attendaient 2 × 1 700,500 pour un chèque, deux
-    caisses l'attendaient chacune. Le paiement reste sous la commande choisie (`choisir_porteur`) ; chez les autres, il
-    passe dans `paiements_ailleurs` (affiché, jamais compté), avec la commande et la caisse qui le comptent.
-    Modifie `employes` en place. Fonction pure."""
+def une_ligne_par_piece(employes, attributions=None):
+    """Conserver une seule ligne dans la caisse qui reçoit la pièce. Rendre à part les encaissements
+    sans vente dans cette caisse. Les commandes gardent leur part et leur état de règlement."""
+    hors_commandes = []
     vus = {}
     for e in employes:
         for o in e.get("orders") or []:
             for p in o.get("payments") or []:
                 vus.setdefault(p["name"], []).append((e, o, p))
-    for liste in vus.values():
-        if len(liste) < 2:
-            continue
-        i = choisir_porteur([{"employe": e.get("employe"), "sales_order": o.get("sales_order"), "part": p.get("part"),
-                              "auteur": p.get("auteur")} for e, o, p in liste])
-        e_porteur, o_porteur, _p = liste[i]
-        for j, (e, o, p) in enumerate(liste):
+    for nom, liste in vus.items():
+        decision = (attributions or {}).get(nom)
+        if decision is None:
+            i = choisir_porteur([{"employe": e["employe"], "part": p.get("part"), "auteur": p.get("auteur")}
+                                  for e, o, p in liste])
+            caisse = liste[i][0]["employe"]
+        else:
+            caisse = decision.get("caisse")
+            i = next((j for j, (e, _, _) in enumerate(liste) if caisse and e["employe"] == caisse), None)
+            _, o, p = liste[0]
+            if caisse and i is None and not p.get("hors_periode"):
+                hors_commandes.append(dict(p, saisi_par=caisse, saisi_par_reel=p.get("auteur"),
+                                            compte=decision.get("compte"), customer=o.get("customer"),
+                                            customer_name=o.get("customer"), pieces=p.get("repartition") or [],
+                                            vente_collegue=True, tache_technicien=decision.get("tache")))
+        sous = {"commande": liste[i][1].get("sales_order") if i is not None else None, "caisse": caisse}
+        if decision and decision.get("banque"):
+            sous["banque"] = True
+        for j, (_, o, p) in enumerate(liste):
             if j == i:
                 continue
             o["payments"] = [x for x in o["payments"] if x is not p]
-            o.setdefault("paiements_ailleurs", []).append(
-                dict(p, compte_sous={"commande": o_porteur.get("sales_order"), "caisse": e_porteur.get("employe")}))
+            o.setdefault("paiements_ailleurs", []).append(dict(p, compte_sous=sous))
+    return hors_commandes
+
+
+def _attribuer(employes, anciens, d1, d2):
+    """Décider avant tout filtre. Une prise existante garde la priorité sur la règle du jour."""
+    from customization_app import caisse_garde as G
+    from customization_app import caisse_paiements as CP
+
+    ventes = [p for e in employes for o in e["orders"] for p in o["payments"]]
+    lignes = ventes + anciens["paiements"]
+    liens = CP.liens([p["name"] for p in lignes])
+    libres = {p["name"] for p in lignes if p["name"] not in liens and not p.get("exclu")
+              and p["mode"] in CP.MODES_PHYSIQUES + G.MODES_BANQUE}
+    decisions = G.attributions(libres)
+    # Après le comptage, toutes les ventes d'une même pièce indiquent la caisse qui l'a vraiment prise,
+    # y compris quand aucune n'appartient à cette caisse.
+    for p in ventes:
+        lien = liens.get(p["name"])
+        if lien and p["mode"] in CP.MODES_PHYSIQUES:
+            decisions[p["name"]] = lien
+    a_verifier = {}
+    for p in lignes:
+        nom = p["name"]
+        decision = decisions.get(nom)
+        if not decision:
+            continue
+        # La saisie (celle de l'original pour une réémission) fait foi, même si la vente a été antidatée.
+        reception = decision.get("reception")
+        if reception:
+            p["jour_reception"] = reception
+            p["creation_date"] = reception
+            p["hors_periode"] = not _dans_periode(reception, d1, d2)
+            p["antidate"] = not p["hors_periode"] and not _dans_periode(p["date"], d1, d2)
+        if not decision.get("caisse") and not decision.get("banque") and not p.get("hors_periode"):
+            a_verifier[nom] = {"name": nom, "mode": p["mode"], "amount": p["amount"],
+                               "date": p.get("creation_date"), "motif": decision["motif"]}
+
+    retenus = []
+    for p in anciens["paiements"]:
+        nom = p["name"]
+        if nom in liens:
+            p["saisi_par"] = liens[nom]["caisse"]
+        elif nom in decisions:
+            decision = decisions[nom]
+            if not decision.get("caisse") or p.get("hors_periode"):
+                continue
+            p.update(saisi_par=decision["caisse"], tache_technicien=decision.get("tache"))
+        retenus.append(p)
+    retenus.extend(une_ligne_par_piece(employes, decisions))
+    anciens["paiements"] = retenus
+    return liens, list(a_verifier.values())
 
 
 def totaux_des_commandes(orders) -> dict:
@@ -1062,27 +1078,21 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
         processed_users.add(u.name)
         process(u.full_name, None, u.name)
 
-    # Un paiement qui règle plusieurs commandes du rapport : UNE ligne, sous une seule commande (16/12/2026).
-    une_ligne_par_piece(result_employees)
+    # Lire les deux chemins avant l'attribution : la caisse qui reçoit peut n'avoir aucune vente.
+    seen_pes = {p["name"] for e in result_employees for o in e["orders"] for p in o["payments"]}
+    anciens = _paiements_anciennes_commandes(start_date, end_date, seen_pes)
+    liens, a_verifier = _attribuer(result_employees, anciens, start_date, end_date)
     for e in result_employees:
         e["totaux_par_mode"] = totaux_des_commandes(e["orders"])
         e["total"] = total_encaisse(e["totaux_par_mode"])
         for m, v in e["totaux_par_mode"].items():
             grand_par_mode[m] = flt(grand_par_mode.get(m, 0)) + flt(v)
 
-    # paiements encaissés sur la période mais hors commandes du rapport
-    # (= règlements d'anciennes commandes à tracer dans la caisse du jour)
-    seen_pes = set()
-    for e in result_employees:
-        for o in e["orders"]:
-            for p in o["payments"]:
-                seen_pes.add(p["name"])
-    anciens = _paiements_anciennes_commandes(start_date, end_date, seen_pes)
     # Un paiement pris par une clôture ne compte QUE dans la caisse et le jour de celle-ci ; ceux qu'une clôture de
     # la période a repris (saisis après le comptage de leur jour) y apparaissent (25/11/2026, caisse_paiements).
     from customization_app.caisse_paiements import appliquer_clotures
     comptages = appliquer_clotures(result_employees, anciens, grand_par_mode, start_date, end_date, employe or None,
-                                    figer=figer)
+                                    figer=figer, lien_de=liens)
     # Une copie bancaire postérieure au comptage n'est pas une avance.
     for e in result_employees:
         for o in e["orders"]:
@@ -1101,8 +1111,7 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
         for e in result_employees:
             for m_, v_ in e["totaux_par_mode"].items():
                 grand_par_mode[m_] = flt(grand_par_mode.get(m_, 0)) + flt(v_)
-    # Le filtre par caisse s'applique aussi aux encaissements d'anciennes commandes :
-    # chacun est attribué à l'employé qui l'a SAISI.
+    # L'encaisseur peut n'avoir aucune commande dans la période.
     if garder:
         anciens["paiements"] = [p for p in anciens["paiements"]
                                 if garder(p.get("saisi_par") or "—")]
@@ -1115,9 +1124,7 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
         anciens["par_mode"] = par_mode_filtre
         anciens["total"] = total_encaisse(par_mode_filtre)
 
-    # Ces encaissements comptent dans le récap : chaque paiement est attribué
-    # à l'employé qui l'a SAISI, sous son mode de paiement (et entre donc dans
-    # les totaux par mode / total encaissé).
+    # Les encaissements sans commande dans cette caisse comptent aussi dans le récapitulatif.
     anciens_par_emp = {}
     for p in anciens["paiements"]:
         if not a_compter(p):
@@ -1175,8 +1182,13 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
     for l in depenses:
         depenses_par_mode[l["mode"]] = flt(depenses_par_mode.get(l["mode"], 0)) + l["montant"]
 
+    if a_verifier:
+        from customization_app.caisse_cloture import _est_direction
+        if restreint or not _est_direction():
+            a_verifier = []
     return {
         "periode": {"d1": start_date, "d2": end_date},
+        "a_verifier": a_verifier,
         "employe": employe or None,
         "employes": noms_disponibles,
         "employes_choisis": sorted(choix_multiple) if choix_multiple else ([employe] if employe and employe != "—" else []),

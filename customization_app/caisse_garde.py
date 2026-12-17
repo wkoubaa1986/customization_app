@@ -1,8 +1,7 @@
-"""Comparaison hors écran des réceptions physiques avec les comptages individuels (travaux 79 et 83).
+"""Attribution des réceptions physiques et comparaison avec les comptages (travaux 79, 83 et 88).
 
-À lancer côté serveur, en lecture seule. La règle proposée n'alimente aucun calcul de caisse. Elle prédit
-la première caisse et le premier jour disponible, sans connaître la prise du paiement. Un accord avec la
-clôture ne prouve ni la réception physique ni une éventuelle remise entre collègues.
+Le rapport n'attribue que les pièces libres. La comparaison prédit aussi la première caisse et le premier
+jour disponible des pièces déjà prises. Un accord ne prouve pas une remise entre collègues.
 """
 from collections import Counter, defaultdict
 from datetime import timedelta
@@ -19,11 +18,14 @@ from customization_app import rapport_caisse_journaliere as R
 from customization_app import reception_reglement as RR
 from customization_app.politique_paiement import PORTEFEUILLES
 
+MODES_BANQUE = ("Virement", "Carte de crédit")
 
-def prevoir(source, commandes, ventes, taches, auteurs, fermetures, *, transfert=False, compte_propre=None):
+
+def prevoir(source, commandes, ventes, taches, auteurs, fermetures, *, transfert=False, compte_propre=None,
+            validation=None):
     """Fonction pure. Les noms de caisse sont les mêmes que dans les clôtures. Aucune priorité d'itération.
 
-    ventes[commande] = {transaction_date, owner, creation, lignes (UID de l'échéancier)}.
+    ventes[commande] = {transaction_date, creation, lignes (UID de l'échéancier)}.
     taches[commande] = tâches avec leur caisse. fermetures[(caisse, jour ISO)] = heure de fin du comptage.
     """
     entree = get_datetime(source["creation"])
@@ -40,7 +42,11 @@ def prevoir(source, commandes, ventes, taches, auteurs, fermetures, *, transfert
         caisse, motif = compte_propre, "compte du sous-traitant"
     elif transfert or source.get("payment_type") == "Internal Transfer" or "Aramex" in (source.get("reference_no") or ""):
         motif = "réception"
+    elif validation:
+        caisse, motif = R.caisse_du_paiement(auteur, validation), "validation de tâche"
     elif echeancier:
+        # Le bouton dettes crée une pièce indépendante de l'échéancier, même quand une vente du jour
+        # figure dans ses références. Seul un règlement de la visite suit le technicien.
         connues = [t for t in taches.get(commande, ()) if t.get("creation")
                    and get_datetime(t["creation"]) <= entree and t.get("status") != "Cancelled"
                    and t.get("docstatus") != 2]
@@ -49,7 +55,7 @@ def prevoir(source, commandes, ventes, taches, auteurs, fermetures, *, transfert
             caisse = next(iter(possibles)) if len(possibles) == 1 else None
             motif = "visite" if caisse else "intervenant incertain"
         elif not connues and vente.get("transaction_date") and getdate(vente["transaction_date"]) == jour:
-            caisse, motif = auteurs.get(vente["owner"]), "vente"
+            motif = "vente magasin"
         else:
             motif = "avance ou autre jour"
     if not caisse:
@@ -129,36 +135,61 @@ def origine(pe, cycle, candidats):
 def _contexte(commandes):
     """Lire les caisses et les tâches sans passer par le filtre du rapport."""
     employes = frappe.get_all("Employee", filters={"company": R.COMPANY},
-                              fields=["name", "employee_name", "user_id", "custom_sous_traitant", "custom_compte_caisse"])
+                              fields=["name", "employee_name", "user_id", "custom_sous_traitant", "custom_compte_caisse",
+                                      "status", "relieving_date"])
     personnel = {e.name: e.employee_name for e in employes
-                 if e.name not in R.EXCLUS_EMPLOYES and e.name != R.ECONOMIQ_EMPLOYE}
-    auteurs = {u.name: u.full_name for u in frappe.get_all("User", filters={"user_type": "System User"},
-                                                         fields=["name", "full_name"])
-               if u.name not in R.EXCLUS_UTILISATEURS | {R.ECONOMIQ_UTILISATEUR, "Administrator", "Guest"}
-               and not u.name.endswith(R.DOMAINE_TECHNIQUE)}
-    auteurs.update({e.user_id: personnel[e.name] for e in employes if e.user_id in auteurs and e.name in personnel})
+                 if e.name not in R.EXCLUS_EMPLOYES and e.name != R.ECONOMIQ_EMPLOYE
+                 and e.user_id not in R.EXCLUS_UTILISATEURS}
+    users = frappe.get_all("User", filters={"enabled": 1, "user_type": "System User"}, fields=["name", "full_name"])
+    auteurs = caisses_des_auteurs(employes, personnel, users, R._avec_role_caisse(users))
     comptes = {e.custom_compte_caisse: personnel[e.name] for e in employes
                if e.name in personnel and e.custom_sous_traitant and e.custom_compte_caisse}
     ventes, taches = {}, defaultdict(list)
     if commandes:
         lot = (tuple(sorted(commandes)),)
-        for v in frappe.db.sql("SELECT name, creation, transaction_date, owner FROM `tabSales Order` WHERE name IN %s",
+        for v in frappe.db.sql("SELECT name, creation, transaction_date FROM `tabSales Order` WHERE name IN %s",
                                lot, as_dict=True):
             ventes[v.name] = dict(v, lignes=set())
         for s in frappe.db.sql("""SELECT parent, custom_row_uid FROM `tabPayment Schedule`
                                  WHERE parent IN %s""", lot, as_dict=True):
             if s.parent in ventes:
                 ventes[s.parent]["lignes"].add(s.custom_row_uid)
-        for t in frappe.db.sql("""SELECT commande_client, status, docstatus, custom_choix_du_staff, starts_on, creation
+        for t in frappe.db.sql("""SELECT name, commande_client, status, docstatus, custom_choix_du_staff, starts_on, creation
                                  FROM `tabTache de travail` WHERE commande_client IN %s""", lot, as_dict=True):
             taches[t.commande_client].append(dict(t, caisse=personnel.get(t.custom_choix_du_staff)))
-    return ventes, taches, auteurs, comptes
+    departs = {e.user_id: e.relieving_date for e in employes if e.status == "Left" and e.relieving_date}
+    return ventes, taches, auteurs, comptes, departs
 
 
-def _receptions(debut):
+def caisses_des_auteurs(employes, personnel, users, roles):
+    """Un compte technique, même doté de rôles, ne reçoit jamais de caisse par son nom affiché."""
+    exclus = R.EXCLUS_UTILISATEURS | {R.ECONOMIQ_UTILISATEUR, "Administrator", "Guest"}
+
+    def humain(user):
+        return user and user not in exclus and not user.lower().endswith(R.DOMAINE_TECHNIQUE)
+
+    fiches = {e.user_id for e in employes}
+    auteurs = {u.name: u.full_name for u in users if u.name in roles and u.name not in fiches and humain(u.name)}
+    par_compte = defaultdict(set)
+    for e in employes:
+        if e.name in personnel and humain(e.user_id) and e.status != "Inactive":
+            par_compte[e.user_id].add(personnel[e.name])
+    for user, caisses in par_compte.items():
+        if len(caisses) == 1:
+            auteurs[user] = next(iter(caisses))
+    return auteurs
+
+
+def _receptions(debut=None, *, noms=None):
     # Les copies créées après la fin de la période peuvent représenter des réceptions de la période.
     # Les liens de clôture et les montants comptés ne font pas partie de cette sélection.
-    return frappe.db.sql("""
+    if noms is None:
+        filtre = "(pe.creation >= %s OR pe.posting_date >= %s)"
+        valeurs = (CP.MODES_PHYSIQUES, debut, debut)
+    else:
+        filtre = "pe.name IN %s"
+        valeurs = (CP.MODES_PHYSIQUES + MODES_BANQUE, tuple(noms))
+    return frappe.db.sql(f"""
         SELECT pe.name, pe.company, pe.party, pe.party_type, pe.mode_of_payment, pe.paid_from, pe.paid_to,
                pe.creation, pe.owner, pe.posting_date, pe.reference_no, pe.reference_date, pe.payment_type,
                pe.paid_amount, pe.received_amount, pe.paid_from_account_currency, pe.paid_to_account_currency,
@@ -170,9 +201,9 @@ def _receptions(debut):
               AND i.name=COALESCE(NULLIF(pe.custom_impaye_origine,''),pe.reference_no)
               AND i.docstatus=1 AND i.party_type='Customer' AND i.company=pe.company
         WHERE pe.docstatus=1 AND pe.company=%s AND pe.mode_of_payment IN %s AND IFNULL(pe.custom_exclu_caisse,0)=0
-          AND (pe.creation >= %s OR pe.posting_date >= %s)
-          AND ((pe.payment_type='Receive' AND pe.party_type='Customer') OR i.name IS NOT NULL)
-        """, (RR.IMPAYES, R.COMPANY, CP.MODES_PHYSIQUES, debut, debut), as_dict=True)
+          AND {filtre}
+          AND (pe.payment_type='Receive' OR i.name IS NOT NULL)
+        """, (RR.IMPAYES, R.COMPANY, *valeurs), as_dict=True)
 
 
 def _commandes(repartition):
@@ -207,11 +238,72 @@ def _pieces_aramex(lignes, cles):
             p.update(portions=noms, montant_piece=total)
 
 
-def _previsions(paiements, fermetures):
+def _validations(sources, commandes, taches):
+    """Bouton Valider sous compte système, y compris le lendemain (08643). Une seule commande prouvée."""
+    candidats = {}
+    for nom, source in sources.items():
+        if not source or len(commandes[nom]) != 1:
+            continue
+        user = source.get("owner") or ""
+        if user == "Administrator" or user.lower().endswith(R.DOMAINE_TECHNIQUE):
+            candidats[nom] = next(iter(commandes[nom]))
+    if not candidats:
+        return {}
+    moments = dict(frappe.db.sql("""
+        SELECT docname, MIN(creation) FROM `tabVersion`
+        WHERE ref_doctype='Sales Order' AND docname IN %s AND data LIKE %s GROUP BY docname""",
+        (tuple(set(candidats.values())), '%"docstatus",0,1%')))
+    out = {}
+    for nom, commande in candidats.items():
+        source = sources[nom]
+        entree = get_datetime(source["creation"])
+        if not moments.get(commande) or not R.ne_de_la_validation(entree, get_datetime(moments[commande])):
+            continue
+        visites = [t for t in taches.get(commande, ()) if t.get("starts_on") and t.get("status") != "Cancelled"
+                   and t.get("docstatus") != 2 and t.get("creation") and get_datetime(t["creation"]) <= entree]
+        if not visites:
+            continue
+        dates = {get_datetime(t["starts_on"]) for t in visites}
+        jour = getdate(source.get("posting_date") or entree)
+        choix = max((d for d in dates if d.date() <= jour), default=min(dates))
+        retenues = [t for t in visites if get_datetime(t["starts_on"]) == choix]
+        if len(retenues) == 1 and retenues[0]["caisse"]:
+            out[nom] = {"caisse": retenues[0]["caisse"], "tache": retenues[0]["name"]}
+    return out
+
+
+def _tiroir(compte):
+    return compte in PORTEFEUILLES or (compte or "").startswith(("Espèces", "Chèques - ", "Traite Bancaire - "))
+
+
+def attributions(noms):
+    """Décisions du rapport, par pièce libre, sans emprunter la caisse d'une vente ou d'une clôture."""
+    if not noms:
+        return {}
+    from customization_app.avoir_client import COMPTES_PARTENAIRE
+
+    paiements = _receptions(noms=noms)
+    decisions, physiques = {}, []
+    for p in paiements:
+        if p.paid_to in COMPTES_PARTENAIRE:
+            continue
+        if p.mode_of_payment in MODES_BANQUE:
+            decisions[p.name] = {"banque": True}
+        else:
+            physiques.append(p)
+    if physiques:
+        # La comparaison historique peut remonter un versement en banque à sa réception. Une copie
+        # bancaire libre ne doit jamais recréer une entrée de caisse dans le rapport courant.
+        decisions.update({p["name"]: p for p in _previsions(physiques, {}, rapport=True)})
+    return decisions
+
+
+def _previsions(paiements, fermetures, *, rapport=False):
     sources = _sources(paiements)
     repartitions = R._repartitions([p.name for p in paiements])
     commandes = {p.name: _commandes(repartitions.get(p.name)) for p in paiements}
-    ventes, taches, auteurs, comptes = _contexte(set().union(*commandes.values()))
+    ventes, taches, auteurs, comptes, departs = _contexte(set().union(*commandes.values()))
+    validations = _validations(sources, commandes, taches)
     # La trace de transfert existe déjà sur la nouvelle réception. Ne pas utiliser la caisse de l'ancienne vente.
     noms = tuple(p["name"] for p in sources.values() if p)
     transferts = {r[0] for r in frappe.db.sql("""SELECT reference_name FROM `tabComment`
@@ -223,18 +315,31 @@ def _previsions(paiements, fermetures):
         source = sources[p.name]
         ligne = {"name": p.name, "mode": p.mode_of_payment, "montant": flt(p.paid_amount, 3),
                  "date_comptable": str(p.posting_date), "saisie": HIST.jour(p.creation)}
-        if _redepot(p):
+        if rapport:
+            if not _tiroir(p.paid_to) and p.paid_to not in comptes:
+                out.append(dict(ligne, banque=True))
+                continue
+            ligne["compte"] = p.paid_to
+        if not rapport and _redepot(p):
             continue
         if not source:
             out.append(dict(ligne, motif="origine à vérifier", caisse=None, jour=None))
             continue
         compte = source.get("paid_to") or ""
-        if compte not in comptes and compte not in PORTEFEUILLES and not compte.startswith("Espèces"):
+        if compte not in comptes and not _tiroir(compte):
+            if rapport:
+                out.append(dict(ligne, motif="origine à vérifier", caisse=None, jour=None))
             continue
         if p.mode_of_payment in PP.MODE_DU_TYPE.values() and "Aramex" in (p.reference_no or ""):
             aramex.append(p.name)
-        decision = prevoir(source, commandes[p.name], ventes, taches, auteurs, fermetures,
-                           transfert=source["name"] in transferts, compte_propre=comptes.get(compte))
+        depart = departs.get(source.get("owner"))
+        eligible = not depart or getdate(source["creation"]) <= getdate(depart)
+        validation = validations.get(p.name)
+        decision = prevoir(source, commandes[p.name], ventes, taches, auteurs if eligible else {}, fermetures,
+                           transfert=source["name"] in transferts, compte_propre=comptes.get(compte),
+                           validation=validation)
+        if decision["motif"] == "validation de tâche":
+            decision["tache"] = validation["tache"]
         out.append(dict(ligne, **decision, origine=source["name"], reception=HIST.jour(source["creation"])))
     _pieces_aramex(out, PP._cles_aramex(aramex))
     return out

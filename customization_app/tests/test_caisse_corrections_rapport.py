@@ -32,6 +32,7 @@ class TestTotaux(unittest.TestCase):
                 patch.object(R, "_depenses_caisse", return_value=[]), patch.object(CP, "_champ_existe", return_value=False), \
                 patch.object(R, "_unbilled_sos", return_value=[dict(name="SO")]), \
                 patch.object(R, "_paiements_anciennes_commandes", return_value={"paiements": []}), \
+                patch("customization_app.caisse_garde.attributions", return_value={}), \
                 patch.object(R, "_links", return_value=([], [], pes)), patch.object(R, "_repartitions", return_value={}):
             return R.get_data(JOUR, JOUR, "A")
 

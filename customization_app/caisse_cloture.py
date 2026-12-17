@@ -1809,6 +1809,8 @@ def _html_instantane(doc, data, rap=None):
     anciens_par_caisse = {}
     titre_anciens = ("Anciennes commandes et paiements du comptage"
                      if any(c["figes"] for c in data.get("comptages") or []) else "Paiements sur anciennes commandes")
+    if any(p.get("vente_collegue") for p in (data.get("anciens") or {}).get("paiements") or []):
+        titre_anciens = "Paiements hors des commandes de cette caisse"
     for p in (data.get("anciens") or {}).get("paiements") or []:
         if not a_compter(p):
             continue

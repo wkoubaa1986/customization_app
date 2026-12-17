@@ -554,7 +554,7 @@ def resume_activite(act):
     if act.get("commandes"):
         bouts.append("%s commande(s)" % act["commandes"])
     if act.get("anciens"):
-        bouts.append("%s paiement(s) d'anciennes commandes" % act["anciens"])
+        bouts.append("%s paiement(s) hors des commandes de cette caisse" % act["anciens"])
     if act.get("nb_depenses"):
         bouts.append("%s dépense(s) %s DT" % (act["nb_depenses"], CL._fmt_montant(act.get("depenses"))))
     return " · ".join(bouts) or "aucune action"

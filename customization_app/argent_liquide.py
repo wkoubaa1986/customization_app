@@ -522,6 +522,8 @@ def _portefeuille(jour, cfg):
     l'encaissement) : pour une date passée, ce sont les pièces d'AUJOURD'HUI déjà reçues ce jour-là.
     Une pièce sur un bordereau de remise (ou marquée « remise en banque ») est à la banque, en attente du crédit."""
     from customization_app import caisse_collecte as CC
+    from customization_app import caisse_garde as G
+    from customization_app import caisse_paiements as CP
     titulaire = cfg.get("responsable")
     fin = "%s 23:59:59" % jour
     lignes = frappe.db.sql(
@@ -538,6 +540,9 @@ def _portefeuille(jour, cfg):
                 break
             l.creation, l.owner, origine, tours = o.creation, o.owner, o.amended_from, tours + 1
     lignes = sorted((l for l in lignes if get_datetime(l.creation) <= get_datetime(fin)), key=lambda l: l.creation)
+    # Une pièce libre sans caisse reste dans le solde comptable, jamais dans le pointage du principal.
+    noms = {l.name for l in lignes}
+    libres = G.attributions(noms.difference(CP.liens(noms)))
     bordereaux = {}
     if lignes and frappe.db.table_exists("BRS Bordereau Remise Piece"):
         for b in frappe.db.sql(
@@ -548,16 +553,21 @@ def _portefeuille(jour, cfg):
     actifs = {e.user_id: e.employee_name for e in frappe.get_all(
         "Employee", filters={"status": "Active", "user_id": ["is", "set"]}, fields=["user_id", "employee_name"])}
     responsables = set(cfg.get("responsables") or []) | ({titulaire} if titulaire else set())
+    caisses_responsables = {actifs.get(u) or frappe.utils.get_fullname(u) for u in responsables}
     principal = frappe.utils.get_fullname(titulaire) if titulaire else _("le collecteur principal")
     pieces = []
     for l in lignes:
         entre = getdate(l.creation)
-        collectee = False
-        if l.owner in actifs and l.owner not in responsables:
-            collectee = bool(frappe.db.sql(
+        decision = libres.get(l.name)
+        sans_caisse = decision is not None and not decision.get("caisse")
+        # Pour une pièce libre, une visite peut désigner le technicien même si le bureau a saisi.
+        chez = decision.get("caisse") if decision else detenteur_piece(l.owner, actifs, responsables, False)
+        if chez in caisses_responsables:
+            chez = None
+        if chez and frappe.db.sql(
                 """SELECT name FROM `tabCloture Caisse` WHERE caisse = %s AND docstatus = 1 AND date_cloture >= %s
-                     AND IFNULL(collecte_le, compte_le) <= %s LIMIT 1""", (actifs[l.owner], entre, fin)))
-        chez = detenteur_piece(l.owner, actifs, responsables, collectee)
+                     AND IFNULL(collecte_le, compte_le) <= %s LIMIT 1""", (chez, entre, fin)):
+            chez = None
         b = bordereaux.get(l.name)
         depose = (getdate(b.date_remise) if b and b.date_remise else None) or \
             (getdate(l.custom_remise_en_banque) if l.custom_remise_en_banque else None)
@@ -568,7 +578,8 @@ def _portefeuille(jour, cfg):
             "numero": l.reference_no or "", "client": l.party_name or l.party or "", "montant": flt(l.paid_amount, 3),
             "date_piece": str(l.reference_date) if l.reference_date else None, "entre_le": str(entre),
             "saisi_par": frappe.utils.get_fullname(l.owner), "age_jours": date_diff(jour, entre),
-            "chez": chez or principal, "chez_principal": chez is None,
+            "chez": None if sans_caisse else chez or principal, "chez_principal": not sans_caisse and chez is None,
+            "sans_caisse": sans_caisse,
             "depose_le": str(depose) if depose else None, "bordereau": (b.name if b else None),
         })
     en_main = [p for p in pieces if not p["depose_le"]]
@@ -579,7 +590,7 @@ def _portefeuille(jour, cfg):
         r["total"] = flt(r["total"] + p["montant"], 3)
     out = {"pieces": pieces, "par_type": resume, "nb": len(en_main),
            "total": flt(sum(p["montant"] for p in en_main), 3), "principal": principal,
-           "chez_employes": [p for p in en_main if not p["chez_principal"]],
+           "chez_employes": [p for p in en_main if not p["chez_principal"] and not p["sans_caisse"]],
            "deposes": {"nb": len(pieces) - len(en_main), "total": flt(sum(p["montant"] for p in pieces if p["depose_le"]), 3)},
            "anciennes": [p["name"] for p in en_main if p["age_jours"] > PIECE_ANCIENNE_JOURS],
            "date_passee": getdate(jour) < getdate(nowdate()), "solde_comptable": None, "ecart_comptable": None}

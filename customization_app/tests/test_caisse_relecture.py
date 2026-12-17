@@ -32,6 +32,7 @@ class TestRelecture(unittest.TestCase):
         self.enterContext(patch.object(CC, "peut_voir_toutes_les_caisses", return_value=True))
         self.enterContext(patch.object(R, "_depenses_caisse", return_value=[]))
         self.enterContext(patch.object(R, "_paiements_anciennes_commandes", side_effect=self.anciens))
+        self.enterContext(patch("customization_app.caisse_garde.attributions", return_value={}))
         self.clotures, self.actuels = [], []
         self.liens = self.enterContext(patch.object(CP, "liens", return_value={}))
 

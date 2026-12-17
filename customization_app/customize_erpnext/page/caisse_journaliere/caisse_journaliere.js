@@ -616,6 +616,13 @@ class RapportCaisseJournaliere {
       });
     });
     const $b = $("#rcj-warn-banner").empty();
+    const sansCaisse = this._data.a_verifier || [];
+    if (sansCaisse.length) {
+      const esc = frappe.utils.escape_html;
+      const lignes = sansCaisse.map(p => `<div>${esc(p.date || "")} · ${this._link("Payment Entry", p.name, true)}
+        · ${esc(p.mode)} ${this._fmt(p.amount)} DT · ${esc(p.motif)}</div>`);
+      $b.append(`<div class="rcj-warn-banner"><b>À vérifier · Paiements sans caisse, hors total</b>${lignes.join("")}</div>`);
+    }
     const comptages = this._data.comptages || [];
     if (comptages.length) {
       const esc = frappe.utils.escape_html;
@@ -706,16 +713,24 @@ class RapportCaisseJournaliere {
     </div>`;
   }
 
+  _destination_paiement(p) {
+    const sous = p.compte_sous || {};
+    if (sous.banque) return __("en banque, hors caisse");
+    if (!sous.caisse) return __("hors caisse");
+    const compte = __("compté chez {0}", [frappe.utils.escape_html(sous.caisse)]);
+    return p.hors_periode ? `${compte} · ${__("hors période")}` : compte;
+  }
+
   _order_rows(o, caisse) {
     const du_jour = (o.payments || []).filter(p => !p.hors_periode && !p.deja_compte && !p.hors_comptage);
     const modes = [...new Set(du_jour.map(p => p.mode).filter(Boolean))];
     let modeChips = modes.map(m => this._chip(m, RCJ_MODE[m])).join(" ") || '<span class="rcj-empty">—</span>';
-    // Réglée par une pièce comptée sous une AUTRE commande (un chèque pour plusieurs commandes, 16/12/2026).
     (o.paiements_ailleurs || []).forEach(p => {
-      const sous = p.compte_sous || {};
-      modeChips += ` <span class="rcj-chip" style="background:#e8f0fb;color:#1d4e89" title="${frappe.utils.escape_html(
-        __("Même pièce que la commande {0} (caisse de {1}) : comptée là-bas, une seule fois", [sous.commande || "?", sous.caisse || "?"]))}">🔗 ${
-        frappe.utils.escape_html(p.mode || "?")} ${this._fmt(p.part)}</span>`;
+      modeChips += ` <span class="rcj-chip" style="background:#e8f0fb;color:#1d4e89">🔗 ${
+        frappe.utils.escape_html(p.mode || "?")} ${this._fmt(p.part)} · ${this._destination_paiement(p)}</span>`;
+    });
+    (o.payments || []).filter(p => p.deja_compte && p.deja_compte.caisse !== caisse).forEach(p => {
+      modeChips += ` <span class="rcj-chip">${this._destination_paiement({compte_sous: p.deja_compte})}</span>`;
     });
     const av = o.avance_anterieure || {};
     if (av.total) {
@@ -804,8 +819,8 @@ class RapportCaisseJournaliere {
       const sous = p.compte_sous || {};
       return `<tr style="opacity:.6">
       <td>${this._link("Payment Entry", p.name, true)}${this._saisi_par(p.auteur, caisse)}</td>
-      <td colspan="2" style="font-size:10.5px;font-weight:700;color:#1d4e89">🔗 ${__("même pièce que la commande {0}, comptée là-bas (caisse de {1})", [
-        this._link("Sales Order", sous.commande, true), frappe.utils.escape_html(sous.caisse || "?")])}</td>
+      <td colspan="2" style="font-size:10.5px;font-weight:700;color:#1d4e89">🔗 ${frappe.utils.escape_html(p.mode || "")}
+        · ${this._destination_paiement(p)}${sous.commande ? " · " + this._link("Sales Order", sous.commande, true) : ""}</td>
       <td class="num">${this._fmt(p.part)}</td>
       <td style="font-size:10.5px;">${__("part de cette commande")}</td>
     </tr>`;
@@ -815,8 +830,7 @@ class RapportCaisseJournaliere {
       <tbody>${rows}${rows_ailleurs}</tbody></table>`;
   }
 
-  // « saisi par X » quand ce n'est pas la personne de cette caisse (16/12/2026) : la caisse reste celle du vendeur ou du
-  // technicien, on montre seulement qui a tapé le paiement.
+  // Le bureau peut saisir une intervention pour le technicien.
   _saisi_par(auteur, caisse) {
     if (!auteur || !caisse || auteur === caisse) return "";
     return `<div style="font-size:10px;color:#6c757d">${__("saisi par {0}", [frappe.utils.escape_html(auteur)])}</div>`;
@@ -884,7 +898,7 @@ class RapportCaisseJournaliere {
     </tr>`;
 
     $c.html(`<div class="rcj-recap">
-      <div class="rcj-recap-head">🧾 Encaissements par employé et par mode${has_anciens ? " — paiements sur anciennes commandes inclus" : ""}</div>
+      <div class="rcj-recap-head">🧾 Encaissements par employé et par mode${has_anciens ? " — paiements hors commandes affichées inclus" : ""}</div>
       <div style="overflow-x:auto;">
         <table class="rcj-recap-tbl">
           <thead>${head}</thead>
@@ -935,7 +949,7 @@ class RapportCaisseJournaliere {
             ? __("compté dans cette clôture ({0}) ; le rapport le range aujourd'hui ailleurs", [esc(p.repris.cloture || "")])
             : __("repris : saisi après le comptage de son jour")}</span>` : ""}</td>
         <td>${pieces}</td>
-        <td>${p.fige || p.hors_comptage || p.deja_compte ? "—" : `<button class="btn btn-xs ${exclu ? "btn-default" : "btn-warning"} rcj-exclure"
+        <td>${p.vente_collegue || p.fige || p.hors_comptage || p.deja_compte ? "—" : `<button class="btn btn-xs ${exclu ? "btn-default" : "btn-warning"} rcj-exclure"
               data-pe="${esc(p.name)}" data-exclure="${exclu ? 0 : 1}"
               title="${exclu ? __("Réintégrer dans les totaux de la caisse")
                              : __("Écarter des totaux (correction de saisie)")}">${
@@ -945,7 +959,7 @@ class RapportCaisseJournaliere {
 
     $c.html(`<div class="rcj-recap" style="border-color:#c98a2b;">
       <div class="rcj-recap-head" style="background:linear-gradient(90deg,#8a4b1f,#c96f2b);">
-        💰 Anciennes commandes et paiements repris du comptage (${rows.length})
+        💰 Paiements hors des commandes de cette caisse (${rows.length})
         <span style="float:right">Total : ${this._fmt(anciens.total || 0)}</span>
       </div>
       <div style="padding:8px 16px;font-size:12.5px;background:#fff6ec;color:#7a4b10;">
@@ -954,7 +968,7 @@ class RapportCaisseJournaliere {
       <div style="overflow-x:auto;">
         <table class="rcj-recap-tbl">
           <thead><tr>
-            <th style="text-align:left">Date</th><th style="text-align:left">Saisi par</th>
+            <th style="text-align:left">Date</th><th style="text-align:left">Caisse</th>
             <th style="text-align:left">Client</th><th style="text-align:left">Mode</th>
             <th style="text-align:left">Compte</th><th>Montant</th>
             <th style="text-align:left">Référence</th><th style="text-align:left">Paiement</th>

@@ -13,6 +13,7 @@ un autre employé. Ce qu'il doit avoir se lit donc sur le compte « Espèces » 
     référence = solde du compte « Espèces »
                 − ce que tiennent les autres caisses (fond gardé + compté pas encore collecté + pas encore compté)
                 − ce que tient un délégué dont la passation n'est pas encore validée
+                − les espèces sans caisse à vérifier par la direction
                 + les écarts de comptage des autres caisses
 
 (le dernier terme : un employé qui compte 10 DT de moins que prévu ne met pas 10 DT dans le tiroir du collecteur ;
@@ -66,13 +67,14 @@ def _jour(iso) -> str:
 
 
 # ---------------------------------------------------------------------------------------------------------------- pur
-def reference_de(compte, autres, delegues, ecarts_autres) -> dict:
+def reference_de(compte, autres, delegues, ecarts_autres, sans_caisse=0) -> dict:
     """La référence du tiroir à un instant. PURE. `compte` : solde du compte « Espèces » ; `autres` : ce que tiennent
     les autres caisses ; `delegues` : ce que tient un délégué avant sa passation ; `ecarts_autres` : la somme des
     écarts de comptage des autres caisses. `absolu` = ce que le tiroir contient d'après le compte seul."""
     absolu = _m(_m(compte) - _m(autres) - _m(delegues))
     return {"compte": _m(compte), "autres": _m(autres), "delegues": _m(delegues), "ecarts_autres": _m(ecarts_autres),
-            "absolu": absolu, "reference": _m(absolu + _m(ecarts_autres))}
+            "absolu": absolu, "sans_caisse": _m(sans_caisse),
+            "reference": _m(absolu + _m(ecarts_autres) - _m(sans_caisse))}
 
 
 def attendu_de(base, ref) -> dict:
@@ -81,7 +83,7 @@ def attendu_de(base, ref) -> dict:
     if base and base.get("reference") is not None:
         delta = _m(_m(ref["reference"]) - _m(base["reference"]))
         return {"attendu": _m(_m(base.get("compte")) + delta), "mode": "chaine", "delta": delta}
-    return {"attendu": _m(ref["absolu"]), "mode": "compte", "delta": None}
+    return {"attendu": _m(ref["absolu"] - _m(ref.get("sans_caisse"))), "mode": "compte", "delta": None}
 
 
 def decomposer(delta, collecte, sorties) -> dict:
@@ -233,6 +235,24 @@ def est_tiroir(caisse, cfg=None) -> bool:
     return principal(cfg)[1] == caisse
 
 
+def _especes_sans_caisse(caisse, depart, jour):
+    """Les espèces à vérifier restent au compte, hors du tiroir jusqu'à une décision de la direction."""
+    from customization_app import argent_liquide as A
+    from customization_app import caisse_garde as G
+
+    libres = {r.name for r in frappe.db.sql(
+        """SELECT name FROM `tabPayment Entry`
+           WHERE docstatus = 1 AND paid_to = %s AND mode_of_payment = 'Espèces'
+             AND creation >= %s AND DATE(creation) <= %s AND posting_date <= %s
+             AND IFNULL(custom_cloture_caisse, '') = '' AND IFNULL(custom_exclu_caisse, 0) = 0""",
+        (A.COMPTE_ESPECES, depart, jour, jour), as_dict=True)}
+    if not libres:
+        return 0
+    libres.difference_update(paiements_rattaches(caisse, "%s 23:59:59" % jour))
+    return _m(sum(p["montant"] for p in G.attributions(libres).values()
+                  if not p.get("caisse") and not p.get("banque")))
+
+
 def reference(jour=None, cfg=None, employes=None, collecteurs=None) -> dict:
     """La référence du tiroir au soir de `jour` (aujourd'hui : maintenant). `employes` / `collecteurs` : les listes
     déjà calculées par la page (argent_liquide), pour ne pas les refaire."""
@@ -256,7 +276,8 @@ def reference(jour=None, cfg=None, employes=None, collecteurs=None) -> dict:
     ecarts = flt(frappe.db.sql(
         """SELECT SUM(ecart) FROM `tabCloture Caisse` WHERE docstatus < 2 AND caisse NOT IN %s
            AND date_cloture BETWEEN %s AND %s""", (tuple(h for h in hors if h) or ("",), depart, jour))[0][0])
-    return reference_de(A._solde(A.COMPTE_ESPECES, jour), autres, delegues, ecarts)
+    return reference_de(A._solde(A.COMPTE_ESPECES, jour), autres, delegues, ecarts,
+                        _especes_sans_caisse(caisse, depart, jour))
 
 
 def comptages(caisse, cfg=None) -> list:
@@ -645,10 +666,10 @@ def selon_caisses(cfg=None, jour=None, non_compte=0.0):
     # Les paiements en espèces d'un jour PASSÉ qu'aucune caisse validée n'a pris : au compte, dans aucune caisse
     # (saisis par un compte sans caisse, ou jour pas encore compté).
     rattaches = paiements_rattaches(caisse, "%s 23:59:59" % jour)
-    sans_caisse = [{"name": r.name, "date": str(r.posting_date), "montant": _m(r.paid_amount), "client": r.party_name or "",
+    sans_caisse = [{"name": r.name, "date": str(r.reception), "montant": _m(r.paid_amount), "client": r.party_name or "",
                     "saisi_par": frappe.utils.get_fullname(r.owner)}
                    for r in frappe.db.sql(
-                       """SELECT name, posting_date, paid_amount, party_name, owner FROM `tabPayment Entry`
+                       """SELECT name, DATE(creation) AS reception, paid_amount, party_name, owner FROM `tabPayment Entry`
                           WHERE docstatus = 1 AND payment_type = 'Receive' AND paid_to = %s AND creation >= %s
                             AND posting_date < %s AND IFNULL(custom_cloture_caisse, '') = '' AND amended_from IS NULL
                           ORDER BY posting_date LIMIT 20""",
@@ -713,8 +734,11 @@ def explication(tiroir) -> str:
     base = tiroir.get("base")
     if tiroir.get("mode") != "chaine" or not base:
         r = tiroir["reference"]
-        return _("Premier comptage du tiroir en entier : le compte « Espèces » ({0} DT) moins ce que tiennent les autres "
-                 "caisses ({1} DT).").format(_dt(r["compte"]), _dt(_m(r["autres"] + r["delegues"])))
+        phrase = _("Premier comptage du tiroir en entier : le compte « Espèces » ({0} DT) moins ce que tiennent les autres "
+                   "caisses ({1} DT).").format(_dt(r["compte"]), _dt(_m(r["autres"] + r["delegues"])))
+        if r.get("sans_caisse"):
+            phrase += _(" Sont aussi déduites les espèces à vérifier ({0} DT).").format(_dt(r["sans_caisse"]))
+        return phrase
     d = tiroir["depuis"]
     return _("Compté {0} DT le {1} par {2} ; depuis : collecté {3} DT, versé au coffre ou en banque {4} DT, "
              "encaissements, dépenses et autres mouvements {5} DT.").format(

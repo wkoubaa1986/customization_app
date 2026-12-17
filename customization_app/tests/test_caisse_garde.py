@@ -22,6 +22,7 @@ def source(j, auteur="bureau", **kw):
 
 class TestPrevisions(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
         self.auteurs = {"bureau": "P", "tech": "A", "magasin": "C"}
         self.ventes = {"SO": dict(owner="magasin", transaction_date=jour(4), creation=jour(1), lignes={"U"})}
 
@@ -34,12 +35,12 @@ class TestPrevisions(unittest.TestCase):
             ("08746", "08746", 2, "bureau", 1, [tache(1, "A"), tache(2, "B")], "B", 2),
             ("08747", "08714", 1, "bureau", 1, [tache(3, "B", jour(1) + " 18:00")], "P", 1),
             ("08782", "08782", 5, "bureau", 2, [], "P", 5),
-            ("08807", "08773", 4, "bureau", 4, [], "C", 4),
+            ("08807", "08773", 4, "magasin", 4, [], "C", 4),
             ("08896", "08896", 11, "bureau", 7, [tache(7, "B"), tache(11, "B")], "B", 11),
             ("08968", "08968", 14, "bureau", 14, [], "P", 15),
             ("08990", "08990", 15, "magasin", 14, [tache(14, "D")], "C", 15),
             ("09001", "09001", 15, "bureau", 7, [tache(7, "B"), tache(15, "B")], "B", 15),
-            ("09010", "08952", 14, "bureau", 14, [], "A", 14),
+            ("09010", "08952", 14, "tech", 14, [], "A", 14),
             ("09011", "08971", 15, "bureau", 10, [], "P", 15),
         ]
         for nom, original, entree, auteur, vente, taches, attendu, date in cas:
@@ -63,12 +64,12 @@ class TestPrevisions(unittest.TestCase):
         self.assertEqual(self.prevoir(p, [t, t])["caisse"], "Sans compte")
         for ts in ([t, tache(4, "B")], [tache(4, "B"), t]):
             self.assertIsNone(self.prevoir(p, ts)["caisse"])
-        self.assertEqual(self.prevoir(p, [tache(4, "B", status="Cancelled")])["caisse"], "C")
-        self.assertEqual(self.prevoir(p, [tache(4, "B", docstatus=2)])["caisse"], "C")
+        self.assertEqual(self.prevoir(p, [tache(4, "B", status="Cancelled")])["caisse"], "P")
+        self.assertEqual(self.prevoir(p, [tache(4, "B", docstatus=2)])["caisse"], "P")
 
-    def test_avance_et_vente_magasin_ne_sont_pas_interchangeables(self):
+    def test_avance_et_vente_magasin_chez_celui_qui_saisit(self):
         self.assertEqual(self.prevoir(source(4), [tache(9, "A")])["caisse"], "P")
-        self.assertEqual(self.prevoir(source(4))["caisse"], "C")
+        self.assertEqual(self.prevoir(source(4))["caisse"], "P")
         self.assertEqual(self.prevoir(source(4), commandes=[])["caisse"], "P")
         self.ventes["SO"]["lignes"] = {"autre"}
         self.assertEqual(self.prevoir(source(4), [tache(4, "A")])["caisse"], "P")
@@ -148,7 +149,7 @@ class TestOrigines(unittest.TestCase):
                                   posting_date=jour(4), paid_to=n) for n in ("Partenaire", "Banque")]
         with patch.object(G, "_sources", return_value={p.name: p for p in paiements}), \
                 patch.object(G.R, "_repartitions", return_value={}), \
-                patch.object(G, "_contexte", return_value=({}, {}, {}, {})):
+                patch.object(G, "_contexte", return_value=({}, {}, {}, {}, {})):
             self.assertEqual(G._previsions(paiements, {}), [])
 
     def test_aramex_deux_caisses_ne_recoivent_pas_le_meme_papier(self):
