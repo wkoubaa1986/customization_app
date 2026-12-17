@@ -26,7 +26,9 @@ def _preparer(commande, ecrire=False):
     codes = {i.item_code for i in so.items if U.est_main_oeuvre_entretien(i.item_code, fams)}
     livrees = AP.livrees(so.name, codes) if codes else {}
     quantites = {code: livrees.get(code, 0) for code in codes}
-    parc = AP.parc(so.customer, so.delivery_date, fams, so.name)
+    machines = AP.ACC.parc(so.customer, fams)
+    quantites, _ = U.services_a_suivre(quantites, machines, so.delivery_date, U._client(so.customer), cfg, fams)
+    parc = AP.parc(so.customer, so.delivery_date, fams, so.name, machines)
     offres = AP.options(parc, fams)
     try:
         choix = json.loads(so.custom_appareils_entretien or "{}")
@@ -53,15 +55,19 @@ def proposer(commande):
 
 
 def _verifier_visites(commande, affectations, fams):
-    """Un accessoire lié au n° 85 répète la commande de l’osmoseur sur sa ligne technique."""
+    """Une visite commune répète la commande de l’osmoseur sur son accessoire."""
     prevues = {tuple(p) for paires in affectations.values() for p in paires}
     deja = frappe.db.sql("""
         select parent, item_code from `tabMaintenance Schedule Detail`
         where custom_sales_order=%s and actual_date is not null""", (commande,))
     for ms, code in set(deja) - prevues:
-        if code in AP.ACC.ACCESSOIRES:
-            machine, lies = AP.ACC.liaison(frappe.get_doc("Maintenance Schedule", ms), fams)
+        if any(nom == ms for nom, _ in prevues):
+            fiche = frappe.get_doc("Maintenance Schedule", ms)
+            machine, lies = AP.ACC.liaison(fiche, fams)
             if code in lies and (ms, machine) in prevues:
+                continue
+            machine, filtres = U.porte_filtres_de_l_osmoseur(fiche, fams)
+            if code in filtres and (ms, machine) in prevues:
                 continue
         frappe.throw("Une visite est déjà enregistrée sur un autre appareil. Vérifiez les échéanciers.")
 

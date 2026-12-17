@@ -20,6 +20,11 @@ def services(fams):
     return correspondance
 
 
+def installe(ligne, jour):
+    debut = ligne.get("start_date")
+    return not debut or getdate(debut) <= getdate(jour)
+
+
 def parc(client, jour, fams, commande=None, lignes=None):
     """Même parc pour la proposition du technicien et le contrôle de nuit.
     L’accessoire du n° 85 partage la visite de l’osmoseur. Une vente du jour
@@ -32,7 +37,7 @@ def parc(client, jour, fams, commande=None, lignes=None):
     for i in lignes:
         if commande and i["sales_order"] == commande:
             continue
-        if i.get("start_date") and getdate(i["start_date"]) > getdate(jour):
+        if not installe(i, jour):
             continue
         ms, code = i["parent"], i["item_code"]
         if code in ACC.ACCESSOIRES:

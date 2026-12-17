@@ -6,8 +6,8 @@ e-mail interdits (ils lèvent), alertes et entonnoir capturés, date du passage 
 d'essai sont fabriqués sur de vrais clients et de vraies commandes (liens valides) qui n'en portent pas ; un test se
 saute si la copie n'a pas ce qu'il faut.
 
-Relecture du 26/11/2026 : la devinette passe par le VRAI chemin (née d'un achat de cartouches, 1re visite soldée à sa
-naissance, puis la vraie machine), trois nuits de suite AVEC des annulations (devinette remplacée, B2B, machine d'un
+La devinette passe par le vrai chemin (achat de cartouches tracé sans solder la première visite, puis la vraie
+machine), trois nuits de suite AVEC des annulations (devinette remplacée, B2B, machine d'un
 « Non » annulée à la main), le B2B redevenu particulier, la réponse « pas de système » de l’ancien Server Script."""
 import unittest
 from unittest import mock
@@ -45,6 +45,8 @@ class _SansTrace(unittest.TestCase):
         frappe.local._config_relances = None
         self.journal, self.notes = [], []
         self.mocks = [mock.patch.object(frappe.db, "commit", lambda *a, **k: None),
+                      # Les commandes empruntées fournissent des liens valides. Les services viennent du scénario.
+                      mock.patch.object(U.AP, "livrees", lambda commande, codes: {code: 1 for code in codes}),
                       mock.patch.object(frappe, "log_error", lambda *a, **k: self.journal.append(k.get("message") or (a[0] if a else ""))),
                       mock.patch.object(frappe, "sendmail", _interdit),
                       mock.patch.object(R, "envoyer_sms_winsms", _interdit),
@@ -114,6 +116,12 @@ class _SansTrace(unittest.TestCase):
     def ms_de(so):
         return frappe.db.get_value("Maintenance Schedule Item", {"sales_order": so}, "parent")
 
+    def verifier_achat_sans_visite(self, ms, so):
+        self.assertEqual(frappe.db.get_value("Sales Order", so, "custom_suivi_entretien"), U.AP.PIECES)
+        self.assertTrue(frappe.db.exists("Maintenance Schedule Detail", {
+            "parent": ms, "custom_pieces_achetees": ["like", "% · " + so + " · " + U.AP.PIECES + "%"]}))
+        self.assertFalse(frappe.db.exists("Maintenance Schedule Detail", {"parent": ms, "actual_date": ["is", "set"]}))
+
     def commentaires(self, doctype, name, motif):
         return frappe.db.count("Comment", {"reference_doctype": doctype, "reference_name": name, "content": ["like", "%" + motif + "%"]})
 
@@ -177,17 +185,15 @@ class TestAnnulerAuLieuDeSupprimer(_SansTrace):
         self.assertEqual(frappe.db.get_value("Maintenance Schedule", ms.name, "docstatus"), 1)
 
     def test_la_vraie_devinette_est_annulee_quand_la_machine_arrive(self):
-        # Relecture du 26/11/2026 : le VRAI chemin. La devinette naît d'un achat de cartouches et solde sa 1re visite avec
-        # lui ; avant le correctif, cette visite la protégeait et elle n'était jamais annulée (devines_annules = 0).
+        # La trace de cartouches à la naissance de la devinette ne fait pas obstacle à son remplacement.
         client = self.client("Oui")
         so_conso, so_machine = self.commandes(2, sans_famille="RO_DOM")
         stats = {}
         r = U.update_maintenance_schedule({"sales_order": so_conso, "customer": client, "delivery_date": "2026-08-10",
                                            "items": CHARBON}, self.cfg, self.fams, {}, stats=stats)
-        self.assertEqual(r, "guess")
+        self.assertEqual(r, "pieces")
         devine = self.ms_de(so_conso)
-        self.assertTrue(frappe.db.exists("Maintenance Schedule Detail", {"parent": devine, "custom_sales_order": so_conso,
-                                                                          "actual_date": ["is", "set"]}))   # visite de naissance
+        self.verifier_achat_sans_visite(devine, so_conso)
         cree, _r = U.traiter_commande({"sales_order": so_machine, "customer": client, "delivery_date": "2026-10-10",
                                        "items": OSMOSEUR}, self.cfg, self.fams, {}, stats=stats)
         self.assertTrue(cree)
@@ -267,7 +273,7 @@ class TestClientsNon(_SansTrace):
         autre = self.client("Non", sauf=[client])
         r = U.update_maintenance_schedule({"sales_order": so_cartouche, "customer": autre, "delivery_date": "2026-10-01",
                                            "items": CHARBON}, self.cfg, self.fams, {})
-        self.assertEqual(r, "skip")
+        self.assertEqual(r, "rien")
         self.assertFalse(frappe.db.exists("Maintenance Schedule", {"customer": autre}))
         # Il paie un entretien : la visite s'inscrit, et il reste « Non » (son statut « À requalifier » est levé).
         frappe.db.set_value("Customer", client, "custom_statut_relance", "À requalifier")
@@ -286,9 +292,10 @@ class TestClientsNon(_SansTrace):
         # part (Hbib Ghrairi, Nizar Chamli…). Avec la main-d'œuvre d'entretien, la machine type est devinée — sans relance.
         client = self.client("Non")
         so_entretien, so_coupe = self.commandes(2)
+        cfg1 = dict(self.cfg, echeancier_non_avec_entretien=1)
         stats = {}
         r = U.update_maintenance_schedule({"sales_order": so_entretien, "customer": client, "delivery_date": "2026-10-13",
-                                           "items": "M-E-OD,," + CHARBON}, self.cfg, self.fams, {}, stats=stats)
+                                           "items": "M-E-OD,," + CHARBON}, cfg1, self.fams, {}, stats=stats)
         self.assertEqual((r, stats.get("devines_non_interesses")), ("guess", 1))
         ms = self.ms_de(so_entretien)
         self.assertEqual(frappe.db.get_value("Maintenance Schedule", ms, ["docstatus", "customer"]), (1, client))
@@ -304,6 +311,7 @@ class TestClientsNon(_SansTrace):
         self.assertEqual(U.update_maintenance_schedule({"sales_order": so_coupe, "customer": autre, "delivery_date": "2026-10-13",
                                                         "items": "M-E-OD"}, cfg0, self.fams, {}), "skip")
         self.assertFalse(frappe.db.exists("Maintenance Schedule", {"customer": autre}))
+        self.assertFalse(frappe.db.get_value("Sales Order", so_coupe, "custom_suivi_entretien"))
 
     def test_regle_pure_de_la_devinette_pour_un_non(self):
         mo, cartouche = [{"item_code": "M-E-OD"}], [{"item_code": CHARBON}]
@@ -456,19 +464,21 @@ class TestAchatsLots5(_SansTrace):
         client, ms = self._client_et_echeancier([OSMOSEUR, PORTE_FILTRE])
         so_tot, so_proche = self.commandes(2)
         p_osmo = self.premiere(ms.name, OSMOSEUR)
+        p_pf = self.premiere(ms.name, PORTE_FILTRE)
         tot = str(add_days(getdate(p_osmo.scheduled_date), -150))                                        # visite dans 150 j
         stats = {}
         r = U.update_maintenance_schedule({"sales_order": so_tot, "customer": client, "delivery_date": tot, "items": CHARBON},
                                           self.cfg, self.fams, {}, stats=stats)
-        self.assertEqual(r, "rien")
-        self.assertGreaterEqual(stats.get("avances_evitees", 0), 1)
-        self.assertFalse(frappe.db.exists("Maintenance Schedule Detail", {"parent": ms.name, "actual_date": ["is", "set"]}))
+        self.assertEqual((r, stats.get("pieces_achetees")), ("pieces", 1))
+        self.verifier_achat_sans_visite(ms.name, so_tot)
         proche = str(add_days(getdate(p_osmo.scheduled_date), -30))                                     # visite dans 30 j
         r = U.update_maintenance_schedule({"sales_order": so_proche, "customer": client, "delivery_date": proche, "items": CHARBON},
                                           self.cfg, self.fams, {})
-        self.assertEqual(r, "update")
-        self.assertEqual(self.premiere(ms.name, OSMOSEUR).custom_sales_order, so_proche)
-        self.assertEqual(self.premiere(ms.name, PORTE_FILTRE).custom_sales_order, so_proche)           # le porte-filtre suit
+        self.assertEqual(r, "pieces")
+        self.verifier_achat_sans_visite(ms.name, so_proche)
+        self.verifier_achat_sans_visite(ms.name, so_tot)  # la deuxième trace conserve la première
+        self.assertEqual(self.premiere(ms.name, OSMOSEUR), p_osmo)
+        self.assertEqual(self.premiere(ms.name, PORTE_FILTRE), p_pf)
 
     def test_un_achat_anterieur_a_la_machine_ne_la_solde_pas(self):
         client, ms = self._client_et_echeancier([OSMOSEUR], debut="2026-09-04")
@@ -478,6 +488,8 @@ class TestAchatsLots5(_SansTrace):
                                           self.cfg, self.fams, {}, stats=stats)
         self.assertEqual(r, "rien")
         self.assertEqual(stats.get("achats_anterieurs"), 1)
+        self.assertFalse(frappe.db.get_value("Sales Order", so, "custom_suivi_entretien"))
+        self.assertFalse(self.premiere(ms.name, OSMOSEUR).actual_date)
 
     def test_la_main_d_oeuvre_de_l_adoucisseur_n_est_plus_volee_par_l_osmoseur(self):
         client, ms = self._client_et_echeancier([OSMOSEUR, ADOUCISSEUR])
@@ -510,10 +522,12 @@ class TestDevinetteApresAnnulation(_SansTrace):
         avant = frappe.db.count("Maintenance Schedule")
         stats = {}
         cree, r = U.traiter_commande(i_sal, self.cfg, self.fams, {}, stats=stats, annule_le=annules[client])
-        self.assertEqual((cree, r, frappe.db.count("Maintenance Schedule")), (False, "skip", avant))
+        self.assertEqual((cree, r, frappe.db.count("Maintenance Schedule")), (False, "rien", avant))
         self.assertEqual(stats.get("achats_avant_annulation"), 1)
-        # Contre-épreuve : sans la règle, la devinette naissait.
-        self.assertEqual(U.traiter_commande(i_sal, self.cfg, self.fams, {})[1], "guess")
+        # Sans la règle, le kit fait deviner une machine mais ne solde aucune visite.
+        self.assertEqual(U.traiter_commande(i_sal, self.cfg, self.fams, {})[1], "pieces")
+        self.assertEqual(frappe.db.count("Maintenance Schedule"), avant + 1)
+        self.verifier_achat_sans_visite(self.ms_de(self.SO), self.SO)
 
     def test_regle_pure(self):
         self.assertTrue(U.devinette_permise("2026-11-27", "2026-11-26"))      # acheté après : nouvelle machine possible
@@ -545,13 +559,13 @@ class TestDeuxNuits(_SansTrace):
         n1, n2 = self._nuits(commandes, 2, entre=lambda: photos.append(self.photo([client])))
         self.assertEqual((n1["new_ms_created"], n1["new_ms_non_interesses"]), (1, 1))
         # L’entretien du 20/07 précède la machine du 01/08. La cartouche du 01/11 laisse une trace sans solder de visite.
-        self.assertEqual((n1["entretiens_a_controler"], n1["pieces_achetees"], n1["errors"]), (1, 1, 0))
-        self.assertEqual(frappe.db.get_value("Sales Order", so_entretien, "custom_suivi_entretien"), U.AP.CONTROLE)
+        self.assertEqual((n1["achats_anterieurs"], n1["entretiens_a_controler"], n1["pieces_achetees"], n1["errors"]), (1, 0, 1, 0))
+        self.assertFalse(frappe.db.get_value("Sales Order", so_entretien, "custom_suivi_entretien"))
         self.assertEqual(frappe.db.get_value("Sales Order", so_cartouche, "custom_suivi_entretien"), U.AP.PIECES)
         _, visites_faites, _ = photos[0]
         self.assertFalse(visites_faites)
         self.assertEqual((n2["new_ms_created"], n2["updated_from_consumables"], n2["guessed"], n2["errors"]), (0, 0, 0, 0))
-        self.assertEqual((n2["entretiens_a_controler"], n2["pieces_achetees"]), (0, 0))
+        self.assertEqual((n2["achats_anterieurs"], n2["entretiens_a_controler"], n2["pieces_achetees"]), (1, 0, 0))
         self.assertEqual(self.photo([client]), photos[0])
         self.assertEqual([s for s, _c in self.notes], ["nuit", "nuit"])
         self.assertEqual(self.notes[0][1]["pieces_achetees"], 1)

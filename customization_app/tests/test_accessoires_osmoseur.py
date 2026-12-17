@@ -10,14 +10,16 @@ import frappe
 from customization_app import annulation_commande as annulation
 from customization_app import relances_config as RC
 from customization_app.Maintenance import accessoires as A
+from customization_app.Maintenance import choix_entretien as B
 from customization_app.Maintenance import echeancier_hooks as H
 from customization_app.Maintenance import relance_maintenance_sms as SMS
 from customization_app.Maintenance import update_schedule as U
 from customization_app.patches import regrouper_uv_osmoseur as P
 
 RO, UV, PF = "AP-5", A.UV, "P-F-10'-O"
+PORTE_FILTRE = "P-F-T-10'-T-SC"
 GROUPES = {RO: "RO flux direct", UV: "Filtres UV", PF: "Porte-filtres", "F-UV-25w": "Filtres UV",
-           "M-E-OD": "Main d’œuvre", "L-UV-6w": "Accessoires UV"}
+           PORTE_FILTRE: "Porte-filtres", "M-E-OD": "Main d’œuvre", "L-UV-6w": "Accessoires UV"}
 FAMS = RC.familles()
 CFG = dict(familles=FAMS, delai_sms2_jours=7, jours_entre_deux_appels=60, groupes_b2b_liste=[], visites_ajoutees=2,
            delai_apres_sms2_jours=2, jours_apres_intervention=160)
@@ -167,6 +169,34 @@ class TestAccessoires(unittest.TestCase):
             self.assertEqual([v.scheduled_date for v in A.ouvertes(self.ms, code)],
                              [v.scheduled_date for v in A.ouvertes(self.ms, RO)])
             self.assertEqual([v.actual_date for v in self.ms.schedules if v.item_code == code and v.actual_date], [JOUR])
+
+    def test_une_unite_solde_les_accessoires_de_la_meme_fiche_une_seule_fois(self):
+        self.ms.ajouter(PORTE_FILTRE)
+        self.ms.ajouter(UV, self.ms.items[0].sales_order)
+        self.ms.ajouter("F-UV-25w")
+        self.ms.memoriser()
+        self.source.ajouter(PORTE_FILTRE)
+        vente = dict(customer="CLIENT", sales_order="VENTE", delivery_date=JOUR, items="M-E-OD",
+                     quantites_livrees={"M-E-OD": 1})
+        client = frappe._dict(customer_group="Particulier", custom_intéressé_par_le_service_entretien="Oui")
+        stats = {}
+        with patch.object(U, "_client", return_value=client), patch.object(U, "_reactiver_client"), \
+                patch.object(U, "nowdate", return_value=str(JOUR)):
+            self.assertEqual(U.update_maintenance_schedule(vente.copy(), CFG, FAMS, stats=stats), "update")
+            self.assertEqual(U.update_maintenance_schedule(vente.copy(), CFG, FAMS, stats=stats), "rien")
+        faites = [(r.item_code, r.actual_date, r.custom_sales_order) for r in self.ms.schedules if r.actual_date]
+        self.assertEqual(faites, [(code, JOUR, "VENTE") for code in (RO, PORTE_FILTRE, UV)])
+        self.assertFalse(any(r.actual_date for r in self.source.schedules))
+        self.assertEqual(stats, {"porte_filtres_avec_machine": 1})
+        self.assertEqual([r.scheduled_date for r in A.ouvertes(self.ms, UV)],
+                         [r.scheduled_date for r in A.ouvertes(self.ms, RO)])
+        # Régulariser une autre ligne au bureau accepte ces trois traces de la même intervention.
+        self.db.sql.return_value = [(self.ms.name, code) for code, _, _ in faites]
+        choix = {"M-E-OD": [[self.ms.name, RO]]}
+        B._verifier_visites("VENTE", choix, FAMS)
+        self.db.sql.return_value.append((self.source.name, PORTE_FILTRE))
+        with patch.object(frappe, "throw", side_effect=ValueError), self.assertRaises(ValueError):
+            B._verifier_visites("VENTE", choix, FAMS)
 
     def test_saisie_manuelle_et_sms_ne_repartent_pas_sur_la_piece(self):
         self.ms.ajouter(UV)

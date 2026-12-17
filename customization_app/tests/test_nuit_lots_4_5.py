@@ -219,7 +219,7 @@ class TestDecalageLots45(unittest.TestCase):
         self.assertEqual(U.ligne_a_marquer(lignes, "2026-09-04", "PF", fam, "SO-1").item_code, "PF")   # pas au porte-filtre
         self.assertIsNone(U.ligne_a_marquer(lignes, "2026-09-04", None, fam, "SO-1"))                  # sans famille : tout l'échéancier
 
-    def test_le_porte_filtre_independant_attend_sa_main_d_oeuvre(self):
+    def test_le_porte_filtre_du_meme_echeancier_suit_l_osmoseur(self):
         lignes = [_ligne("AP", "2026-09-01", idx=1), _ligne("AP", "2027-03-01", idx=2),
                   _ligne("PF", "2026-09-01", idx=3), _ligne("PF", "2027-03-01", idx=4)]
         ms, saved, traces = self._ms(lignes)
@@ -227,12 +227,29 @@ class TestDecalageLots45(unittest.TestCase):
         self.assertTrue(U.shift_schedule_for_delivery(ms, "2026-11-17", "SO-9", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26",
                                                       jours_avance=None, stats=stats))
         faites = [(l.item_code, str(l.actual_date), l.custom_sales_order) for l in lignes if l.actual_date]
-        self.assertEqual(faites, [("AP", "2026-11-17", "SO-9")])
-        self.assertEqual([str(l.scheduled_date) for l in lignes if not l.actual_date], ["2027-05-17", "2026-09-01", "2027-03-01"])
-        self.assertEqual(stats, {})
-        self.assertEqual((len(saved), len(traces)), (1, 1))
+        self.assertEqual(faites, [("AP", "2026-11-17", "SO-9"), ("PF", "2026-11-17", "SO-9")])
+        self.assertEqual([str(l.scheduled_date) for l in lignes if not l.actual_date], ["2027-05-17", "2027-05-17"])
+        self.assertEqual(stats, {"porte_filtres_avec_machine": 1})
+        self.assertEqual((len(saved), len(traces)), (1, 2))
+        self.assertIn("Porte-filtre soldé avec", traces[1])
         self.assertTrue(traces[0].startswith("📅 Visite AP du 01/09/2026 réalisée par SO-9 (livraison du 17/11/2026)"))
         self.assertFalse(U.shift_schedule_for_delivery(ms, "2026-11-17", "SO-9", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26"))  # rejoué : rien
+
+    def test_deux_osmoseurs_sur_la_fiche_ne_permettent_pas_d_attribuer_le_porte_filtre(self):
+        lignes = [_ligne("AP", "2026-09-01"), _ligne("AP", "2027-03-01"),
+                  _ligne("AP2", "2027-03-01"), _ligne("PF", "2027-03-01")]
+        ms, _, _ = self._ms(lignes)
+        with mock.patch.dict(self.FAMILLE, {"AP2": "RO_DOM"}):
+            self.assertTrue(U.shift_schedule_for_delivery(ms, "2026-11-17", "SO-9", "RO_DOM", FAMS, {},
+                                                          aujourd_hui="2026-11-26", article="AP"))
+        self.assertEqual([l.item_code for l in lignes if l.actual_date], ["AP"])
+
+    def test_le_porte_filtre_pose_apres_l_entretien_reste_ouvert(self):
+        lignes = [_ligne("AP", "2026-09-01"), _ligne("AP", "2027-03-01"), _ligne("PF", "2027-03-01")]
+        ms, _, _ = self._ms(lignes)
+        next(i for i in ms.items if i.item_code == "PF").start_date = "2026-11-18"
+        self.assertTrue(U.shift_schedule_for_delivery(ms, "2026-11-17", "SO-9", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26"))
+        self.assertEqual([l.item_code for l in lignes if l.actual_date], ["AP"])
 
     def test_l_adoucisseur_n_emporte_pas_le_porte_filtre(self):
         lignes = [_ligne("AD", "2026-09-01", idx=1), _ligne("AD", "2027-03-01", idx=2), _ligne("PF", "2026-09-01", idx=3),

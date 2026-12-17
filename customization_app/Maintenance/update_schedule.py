@@ -682,6 +682,27 @@ def _tracer(ms, texte):
         log(f"[UPDATE] trace de décalage non écrite sur {getattr(ms, 'name', '?')}")
 
 
+def porte_filtres_de_l_osmoseur(ms, fams, cache=None, jour=None):
+    """Seul un osmoseur unique sur cette fiche identifie les porte-filtres à entretenir.
+    Les boîtiers et l’UV 6 W du n° 85 sont déjà synchronisés à l’enregistrement.
+    """
+    osmoseurs, filtres = [], set()
+    for i in ms.items:
+        if i.item_code in ACC.ACCESSOIRES:
+            continue
+        famille = _famille_de_la_ligne(ms, i.item_code, fams, cache)
+        if famille in ACC.OSMOSEURS:
+            osmoseurs.append(i.item_code)
+        elif famille == "PF" and (jour is None or AP.installe(i, jour)):
+            filtres.add(i.item_code)
+    if len(osmoseurs) != 1:
+        return None, set()
+    return osmoseurs[0], filtres
+
+
+NOTE_PORTE_FILTRE = "Porte-filtre soldé avec la machine qu’il protège (même échéancier, même date, même commande)."
+
+
 def shift_schedule_for_delivery(target_ms, delivery_date, sales_order, famille=None, fams=None, cache=None, aujourd_hui=None,
                                 jours_avance=None, stats=None, article=None):
     """Une seule visite indépendante. Les lignes techniques liées du n° 85
@@ -702,12 +723,22 @@ def shift_schedule_for_delivery(target_ms, delivery_date, sales_order, famille=N
     if ref is None:
         log(f"[UPDATE] {target_ms.name} : rien à marquer pour {sales_order} (famille {famille}) — déjà appliqué ou aucune visite en attente")
         return False
-    ancienne, decalage, deplacees = _realiser(lignes, ref, delivery_date, sales_order)
+    marques = [(ref, _realiser(lignes, ref, delivery_date, sales_order), "")]
+    if famille in ACC.OSMOSEURS and len(target_ms.items) > 1:
+        machine, filtres = porte_filtres_de_l_osmoseur(target_ms, fams, cache, delivery_date)
+        if machine == ref.item_code and filtres:
+            # Comme au lot 5, une seule échéance de la famille PF, la plus ancienne encore ouverte.
+            visites = [r for r in lignes if r.item_code in filtres]
+            filtre = ligne_a_marquer(visites, delivery_date, None, famille_de, sales_order)
+            if filtre:
+                marques.append((filtre, _realiser(lignes, filtre, delivery_date, sales_order), NOTE_PORTE_FILTRE))
+                _compter(stats, "porte_filtres_avec_machine")
     extend_schedule_for_sms(target_ms, aujourd_hui=aujourd_hui)
     target_ms.flags.ignore_permissions = True
     target_ms.save()
-    _tracer(target_ms, texte_decalage(ref.item_code, ancienne, delivery_date, sales_order, decalage, deplacees))
-    log(f"[UPDATE] {target_ms.name} : visite {ref.item_code} du {ancienne} réalisée par {sales_order}, décalage {decalage} j")
+    for visite, (ancienne, decalage, deplacees), note in marques:
+        _tracer(target_ms, texte_decalage(visite.item_code, ancienne, delivery_date, sales_order, decalage, deplacees, note))
+        log(f"[UPDATE] {target_ms.name} : visite {visite.item_code} du {ancienne} réalisée par {sales_order}, décalage {decalage} j")
     _reactiver_client(target_ms.customer)
     return True
 
@@ -1113,6 +1144,31 @@ def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats):
     return "pieces"
 
 
+def services_a_suivre(quantites, lignes, jour, client, cfg, fams, stats=None):
+    """Quantités à répartir et résultat si aucune ne reste, pour la nuit et le bureau.
+    Une famille inconnue ou une quantité invalide reste à contrôler.
+    """
+    services = AP.services(fams)
+    retenues = quantites.copy()
+    resultat = "skip"
+    for code, qte in quantites.items():
+        famille = services.get(code)
+        if not famille or qte <= 0 or int(qte) != qte:
+            continue
+        machines = [i for i in lignes if i["famille"] == famille]
+        if not machines:
+            if not is_customer_interested(client) and not devinette_pour_un_non([{"item_code": code}], cfg, fams):
+                del retenues[code]
+            continue
+        futures = [i for i in machines if not AP.installe(i, jour)]
+        if futures:
+            _compter(stats, "achats_anterieurs", len({i["parent"] for i in futures}))
+        if len(futures) == len(machines):
+            del retenues[code]
+            resultat = "rien"
+    return retenues, resultat
+
+
 def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=True, stats=None, annule_le=None):
     """Une main-d’œuvre livrée, un appareil. La commande et le sélecteur du technicien
     ne suffisent pas seuls. Le parc, la famille et les quantités sont relus à la livraison.
@@ -1150,6 +1206,13 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
     if quantites is None:
         quantites = AP.livrees(commande, codes)
     quantites = {code: quantites.get(code, 0) for code in codes}
+    quantites, sans_suivi = services_a_suivre(quantites, lignes, jour, client, cfg, fams, stats)
+    if not quantites:
+        # Un contrôle provisoire du technicien ne doit pas laisser un choix vide au bureau.
+        if i_sal.get("custom_suivi_entretien") == AP.CONTROLE:
+            frappe.db.set_value("Sales Order", commande, "custom_suivi_entretien", "", update_modified=False)
+            i_sal["custom_suivi_entretien"] = ""
+        return sans_suivi
     try:
         choix = json.loads(i_sal.get("custom_appareils_entretien") or "{}")
     except (ValueError, TypeError):
@@ -1159,11 +1222,10 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
     cibles, controles = AP.repartir(quantites, choix, parc, fams)
     services = AP.services(fams)
     fait, devine = False, False
-    for service in sorted(codes - controles):
+    for service in sorted(quantites.keys() - controles):
         famille = services[service]
         if service not in cibles:
-            if famille in existantes or not deviner or (not is_customer_interested(client)
-                    and not devinette_pour_un_non(items, cfg, fams)):
+            if famille in existantes or not deviner:
                 controles.add(service)
                 continue
             ms = create_maintenance_from_consumable_guess(nom, famille, jour, commande, cfg, fams)

@@ -57,6 +57,86 @@ class TestAppareils(unittest.TestCase):
     def faites(self):
         return {k for k,ms in self.fiches.items() if any(r.actual_date for r in ms.schedules)}
 
+    def test_non_sans_appareil_reglage_decoche_ne_passe_pas_au_bureau(self):
+        self.parc.clear()
+        U._client.return_value.custom_intéressé_par_le_service_entretien = "Non"
+        vente = dict(customer="C", sales_order="SO", delivery_date=JOUR, items="M-E-OD",
+                     quantites_livrees={"M-E-OD": 1})
+        cfg = dict(CFG, echeancier_non_avec_entretien=0)
+        stats = {}
+        with patch.object(U, "create_maintenance_from_consumable_guess") as deviner:
+            self.assertEqual(U.update_maintenance_schedule(vente, cfg, FAMS, stats=stats), "skip")
+            deviner.assert_not_called()
+        self.assertFalse(vente.get("custom_suivi_entretien"))
+        self.assertEqual(stats, {})
+        self.db.set_value.assert_not_called()
+        U._reactiver_client.assert_not_called()
+
+    def test_non_avec_reglage_par_defaut_visite_sur_la_fiche_devinee(self):
+        self.parc.clear()
+        client = U._client.return_value
+        client.custom_intéressé_par_le_service_entretien = "Non"
+        vente = dict(customer="C", sales_order="SO", delivery_date=JOUR, items="M-E-OD",
+                     quantites_livrees={"M-E-OD": 1})
+        stats = {}
+        with patch.object(U, "create_maintenance_from_consumable_guess", return_value=self.fiches[AP1]):
+            self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS, stats=stats), "guess")
+        self.assertEqual(stats, {"devines_non_interesses": 1})
+        self.assertEqual(vente["custom_suivi_entretien"], AP.SOLDE)
+        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(client.custom_intéressé_par_le_service_entretien, "Non")
+
+    def test_non_reglage_decoche_conserve_l_entretien_sur_la_machine_existante(self):
+        self.parc.pop()
+        U._client.return_value.custom_intéressé_par_le_service_entretien = "Non"
+        vente = dict(customer="C", sales_order="SO", delivery_date=JOUR, items="M-E-OD",
+                     quantites_livrees={"M-E-OD": 1})
+        cfg = dict(CFG, echeancier_non_avec_entretien=0)
+        self.assertEqual(U.update_maintenance_schedule(vente, cfg, FAMS), "update")
+        self.assertEqual(self.faites(), {AP1})
+
+    def test_livraison_avant_les_machines_sans_choix_ni_visite(self):
+        for ligne in self.parc[1:]:
+            ligne["start_date"] = "2026-12-13"
+        vente = dict(customer="C", sales_order="SO", delivery_date=JOUR, items="M-E-OD",
+                     quantites_livrees={"M-E-OD": 1})
+        stats = {}
+        with patch.object(U, "create_maintenance_from_consumable_guess") as deviner:
+            self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS, stats=stats), "rien")
+            deviner.assert_not_called()
+        self.assertEqual(stats, {"achats_anterieurs": 2})
+        self.assertFalse(self.faites())
+        self.db.set_value.assert_not_called()
+        self.assertFalse(AP.proposer("C", JOUR)["M-E-OD"])
+
+    def test_seule_la_machine_deja_posee_est_eligible_le_jour_meme(self):
+        self.parc[1]["start_date"] = JOUR
+        self.parc[2]["start_date"] = "2026-12-13"
+        self.assertEqual([o["ms"] for o in AP.proposer("C", JOUR)["M-E-OD"]], [AP1])
+        self.assertEqual(self.traiter({"M-E-OD": 1}), "update")
+        self.assertEqual(self.faites(), {AP1})
+
+    def test_pas_de_controle_residuel_si_le_seul_appareil_est_posterieur(self):
+        self.parc.pop()
+        self.parc[1]["start_date"] = "2026-12-13"
+        vente = dict(customer="C", sales_order="SO", delivery_date=JOUR, items="M-E-OD",
+                     custom_suivi_entretien=AP.CONTROLE, custom_appareils_entretien='{"M-E-OD":[]}',
+                     quantites_livrees={"M-E-OD": 1})
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "rien")
+        self.assertFalse(vente["custom_suivi_entretien"])
+        self.assertFalse(self.faites())
+        self.db.set_value.assert_called_once_with("Sales Order", "SO", "custom_suivi_entretien", "", update_modified=False)
+
+    def test_commande_mixte_ne_solde_que_le_porte_filtre_deja_installe(self):
+        self.parc.pop()
+        self.parc[1]["start_date"] = "2026-12-13"
+        vente = dict(customer="C", sales_order="SO", delivery_date=JOUR, items="M-E-OD,,M-E-PF",
+                     quantites_livrees={"M-E-OD": 1, "M-E-PF": 1})
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "update")
+        self.assertEqual(vente["custom_suivi_entretien"], AP.SOLDE)
+        self.assertEqual(json.loads(vente["custom_appareils_entretien"]), {"M-E-PF": [[PF, CODES[PF]]]})
+        self.assertEqual(self.faites(), {PF})
+
     def test_bl_06641_porte_filtre_seul_sans_reglage(self):
         familles = [dict(f, article_entretien="" if f["code"]=="PF" else f["article_entretien"]) for f in FAMS]
         self.assertEqual(U.familles_cibles([self.article("M-E-PF")], familles), ({"PF"},{"PF"}))
@@ -187,6 +267,19 @@ class TestAppareils(unittest.TestCase):
         self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "rien")
         self.fiches[AP2].save.assert_called_once()
         self.db.commit.assert_not_called()
+
+    def test_bureau_ecarte_la_machine_posterieure_y_compris_a_l_enregistrement(self):
+        so, _ = self.bureau()
+        future = machine("FUTURE", CODES[AP1])
+        future["start_date"] = "2026-12-13"
+        self.parc.append(future)
+        proposition, = B.proposer(so.name)
+        self.assertEqual([o["ms"] for o in proposition["options"]], [AP1, AP2])
+        with self.assertRaises(ValueError):
+            B.enregistrer(so.name, {"M-E-OD": [["FUTURE", CODES[AP1]]]})
+        self.db.set_value.assert_not_called()
+        for nom in (AP1, AP2):
+            self.fiches[nom].save.assert_not_called()
 
     def test_bureau_droits_et_commandes_hors_perimetre(self):
         so, vente = self.bureau()
