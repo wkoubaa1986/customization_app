@@ -452,11 +452,17 @@ def _tracer_echeancier(ms, texte):
 
 
 def _fait_lui_meme(client, appareils, liste, jour) -> list:
-    """Uniquement les appareils confirmés. Revérifier la propriété et le statut
-    au moment du solde, même en cas de réaffectation après l’appel.
-    """
+    """Un traitement par client et par liste, uniquement sur les appareils confirmés."""
     if not liste or not appareils or _deja_traite(client, TRACE_FAIT_LUI_MEME, liste):
         return []
+    return inscrire_entretien_client(client, appareils, liste, jour)
+
+
+def inscrire_entretien_client(client, appareils, liste, jour, *, rattrapage="") -> list:
+    """Après contrôle du témoin par l’appelant, revérifier la propriété et le statut
+    au moment du solde. En migration, tracer uniquement les soldes effectifs et
+    laisser remonter toute erreur de trace pour annuler la transaction.
+    """
     from customization_app.Maintenance import update_schedule as U
     noms = sorted({ms for ms, _code in appareils})
     soldes = []
@@ -481,8 +487,12 @@ def _fait_lui_meme(client, appareils, liste, jour) -> list:
             ms.flags.ignore_permissions = True
             ms.save()
             for t in textes:
-                _tracer_echeancier(ms, t)
-        _commenter_client(client, texte_client_fait_lui_meme(jour, liste, soldes))
+                if rattrapage:
+                    ms.add_comment("Info", t + rattrapage)
+                else:
+                    _tracer_echeancier(ms, t)
+        if soldes or not rattrapage:
+            _commenter_client(client, texte_client_fait_lui_meme(jour, liste, soldes) + rattrapage)
     except Exception:
         frappe.db.rollback(save_point="fait_lui_meme")
         raise

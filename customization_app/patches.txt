@@ -296,3 +296,5 @@ customization_app.patches.relances_entretien
 customization_app.patches.suivi_entretien
 # Relances · adoucisseurs industriels et pièces vendues dans la catégorie Fontaines.
 customization_app.patches.familles_machines_entretien
+# Réponses des listes validées avant le 26/11/2026, datées du jour de l’appel.
+customization_app.patches.rattraper_reponses_entretien
