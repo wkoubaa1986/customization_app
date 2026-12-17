@@ -25,6 +25,11 @@ def installe(ligne, jour):
     return not debut or getdate(debut) <= getdate(jour)
 
 
+def deja_equipe(lignes, jour):
+    """Une machine achetée ce jour empêche une devinette, même si sa visite n’est pas à solder."""
+    return any(i["famille"] and installe(i, jour) for i in lignes)
+
+
 def parc(client, jour, fams, commande=None, lignes=None):
     """Même parc pour la proposition du technicien et le contrôle de nuit.
     L’accessoire du n° 85 partage la visite de l’osmoseur. Une vente du jour
@@ -35,9 +40,11 @@ def parc(client, jour, fams, commande=None, lignes=None):
     lies = {}
     disponibles = defaultdict(list)
     for i in lignes:
-        if commande and i["sales_order"] == commande:
+        # Le lien seul ne prouve pas une vente. Une fiche type porte la commande
+        # d’entretien, mais aucune quantité du modèle n’y a été vendue.
+        if commande and i["sales_order"] == commande and i.get("quantite", 1) is not None:
             continue
-        if not installe(i, jour):
+        if not i["famille"] or not installe(i, jour):
             continue
         ms, code = i["parent"], i["item_code"]
         if code in ACC.ACCESSOIRES:
@@ -50,14 +57,17 @@ def parc(client, jour, fams, commande=None, lignes=None):
 
 
 def options(par_famille, fams):
+    """Tous les appareils identifiables. Seule la famille facturée donne une présélection."""
     possibles = {}
+    lignes = [i for groupe in par_famille.values() for i in groupe]
+    nombre = Counter((i["parent"], i["item_code"]) for i in lignes)
+    identifiables = [i for i in lignes if i.get("quantite") in (None, 1)
+                     and nombre[i["parent"], i["item_code"]] == 1]
     for service, famille in services(fams).items():
-        lignes = par_famille.get(famille, ())
-        nombre = Counter((i["parent"], i["item_code"]) for i in lignes)
         possibles[service] = [
-            dict(ms=i["parent"], code=i["item_code"], debut=str(i["start_date"] or ""), unique=len(lignes) == 1)
-            for i in lignes
-            if i.get("quantite") in (None, 1) and nombre[i["parent"], i["item_code"]] == 1
+            dict(ms=i["parent"], code=i["item_code"], debut=str(i["start_date"] or ""),
+                 unique=i["famille"] == famille and len(par_famille[famille]) == 1)
+            for i in sorted(identifiables, key=lambda ligne: ligne["famille"] != famille)
         ]
     return possibles
 
@@ -71,6 +81,27 @@ def _sans_choix(selection):
     return selection is None or (isinstance(selection, list) and all(p is None for p in selection))
 
 
+def _paires_valides(selection, offres, quantite, parc, famille):
+    """Conserver le surplus du n° 91 si tous les appareils de la famille sont déjà désignés."""
+    if not isinstance(selection, list) or len(selection) > quantite:
+        return []
+    paires = []
+    for paire in selection:
+        if paire is None:
+            continue
+        if not isinstance(paire, (list, tuple)) or tuple(paire) not in offres:
+            return []
+        paires.append(tuple(paire))
+    if not paires or len(set(paires)) != len(paires):
+        return []
+    if len(paires) == quantite or len(paires) == sum(map(len, parc.values())):
+        return paires
+    memes = parc.get(famille, ())
+    if len(paires) == len(memes) and all((i["parent"], i["item_code"]) in paires for i in memes):
+        return paires
+    return []
+
+
 def repartir(quantites, choix, par_famille, fams):
     """La sélection doit être complète dans la limite du parc. Une sélection périmée
     ne bascule jamais automatiquement sur l’autre appareil. Une même paire
@@ -79,30 +110,24 @@ def repartir(quantites, choix, par_famille, fams):
     retenus, controles, vus = {}, set(), set()
     familles = services(fams)
     possibles = options(par_famille, fams)
-    for service, qte in quantites.items():
+    # Un choix exprès prime sur une correspondance automatique d’une autre ligne.
+    for service in sorted(quantites, key=lambda s: (_sans_choix(choix.get(s)), s)):
+        qte = quantites[service]
         famille = familles.get(service)
         if not famille or qte <= 0 or int(qte) != qte:
             controles.add(service)
             continue
-        parc_client = par_famille.get(famille, [])
-        offres = [(v["ms"], v["code"]) for v in possibles[service]]
-        if service not in choix and not parc_client:
+        if service not in choix and not par_famille:
             # Aucune machine connue. Seule la nuit peut créer la fiche type sous conditions.
             if qte != 1:
                 controles.add(service)
             continue
+        offres = [(v["ms"], v["code"]) for v in possibles[service]]
         selection = choix.get(service)
-        if len(parc_client) == len(offres) == 1 and _sans_choix(selection):
-            selection = offres
-        # Si chaque appareil est identifiable, la quantité en trop ne peut
-        # jamais consommer une seconde visite de l’un d’eux.
-        attendu = min(qte, len(offres)) if len(offres) == len(parc_client) else qte
-        if not attendu or not isinstance(selection, list) or len(selection) != attendu or any(
-                not isinstance(p, (list, tuple)) or tuple(p) not in offres for p in selection):
-            controles.add(service)
-            continue
-        paires = [tuple(p) for p in selection]
-        if len(set(paires)) != attendu or vus.intersection(paires):
+        if _sans_choix(selection):
+            selection = [(v["ms"], v["code"]) for v in possibles[service] if v["unique"]]
+        paires = _paires_valides(selection, offres, qte, par_famille, famille)
+        if not paires or vus.intersection(paires):
             controles.add(service)
             continue
         retenus[service] = paires

@@ -1,6 +1,7 @@
 """Passage de nuit et regroupement, sans site, avec documents en mémoire."""
 from copy import deepcopy
 from datetime import date
+import json
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -19,7 +20,7 @@ from customization_app.patches import regrouper_uv_osmoseur as P
 RO, UV, PF = "AP-5", A.UV, "P-F-10'-O"
 PORTE_FILTRE = "P-F-T-10'-T-SC"
 GROUPES = {RO: "RO flux direct", UV: "Filtres UV", PF: "Porte-filtres", "F-UV-25w": "Filtres UV",
-           PORTE_FILTRE: "Porte-filtres", "M-E-OD": "Main d’œuvre", "L-UV-6w": "Accessoires UV"}
+           PORTE_FILTRE: "Porte-filtres", "M-E-OD": "Main d’œuvre", "M-E-OC": "Main d’œuvre", "L-UV-6w": "Accessoires UV"}
 FAMS = RC.familles()
 CFG = dict(familles=FAMS, delai_sms2_jours=7, jours_entre_deux_appels=60, groupes_b2b_liste=[], visites_ajoutees=2,
            delai_apres_sms2_jours=2, jours_apres_intervention=160)
@@ -197,6 +198,21 @@ class TestAccessoires(unittest.TestCase):
         self.db.sql.return_value.append((self.source.name, PORTE_FILTRE))
         with patch.object(frappe, "throw", side_effect=ValueError), self.assertRaises(ValueError):
             B._verifier_visites("VENTE", choix, FAMS)
+
+    def test_main_oeuvre_commerciale_choix_domestique_avec_uv_et_porte_filtre(self):
+        self.ms.ajouter(PORTE_FILTRE)
+        self.ms.ajouter(UV, self.ms.items[0].sales_order)
+        self.ms.memoriser()
+        choix = {"M-E-OC": [[self.ms.name, RO]]}
+        vente = dict(customer="CLIENT", sales_order="VENTE", delivery_date=JOUR, items="M-E-OC",
+                     quantites_livrees={"M-E-OC": 1}, custom_appareils_entretien=json.dumps(choix))
+        client = frappe._dict(customer_group="Particulier", custom_intéressé_par_le_service_entretien="Oui")
+        with patch.object(U, "_client", return_value=client), patch.object(U, "_reactiver_client"), \
+                patch.object(U, "nowdate", return_value=str(JOUR)):
+            self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "update")
+        faites = [r.item_code for r in self.ms.schedules if r.custom_sales_order == "VENTE"]
+        self.assertEqual(faites, [RO, PORTE_FILTRE, UV])
+        self.assertFalse(any(r.actual_date for r in self.source.schedules))
 
     def test_saisie_manuelle_et_sms_ne_repartent_pas_sur_la_piece(self):
         self.ms.ajouter(UV)

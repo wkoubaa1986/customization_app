@@ -19,15 +19,17 @@
 
     function ouvrir(frm, commande, lignes) {
         const fields = [], unites = [];
-        for (const {service, quantite, options} of lignes) {
+        for (const {service, quantite, minimum, options} of lignes) {
             for (let i = 0; i < Math.min(quantite, options.length); i++) {
                 const fieldname = "appareil_" + unites.length;
                 unites.push({fieldname, service, options});
                 fields.push({
-                    fieldname, fieldtype: "Select", reqd: 1,
+                    fieldname, fieldtype: "Select", reqd: i < minimum,
                     label: esc(service) + (quantite > 1 ? " · unité " + (i + 1) : ""),
+                    description: i < minimum ? "" : "Laissez vide pour signaler une quantité en trop.",
                     options: ["", ...options.map(({ms, code}, j) => ({
-                        value: String(j + 1), label: esc(code) + " · " + esc(ms)
+                        value: String(j + 1),
+                        label: ms === null ? "Appareil que nous ne suivons pas encore" : esc(code) + " · " + esc(ms)
                     }))]
                 });
             }
@@ -41,6 +43,7 @@
             async primary_action(valeurs) {
                 const choix = {}, vus = new Set();
                 for (const {fieldname, service, options} of unites) {
+                    if (!valeurs[fieldname]) continue;
                     const {ms, code} = options[Number(valeurs[fieldname]) - 1];
                     const cle = JSON.stringify([ms, code]);
                     if (vus.has(cle)) return frappe.msgprint("Choisissez un appareil différent par unité.");

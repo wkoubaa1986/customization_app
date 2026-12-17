@@ -294,3 +294,5 @@ customization_app.patches.versionner_cron_facturation_mensuelle #2026-12-17
 customization_app.patches.relances_entretien
 # Dernière nuit de l’ancien traitement et choix du bureau sur les commandes ambiguës.
 customization_app.patches.suivi_entretien
+# Relances · adoucisseurs industriels et pièces vendues dans la catégorie Fontaines.
+customization_app.patches.familles_machines_entretien

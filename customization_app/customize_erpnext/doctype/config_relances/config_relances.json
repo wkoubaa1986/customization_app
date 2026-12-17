@@ -22,6 +22,7 @@
   "echeancier_non_avec_entretien",
   "sec_familles",
   "familles",
+  "pieces_indiquant_une_machine",
   "sec_pieces",
   "pieces",
   "sec_sms",
@@ -164,6 +165,13 @@
    "fieldtype": "Table",
    "options": "Config Relances Famille",
    "label": "Familles"
+  },
+  {
+   "fieldname": "pieces_indiquant_une_machine",
+   "fieldtype": "Small Text",
+   "label": "Pièces qui prouvent la présence d’une machine",
+   "default": "B-P-F\nRI-C-F\nC-F-Froid",
+   "description": "Un code article par ligne. Si le client n’a pas encore de machine du même groupe, l’achat de la pièce permet de déduire la machine type de sa famille, comme pour les cartouches. Les échéanciers existants restent actifs. Vide = B-P-F, RI-C-F et C-F-Froid."
   },
   {
    "fieldname": "sec_pieces",
@@ -396,7 +404,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-26 16:30:00.000000",
+ "modified": "2026-12-17 21:19:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Relances",

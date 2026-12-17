@@ -8,6 +8,20 @@ from customization_app import relances_config as RC
 from customization_app.Maintenance import appareils as AP, update_schedule as U
 
 
+def _type_non_suivi(service, so, client, cfg, fams):
+    """Le bureau ne peut pas contourner les refus ou annulations qui interdisent une création de nuit."""
+    famille = AP.services(fams)[service]
+    article = (RC.famille(famille, fams) or {}).get("article_type")
+    if not article or U.famille_machine_vendue(U._item(article), fams) != famille:
+        return None
+    if not U.is_customer_interested(client) and not U.devinette_pour_un_non([{"item_code": service}], cfg, fams):
+        return None
+    jour = so.delivery_date
+    if (U.creation_permise(jour, U.clients_pas_de_systeme(jour).get(so.customer))
+            and U.devinette_permise(jour, U.clients_echeancier_annule(jour).get(so.customer))):
+        return article
+
+
 def _preparer(commande, ecrire=False):
     if not frappe.has_permission("Liste Appelle Entretien", "submit", ignore_share_permissions=True):
         frappe.throw("La validation des listes d’appels est requise.", frappe.PermissionError)
@@ -27,7 +41,6 @@ def _preparer(commande, ecrire=False):
     livrees = AP.livrees(so.name, codes) if codes else {}
     quantites = {code: livrees.get(code, 0) for code in codes}
     machines = AP.ACC.parc(so.customer, fams)
-    quantites, _ = U.services_a_suivre(quantites, machines, so.delivery_date, U._client(so.customer), cfg, fams)
     parc = AP.parc(so.customer, so.delivery_date, fams, so.name, machines)
     offres = AP.options(parc, fams)
     try:
@@ -36,14 +49,25 @@ def _preparer(commande, ecrire=False):
         choix = None
     if not isinstance(choix, dict):
         frappe.throw("Les appareils enregistrés sur cette commande sont illisibles.")
-    retenus, controles = AP.repartir(quantites, choix, parc, fams)
+    client = U._client(so.customer)
+    quantites, _ = U.services_a_suivre(quantites, machines, so.delivery_date, client, cfg, fams, parc=parc, choix=choix)
+    retenus, _ = AP.repartir(quantites, choix, parc, fams)
+    pris = {paire for paires in retenus.values() for paire in paires}
+    familles = AP.services(fams)
+    existantes = {i["famille"] for i in machines}
     lignes = []
-    for service in sorted(controles):
+    for service in sorted(quantites.keys() - retenus.keys()):
         n = quantites[service]
-        options = offres.get(service)
+        options = [o for o in offres.get(service, ()) if (o["ms"], o["code"]) not in pris]
+        famille = familles.get(service)
+        if n == 1 and famille and famille not in existantes and AP.deja_equipe(machines, so.delivery_date):
+            article = _type_non_suivi(service, so, client, cfg, fams)
+            if article:
+                options.append(dict(ms=None, code=article))
         if not options or n <= 0 or int(n) != n:
             frappe.throw("Vérifiez les quantités livrées et les échéanciers actifs de la commande.")
-        lignes.append(dict(service=service, quantite=int(n), options=options))
+        minimum = min(int(n), len(options), len(parc.get(famille, ())) or int(n))
+        lignes.append(dict(service=service, quantite=int(n), minimum=minimum, options=options))
     if not lignes:
         frappe.throw("Aucun appareil à choisir. Vérifiez le résultat du passage de nuit.")
     return frappe._dict(so=so, vente=vente, cfg=cfg, fams=fams, lignes=lignes, retenus=retenus)
@@ -79,18 +103,36 @@ def enregistrer(commande, choix):
     choix = frappe.parse_json(choix)
     if not isinstance(choix, dict) or set(choix) != {l["service"] for l in dossier.lignes}:
         frappe.throw("La commande a changé. Rechargez les appareils à choisir.")
-    trace = []
+    trace, creations = [], {}
+    vus = {paire for paires in dossier.retenus.values() for paire in paires}
     for ligne in dossier.lignes:
         service = ligne["service"]
         paires = choix[service]
         offres = [[o["ms"], o["code"]] for o in ligne["options"]]
-        if (not isinstance(paires, list) or len(paires) != min(ligne["quantite"], len(offres))
-                or any(p not in offres for p in paires) or len(set(map(tuple, paires))) != len(paires)):
+        if (not isinstance(paires, list) or not ligne["minimum"] <= len(paires) <= min(ligne["quantite"], len(offres))
+                or any(p not in offres for p in paires)):
             frappe.throw("Choisissez un appareil compatible et distinct par unité de main-d’œuvre.")
-        trace.extend(f"{service} · {code} · {ms}" for ms, code in paires)
+        for ms, code in paires:
+            if (ms, code) in vus:
+                frappe.throw("Choisissez un appareil différent par unité.")
+            vus.add((ms, code))
+            if ms is None:
+                creations[service] = code
+            else:
+                trace.append(f"{service} · {code} · {ms}")
     # Une visite déjà soldée sur une commande mixte ne peut être réaffectée.
-    affectations = {**dossier.retenus, **choix}
+    affectations = {**dossier.retenus, **{s: p for s, p in choix.items() if s not in creations}}
     _verifier_visites(dossier.so.name, affectations, dossier.fams)
+    # Seul ce POST sous verrou autorise une fiche type en présence d’autres appareils.
+    # Le marqueur du navigateur n’est jamais écrit sur la commande.
+    for service, code in creations.items():
+        famille = AP.services(dossier.fams)[service]
+        ms = U.create_maintenance_from_consumable_guess(dossier.so.customer, famille, dossier.so.delivery_date,
+                                                        dossier.so.name, dossier.cfg, dossier.fams)
+        if not ms or ms.items[0].item_code != code:
+            frappe.throw("Impossible de créer la machine type. Vérifiez le réglage de la famille.")
+        affectations[service] = [(ms.name, code)]
+        trace.append(f"{service} · appareil non suivi, création de {code} · {ms.name}")
     dossier.vente["custom_appareils_entretien"] = json.dumps(affectations)
     U.update_maintenance_schedule(dossier.vente, dossier.cfg, dossier.fams, creer=False)
     etat = dossier.vente.get("custom_suivi_entretien")

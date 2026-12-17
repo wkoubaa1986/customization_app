@@ -42,6 +42,7 @@ DEFAUTS = {
     # Un client « Non » qui paie une main-d'œuvre d'entretien sans avoir d'échéancier en reçoit un, sans relance (sa demande
     # du 26/11/2026).
     "echeancier_non_avec_entretien": 1,
+    "pieces_indiquant_une_machine": "B-P-F\nRI-C-F\nC-F-Froid",
     # SMS : un seul message par client et par jour.
     "un_sms_par_client_par_jour": 1,
     # Entonnoir des relances (photo quotidienne + signaux de la page « Journaux des relances »).
@@ -73,7 +74,7 @@ DEFAUT_FAMILLES = [
      "groupes_consommables": "RO Consommables & Kits d’entretien\nCartouches à charbon\nCartouches anti-sédiment\n"
                              "Cartouches plissées (anti-bactériennes inf 1 micron)\nFiltres T33\nAccessoires divers\nMembranes RO domestiques (≤100 GPD)"},
     {"code": "ADOUCISSEUR", "libelle_sms": "votre adoucisseur", "article_entretien": "M-E-Ad", "article_type": "Ad-30L",
-     "groupes_machines": "Adoucisseurs Domestiques\nAdoucisseurs Commerciaux\nVannes adoucisseurs automatiques\nVannes adoucisseurs manuelles",
+     "groupes_machines": "Adoucisseurs Domestiques\nAdoucisseurs Commerciaux\nAdoucisseurs Industriels\nVannes adoucisseurs automatiques\nVannes adoucisseurs manuelles",
      "groupes_consommables": "Consommables & Accessoires"},
     {"code": "RO_COM", "libelle_sms": "votre osmoseur commercial", "article_entretien": "M-E-OC", "article_type": "AP-SM-5-200GPD",
      "groupes_machines": "Appareils commerciaux",
@@ -142,7 +143,7 @@ def config() -> dict:
                 out["clients_proteges"] = "\n".join(prot)
     except Exception:
         pass
-    for champ in ("groupes_b2b", "clients_proteges", "types_rdv_exclusion", "secteurs_urgence"):
+    for champ in ("groupes_b2b", "clients_proteges", "types_rdv_exclusion", "secteurs_urgence", "pieces_indiquant_une_machine"):
         out[champ + "_liste"] = liste(out[champ])
     out["familles"] = familles()
     frappe.local._config_relances = out
@@ -171,6 +172,11 @@ def familles() -> list:
 
 
 # ── Familles : accès dérivés ─────────────────────────────────────────────────
+
+def piece_indiquant_une_machine(code, cfg=None):
+    """À la vente seulement. Un échéancier déjà établi garde la famille de son groupe."""
+    return bool(code and code in (cfg or config()).get("pieces_indiquant_une_machine_liste", ()))
+
 
 def famille_du_groupe_machine(groupe: str, fams: list | None = None):
     g = (groupe or "").strip()

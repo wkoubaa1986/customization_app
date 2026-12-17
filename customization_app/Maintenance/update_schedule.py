@@ -237,12 +237,21 @@ def famille_machine(item, fams=None):
     return RC.famille_du_groupe_machine((item or {}).get("item_group"), fams) if item else None
 
 
+def famille_machine_vendue(item, fams):
+    """La pièce prouve la présence d’une machine sans en être la vente, même lors d’un remplacement."""
+    if item and not RC.piece_indiquant_une_machine(item.get("item_code")):
+        return famille_machine(item, fams)
+
+
 def familles_consommable(item, fams=None):
     """Les familles qu'un CONSOMMABLE peut concerner : groupe du réglage, sinon indices du nom (4040/8040, 3012, 50/75/100 GPD,
     UV, « sel » = adoucisseur). PURE avec `fams`."""
     if not item:
         return []
     fams = fams or RC.familles()
+    if RC.piece_indiquant_une_machine(item.get("item_code")):
+        famille = famille_machine(item, fams)
+        return [famille] if famille else []
     out = RC.familles_du_groupe_consommable(item.get("item_group"), fams)
     if out:
         return out
@@ -263,7 +272,9 @@ def familles_consommable(item, fams=None):
 def est_consommable(item, fams=None):
     if not item:
         return False
-    return (item.get("item_group") or "").strip() in RC.groupes_consommables(fams) or "sel" in (item.get("item_name") or "").lower()
+    return (RC.piece_indiquant_une_machine(item.get("item_code"))
+            or (item.get("item_group") or "").strip() in RC.groupes_consommables(fams)
+            or "sel" in (item.get("item_name") or "").lower())
 
 
 # Compat (anciens appelants)
@@ -278,7 +289,7 @@ def map_item_to_machine_family(item, only_machine=True):
 def get_default_item_for_family(family, fams=None):
     f = RC.famille(family, fams)
     code = (f or {}).get("article_type")
-    if not code:
+    if not code or RC.piece_indiquant_une_machine(code):
         log(f"[GUESS] Aucune machine type configurée pour la famille {family}")
         return None
     item = _item(code)
@@ -789,7 +800,7 @@ def commande_vend_la_famille(sales_order, famille, fams=None, cache=None):
         return None
     for code in frappe.db.sql_list("select item_code from `tabSales Order Item` where parent = %s", (sales_order,)):
         item = resoudre_article(code, cache)
-        if item and famille_machine(item, fams) == famille:
+        if famille_machine_vendue(item, fams) == famille:
             return True
     return False
 
@@ -861,7 +872,7 @@ def machines_de_la_commande(items, fams, client_suivi):
     que si le client n'a encore aucun échéancier. Un article n'est compté qu'une fois. PURE."""
     out, vus = [], set()
     for item in items:
-        fam = famille_machine(item, fams)
+        fam = famille_machine_vendue(item, fams)
         if not fam or item["item_code"] in vus:
             continue
         if client_suivi and fam in FAMILLES_ACCESSOIRES:
@@ -1110,17 +1121,22 @@ def _suivi_entretien(vente, cibles, controles, quantites, stats):
         vente.update(valeurs)
 
 
-def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats):
+def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats, existantes):
     """Le plan des consommables ne sert plus qu’à placer la trace, sans déplacer de visite."""
     commande, jour = vente["sales_order"], vente["delivery_date"]
     cibles, sures = familles_cibles(items, fams)
     if not cibles:
         return "no-link"
-    if not (cibles & set(parc)) and deviner:
-        famille = RC.famille_prioritaire(sures or cibles, fams)
+    # Une cartouche commune avec l’osmoseur déjà suivi ne doit pas masquer
+    # la preuve d’une fontaine. Même une ancienne fiche de pièce compte ici.
+    preuves = {famille_machine(i, fams) for i in items if RC.piece_indiquant_une_machine(i["item_code"], cfg)}
+    existantes = existantes.union(parc)
+    manquantes = (preuves - {None}) - existantes
+    if deviner and (manquantes or not cibles.intersection(existantes)):
+        famille = RC.famille_prioritaire(manquantes or sures or cibles, fams)
         ms = create_maintenance_from_consumable_guess(vente["customer"], famille, jour, commande, cfg, fams)
         if ms:
-            parc = {famille: [dict(parent=ms.name, item_code=ms.items[0].item_code)]}
+            parc[famille] = [dict(parent=ms.name, item_code=ms.items[0].item_code)]
 
     nouvelles = 0
 
@@ -1144,7 +1160,7 @@ def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats):
     return "pieces"
 
 
-def services_a_suivre(quantites, lignes, jour, client, cfg, fams, stats=None):
+def services_a_suivre(quantites, lignes, jour, client, cfg, fams, stats=None, *, parc, choix):
     """Quantités à répartir et résultat si aucune ne reste, pour la nuit et le bureau.
     Une famille inconnue ou une quantité invalide reste à contrôler.
     """
@@ -1157,13 +1173,19 @@ def services_a_suivre(quantites, lignes, jour, client, cfg, fams, stats=None):
             continue
         machines = [i for i in lignes if i["famille"] == famille]
         if not machines:
-            if not is_customer_interested(client) and not devinette_pour_un_non([{"item_code": code}], cfg, fams):
+            if not parc and not is_customer_interested(client) and not devinette_pour_un_non([{"item_code": code}], cfg, fams):
                 del retenues[code]
             continue
         futures = [i for i in machines if not AP.installe(i, jour)]
         if futures:
             _compter(stats, "achats_anterieurs", len({i["parent"] for i in futures}))
         if len(futures) == len(machines):
+            # La famille facturée est postérieure. Seul un choix explicite d’un appareil
+            # déjà installé peut désigner une autre famille. La répartition le revérifie.
+            selection = choix.get(code)
+            if isinstance(selection, list) and any(
+                    [i["parent"], i["item_code"]] in selection for groupe in parc.values() for i in groupe):
+                continue
             del retenues[code]
             resultat = "rien"
     return retenues, resultat
@@ -1199,33 +1221,32 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
     if creer and not deviner:
         _compter(stats, "achats_avant_annulation")
     if not codes:
-        return _pieces_seules(i_sal, items, parc, cfg, fams,
-                              deviner and is_customer_interested(client) and not (familles_cibles(items, fams)[0] & existantes), stats)
+        return _pieces_seules(i_sal, items, parc, cfg, fams, deviner and is_customer_interested(client), stats, existantes)
 
     quantites = i_sal.get("quantites_livrees")
     if quantites is None:
         quantites = AP.livrees(commande, codes)
     quantites = {code: quantites.get(code, 0) for code in codes}
-    quantites, sans_suivi = services_a_suivre(quantites, lignes, jour, client, cfg, fams, stats)
-    if not quantites:
-        # Un contrôle provisoire du technicien ne doit pas laisser un choix vide au bureau.
-        if i_sal.get("custom_suivi_entretien") == AP.CONTROLE:
-            frappe.db.set_value("Sales Order", commande, "custom_suivi_entretien", "", update_modified=False)
-            i_sal["custom_suivi_entretien"] = ""
-        return sans_suivi
     try:
         choix = json.loads(i_sal.get("custom_appareils_entretien") or "{}")
     except (ValueError, TypeError):
         choix = None
     if not isinstance(choix, dict):
         choix = {code: "invalide" for code in codes}
+    quantites, sans_suivi = services_a_suivre(quantites, lignes, jour, client, cfg, fams, stats, parc=parc, choix=choix)
+    if not quantites:
+        # Un contrôle provisoire du technicien ne doit pas laisser un choix vide au bureau.
+        if i_sal.get("custom_suivi_entretien") == AP.CONTROLE:
+            frappe.db.set_value("Sales Order", commande, "custom_suivi_entretien", "", update_modified=False)
+            i_sal["custom_suivi_entretien"] = ""
+        return sans_suivi
     cibles, controles = AP.repartir(quantites, choix, parc, fams)
     services = AP.services(fams)
     fait, devine = False, False
     for service in sorted(quantites.keys() - controles):
         famille = services[service]
         if service not in cibles:
-            if famille in existantes or not deviner:
+            if AP.deja_equipe(lignes, jour) or famille in existantes or not deviner:
                 controles.add(service)
                 continue
             ms = create_maintenance_from_consumable_guess(nom, famille, jour, commande, cfg, fams)
@@ -1238,12 +1259,15 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
             cibles[service] = [(ms.name, ms.items[0].item_code)]
         for echeancier, code in cibles[service]:
             ms = frappe.get_doc("Maintenance Schedule", echeancier, for_update=True)
-            if ms.docstatus != 1 or ms.customer != nom:
+            # La main-d’œuvre fixe le prix. La machine choisie détermine la visite et ses accessoires.
+            cible = famille_machine(_item(code, cache), fams)
+            if (not cible or ms.docstatus != 1 or ms.customer != nom
+                    or not any(i.item_code == code and AP.installe(i, jour) for i in ms.items)):
                 controles.add(service)
                 continue
             if any(r.item_code == code and r.get("custom_sales_order") == commande for r in ms.schedules):
                 continue
-            if shift_schedule_for_delivery(ms, jour, commande, famille, fams, cache, article=code, stats=stats):
+            if shift_schedule_for_delivery(ms, jour, commande, cible, fams, cache, article=code, stats=stats):
                 fait = True
             else:
                 controles.add(service)

@@ -300,13 +300,14 @@
                 const choix = this.appareils[service] = [];
                 const alerte = '<div class="ct-alerte">Quantité à contrôler.</div>';
                 if (!Number.isInteger(n) || n < 1) return alerte;
-                const unique = options.length === 1 && options[0].unique;
+                const unique = options.find(o => o.unique);
                 return Array.from({length: Math.min(n, options.length)}, (_, i) => {
-                    const appareil = unique ? [options[0].ms, options[0].code] : ancien[service]?.[i] || null;
+                    const defaut = unique && i === 0 ? [unique.ms, unique.code] : null;
+                    const appareil = ancien[service]?.[i] ?? defaut;
                     choix.push(appareil);
                     return `<label style="display:block;margin:10px 0">Appareil entretenu · ${esc(service)}${n > 1 ? ' · ' + (i + 1) : ''}
                         <select class="ct-appareil form-control" data-service="${esc(service)}" data-unite="${i}" style="height:44px">
-                        ${unique ? "" : '<option value="null">À contrôler</option>'}
+                        ${defaut ? "" : '<option value="null">À contrôler</option>'}
                         ${options.map(o => {
                             const valeur = JSON.stringify([o.ms, o.code]);
                             return `<option value="${esc(valeur)}" ${valeur === JSON.stringify(appareil) ? 'selected' : ''}>${esc(o.code)} · ${esc(o.debut)} · ${esc(o.ms)}</option>`;

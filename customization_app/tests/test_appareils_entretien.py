@@ -46,7 +46,9 @@ class TestAppareils(unittest.TestCase):
 
     def article(self, code, cache=None):
         groupe = {CODES[PF]:"Porte-filtres", CODES[AP1]:"RO flux direct", CODES[AP2]:"RO flux direct",
-                  "F-T33-C":"Cartouches à charbon"}.get(code, "Entretien")
+                  "F-T33-C":"Cartouches à charbon", "AP-M-AJ-5-SM":"RO flux direct",
+                  "FF-5-75GPD":"Fontaines", "FF-5-Mini-75GPD":"Fontaines",
+                  "FF-5-75GPD-M":"Appareils commerciaux"}.get(code, "Entretien")
         return frappe._dict(item_code=code, item_group=groupe, item_name=code)
 
     def traiter(self, qtes, choix=None, autres=(), nom="SAL-ORD-2026-05019"):
@@ -55,7 +57,7 @@ class TestAppareils(unittest.TestCase):
         return U.update_maintenance_schedule(vente, CFG, FAMS)
 
     def faites(self):
-        return {k for k,ms in self.fiches.items() if any(r.actual_date for r in ms.schedules)}
+        return {k for k, ms in self.fiches.items() if any(r.actual_date for r in getattr(ms, "schedules", ()))}
 
     def test_non_sans_appareil_reglage_decoche_ne_passe_pas_au_bureau(self):
         self.parc.clear()
@@ -107,12 +109,15 @@ class TestAppareils(unittest.TestCase):
         self.assertEqual(stats, {"achats_anterieurs": 2})
         self.assertFalse(self.faites())
         self.db.set_value.assert_not_called()
-        self.assertFalse(AP.proposer("C", JOUR)["M-E-OD"])
+        self.assertEqual([o["ms"] for o in AP.proposer("C", JOUR)["M-E-OD"]], [PF])
+        vente["custom_appareils_entretien"] = json.dumps({"M-E-OD": [[PF, CODES[PF]]]})
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "update")
+        self.assertEqual(self.faites(), {PF})
 
     def test_seule_la_machine_deja_posee_est_eligible_le_jour_meme(self):
         self.parc[1]["start_date"] = JOUR
         self.parc[2]["start_date"] = "2026-12-13"
-        self.assertEqual([o["ms"] for o in AP.proposer("C", JOUR)["M-E-OD"]], [AP1])
+        self.assertEqual([o["ms"] for o in AP.proposer("C", JOUR)["M-E-OD"]], [AP1, PF])
         self.assertEqual(self.traiter({"M-E-OD": 1}), "update")
         self.assertEqual(self.faites(), {AP1})
 
@@ -165,7 +170,7 @@ class TestAppareils(unittest.TestCase):
         self.assertEqual(self.fiches[AP2].schedules[0].scheduled_date, date(2027,1,16))
 
     def test_un_service_ne_paiera_jamais_deux_visites(self):
-        for choix in ([[AP1,CODES[AP1]],[AP2,CODES[AP2]]], [[PF,CODES[PF]]], [["AUTRE",CODES[AP1]]], [None]):
+        for choix in ([[AP1,CODES[AP1]],[AP2,CODES[AP2]]], [[PF,CODES[AP1]]], [["AUTRE",CODES[AP1]]], [None]):
             self.assertEqual(self.traiter({"M-E-OD":1}, {"M-E-OD":choix}), "controle")
         self.assertFalse(self.faites())
 
@@ -179,6 +184,7 @@ class TestAppareils(unittest.TestCase):
 
     def test_deux_modeles_sur_un_seul_echeancier(self):
         self.parc[-1]["parent"] = AP1
+        self.fiches[AP1].items.extend(self.fiches[AP2].items)
         self.fiches[AP1].schedules.extend(self.fiches[AP2].schedules)
         self.assertEqual(self.traiter({"M-E-OD":1}), "controle")
         self.traiter({"M-E-OD":1}, {"M-E-OD":[[AP1,CODES[AP2]]]})
@@ -249,10 +255,131 @@ class TestAppareils(unittest.TestCase):
         self.db.sql.return_value = []
         return so, vente
 
+    def fontaine(self, code="FF-5-75GPD"):
+        self.parc[:] = [dict(machine("FONT", code), famille=U.famille_machine(self.article(code), FAMS))]
+        self.fiches["FONT"] = fiche("FONT", code, date(2026, 8, 1))
+        return ["FONT", code]
+
+    def test_trois_commandes_fontaine_sans_choix_pas_de_devinette(self):
+        for numero, code in (("04180", "FF-5-75GPD"), ("01834", "FF-5-Mini-75GPD"), ("04711", "FF-5-75GPD-M")):
+            with self.subTest(numero=numero), patch.object(U, "create_maintenance_from_consumable_guess") as creer:
+                self.fontaine(code)
+                self.assertEqual(self.traiter({"M-E-OD": 1}, autres=["F-T33-C"],
+                                              nom="SAL-ORD-2026-" + numero), "controle")
+                self.assertEqual(self.db.set_value.call_args.args[2], {"custom_suivi_entretien": AP.CONTROLE})
+                self.assertFalse(self.faites())
+                creer.assert_not_called()
+
+    def test_technicien_fontaine_seule_pas_de_preselection_choix_explicite(self):
+        paire = self.fontaine()
+        proposition, = AP.proposer("C", JOUR)["M-E-OD"]
+        self.assertFalse(proposition["unique"])
+        self.assertEqual([proposition["ms"], proposition["code"]], paire)
+        so = SimpleNamespace(items=[frappe._dict(item_code="M-E-OD", qty=1)], customer="C")
+        for selection in ([None], [[None, "AP-M-AJ-5-SM"]]):
+            AP.memoriser(so, {"M-E-OD": selection}, JOUR)
+            self.assertEqual(so.custom_suivi_entretien, AP.CONTROLE)
+            self.assertEqual(self.traiter({"M-E-OD": 1}, json.loads(so.custom_appareils_entretien)), "controle")
+        AP.memoriser(so, {"M-E-OD": [paire]}, JOUR)
+        self.assertEqual(self.traiter({"M-E-OD": 1}, json.loads(so.custom_appareils_entretien)), "update")
+        self.assertEqual(self.faites(), {"FONT"})
+
+    def test_fontaine_et_osmoseur_sans_choix_puis_choix_explicite(self):
+        paire = self.fontaine()
+        self.parc.append(machine(AP1, CODES[AP1]))
+        offres = AP.proposer("C", JOUR)["M-E-OD"]
+        self.assertEqual([(o["ms"], o["unique"]) for o in offres], [(AP1, True), ("FONT", False)])
+        self.assertEqual(self.traiter({"M-E-OD": 1}), "update")
+        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(self.traiter({"M-E-OD": 1}, {"M-E-OD": [paire]}, nom="AUTRE"), "update")
+        self.assertEqual(self.faites(), {AP1, "FONT"})
+
+    def test_bureau_choisit_fontaine_deja_suivie(self):
+        paire = self.fontaine()
+        so, vente = self.bureau()
+        proposition, = B.proposer(so.name)
+        self.assertEqual([[o["ms"], o["code"]] for o in proposition["options"]], [paire, [None, "AP-M-AJ-5-SM"]])
+        with patch.object(U, "create_maintenance_from_consumable_guess") as creer:
+            self.assertEqual(B.enregistrer(so.name, {"M-E-OD": [paire]}), AP.SOLDE)
+            creer.assert_not_called()
+        self.assertEqual(self.faites(), {"FONT"})
+        self.assertEqual(json.loads(vente.custom_appareils_entretien), {"M-E-OD": [paire]})
+
+    def test_bureau_cree_uniquement_sur_decision_et_garde_la_vraie_paire(self):
+        self.fontaine()
+        so, vente = self.bureau()
+        code = "AP-M-AJ-5-SM"
+        def nouvelle(client, jour, lignes, cfg):
+            self.assertEqual(lignes[0]["item_code"], code)
+            self.parc.append(dict(machine("NEUF", code), sales_order=so.name, start_date=jour, quantite=None))
+            self.fiches["NEUF"] = fiche("NEUF", code, date(2027, 6, 12))
+            return self.fiches["NEUF"]
+        with patch.object(U, "_nouvel_echeancier", side_effect=nouvelle) as creer:
+            with self.assertRaises(ValueError):
+                B.enregistrer(so.name, {"M-E-OD": [[None, "AUTRE"]]})
+            creer.assert_not_called()
+            self.assertEqual(B.enregistrer(so.name, {"M-E-OD": [[None, code]]}), AP.SOLDE)
+            self.assertEqual(json.loads(vente.custom_appareils_entretien), {"M-E-OD": [["NEUF", code]]})
+            self.assertIn("NEUF", so.add_comment.call_args.args[1])
+            self.assertEqual(self.faites(), {"NEUF"})
+            self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "rien")
+            creer.assert_called_once()
+
+    def test_fiche_liee_a_la_commande_vente_ou_simple_entretien(self):
+        paire = self.fontaine()
+        so, _ = self.bureau()
+        self.parc[0].update(sales_order=so.name, start_date=JOUR)
+        with patch.object(U, "create_maintenance_from_consumable_guess") as creer:
+            self.assertEqual(self.traiter({"M-E-OD": 1}), "controle")
+            self.assertEqual([o["ms"] for o in B.proposer(so.name)[0]["options"]], [None])
+            with self.assertRaises(ValueError):
+                B.enregistrer(so.name, {"M-E-OD": [paire]})
+            self.parc[0]["quantite"] = None
+            self.assertEqual(self.traiter({"M-E-OD": 1}), "controle")
+            self.assertEqual([o["ms"] for o in B.proposer(so.name)[0]["options"]], ["FONT", None])
+            self.assertEqual(B.enregistrer(so.name, {"M-E-OD": [paire]}), AP.SOLDE)
+            creer.assert_not_called()
+
+    def test_bureau_reverifie_refus_annulation_et_parc_avant_creation(self):
+        self.fontaine()
+        so, _ = self.bureau()
+        choix = {"M-E-OD": [[None, "AP-M-AJ-5-SM"]]}
+        with patch.object(U, "create_maintenance_from_consumable_guess") as creer:
+            for garde in ("clients_pas_de_systeme", "clients_echeancier_annule"):
+                with patch.object(U, garde, return_value={"C": JOUR}), self.assertRaises(ValueError):
+                    B.enregistrer(so.name, choix)
+            self.parc.append(machine(AP1, CODES[AP1]))
+            with self.assertRaises(ValueError):
+                B.enregistrer(so.name, choix)
+            creer.assert_not_called()
+            self.db.set_value.assert_not_called()
+
+    def test_non_reglage_decoche_autre_famille_choix_sans_creation(self):
+        paire = self.fontaine()
+        so, _ = self.bureau()
+        RC.config.return_value = dict(CFG, echeancier_non_avec_entretien=0)
+        U._client.return_value.custom_intéressé_par_le_service_entretien = "Non"
+        self.assertEqual([o["ms"] for o in B.proposer(so.name)[0]["options"]], ["FONT"])
+        self.assertEqual(B.enregistrer(so.name, {"M-E-OD": [paire]}), AP.SOLDE)
+        self.assertEqual(self.faites(), {"FONT"})
+
+    def test_deux_unites_affectees_a_deux_familles(self):
+        so, _ = self.bureau(qte=2)
+        self.assertEqual(B.enregistrer(so.name, {"M-E-OD": [[AP1, CODES[AP1]], [PF, CODES[PF]]]}), AP.SOLDE)
+        self.assertEqual(self.faites(), {AP1, PF})
+
+    def test_bureau_ne_force_pas_un_porte_filtre_pour_le_surplus(self):
+        so, _ = self.bureau(qte=3)
+        ligne, = B.proposer(so.name)
+        self.assertEqual((ligne["minimum"], ligne["quantite"], len(ligne["options"])), (2, 3, 3))
+        choix = {"M-E-OD": [[AP1, CODES[AP1]], [AP2, CODES[AP2]]]}
+        self.assertEqual(B.enregistrer(so.name, choix), AP.QUANTITE)
+        self.assertEqual(self.faites(), {AP1, AP2})
+
     def test_05019_bureau_choisit_une_seule_machine_trace_et_verrou(self):
         so, vente = self.bureau()
         proposition, = B.proposer(so.name)
-        self.assertEqual([o["ms"] for o in proposition["options"]], [AP1, AP2])
+        self.assertEqual([o["ms"] for o in proposition["options"]], [AP1, AP2, PF])
         self.assertEqual(proposition["quantite"], 1)
         so.check_permission.assert_called_once_with("read")
         choix = {"M-E-OD":[[AP2,CODES[AP2]]]}
@@ -274,7 +401,7 @@ class TestAppareils(unittest.TestCase):
         future["start_date"] = "2026-12-13"
         self.parc.append(future)
         proposition, = B.proposer(so.name)
-        self.assertEqual([o["ms"] for o in proposition["options"]], [AP1, AP2])
+        self.assertEqual([o["ms"] for o in proposition["options"]], [AP1, AP2, PF])
         with self.assertRaises(ValueError):
             B.enregistrer(so.name, {"M-E-OD": [["FUTURE", CODES[AP1]]]})
         self.db.set_value.assert_not_called()
@@ -301,7 +428,7 @@ class TestAppareils(unittest.TestCase):
     def test_bureau_deux_unites_deux_choix_valides_ou_aucun_solde(self):
         so, vente = self.bureau(qte=2)
         premier, second = [AP1,CODES[AP1]], [AP2,CODES[AP2]]
-        for paires in ([], [premier], [premier,premier], [premier,[PF,CODES[PF]]]):
+        for paires in ([], [premier], [premier,premier], [premier,[PF,CODES[AP2]]]):
             with self.assertRaises(ValueError):
                 B.enregistrer(so.name, {"M-E-OD":paires})
         self.db.set_value.assert_not_called()

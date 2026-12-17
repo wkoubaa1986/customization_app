@@ -1087,7 +1087,7 @@ def flux(debut, fin, cfg: dict | None = None, maintenant=None, journaliser: bool
             generiques = {"PASSAGER"}
         vus, clients_jour = set(), {}
         for r in rows:
-            if (r.dn, r.item_code) in vus or str(r.j) not in out:
+            if (r.dn, r.item_code) in vus or str(r.j) not in out or RC.piece_indiquant_une_machine(r.item_code, cfg):
                 continue
             vus.add((r.dn, r.item_code))
             m = out[str(r.j)]["machines"]
