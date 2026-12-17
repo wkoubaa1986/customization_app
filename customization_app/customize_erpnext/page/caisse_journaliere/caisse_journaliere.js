@@ -90,6 +90,12 @@ class RapportCaisseJournaliere {
    *  -> true si la demande a été prise (elle charge la page elle-même). */
   _depuis_rappel() {
     const o = frappe.route_options || {};
+    if (o.voir_caisse && o.du && o.au) {
+      frappe.route_options = null;
+      this._choix = null;
+      this._fetch({ caisse: o.voir_caisse, du: o.du, au: o.au });
+      return true;
+    }
     if (!o.compter_caisse || !o.compter_date) return false;
     frappe.route_options = null;
     rcj_aller_caisse(this, o.compter_caisse, o.compter_date, () => rcj_cloture(this));
@@ -309,14 +315,20 @@ class RapportCaisseJournaliere {
     }, 400);
   }
 
-  async _fetch() {
+  async _fetch(periode) {
     if (this._periode_sous_traitant) { await this._periode_sous_traitant; this._periode_sous_traitant = null; }
+    if (periode?.caisse) {
+      $("#rcj-d1").val(periode.du);
+      $("#rcj-d2").val(periode.au);
+    }
     const d1 = $("#rcj-d1").val(), d2 = $("#rcj-d2").val();
     if (!d1 || !d2) { frappe.msgprint("Veuillez saisir les dates."); return; }
     this._loading(true);
     try {
       const args = { d1, d2 };
-      if (this._charge_une_fois) {
+      if (periode?.caisse) {
+        args.employe = periode.caisse;
+      } else if (this._charge_une_fois) {
         // Plusieurs caisses cochées (26/11/2026) : la liste ; sinon la caisse unique (vide = tous les employés).
         if ((this._choix || []).length > 1) args.employes = JSON.stringify(this._choix);
         else args.employe = $("#rcj-employe").val() || "";

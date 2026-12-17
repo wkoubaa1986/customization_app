@@ -335,13 +335,14 @@ frappe.provide("frappe.views");
               </div>` : "";
             this.$corps.html(`
               ${bandeau_appris}${bandeau_verifs}${bandeau}${bandeau_machines}${bandeau_caisse}
+              <div class="mj-en-main"></div>
               <div class="mj-bar">
                 <input type="date" class="form-control" data-jour value="${esc(this.jour)}">
                 ${selecteur}
                 <button class="btn btn-sm btn-default" data-decaler="-1">◀</button>
                 <button class="btn btn-sm btn-default" data-decaler="1">▶</button>
                 <button class="btn btn-sm btn-primary" data-recharger>🔄 ${__("Actualiser")}</button>
-                <button class="btn btn-sm btn-default" data-caisse>💰 ${__("Ma caisse")}</button>
+                <button class="btn btn-sm btn-default" data-caisse>🧾 ${__("Caisse du jour")}</button>
                 ${window.brs_bordereau_depot && frappe.model.can_create("BRS Bordereau Remise") ? `
                 <button class="btn btn-sm btn-default" data-bordereau-remise
                     title="${__("Au guichet, juste après la remise : la photo du bordereau (chèques, traites, espèces)")}"
@@ -364,6 +365,8 @@ frappe.provide("frappe.views");
               </div>
               ${rappel_fixes}
               ${corps}`);
+            // Toujours la session connectée, même si on consulte la tournée d'un collègue.
+            window.aw_ma_caisse?.journee(this.$corps.find(".mj-en-main"), this.dialog);
             // « 🔧 À proposer » des clients de la journée, en un appel (historique_client.js).
             if (window.historique_remplir_pieces) window.historique_remplir_pieces(this.$corps);
             this._maj_heures_fixes();

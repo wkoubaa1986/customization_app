@@ -78,6 +78,7 @@ def apports(debut, fin):
         return []
     from customization_app import caisse_collecte as CC
     from customization_app.caisse_cloture import CAISSE_GLOBALE
+    from customization_app.rapport_caisse_journaliere import noms_caisses
     lignes = frappe.db.sql(
         """SELECT je.name, GREATEST(je.posting_date, DATE(je.creation)) AS jour, je.owner,
                   SUM(CASE WHEN jea.account = %(esp)s THEN jea.debit_in_account_currency - jea.credit_in_account_currency ELSE 0 END) AS montant,
@@ -90,7 +91,8 @@ def apports(debut, fin):
         {"esp": COMPTE_ESPECES, "depuis": depuis, "d": max(getdate(debut), depuis), "f": fin}, as_dict=True)
     if not lignes:
         return []
-    valides = set(CC.noms_caisses()) - {CAISSE_GLOBALE} - set(CC.caisses_partenaires())
+    # La liste interne du rapport suffit. L'API du formulaire de réglages exige Accounts Manager.
+    valides = set(noms_caisses()) - {CAISSE_GLOBALE} - set(CC.caisses_partenaires())
     caisse_de, out = {}, []
     for l in lignes:
         comptes = [c for c in (l.contre or "").split(",") if c]
@@ -181,17 +183,17 @@ def reference(remarque, cheque_no=None) -> str:
     return m.group(1) if m else (cheque_no or "")
 
 
-def _employes(jour, cfg, apports_liste=(), effets=None):
+def _employes(jour, cfg, apports_liste=(), effets=None, *, lire_rapport=None):
     from customization_app import caisse_collecte as CC
     from customization_app import caisse_cloture as CL
-    from customization_app.rapport_caisse_journaliere import get_data
+    from customization_app.rapport_caisse_journaliere import get_data, noms_caisses
     # Employés partis : leur caisse n'encaisse plus, on ne recalcule pas un mois de « non compté » pour rien.
     partis = set(frappe.get_all("Employee", filters={"status": ["!=", "Active"]}, pluck="employee_name"))
     # Partenaires (Economic Aqua Solution) : ils encaissent sur LEUR compte, leur caisse ne se compte pas (demande du
     # 24/11/2026) — ce qui part chez eux est montré à part (_partenaires).
     partenaires = CC.caisses_partenaires()
     caisses, remises_en_attente = [], {}
-    for caisse in CC.noms_caisses():
+    for caisse in noms_caisses():
         if caisse == CL.CAISSE_GLOBALE or caisse in partenaires:
             continue
         depart = getdate(CC.date_depart_pour(caisse, cfg) or cfg.get("date_depart") or jour)
@@ -211,7 +213,7 @@ def _employes(jour, cfg, apports_liste=(), effets=None):
     # UN calcul du rapport par date de début (toutes les caisses d'un coup : aussi rapide que pour une seule).
     non_comptes = {}
     for debut in sorted({d for _c, _x, d in caisses if d}):
-        data = get_data(str(debut), str(jour), employe="")
+        data = (lire_rapport or get_data)(str(debut), str(jour), employe="")
         par_emp = {e["employe"]: e.get("par_mode") or {} for e in (data.get("recap") or {}).get("par_employe") or []}
         lignes_dep = (data.get("depenses") or {}).get("lignes") or []
         for caisse, _x, d in caisses:
@@ -253,10 +255,13 @@ def _collecteurs(jour, cfg, hors=(), effets=None):
     collecteurs = {}
 
     def c(user):
-        return collecteurs.setdefault(user, {"user": user, "nom": frappe.utils.get_fullname(user) or user,
-                                             "caisse": CC._caisse_de(user), "recu": 0.0, "passations": 0.0,
-                                             "sorties": {}, "entrees_autres": 0.0, "detail_sorties": [], "_entrees": [],
-                                             "_remis_par": {}, "principal": user == titulaire})
+        # _caisse_de relit le personnel. Une fois par collecteur suffit, même sur plusieurs mois.
+        if user not in collecteurs:
+            collecteurs[user] = {"user": user, "nom": frappe.utils.get_fullname(user) or user,
+                                 "caisse": CC._caisse_de(user), "recu": 0.0, "passations": 0.0,
+                                 "sorties": {}, "entrees_autres": 0.0, "detail_sorties": [], "_entrees": [],
+                                 "_remis_par": {}, "principal": user == titulaire}
+        return collecteurs[user]
 
     def chez_principal(user, montant):
         """Le collecteur principal reçoit ; « remis par » garde la trace de qui avait collecté."""

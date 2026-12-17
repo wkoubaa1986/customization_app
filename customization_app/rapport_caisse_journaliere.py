@@ -116,9 +116,8 @@ def _avec_role_caisse(users) -> set:
                               pluck="parent"))
 
 
-def noms_caisses():
-    """Les noms de caisse acceptés (réglages, argent liquide, caisse payeuse) : employés de la société (nom d'employé,
-    partis compris : leur historique existe) + comptes sans fiche employé qui ont un rôle de caisse, exclusions comprises."""
+def _personnel():
+    """Même périmètre pour le rapport, le sélecteur et le résumé de la session."""
     exclus_u, exclus_e = _exclusions()
     employees = [e for e in frappe.db.sql(
         """SELECT e.name AS employee_id, e.employee_name, e.user_id AS user_email, e.status, e.relieving_date
@@ -127,6 +126,13 @@ def noms_caisses():
     users = [u for u in frappe.get_all(
         "User", filters={"enabled": 1, "user_type": "System User", "name": ["not in", ["Administrator", "Guest"]]},
         fields=["name", "full_name"]) if u.name not in exclus_u]
+    return employees, users
+
+
+def noms_caisses():
+    """Les noms de caisse acceptés (réglages, argent liquide, caisse payeuse) : employés de la société (nom d'employé,
+    partis compris : leur historique existe) + comptes sans fiche employé qui ont un rôle de caisse, exclusions comprises."""
+    employees, users = _personnel()
     return noms_du_selecteur(employees, users, _avec_role_caisse(users))
 
 
@@ -949,7 +955,7 @@ def get_data(d1, d2, employe=None, employes=None):
     return _rapport(d1, d2, employe, employes)
 
 
-def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
+def _rapport(d1, d2, employe=None, employes=None, *, figer=True, sans_detail_ventes=False):
     """Seul le serveur peut demander les écritures actuelles pour refaire un comptage."""
     choix_multiple = selection_caisses(None, employes)
     if len(choix_multiple) == 1:
@@ -961,16 +967,7 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
     defaut_demande = employe is None
     employe = (employe or "").strip()
 
-    employees = frappe.db.sql(
-        """SELECT e.name AS employee_id, e.employee_name, e.user_id AS user_email, e.status, e.relieving_date
-           FROM `tabEmployee` e WHERE e.company = %s""",
-        COMPANY, as_dict=True,
-    )
-    users = frappe.get_all(
-        "User",
-        filters={"enabled": 1, "user_type": "System User", "name": ["not in", ["Administrator", "Guest"]]},
-        fields=["name", "full_name"],
-    )
+    employees, users = _personnel()
     modes = [m.name for m in frappe.get_all("Mode of Payment", fields=["name"], order_by="name")]
 
     seen_so = set()
@@ -1021,13 +1018,6 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
             "nb_commandes": len(orders),
         })
 
-    # Exclusions effectives (Economiq n'est visible que de la direction).
-    exclus_u, exclus_e = _exclusions()
-    employees = [e for e in employees
-                 if e.employee_id not in exclus_e
-                 and (e.user_email or "") not in exclus_u]
-    users = [u for u in users if u.name not in exclus_u]
-
     if defaut_demande:
         employe = _ma_caisse(employees, users) or ""
 
@@ -1067,18 +1057,22 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
     # ⚠️ ANTI-DOUBLE-COMPTAGE : on traite TOUTES les caisses, même filtré — la
     # liste d'exclusion des « anciennes commandes » doit connaître les paiements
     # des commandes de TOUS les employés. Le filtre ne joue qu'à la restitution.
-    for emp in employees:
-        process(emp.employee_name, emp.employee_id, emp.user_email)
-        if emp.user_email:
-            processed_users.add(emp.user_email)
+    if not sans_detail_ventes:
+        for emp in employees:
+            process(emp.employee_name, emp.employee_id, emp.user_email)
+            if emp.user_email:
+                processed_users.add(emp.user_email)
 
-    for u in users:
-        if u.name in processed_users:
-            continue
-        processed_users.add(u.name)
-        process(u.full_name, None, u.name)
+        for u in users:
+            if u.name in processed_users:
+                continue
+            processed_users.add(u.name)
+            process(u.full_name, None, u.name)
 
-    # Lire les deux chemins avant l'attribution : la caisse qui reçoit peut n'avoir aucune vente.
+    # Sans le détail des ventes, la liste d'exclusion est vide. La même lecture en lot
+    # couvre alors TOUS les encaissements des comptes physiques de la société. La garde
+    # retrouve les commandes, les tâches et la première réception comme sur la page.
+    # Les comptes propres aux sous-traitants exigent le détail (voir ma_caisse).
     seen_pes = {p["name"] for e in result_employees for o in e["orders"] for p in o["payments"]}
     anciens = _paiements_anciennes_commandes(start_date, end_date, seen_pes)
     liens, a_verifier = _attribuer(result_employees, anciens, start_date, end_date)

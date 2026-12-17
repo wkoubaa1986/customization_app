@@ -713,6 +713,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   # téléphone, entre deux interventions.
                   # Position du téléphone relevée à chaque action (clôture, photo, appel, caisse) : suivi terrain.
                   _js("flotte_position.js"),
+                  # Solde en main partagé par Commande client et Ma journée.
+                  _js("ma_caisse.js"),
                   _js("ma_journee.js"),
                   # Stock cible (réglage + fiche véhicule) : articles suivis seulement,
                   # et « Coller une liste » pour saisir des dizaines de lignes en un bloc.

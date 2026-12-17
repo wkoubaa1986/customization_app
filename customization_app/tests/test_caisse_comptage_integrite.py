@@ -25,7 +25,8 @@ class TestRemisesCumulees(unittest.TestCase):
         frappe.db.savepoint(self.savepoint)
         self.addCleanup(lambda: frappe.db.rollback(save_point=self.savepoint))
         self.stack = self.enterContext(ExitStack())
-        self.stack.enter_context(mock.patch.object(CC, "noms_caisses", return_value=[self.caisse]))
+        self.stack.enter_context(mock.patch("customization_app.rapport_caisse_journaliere.noms_caisses",
+                                            return_value=[self.caisse]))
         self.stack.enter_context(mock.patch.object(CC, "caisses_partenaires", return_value=set()))
         self.stack.enter_context(mock.patch("customization_app.rapport_caisse_journaliere.get_data", return_value={}))
 

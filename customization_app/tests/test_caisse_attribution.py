@@ -117,6 +117,26 @@ class TestAttribution(unittest.TestCase):
     def visite(self, date=JOUR):
         self.taches["SO"] = [dict(name="T", creation=VEILLE, starts_on=date, caisse="A")]
 
+    def test_ma_caisse_meme_attribution_sans_construire_les_ventes(self):
+        def lot(d1, d2, exclus):
+            return {"paiements": [] if "P" in exclus else [
+                dict(name="P", mode="Espèces", amount=555, date=JOUR, creation_date=JOUR, saisi_par="B")]}
+
+        with patch.object(R, "_paiements_anciennes_commandes", side_effect=lot):
+            for cas in ("magasin", "visite", "sans caisse"):
+                with self.subTest(cas=cas):
+                    if cas == "visite":
+                        self.visite()
+                    if cas == "sans caisse":
+                        self.taches.clear()
+                        self.pes[0].owner = "sans-role"
+                    complet = self.rapport()
+                    with patch.object(R, "_links", side_effect=AssertionError):
+                        resume = self.rapport(sans_detail_ventes=True)
+                    for caisse in ("A", "B"):
+                        self.assertEqual(CP.pris_par(resume, caisse), CP.pris_par(complet, caisse))
+                    self.assertEqual(resume["a_verifier"], complet["a_verifier"])
+
     def test_visite_bureau_puis_reparation_reglee_plus_tard_08990(self):
         self.visite()
         self.assertEqual(self.rapport("A")["recap"]["grand_total"], 555)
