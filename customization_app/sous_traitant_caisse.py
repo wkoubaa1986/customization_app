@@ -57,6 +57,7 @@ def transferer(cloture) -> list:
                          .format(ligne.name, ligne.mode_of_payment, compte))
         ancien = frappe.get_doc("Payment Entry", ligne.name)
         nouveau = frappe.copy_doc(ancien)
+        nouveau.custom_cloture_caisse = None  # Le collecteur reçoit cette pièce dans sa propre caisse.
         ancien.flags.ignore_links = True
         ancien.flags.ignore_permissions = True
         ancien.cancel()

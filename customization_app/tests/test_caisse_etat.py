@@ -52,9 +52,10 @@ class TestActivite(unittest.TestCase):
         act = CC.activite_par_caisse(_rapport(employees=[{"employe": "Hedi", "orders": [annulee]}]))
         self.assertNotIn("Hedi", act)
 
-    def test_ancien_paiement_meme_exclu_compte_et_saisi_par_inconnu_ignore(self):
+    def test_ancien_paiement_exclu_ou_saisi_par_inconnu_ignore(self):
         act = CC.activite_par_caisse(_rapport(anciens=[{"saisi_par": "Jamel", "exclu": 1}, {"saisi_par": None}]))
-        self.assertEqual(list(act), ["Jamel"])
+        self.assertEqual(act, {})
+        act = CC.activite_par_caisse(_rapport(anciens=[{"saisi_par": "Jamel", "exclu": 1}, {"saisi_par": "Jamel"}]))
         self.assertEqual(act["Jamel"]["anciens"], 1)
 
     def test_resume_lisible(self):

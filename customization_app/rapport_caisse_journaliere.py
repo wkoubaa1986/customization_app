@@ -12,6 +12,7 @@ from frappe.utils import flt, getdate
 
 from customization_app.caisse_depenses import TYPE_AVANCE_COMMANDE
 from customization_app.caisse_depenses import TYPE_REGLEMENT as TYPE_REGLEMENT_FOURNISSEUR
+from customization_app.caisse_paiements import MODES_NON_ENCAISSES, a_compter, total_encaisse
 
 COMPANY = "AquaWorld & Servicing"
 
@@ -190,7 +191,7 @@ def _links(sales_order):
                 FROM `tabPayment Entry` pe
                 INNER JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
                 WHERE per.reference_doctype = 'Sales Invoice' AND per.reference_name IN ({ph})
-                  AND pe.docstatus = 1 AND pe.payment_type = 'Receive'""",
+                  AND pe.docstatus = 1 AND pe.payment_type = 'Receive' AND IFNULL(pe.custom_exclu_caisse, 0) = 0""",
             tuple(si_names), as_dict=True,
         )
         for pe in inv_pes:
@@ -202,7 +203,7 @@ def _links(sales_order):
                 FROM `tabPayment Entry` pe
                 INNER JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
                 WHERE per.reference_doctype = 'Sales Order' AND per.reference_name = %s
-                  AND pe.docstatus = 1 AND pe.payment_type = 'Receive'
+                  AND pe.docstatus = 1 AND pe.payment_type = 'Receive' AND IFNULL(pe.custom_exclu_caisse, 0) = 0
                   AND pe.name NOT IN (
                       SELECT DISTINCT per2.parent FROM `tabPayment Entry Reference` per2
                       WHERE per2.reference_doctype = 'Sales Invoice' AND per2.reference_name IN ({ph}))""",
@@ -215,7 +216,7 @@ def _links(sales_order):
                FROM `tabPayment Entry` pe
                INNER JOIN `tabPayment Entry Reference` per ON per.parent = pe.name
                WHERE per.reference_doctype = 'Sales Order' AND per.reference_name = %s
-                 AND pe.docstatus = 1 AND pe.payment_type = 'Receive'""",
+                 AND pe.docstatus = 1 AND pe.payment_type = 'Receive' AND IFNULL(pe.custom_exclu_caisse, 0) = 0""",
             (sales_order,), as_dict=True,
         )
     for pe in direct:
@@ -277,8 +278,8 @@ def _dans_periode(valeur, d1, d2):
 
 # Ni la dette ni la perte de non paiement ne sont des AVANCES (décision utilisateur 06/10/2026) :
 # l'avance, c'est de l'argent reçu avant la journée — tous les autres modes. Une dette (ou une perte)
-# saisie avant reste celle de la journée de l'intervention : elle compte dans la caisse de ce jour.
-MODES_PAS_AVANCE = ("Dette non payée", "Perte de paiement")
+# saisie avant reste celle de la journée de l'intervention : elle reste visible hors total encaissé.
+MODES_PAS_AVANCE = MODES_NON_ENCAISSES
 
 
 def _hors_periode(p, d1, d2):
@@ -323,11 +324,11 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
     if is_aramex and has_dette:
         intervention = "Livraison Aramex"
 
-    total_paid = flt(sum(flt(p.get("part")) for p in pes), 3)
+    total_affecte = flt(sum(flt(p.get("part")) for p in pes), 3)
     gt = flt(so_meta.get("grand_total"))
-    if total_paid < gt - 0.5:
+    if total_affecte < gt - 0.5:
         alert = "underpaid"
-    elif total_paid > gt + 0.5:
+    elif total_affecte > gt + 0.5:
         alert = "overpaid"
     elif not sis:
         alert = "unbilled"
@@ -349,16 +350,16 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
 
         # 1) Contrôle des paiements : basé sur la facture si elle existe (validée), sinon sur la commande.
         if has_valid_invoice:
-            if abs(total_paid - inv_valid) > 0.5:
+            if abs(total_affecte - inv_valid) > 0.5:
                 warnings.append({
                     "type": "payment",
-                    "message": "Total des paiements (%.3f) ≠ Total des factures TTC (%.3f)" % (total_paid, inv_valid),
+                    "message": "Total affecté (dettes et pertes incluses) (%.3f) ≠ Total des factures TTC (%.3f)" % (total_affecte, inv_valid),
                 })
         else:
-            if abs(total_paid - gt) > 0.5:
+            if abs(total_affecte - gt) > 0.5:
                 warnings.append({
                     "type": "payment",
-                    "message": "Total des paiements (%.3f) ≠ Total TTC de la commande (%.3f)" % (total_paid, gt),
+                    "message": "Total affecté (dettes et pertes incluses) (%.3f) ≠ Total TTC de la commande (%.3f)" % (total_affecte, gt),
                 })
 
         # 2) Facture(s) liée(s) mais non validée(s) (brouillon)
@@ -398,6 +399,7 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
 
     return {
         "sales_order": so_name,
+        "jour_activite": str((task or {}).get("starts_on") or so_meta.get("transaction_date") or "")[:10],
         "customer": so_meta.get("customer"),
         "date": str(so_meta.get("transaction_date") or ""),
         "grand_total": gt,
@@ -408,7 +410,9 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
         "tache_employee": task.get("custom_employé") if task else None,
         "tache_status": tache_status,
         "task_open": task_open,
-        "total_paid": total_paid,
+        # La cohérence des affectations inclut la dette et la perte. Le libellé « payé » les exclut.
+        "total_paid": flt(sum(flt(p["part"]) for p in pes if p.get("mode_of_payment") not in MODES_NON_ENCAISSES), 3),
+        "total_affecte": total_affecte,
         "alert": alert,
         "is_validated": is_validated,
         "warnings": warnings,
@@ -433,12 +437,6 @@ def _build_order(so_name, task, so_meta, d1=None, d2=None):
             }
             for p in pes
         ],
-        "avance_anterieure": {
-            "total": flt(sum(flt(p.get("part")) for p in pes
-                             if _hors_periode(p, d1, d2)), 3),
-            "modes": sorted({(p.get("mode_of_payment") or "?") for p in pes
-                             if _hors_periode(p, d1, d2)}),
-        },
         "is_aramex": is_aramex,
         "delivery_notes": [{"name": d.name, "grand_total": flt(d.grand_total),
                             "docstatus": d.docstatus} for d in dns],
@@ -626,7 +624,7 @@ def _paiements_anciennes_commandes(d1, d2, exclude_names):
     return {
         "paiements": paiements,
         "par_mode": {m: flt(v) for m, v in par_mode.items()},
-        "total": flt(sum(x["amount"] for x in paiements if not x["exclu"])),
+        "total": total_encaisse(par_mode),
     }
 
 
@@ -901,7 +899,7 @@ def totaux_des_commandes(orders) -> dict:
     totaux = {}
     for o in orders or []:
         for p in o.get("payments") or []:
-            if p.get("hors_periode"):
+            if not a_compter(p):
                 continue
             totaux[p["mode"]] = flt(totaux.get(p["mode"], 0)) + flt(p["amount"])
     return totaux
@@ -932,6 +930,11 @@ def get_data(d1, d2, employe=None, employes=None):
     `employes` (26/11/2026, sélection multiple de la page) : plusieurs caisses à la fois — JSON d'une liste de noms.
     Avec une seule, c'est `employe`. Une vue restreinte (un employé : sa caisse seulement) l'ignore.
     """
+    return _rapport(d1, d2, employe, employes)
+
+
+def _rapport(d1, d2, employe=None, employes=None, *, figer=True):
+    """Seul le serveur peut demander les écritures actuelles pour refaire un comptage."""
     choix_multiple = selection_caisses(None, employes)
     if len(choix_multiple) == 1:
         employe = next(iter(choix_multiple))
@@ -1063,7 +1066,7 @@ def get_data(d1, d2, employe=None, employes=None):
     une_ligne_par_piece(result_employees)
     for e in result_employees:
         e["totaux_par_mode"] = totaux_des_commandes(e["orders"])
-        e["total"] = flt(sum(e["totaux_par_mode"].values()))
+        e["total"] = total_encaisse(e["totaux_par_mode"])
         for m, v in e["totaux_par_mode"].items():
             grand_par_mode[m] = flt(grand_par_mode.get(m, 0)) + flt(v)
 
@@ -1078,11 +1081,21 @@ def get_data(d1, d2, employe=None, employes=None):
     # Un paiement pris par une clôture ne compte QUE dans la caisse et le jour de celle-ci ; ceux qu'une clôture de
     # la période a repris (saisis après le comptage de leur jour) y apparaissent (25/11/2026, caisse_paiements).
     from customization_app.caisse_paiements import appliquer_clotures
-    appliquer_clotures(result_employees, anciens, grand_par_mode, start_date, end_date, employe or None)
+    comptages = appliquer_clotures(result_employees, anciens, grand_par_mode, start_date, end_date, employe or None,
+                                    figer=figer)
+    # Une copie bancaire postérieure au comptage n'est pas une avance.
+    for e in result_employees:
+        for o in e["orders"]:
+            avances = [p for p in o["payments"] + o.get("paiements_ailleurs", [])
+                       if p["hors_periode"] and not p.get("hors_comptage")
+                       and (p["creation_date"] or p["date"]) < str(start_date)]
+            o["avance_anterieure"] = {"total": flt(sum(p["part"] for p in avances), 3),
+                                      "modes": sorted({p["mode"] or "?" for p in avances})}
 
     # La restitution suit le filtre ; les totaux globaux sont recalculés sur le
     # sous-ensemble (grand_par_mode a accumulé TOUTES les caisses ci-dessus).
     if garder:
+        comptages = [c for c in comptages if garder(c["caisse"])]
         result_employees = [e for e in result_employees if garder(e["employe"])]
         grand_par_mode = {}
         for e in result_employees:
@@ -1095,19 +1108,19 @@ def get_data(d1, d2, employe=None, employes=None):
                                 if garder(p.get("saisi_par") or "—")]
         par_mode_filtre = {}
         for p in anciens["paiements"]:
-            if p.get("exclu") or p.get("deja_compte"):
+            if not a_compter(p):
                 continue
             m = p["mode"] or "—"
             par_mode_filtre[m] = flt(par_mode_filtre.get(m, 0)) + flt(p["amount"])
         anciens["par_mode"] = par_mode_filtre
-        anciens["total"] = flt(sum(par_mode_filtre.values()))
+        anciens["total"] = total_encaisse(par_mode_filtre)
 
     # Ces encaissements comptent dans le récap : chaque paiement est attribué
     # à l'employé qui l'a SAISI, sous son mode de paiement (et entre donc dans
     # les totaux par mode / total encaissé).
     anciens_par_emp = {}
     for p in anciens["paiements"]:
-        if p.get("exclu") or p.get("deja_compte"):
+        if not a_compter(p):
             continue
         emp = p["saisi_par"] or "—"
         mode = p["mode"] or "—"
@@ -1128,14 +1141,14 @@ def get_data(d1, d2, employe=None, employes=None):
         extra = anciens_par_emp.get(e["employe"], {})
         par_mode = {m: flt(e["totaux_par_mode"].get(m, 0)) + flt(extra.get(m, 0))
                     for m in used_modes}
-        total = flt(sum(par_mode.values()))
+        total = total_encaisse(par_mode)
         seen_emp.add(e["employe"])
-        if total != 0:
+        if any(par_mode.values()):
             recap_par_employe.append({
                 "employe": e["employe"],
                 "total": total,
                 "par_mode": par_mode,
-                "anciens": flt(sum(extra.values())),
+                "anciens": total_encaisse(extra),
             })
     # employés qui n'ont QUE des encaissements d'anciennes commandes
     for emp, modes_emp in anciens_par_emp.items():
@@ -1144,9 +1157,9 @@ def get_data(d1, d2, employe=None, employes=None):
         par_mode = {m: flt(modes_emp.get(m, 0)) for m in used_modes}
         recap_par_employe.append({
             "employe": emp,
-            "total": flt(sum(par_mode.values())),
+            "total": total_encaisse(par_mode),
             "par_mode": par_mode,
-            "anciens": flt(sum(par_mode.values())),
+            "anciens": total_encaisse(par_mode),
         })
     recap_par_employe.sort(key=lambda x: x["total"], reverse=True)
 
@@ -1168,6 +1181,7 @@ def get_data(d1, d2, employe=None, employes=None):
         "employes": noms_disponibles,
         "employes_choisis": sorted(choix_multiple) if choix_multiple else ([employe] if employe and employe != "—" else []),
         "restreint": restreint,
+        "comptages": comptages,
         "anciens": anciens,
         "depenses": {"lignes": depenses,
                      "total": flt(sum(l["montant"] for l in depenses)),
@@ -1178,7 +1192,8 @@ def get_data(d1, d2, employe=None, employes=None):
             "modes": used_modes,
             "par_employe": recap_par_employe,
             "par_mode": {m: flt(grand_par_mode.get(m, 0)) for m in used_modes},
-            "grand_total": flt(sum(grand_par_mode.values())),
+            "grand_total": total_encaisse(grand_par_mode),
+            "modes_non_encaisses": MODES_NON_ENCAISSES,
         },
     }
 

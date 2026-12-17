@@ -33,8 +33,9 @@ from customization_app.rapport_caisse_journaliere import (
     PEUVENT_VOIR_ECONOMIQ as DIRECTION,
     _exclusions,
     _ma_caisse,
-    get_data,
+    _rapport as get_data,
 )
+from customization_app.caisse_paiements import MODES_NON_ENCAISSES, a_compter, total_encaisse
 
 CAISSE_GLOBALE = "Tous les employés"
 ROLES = ("System Manager", "Accounts Manager", "Accounts User",
@@ -262,7 +263,8 @@ def _mesures(caisse, date, reprendre=False):
     (`debut_periode`) —, depuis la MÊME source que la page. `reprendre` (au comptage seulement) : les paiements
     jamais pris parce que saisis après le comptage de leur jour entrent dans ce comptage (caisse_paiements)."""
     debut = debut_periode(caisse, date)
-    data = get_data(str(debut), str(date), employe=("" if caisse == CAISSE_GLOBALE else caisse))
+    data = get_data(str(debut), str(date), employe=("" if caisse == CAISSE_GLOBALE else caisse),
+                    figer=not reprendre or caisse == CAISSE_GLOBALE)
     repris = []
     if reprendre and caisse != CAISSE_GLOBALE:
         from customization_app import caisse_collecte as CC
@@ -278,7 +280,7 @@ def _mesures(caisse, date, reprendre=False):
     cheques = flt(par_mode.get("Chèque"), 3)
     # Les traites à part (27/11/2026) : elles étaient noyées dans « autres modes » avec les virements et les cartes.
     traites = flt(par_mode.get("Traite bancaire LC"), 3)
-    autres = flt(flt(recap.get("grand_total"), 3) - especes - cheques - traites, 3)
+    autres = flt(total_encaisse(par_mode) - especes - cheques - traites, 3)
     # APPORTS (26/11/2026) : l'argent entré dans CETTE caisse depuis le coffre (Sabah Espèces) ou une banque, par une
     # écriture de son titulaire — une entrée de la journée, comme un encaissement (argent_liquide.apports). Avant, la
     # clôture l'ignorait : 6 000 DT du coffre le 19/10/2026, la journée est tombée à −3 289 DT.
@@ -448,7 +450,7 @@ def _controles(data):
     for e in data.get("employees") or []:
         for o in e.get("orders") or []:
             dette = 0 if o.get("is_aramex") else flt(sum(
-                flt(p.get("amount")) for p in o.get("payments") or [] if p.get("mode") == "Dette non payée"), 3)
+                flt(p.get("amount")) for p in o.get("payments") or [] if p.get("mode") == "Dette non payée" and a_compter(p)), 3)
             if o.get("task_open"):
                 points.append({
                     "cle": "tache_ouverte:%s" % o["sales_order"],
@@ -1002,7 +1004,7 @@ def _verrouiller_paiements(lignes, cloture=None):
     noms = tuple(sorted(l["name"] for l in lignes))
     prises = {p.name: p for p in frappe.db.sql(
         """SELECT name, custom_cloture_caisse, mode_of_payment, paid_amount
-           FROM `tabPayment Entry` WHERE name IN %s AND docstatus = 1
+           FROM `tabPayment Entry` WHERE name IN %s AND docstatus = 1 AND IFNULL(custom_exclu_caisse, 0) = 0
            ORDER BY name FOR UPDATE""", (noms,), as_dict=True)}
     for ligne in lignes:
         pe = prises.get(ligne["name"])
@@ -1246,7 +1248,7 @@ def compte_commande(order):
     période — la règle du rapport (rapport_caisse_journaliere : totaux_par_mode). Fonction pure."""
     compte = {}
     for p in order.get("payments") or []:
-        if p.get("hors_periode") or p.get("deja_compte"):
+        if not a_compter(p):
             continue
         m = p.get("mode") or "—"
         compte[m] = flt(flt(compte.get(m)) + flt(p.get("amount")), 3)
@@ -1644,7 +1646,7 @@ def _html_instantane(doc, data, rap=None):
     # ── Encaissements du jour par mode : pastilles, 4 par ligne, total en dernier ───────────────────────────────
     cases = ["<div>%s</div><div class='mt'>%s</div>" % (pastille(m), dt_(v))
              for m, v in (recap.get("par_mode") or {}).items() if flt(v)]
-    cases.append("<div class='gris'>Total encaissé</div><div class='mt'>%s</div>" % dt_(recap.get("grand_total")))
+    cases.append("<div class='gris'>Total encaissé</div><div class='mt'>%s</div>" % dt_(total_encaisse(recap.get("par_mode") or {})))
     rangees = []
     for i in range(0, len(cases), 4):
         bout = cases[i:i + 4]
@@ -1653,6 +1655,21 @@ def _html_instantane(doc, data, rap=None):
         cellules += ["<td style='border:none'></td>"] * (4 - len(bout))
         rangees.append("<tr>%s</tr>" % "".join(cellules))
     html.append("<h2>Encaissements du jour par mode</h2><table class='modes'>%s</table>" % "".join(rangees))
+    if any((recap.get("par_mode") or {}).get(m) for m in MODES_NON_ENCAISSES):
+        html.append("<div class='gris'>Les dettes et les pertes sont affichées hors total encaissé.</div>")
+    if data.get("comptages"):
+        html.append("<div class='gris'>Paiements retenus au comptage. Le détail des commandes et des dépenses "
+                    "est relu à la création du PDF.</div>")
+        for c in data["comptages"]:
+            if not (c["figes"] or c["relus"]):
+                continue
+            html.append(section(
+                "Différences depuis le comptage · %s · %s" % (esc(c["caisse"]), esc(c["cloture"])),
+                [("Lecture", 30), ("Paiement", 30), ("Mode", 23), ("Montant (DT)", 17, 1)],
+                ["<tr><td>%s</td><td>%s</td><td>%s</td><td class='n'>%s</td></tr>" % (
+                    titre, esc(p["name"]), esc(p["mode"]), mt(p["montant"]))
+                 for titre, lignes in (("Au comptage", c["figes"]), ("Relu · hors total", c["relus"]))
+                 for p in lignes]))
 
     # ── Rapprochement (caisse globale) ───────────────────────────────────────────────────────────────────────────
     if rap:
@@ -1726,10 +1743,13 @@ def _html_instantane(doc, data, rap=None):
             if p.get("antidate") and not p.get("hors_periode"):
                 drapeau = " <span class='flag'>⚠ antidaté (saisi le %s)</span>" % jour(p.get("creation_date"))
             dc = p.get("deja_compte")
-            compte_txt = ("<td class='flag' style='text-align:right'>non compté<br>avance d'avant la période</td>"
+            compte_txt = ("<td class='flag' style='text-align:right'>hors comptage</td>"
+                          if p.get("hors_comptage")
+                          else "<td class='flag' style='text-align:right'>non compté<br>avance d'avant la période</td>"
                           if p.get("hors_periode")
                           else "<td class='flag' style='text-align:right'>non compté<br>déjà dans la caisse de %s du %s</td>"
                           % (esc(dc["caisse"]), jour(dc["date"])) if dc
+                          else "<td class='gris'>hors total encaissé</td>" if p.get("mode") in MODES_NON_ENCAISSES
                           else "<td class='n'><b>%s</b></td>" % mt(p.get("amount")))
             lignes.append("<tr><td>%s <span class='gris petit'>%s</span>%s</td><td class='n'>%s</td>%s</tr>" % (
                 pastille(p.get("mode")), " · ".join(sous), drapeau, mt(p.get("amount")), compte_txt))
@@ -1743,8 +1763,8 @@ def _html_instantane(doc, data, rap=None):
         else:
             detail = ""
         lignes.append("<tr class='tot'><td>Compté dans la caisse pour cette commande%s</td><td></td>"
-                      "<td class='n'>%s</td></tr>" % (detail, dt_(sum(compte.values()))))
-        reste = flt(o.get("grand_total")) - flt(o.get("total_paid"))
+                      "<td class='n'>%s</td></tr>" % (detail, dt_(total_encaisse(compte))))
+        reste = flt(o.get("grand_total")) - flt(o.get("total_affecte", o.get("total_paid")))
         if reste > 0.0005:
             lignes.append("<tr><td class='warn'>Reste dû sur la commande</td><td></td><td class='n warn'>%s</td></tr>"
                           % dt_(reste))
@@ -1787,8 +1807,10 @@ def _html_instantane(doc, data, rap=None):
 
     # Les paiements sur anciennes commandes comptent dans la caisse de celui qui les a SAISIS (rapport du jour).
     anciens_par_caisse = {}
+    titre_anciens = ("Anciennes commandes et paiements du comptage"
+                     if any(c["figes"] for c in data.get("comptages") or []) else "Paiements sur anciennes commandes")
     for p in (data.get("anciens") or {}).get("paiements") or []:
-        if p.get("exclu") or p.get("deja_compte"):
+        if not a_compter(p):
             continue
         a = anciens_par_caisse.setdefault(p.get("saisi_par") or "—", {})
         a[p.get("mode") or "—"] = flt(a.get(p.get("mode") or "—")) + flt(p.get("amount"))
@@ -1808,12 +1830,12 @@ def _html_instantane(doc, data, rap=None):
         def cellules(par_mode, gras=False):
             fmt_ = (lambda v: "<b>%s</b>" % mt(v)) if gras else mt
             return "".join("<td class='n'>%s</td>" % (fmt_(par_mode[m]) if flt(par_mode.get(m)) else "<span class='gris'>—</span>")
-                           for m in modes) + "<td class='n'><b>%s</b></td>" % mt(sum(par_mode.values()))
+                           for m in modes) + "<td class='n'><b>%s</b></td>" % mt(total_encaisse(par_mode))
 
         unites = ["<tr><td class='nw'>%s</td><td>%s</td>%s</tr>" % (esc(o["sales_order"]), esc(o.get("customer") or ""),
                                                                     cellules(c)) for o, c in comptes]
         if anc:
-            unites.append("<tr><td colspan='2'>Paiements sur anciennes commandes</td>%s</tr>" % cellules(anc))
+            unites.append("<tr><td colspan='2'>%s</td>%s</tr>" % (titre_anciens, cellules(anc)))
         total = {m: sum(flt(c.get(m)) for _o, c in comptes) + flt(anc.get(m)) for m in modes}
         unites.append("<tr class='pied'><td colspan='2'>Total compté dans la caisse</td>%s</tr>" % cellules(total, True))
         note = ""
@@ -1837,6 +1859,10 @@ def _html_instantane(doc, data, rap=None):
         for p in anciens["paiements"]:
             pieces_txt = ", ".join("%s (%s)" % (esc(pc["name"]), jour(pc["date"])) for pc in (p.get("pieces") or []))
             flags = []
+            if p.get("fige"):
+                flags.append("au comptage · %s" % esc(p["fige"]))
+            if p.get("hors_comptage"):
+                flags.append("relu · hors comptage")
             if p.get("antidate"):
                 flags.append("⚠ antidaté (saisi le %s)" % jour(p.get("creation_date")))
             if p.get("exclu"):
@@ -1849,11 +1875,11 @@ def _html_instantane(doc, data, rap=None):
             unites.append(
                 "<tr%s><td>%s</td><td>%s<div class='gris petit'>saisi par %s</div></td><td>%s</td>"
                 "<td>%s<div class='gris petit'>%s</div></td><td class='n'>%s</td><td class='flag'>%s</td></tr>" % (
-                    " class='exclu'" if (p.get("exclu") or p.get("deja_compte")) else "", jour(p.get("date")),
+                    " class='exclu'" if not a_compter(p) else "", jour(p.get("date")),
                     esc(p.get("customer_name") or ""), esc(p.get("saisi_par") or ""), pastille(p.get("mode")),
                     pieces_txt, esc(p.get("name") or ""), mt(p.get("amount")), " · ".join(flags)))
         html.append(section(
-            "Paiements sur anciennes commandes <span class='droite'>%s</span>" % dt_(anciens.get("total")),
+            "%s <span class='droite'>%s</span>" % (titre_anciens, dt_(anciens.get("total"))),
             [("Date", 12), ("Client", 23), ("Mode", 13), ("Commande d'origine", 25), ("Montant (DT)", 12, 1),
              ("", 15)], unites))
 

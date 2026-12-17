@@ -616,8 +616,18 @@ class RapportCaisseJournaliere {
       });
     });
     const $b = $("#rcj-warn-banner").empty();
+    const comptages = this._data.comptages || [];
+    if (comptages.length) {
+      const esc = frappe.utils.escape_html;
+      const lignes = comptages.flatMap(c => {
+        const detail = (titre, p) => `<div>${esc(c.caisse)} · ${esc(c.cloture)} · ${titre} · ${esc(p.name)} · ${esc(p.mode)} ${this._fmt(p.montant)} DT</div>`;
+        return c.figes.map(p => detail("Au comptage", p)).concat(c.relus.map(p => detail("Relu, hors total", p)));
+      });
+      $b.append(`<div class="rcj-muted" style="padding:6px 0">Pour les journées comptées, les totaux des paiements reprennent le comptage. Les commandes et dépenses sont relues.
+        ${lignes.length ? `<details><summary>Différences depuis le comptage</summary>${lignes.join("")}</details>` : ""}</div>`);
+    }
     if (orders > 0) {
-      $b.html(`<div class="rcj-warn-banner">⚠️ ${orders} commande(s) validée(s) avec incohérence (${count} avertissement(s)) : total des paiements ≠ Total TTC, ou total des BL ≠ total des factures. Repérez le ⚠️ dans le tableau et ouvrez « ▸ détail ».</div>`);
+      $b.append(`<div class="rcj-warn-banner">⚠️ ${orders} commande(s) validée(s) avec incohérence (${count} avertissement(s)) : total des paiements ≠ Total TTC, ou total des BL ≠ total des factures. Repérez le ⚠️ dans le tableau et ouvrez « ▸ détail ».</div>`);
     }
   }
 
@@ -629,7 +639,9 @@ class RapportCaisseJournaliere {
     $k.append(this._kpi_card("Total encaissé", recap.grand_total || 0, "#2b4c7e",
       (recap.par_employe || []).length + " employé(s)"));
     modes.forEach(m => {
-      $k.append(this._kpi_card(m, (recap.par_mode || {})[m] || 0, RCJ_KPI_BG[m] || "#5b6472"));
+      const horsTotal = (recap.modes_non_encaisses || []).includes(m);
+      $k.append(this._kpi_card(m, (recap.par_mode || {})[m] || 0, RCJ_KPI_BG[m] || "#5b6472",
+        horsTotal ? "DT · hors total encaissé" : ""));
     });
     // La caisse dépense aussi : total des dépenses saisies, et solde espèces NET
     // (espèces encaissées − dépenses en espèces) — le liquide réellement en caisse.
@@ -695,7 +707,7 @@ class RapportCaisseJournaliere {
   }
 
   _order_rows(o, caisse) {
-    const du_jour = (o.payments || []).filter(p => !p.hors_periode && !p.deja_compte);
+    const du_jour = (o.payments || []).filter(p => !p.hors_periode && !p.deja_compte && !p.hors_comptage);
     const modes = [...new Set(du_jour.map(p => p.mode).filter(Boolean))];
     let modeChips = modes.map(m => this._chip(m, RCJ_MODE[m])).join(" ") || '<span class="rcj-empty">—</span>';
     // Réglée par une pièce comptée sous une AUTRE commande (un chèque pour plusieurs commandes, 16/12/2026).
@@ -775,9 +787,9 @@ class RapportCaisseJournaliere {
     // commande) mais grisée et marquée : elle ne compte pas dans la caisse du jour.
     // Un paiement déjà PRIS par la clôture d'une autre caisse ou d'un autre jour (25/11/2026) : visible, grisé, hors
     // des totaux de cette vue — il compte dans sa clôture à lui.
-    const rows = pays.map(p => `<tr${p.hors_periode || p.deja_compte ? ' style="opacity:.55"' : ""}>
+    const rows = pays.map(p => `<tr${p.hors_periode || p.deja_compte || p.hors_comptage ? ' style="opacity:.55"' : ""}>
       <td>${this._link("Payment Entry", p.name, true)}${this._saisi_par(p.auteur, caisse)}</td>
-      <td class="rcj-muted">${p.date || ""}${p.hors_periode
+      <td class="rcj-muted">${p.date || ""}${p.hors_comptage ? " · relu, hors comptage" : ""}${p.hors_periode
         ? ' <span style="color:#b9770e;font-size:10px;font-weight:700">hors période</span>' : ""}${p.deja_compte
         ? ` <span style="color:#6c757d;font-size:10px;font-weight:700">${__("déjà compté : caisse de {0} du {1}", [
             frappe.utils.escape_html(p.deja_compte.caisse), frappe.datetime.str_to_user(p.deja_compte.date)])}</span>` : ""}${p.antidate
@@ -857,10 +869,11 @@ class RapportCaisseJournaliere {
     }
 
     const has_anciens = ((this._data.anciens || {}).paiements || []).length > 0;
-    const head = `<tr><th>Employé</th>${modes.map(m => `<th>${frappe.utils.escape_html(m)}</th>`).join("")}<th>Total</th></tr>`;
+    const head = `<tr><th>Employé</th>${modes.map(m => `<th>${frappe.utils.escape_html(m)}${
+      (recap.modes_non_encaisses || []).includes(m) ? " (hors total)" : ""}</th>`).join("")}<th>Total encaissé</th></tr>`;
     const body = list.map(e => `<tr>
       <td>${frappe.utils.escape_html(e.employe)}
-        ${e.anciens ? `<div style="font-size:10.5px;color:#8a4b1f;">dont anciennes cmd : ${this._fmt(e.anciens)}</div>` : ""}</td>
+        ${e.anciens ? `<div style="font-size:10.5px;color:#8a4b1f;">dont hors commandes affichées · ${this._fmt(e.anciens)}</div>` : ""}</td>
       ${modes.map(m => `<td>${this._recap_cell(e.par_mode[m], m)}</td>`).join("")}
       <td style="font-weight:700;">${this._fmt(e.total)}</td>
     </tr>`).join("");
@@ -895,7 +908,7 @@ class RapportCaisseJournaliere {
 
     const body = rows.map(p => {
       const mode_style = RCJ_MODE[p.mode] || { bg: "#eee", fg: "#333" };
-      const exclu = !!p.exclu || !!p.deja_compte;
+      const exclu = !!p.exclu || !!p.deja_compte || !!p.hors_comptage;
       const pieces = (p.pieces || []).length
         ? p.pieces.map(x =>
             `<a href="/app/${frappe.router.slug(x.doctype)}/${encodeURIComponent(x.name)}" target="_blank">${esc(x.name)}</a>` +
@@ -912,7 +925,9 @@ class RapportCaisseJournaliere {
         <td>${esc(p.compte || "")}</td>
         <td style="text-align:right;font-weight:700">${this._fmt(p.amount)}</td>
         <td>${esc(p.reference_no || "")}</td>
-        <td><a href="/app/payment-entry/${encodeURIComponent(p.name)}" target="_blank">${esc(p.name)}</a>${
+        <td>${p.fige ? `${esc(p.name)}<br>Au comptage · ${esc(p.fige)}`
+          : `<a href="/app/payment-entry/${encodeURIComponent(p.name)}" target="_blank">${esc(p.name)}</a>`}${
+          p.hors_comptage ? "<br>Relu, hors comptage" : ""}${
           p.exclu ? '<br><span class="rcj-chip" style="background:#e2e3e5;color:#41464b">exclu de la caisse</span>' : ""}${
           p.deja_compte ? `<br><span class="rcj-chip" style="background:#e2e3e5;color:#41464b">${__("déjà compté : caisse de {0} du {1}", [
             esc(p.deja_compte.caisse), frappe.datetime.str_to_user(p.deja_compte.date)])}</span>` : ""}${
@@ -920,22 +935,21 @@ class RapportCaisseJournaliere {
             ? __("compté dans cette clôture ({0}) ; le rapport le range aujourd'hui ailleurs", [esc(p.repris.cloture || "")])
             : __("repris : saisi après le comptage de son jour")}</span>` : ""}</td>
         <td>${pieces}</td>
-        <td><button class="btn btn-xs ${exclu ? "btn-default" : "btn-warning"} rcj-exclure"
+        <td>${p.fige || p.hors_comptage || p.deja_compte ? "—" : `<button class="btn btn-xs ${exclu ? "btn-default" : "btn-warning"} rcj-exclure"
               data-pe="${esc(p.name)}" data-exclure="${exclu ? 0 : 1}"
               title="${exclu ? __("Réintégrer dans les totaux de la caisse")
                              : __("Écarter des totaux (correction de saisie)")}">${
-              exclu ? __("Réintégrer") : __("Exclure")}</button></td>
+              exclu ? __("Réintégrer") : __("Exclure")}</button>`}</td>
       </tr>`;
     }).join("");
 
     $c.html(`<div class="rcj-recap" style="border-color:#c98a2b;">
       <div class="rcj-recap-head" style="background:linear-gradient(90deg,#8a4b1f,#c96f2b);">
-        💰 Paiements sur anciennes commandes — encaissés sur la période (${rows.length})
+        💰 Anciennes commandes et paiements repris du comptage (${rows.length})
         <span style="float:right">Total : ${this._fmt(anciens.total || 0)}</span>
       </div>
       <div style="padding:8px 16px;font-size:12.5px;background:#fff6ec;color:#7a4b10;">
-        Paiements entrés en caisse (Espèces / Chèques / Traite bancaire) pendant la période,
-        mais liés à aucune commande du rapport — à compter dans la vérification. ${par_mode}
+        Paiements retenus en dehors des commandes affichées. ${par_mode}
       </div>
       <div style="overflow-x:auto;">
         <table class="rcj-recap-tbl">

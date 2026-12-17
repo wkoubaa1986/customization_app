@@ -421,6 +421,8 @@ def _paiement_depuis(pe, montant):
     """Une copie du paiement d'attente ramenée à `montant` : mêmes références, allocations à
     l'échelle (le dernier reste absorbe l'arrondi)."""
     nouveau = frappe.copy_doc(pe)
+    # Nouvelle réception (ou reliquat), distincte de la dette d'attente déjà comptée.
+    nouveau.custom_cloture_caisse = None
     total_ref = _arrondi(sum(flt(r.allocated_amount) for r in nouveau.references))
     reste = _arrondi(montant)
     for i, r in enumerate(nouveau.references):

@@ -24,6 +24,7 @@ Seuls les paiements saisis depuis la mise en route (Config Caisse « paiements_s
 caisse_suivi_paiements) peuvent être repris : l'historique n'est pas rebalayé.
 """
 import json
+import math
 
 import frappe
 from frappe import _
@@ -32,6 +33,7 @@ from frappe.utils import flt, get_datetime, getdate
 CHAMP = "custom_cloture_caisse"
 CAISSE_GLOBALE = "Tous les employés"
 # L'argent qui se touche : ce qu'une annulation après comptage fait « disparaître » d'une caisse.
+MODES_NON_ENCAISSES = ("Dette non payée", "Perte de paiement")
 MODES_PHYSIQUES = ("Espèces", "Chèque", "Traite bancaire LC")
 COMPTES_PHYSIQUES_LIKE = ("Espèces%", "Chèques - %", "Traite Bancaire%")
 REPRISE_JOURS_MAX = 31
@@ -71,41 +73,94 @@ def a_sa_place(lien, caisse, d1, d2) -> bool:
     return lien["caisse"] == caisse and getdate(d1) <= getdate(lien["date"]) <= getdate(d2)
 
 
-def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None):
-    """Dans le rapport (get_data, avant le filtre par caisse) : retire des totaux les paiements déjà pris par une
-    autre clôture (`deja_compte`), et ajoute ceux qu'une clôture de la période a REPRIS (`repris`)."""
+def _instantanes(conditions, valeurs):
+    """Les prises enregistrées, y compris les comptages à zéro. Sans liste exploitable, garder la lecture par lien."""
+    if not frappe.db.has_column("Cloture Caisse", "paiements_pris"):
+        return {}
+    out = {}
+    for c in frappe.db.sql(
+            """SELECT c.name, c.caisse, c.date_cloture, c.paiements_pris FROM `tabCloture Caisse` c
+               WHERE """ + " AND ".join(conditions) + " ORDER BY c.date_cloture, c.name", tuple(valeurs), as_dict=True):
+        if not c.get("paiements_pris"):
+            continue
+        try:
+            lignes = json.loads(c.paiements_pris)
+            if not isinstance(lignes, list) or not all(
+                    isinstance(p, dict) and isinstance(p.get("name"), str) and p["name"]
+                    and isinstance(p.get("mode"), str) and math.isfinite(float(p.get("montant"))) for p in lignes):
+                continue
+            prises = {p["name"]: {"name": p["name"], "mode": p["mode"], "montant": flt(p["montant"], 3)}
+                      for p in lignes}
+            if len(prises) != len(lignes):
+                continue
+        except (ValueError, TypeError):
+            continue
+        out[c.name] = {"cloture": c.name, "caisse": c.caisse, "date": str(c.date_cloture),
+                       "pris": prises, "relus": {}}
+    return out
+
+
+def _jour_compte(p, caisse, jours, d1, d2, jour_commande=None):
+    """Une écriture libre peut encore entrer par sa date de saisie si seul le jour comptable était fermé."""
+    dates = {j for j in (p.get("date"), p.get("creation_date")) if j and d1 <= j <= d2}
+    if not dates:
+        dates = {jour_commande if jour_commande and d1 <= jour_commande <= d2 else d1}
+    if all((caisse, j) in jours for j in dates):
+        return jours[caisse, min(dates)]
+
+
+def _meme_ligne(prise, mode, montant):
+    return prise and prise["mode"] == mode and flt(prise["montant"], 3) == flt(montant, 3)
+
+
+def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None, *, figer=True):
+    """Relire les prises enregistrées sans déplacer une pièce ni confondre une copie avec une nouvelle entrée.
+
+    Au premier comptage et à la réouverture explicite, seules les écritures vivantes peuvent être verrouillées.
+    En consultation, une ligne identique reste sur sa commande. À défaut on restitue son numéro, son mode et son
+    montant d'origine à part, sans inventer de ventilation. Le détail actuel reste consultable hors des totaux.
+    """
     if not _champ_existe():
-        return
-    noms = {p["name"] for e in employes for o in e["orders"] for p in o["payments"]}
-    noms |= {p["name"] for p in anciens.get("paiements") or []}
-    lien_de = liens(noms)
-    for e in employes:
-        for o in e["orders"]:
-            for p in o["payments"]:
-                l = lien_de.get(p["name"])
-                if a_sa_place(l, e["employe"], d1, d2):
-                    continue
-                p["deja_compte"] = l
-                if not p.get("hors_periode"):
-                    m = p["mode"]
-                    e["totaux_par_mode"][m] = flt(flt(e["totaux_par_mode"].get(m)) - flt(p["amount"]), 3)
-                    grand_par_mode[m] = flt(flt(grand_par_mode.get(m)) - flt(p["amount"]), 3)
-        e["total"] = flt(sum(e["totaux_par_mode"].values()), 3)
-    for p in anciens.get("paiements") or []:
-        l = lien_de.get(p["name"])
-        if not a_sa_place(l, p.get("saisi_par"), d1, d2):
-            p["deja_compte"] = l
-    # Les paiements qu'une clôture de la période a pris et que ce rapport ne montre pas à leur place : repris (saisis
-    # après le comptage de leur jour), ou rangés depuis dans une AUTRE caisse (règle changée, commande ou tâche
-    # réattribuée). Avant le 16/12/2026, un paiement présent dans le rapport était toujours sauté, même s'il n'y était
-    # que « déjà compté » chez l'autre : il ne comptait plus NULLE PART alors que la clôture l'avait pris (audit n° 76,
-    # point C2). Un paiement présent hors période (copie d'une remise en banque, datée après) reste sauté, comme avant.
-    a_leur_place = {p["name"] for e in employes for o in e["orders"] for p in o["payments"] if not p.get("deja_compte")}
-    a_leur_place |= {p["name"] for p in anciens.get("paiements") or [] if not p.get("deja_compte")}
+        return []
     conditions, valeurs = ["c.docstatus < 2", "c.caisse != %s", "c.date_cloture BETWEEN %s AND %s"], [CAISSE_GLOBALE, d1, d2]
     if filtre:
         conditions.append("c.caisse = %s")
         valeurs.append(filtre)
+    instantanes = _instantanes(conditions, valeurs) if figer else {}
+    jours = {(c["caisse"], c["date"]): c for c in instantanes.values()}
+    noms = {p["name"] for e in employes for o in e["orders"] for p in o["payments"]}
+    noms |= {p["name"] for p in anciens.get("paiements") or []}
+    lien_de = liens(noms)
+    a_leur_place = set()
+
+    def retenir(p, caisse, jour_commande=None):
+        lien = lien_de.get(p["name"])
+        if not a_sa_place(lien, caisse, d1, d2):
+            p["deja_compte"] = lien
+            return False
+        c = instantanes.get(lien["cloture"]) if lien else None
+        if not lien and jours and not p.get("hors_periode") and not p.get("exclu"):
+            c = _jour_compte(p, caisse, jours, str(d1), str(d2), jour_commande)
+        if c and not _meme_ligne(c["pris"].get(p["name"]), p["mode"], p["amount"]):
+            p["hors_comptage"] = c["cloture"]
+            c["relus"][p["name"]] = {"name": p["name"], "mode": p["mode"], "montant": p["amount"]}
+            return False
+        if not p.get("hors_periode") or not c:
+            a_leur_place.add(p["name"])
+        return True
+
+    for e in employes:
+        for o in e["orders"]:
+            for p in o["payments"]:
+                if not retenir(p, e["employe"], o.get("jour_activite")) and not (p.get("hors_periode") or p.get("exclu")):
+                    m = p["mode"]
+                    e["totaux_par_mode"][m] = flt(flt(e["totaux_par_mode"].get(m)) - flt(p["amount"]), 3)
+                    grand_par_mode[m] = flt(flt(grand_par_mode.get(m)) - flt(p["amount"]), 3)
+        e["total"] = total_encaisse(e["totaux_par_mode"])
+    for p in anciens.get("paiements") or []:
+        retenir(p, p.get("saisi_par"))
+
+    # Réaffectation, reprise tardive ou copie absente du rapport. Un lien hérité seul ne modifie pas une prise.
     for r in frappe.db.sql(
             """SELECT pe.name, pe.posting_date, DATE(pe.creation) AS creation_date, pe.owner, pe.party, pe.party_name,
                       pe.mode_of_payment, pe.paid_to, pe.paid_amount, pe.reference_no, c.name AS cloture, c.caisse,
@@ -114,21 +169,48 @@ def appliquer_clotures(employes, anciens, grand_par_mode, d1, d2, filtre=None):
                WHERE pe.docstatus = 1 AND """ + " AND ".join(conditions), tuple(valeurs), as_dict=True):
         if r.name in a_leur_place:
             continue
+        c = instantanes.get(r.cloture)
+        if c and not _meme_ligne(c["pris"].get(r.name), r.mode_of_payment or "", r.paid_amount):
+            c["relus"][r.name] = {"name": r.name, "mode": r.mode_of_payment or "", "montant": flt(r.paid_amount)}
+            continue
+        a_leur_place.add(r.name)
         anciens.setdefault("paiements", []).append({
             "exclu": bool(r.exclu), "name": r.name, "date": str(r.posting_date or ""),
             "creation_date": str(r.creation_date or ""), "antidate": True,
             "saisi_par": r.caisse, "saisi_par_reel": frappe.utils.get_fullname(r.owner),
             "customer": r.party, "customer_name": r.party_name or r.party, "mode": r.mode_of_payment or "",
             "compte": r.paid_to, "amount": flt(r.paid_amount), "reference_no": r.reference_no or "", "pieces": [],
-            # `deplace` : présent dans ce rapport, mais rangé chez une autre caisse que celle de sa clôture.
             "repris": {"cloture": r.cloture, "caisse": r.caisse, "date": str(r.date_cloture), "deplace": r.name in noms},
         })
-    compter = [p for p in anciens.get("paiements") or [] if not p.get("exclu") and not p.get("deja_compte")]
+
+    comptages = []
+    for c in instantanes.values():
+        manquants = [p for p in c["pris"].values() if p["name"] not in a_leur_place]
+        for p in manquants:
+            anciens.setdefault("paiements", []).append({
+                "name": p["name"], "mode": p["mode"], "amount": flt(p["montant"], 3), "date": c["date"],
+                "saisi_par": c["caisse"], "fige": c["cloture"], "pieces": [],
+            })
+        comptages.append({"cloture": c["cloture"], "caisse": c["caisse"], "date": c["date"],
+                          "figes": manquants, "relus": list(c["relus"].values())})
     par_mode = {}
-    for p in compter:
+    for p in anciens.get("paiements") or []:
+        if not a_compter(p):
+            continue
         par_mode[p["mode"] or "—"] = flt(par_mode.get(p["mode"] or "—", 0)) + flt(p["amount"])
     anciens["par_mode"] = par_mode
-    anciens["total"] = flt(sum(par_mode.values()))
+    anciens["total"] = total_encaisse(par_mode)
+    return comptages
+
+
+def total_encaisse(par_mode):
+    """Les dettes et pertes gardent leur ligne de suivi, sans recette pour la caisse."""
+    return flt(sum(flt(v) for m, v in par_mode.items() if m not in MODES_NON_ENCAISSES), 3)
+
+
+def a_compter(p):
+    """Même sélection pour les totaux, les prises, la grille et le détail du PDF."""
+    return not (p.get("exclu") or p.get("hors_periode") or p.get("deja_compte") or p.get("hors_comptage"))
 
 
 # ── 3. Les paiements jamais pris : saisis après le comptage de leur jour ─────────────────────────────────────────
@@ -147,7 +229,7 @@ def _ou_compte(nom, jour, cache):
     data, out = cache[j], []
     for e in data.get("employees") or []:
         for o in e.get("orders") or []:
-            if any(p["name"] == nom and not p.get("hors_periode") for p in o.get("payments") or []):
+            if any(p["name"] == nom and not p.get("exclu") and not p.get("hors_periode") for p in o.get("payments") or []):
                 out.append(e["employe"])
     for p in (data.get("anciens") or {}).get("paiements") or []:
         if p["name"] == nom and not p.get("exclu"):
@@ -222,8 +304,8 @@ def ajouter_orphelins(data, caisse, lignes):
         m = l["mode"] or "—"
         par_mode[m] = flt(flt(par_mode.get(m)) + flt(l["amount"]), 3)
         anciens.setdefault("par_mode", {})[m] = flt(flt(anciens["par_mode"].get(m)) + flt(l["amount"]), 3)
-    recap["grand_total"] = flt(sum(flt(v) for v in par_mode.values()), 3)
-    anciens["total"] = flt(sum(flt(v) for v in anciens["par_mode"].values()), 3)
+    recap["grand_total"] = total_encaisse(par_mode)
+    anciens["total"] = total_encaisse(anciens["par_mode"])
 
 
 # ── Le lien, posé au comptage ────────────────────────────────────────────────────────────────────────────────────
@@ -243,10 +325,10 @@ def pris_par(data, caisse):
             continue
         for o in e.get("orders") or []:
             for p in o.get("payments") or []:
-                if not p.get("hors_periode") and not p.get("deja_compte"):
+                if a_compter(p):
                     ajouter(p)
     for p in ((data or {}).get("anciens") or {}).get("paiements") or []:
-        if (p.get("saisi_par") == caisse and not p.get("exclu") and not p.get("deja_compte")):
+        if p.get("saisi_par") == caisse and a_compter(p):
             ajouter(p)
     return out
 

@@ -6,6 +6,7 @@ l'autre part était invisible, et deux commandes de la même caisse auraient att
 
 Tests purs (aucune écriture). Lancer dans le site, jamais `bench run-tests` : `unittest
 customization_app.tests.test_caisse_piece_plusieurs_commandes` depuis frappe-bench/sites, commit neutralisé."""
+import json
 import unittest
 from unittest import mock
 
@@ -114,11 +115,14 @@ class TestPrisParUneClotureJamaisPerdu(unittest.TestCase):
         frappe.get_installed_apps()
         frappe.get_hooks()
 
-    def _appliquer(self, employes, anciens, grand, lignes_clotures):
+    def _appliquer(self, employes, anciens, grand, lignes_clotures, prises=None):
         lien = {"PE-1": {"cloture": "CLO-A", "caisse": "Salma", "date": "2026-12-16"}}
+        clotures = [] if prises is None else [frappe._dict(
+            name="CLO-A", caisse="Salma", date_cloture="2026-12-16", paiements_pris=json.dumps(prises))]
         with mock.patch.object(CP, "_champ_existe", return_value=True), \
                 mock.patch.object(CP, "liens", return_value=lien), \
-                mock.patch.object(frappe.db, "sql", return_value=lignes_clotures), \
+                mock.patch.object(frappe.db, "has_column", return_value=True), \
+                mock.patch.object(frappe.db, "sql", side_effect=[clotures, lignes_clotures]), \
                 mock.patch.object(frappe.utils, "get_fullname", return_value="Salma Ben Saïd"):
             CP.appliquer_clotures(employes, anciens, grand, "2026-12-16", "2026-12-16")
 
@@ -150,18 +154,19 @@ class TestPrisParUneClotureJamaisPerdu(unittest.TestCase):
         self.assertEqual(employes[0]["totaux_par_mode"]["Espèces"], 555.0)
         self.assertEqual(anciens["paiements"], [])
 
-    def test_copie_datee_apres_reste_sautee(self):
-        # Copie d'une remise en banque (ACC-PAY-2026-08807, chèque de 194 compté par Salma le 04/12, recopié le 08/12) :
-        # présente hors période dans la commande, elle n'est pas rajoutée au jour de la clôture (comportement d'avant).
+    def test_copie_datee_apres_reste_sautee_mais_original_compte(self):
+        # La copie hors période reste en détail. Elle ne doit plus masquer le chèque d'origine du comptage.
         employes = [{"employe": "Salma", "total": 0.0, "totaux_par_mode": {}, "orders": [
             {"payments": [{"name": "PE-1", "mode": "Chèque", "amount": 194.0, "hors_periode": True}]}]}]
         anciens = {"paiements": []}
-        ligne = frappe._dict(name="PE-1", posting_date="2026-12-07", creation_date="2026-12-08", owner="x",
+        ligne = frappe._dict(name="PE-1", posting_date="2026-12-17", creation_date="2026-12-18", owner="x",
                              party="C", party_name="Client", mode_of_payment="Chèque", paid_to="Zitouna",
                              paid_amount=194.0, reference_no="", cloture="CLO-A", caisse="Salma",
                              date_cloture="2026-12-16", exclu=0)
-        self._appliquer(employes, anciens, {}, [ligne])
-        self.assertEqual(anciens["paiements"], [])
+        prises = [{"name": "PE-original", "mode": "Chèque", "montant": 194.0}]
+        self._appliquer(employes, anciens, {}, [ligne], prises)
+        self.assertEqual(anciens["total"], 194.0)
+        self.assertEqual(CP.pris_par({"employees": employes, "anciens": anciens}, "Salma"), prises)
 
 
 if __name__ == "__main__":

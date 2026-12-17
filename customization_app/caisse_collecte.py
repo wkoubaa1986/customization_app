@@ -30,6 +30,7 @@ from frappe import _
 from frappe.utils import add_days, cint, date_diff, flt, getdate, now_datetime, nowdate
 
 from customization_app import caisse_cloture as CL
+from customization_app.caisse_paiements import a_compter
 from customization_app import caisse_revue as CR
 
 STATUT_A_COLLECTER = "À collecter"
@@ -504,7 +505,7 @@ def commande_active(o):
     `hors_periode` (rapport_caisse_journaliere.MODES_PAS_AVANCE), donc elle compte. Fonction pure."""
     if o.get("tache_status") != "Cancelled":
         return True
-    return any(not p.get("hors_periode") for p in o.get("payments") or [])
+    return any(a_compter(p) for p in o.get("payments") or [])
 
 
 def activite_par_caisse(data):
@@ -527,7 +528,7 @@ def activite_par_caisse(data):
                 pm = acc(r["employe"])["par_mode"]
                 pm[mode] = round(pm.get(mode, 0) + v, 3)
     for p in ((data or {}).get("anciens") or {}).get("paiements") or []:
-        if not p.get("deja_compte"):          # déjà dans la clôture d'une autre caisse ou d'un autre jour
+        if a_compter(p):
             acc(p.get("saisi_par") or "—")["anciens"] += 1
     for l in ((data or {}).get("depenses") or {}).get("lignes") or []:
         # La caisse du payeur quand un collègue a payé (« Payée de la caisse de », 24/11/2026).
