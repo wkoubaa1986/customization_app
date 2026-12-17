@@ -3,7 +3,7 @@ from datetime import date, datetime
 import json
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import frappe
 
@@ -303,34 +303,85 @@ class TestListes(unittest.TestCase):
             db.set_value.assert_not_called()
             self.assertTrue(contacts.reserver("C", JOUR))
 
-    def test_sms_apres_appel_et_succes_sur_un_seul_numero(self):
+
+class TestRelanceSMS(unittest.TestCase):
+    def setUp(self):
         from customization_app.Maintenance import relance_maintenance_sms as sms
-        envoi = dict(customer="C", principale={"maintenance": "MS"}, visites=[{}], secteur="S")
-        client = frappe._dict(customer_name="Exemple", custom_liste_telephone="")
-        for nom, resultat in (("simulation_envois", False), ("_config_portail", {}), ("get_relance_config", ("", [])),
-                              ("texte_appareil", ""), ("lien_rdv_pour_client", ""), ("message_relance", "Relance"),
-                              ("traiter_numero_tel", ["premier", "autre"]), ("emails_du_client", []), ("log", None)):
+        self.relancer = sms.envoyer_et_marquer_sms
+        self.envoi = dict(customer="C", principale={"maintenance": "MS"}, visites=[{}], secteur="S")
+        self.client = frappe._dict(customer_name="Exemple",
+                                   custom_liste_telephone="+216 20 000 001\n71000000\n20000001\n90-000-002")
+        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(in_test=True), create=True))
+        self.db = self.enterContext(patch.object(frappe, "db", Mock()))
+        self.db.get_value.return_value = None
+        self.enterContext(patch.object(frappe, "get_doc", return_value=self.client))
+        self.mail = self.enterContext(patch.object(frappe, "sendmail"))
+        self.simulation = self.enterContext(patch.object(sms, "simulation_envois", return_value=False))
+        self.log = self.enterContext(patch.object(sms, "log"))
+        self.marquer = self.enterContext(patch.object(sms, "marquer_envoi"))
+        self.envoyer = self.enterContext(patch.object(sms, "envoyer_sms_winsms"))
+        self.emails = self.enterContext(patch.object(sms, "emails_du_client", return_value=[]))
+        for nom, resultat in (("_config_portail", {}), ("get_relance_config", ("", [])),
+                              ("texte_appareil", ""), ("lien_rdv_pour_client", ""), ("message_relance", "Relance")):
             self.enterContext(patch.object(sms, nom, return_value=resultat))
         self.enterContext(patch.object(sms.modeles_sms, "textes", return_value={}))
         self.enterContext(patch.object(sms, "_logger"))
         self.enterContext(patch.object(L.RC, "config", return_value={"familles": [{}]}))
         self.enterContext(patch.object(L.RC, "cout_entretien", return_value=("PF", 1)))
         self.enterContext(patch.object(L.partenaire_clients, "zones_partenaires", return_value=[]))
-        with patch.object(frappe, "db", Mock()), patch.object(frappe, "get_doc", return_value=client), \
-                patch.object(sms, "marquer_envoi") as marquer, patch.object(sms, "envoyer_sms_winsms") as envoyer, \
-                patch.object(contacts, "disponible_sous_verrou", side_effect=[False, True, True]) as reserver, \
-                patch.object(contacts, "noter") as noter:
-            envoyer.return_value.json.return_value = {"message": "Successfully Send"}
-            sms.envoyer_et_marquer_sms([envoi], ["S"], str(JOUR), dry_run=True)
-            reserver.assert_not_called()
-            sms.envoyer_et_marquer_sms([envoi], ["S"], str(JOUR))
-            envoyer.assert_not_called()
-            marquer.assert_not_called()
-            sms.envoyer_et_marquer_sms([envoi], ["S"], str(JOUR))
-            envoyer.assert_called_once_with("premier", "Relance")
-            marquer.assert_called_once()
-            noter.assert_called_once_with("C", JOUR)
-            envoyer.side_effect = TimeoutError
-            sms.envoyer_et_marquer_sms([envoi], ["S"], str(JOUR))
-            self.assertEqual(marquer.call_args.args[1], "Failed")
-            self.assertEqual(noter.call_count, 1)
+
+    def test_apercu_puis_contact_deja_note(self):
+        apercu, _ = self.relancer([self.envoi], ["S"], str(JOUR), dry_run=True)
+        self.assertEqual(apercu[0]["phones"], ["20000001", "90000002"])
+        self.db.get_value.assert_not_called()
+        self.db.get_value.return_value = JOUR
+        self.relancer([self.envoi], ["S"], str(JOUR))
+        self.db.get_value.assert_called_once_with("Customer", "C", "custom_contact_entretien_le", for_update=True)
+        self.envoyer.assert_not_called()
+        self.marquer.assert_not_called()
+        self.db.set_value.assert_not_called()
+
+    def verifier_relance(self, statut):
+        _, stats = self.relancer([self.envoi], ["S"], str(JOUR))
+        self.marquer.assert_called_once()
+        self.assertEqual(self.marquer.call_args.args[:3], (self.envoi, statut, JOUR))
+        self.assertEqual((stats["sms_sent_success"], stats["sms_failed"], stats["sms_invalid_number"]),
+                         (statut == "Success", statut == "Failed", statut == "Invalid Number"))
+        if statut == "Success":
+            self.db.set_value.assert_called_once_with("Customer", "C", "custom_contact_entretien_le", JOUR)
+        else:
+            self.db.set_value.assert_not_called()
+
+    def test_deux_mobiles_distincts_un_contact_et_un_email(self):
+        self.emails.return_value = ["client@example.invalid"]
+        self.envoyer.return_value.json.return_value = {"message": "Successfully Send"}
+        self.verifier_relance("Success")
+        self.assertEqual(self.envoyer.call_args_list, [call("20000001", "Relance"), call("90000002", "Relance")])
+        self.mail.assert_called_once()
+
+    def test_echec_du_premier_puis_succes(self):
+        self.envoyer.return_value.json.side_effect = [{"message": "Failed"}, {"message": "Successfully Send"}]
+        self.verifier_relance("Success")
+        self.assertEqual(self.envoyer.call_args_list, [call("20000001", "Relance"), call("90000002", "Relance")])
+
+    def test_echec_du_second_conserve_le_succes(self):
+        self.envoyer.return_value.json.side_effect = [{"message": "Successfully Send"}, {"message": "Failed"}]
+        self.verifier_relance("Success")
+        self.assertEqual(self.envoyer.call_count, 2)
+
+    def test_deux_echecs_laissent_le_contact_disponible(self):
+        self.envoyer.side_effect = TimeoutError
+        self.verifier_relance("Failed")
+        self.assertEqual(self.envoyer.call_count, 2)
+
+    def test_aucun_mobile(self):
+        self.client.custom_liste_telephone = "71000000"
+        self.verifier_relance("Invalid Number")
+        self.envoyer.assert_not_called()
+
+    def test_simulation_une_ligne_par_mobile_sans_envoi(self):
+        self.simulation.return_value = True
+        self.verifier_relance("Success")
+        self.envoyer.assert_not_called()
+        lignes = [c.args[0] for c in self.log.call_args_list if c.args[0].startswith("[SIMULÉ dev]")]
+        self.assertEqual(lignes, ["[SIMULÉ dev] SMS -> 20000001", "[SIMULÉ dev] SMS -> 90000002"])

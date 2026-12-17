@@ -916,7 +916,8 @@ def envoyer_et_marquer_sms(list_sms, secteurs_autorises, today, dry_run: bool = 
     « un_sms_par_client_par_jour » est à 0), filtre par secteurs autorisés.
 
     - Si dry_run = False :
-        * envoie UN SMS (et un e-mail) par envoi,
+        * envoie le même SMS à chaque mobile du client et un e-mail aux contacts,
+        * compte une seule relance réussie dès qu’au moins un SMS est accepté,
         * marque CHAQUE visite couverte : custom_sms_1 ou custom_sms_2 selon la sienne, avec le statut d'envoi,
         * appelle extend_schedule_for_sms sur chaque échéancier touché,
         * commit en base.
@@ -1074,13 +1075,12 @@ def envoyer_et_marquer_sms(list_sms, secteurs_autorises, today, dry_run: bool = 
             if simulation:
                 status_sms = "Success"
                 log(f"[SIMULÉ dev] SMS -> {tel}")
-                break
+                continue
             try:
                 resp = envoyer_sms_winsms(tel, message)
                 data = resp.json()
                 if data.get("message") == "Successfully Send":
                     status_sms = "Success"
-                    break
             except Exception:
                 _logger().error(
                     f"Echec SMS vers {tel} pour client {client.customer_name}"
