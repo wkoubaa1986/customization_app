@@ -1066,7 +1066,7 @@ def envoyer_et_marquer_sms(list_sms, secteurs_autorises, today, dry_run: bool = 
             continue
 
         # ----------- MODE NORMAL (envoi réel) ----------------
-        if (list_tel or list_email) and not contacts.reserver(customer_name, today_date):
+        if (list_tel or list_email) and not contacts.disponible_sous_verrou(customer_name, today_date):
             continue
         status_sms = "Invalid Number" if not list_tel else "Failed"
 
@@ -1085,6 +1085,9 @@ def envoyer_et_marquer_sms(list_sms, secteurs_autorises, today, dry_run: bool = 
                 _logger().error(
                     f"Echec SMS vers {tel} pour client {client.customer_name}"
                 )
+
+        if status_sms == "Success":
+            contacts.noter(customer_name, today_date)
 
         if list_email:
             if simulation:

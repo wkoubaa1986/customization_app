@@ -149,13 +149,47 @@ def appareils_ligne(ligne):
     return [(principal, code) for code in sorted(codes, key=codes.get)] if principal else []
 
 
+def trier_appareils(appareils, groupes, fams, date_visite):
+    """Même priorité que le coût de l’entretien. L’ancienneté départage une même famille."""
+    from customization_app import relances_config as RC
+    rang = {f["code"]: i for i, f in enumerate(fams)}
+
+    def cle(paire):
+        famille = RC.famille_du_groupe_machine(groupes.get(paire[1]), fams)
+        return rang.get(famille, len(rang)), date_visite(paire), paire
+
+    return sorted(appareils, key=cle)
+
+
+def appareils_principaux(lignes):
+    """Y compris les brouillons créés avant le tri par famille. Une seule lecture du catalogue."""
+    from customization_app import relances_config as RC
+    resultats, multiples, codes = {}, {}, set()
+    for ligne in lignes:
+        offres = appareils_ligne(ligne)
+        if not offres:
+            continue
+        nom = ligne.get("name")
+        resultats[nom] = offres[0]
+        if len({code for _, code in offres}) > 1:
+            multiples[nom] = offres, articles_appeles(ligne.get("detail_articles"))
+            codes.update(code for _, code in offres)
+    if codes:
+        groupes = dict(frappe.get_all("Item", filters={"name": ["in", list(codes)]},
+                                      fields=["name", "item_group"], as_list=True))
+        fams = RC.familles()
+        for nom, (offres, dates) in multiples.items():
+            resultats[nom] = trier_appareils(offres, groupes, fams, lambda p: dates[p[1]])[0]
+    return resultats
+
+
 def appareils_confirmes(ligne):
     if ligne.get("resume_appel") != FAIT_LUI_MEME:
         return []
     offres = appareils_ligne(ligne)
     choix = ligne.get("custom_appareils_confirmes")
     if not choix:
-        return offres[:1]
+        return [appareils_principaux([ligne])[ligne.get("name")]] if offres else []
     selection = json.loads(choix)
     if not isinstance(selection, list) or not selection or any(p not in [list(a) for a in offres] for p in selection):
         raise ValueError("Appareil absent de la ligne ou non confirmé.")

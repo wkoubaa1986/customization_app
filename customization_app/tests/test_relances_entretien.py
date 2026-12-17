@@ -50,17 +50,51 @@ class TestSaisie(unittest.TestCase):
         self.assertEqual((doc.nb_r_p, doc.nb_r_c, doc.nb_appels_restant), (1, 1, 0))
         self.assertIn("Ligne 1", self.avertir.call_args.args[0])
 
-    def test_liaison_depuis_les_deux_ecrans(self):
-        for portail in (False, True):
+    def test_liaison_avec_ou_sans_sms_prealable(self):
+        for contact in (None, JOUR):
             l = ligne()
             doc = frappe._dict(clients=[l], name="liste", get_doc_before_save=lambda: None)
             doc.save = Mock(side_effect=lambda **kw: V.controle_saisie(doc))
             t = frappe._dict(name="T", custom_type_dintervention="Entretien", custom_client="C", status="Open")
-            self.db.get_value.side_effect = [t, None]
-            self.assertEqual(V.lier_rdv(doc, l, t, portail), {"liste_appelle": "liste", "ligne": "L"})
+            self.db.get_value.side_effect = [t, contact]
+            self.assertEqual(V.lier_rdv(doc, l, t), {"liste_appelle": "liste", "ligne": "L"})
             self.assertEqual((l.tache_de_travail, l.resume_appel, l.a_été_appelé, doc.nb_appels_restant), ("T", V.RDV_PRIS, 1, 0))
-            doc.save.assert_called_once_with(ignore_permissions=portail)
+            doc.save.assert_called_once_with()
         self.db.commit.assert_not_called()
+        self.assertEqual(self.db.set_value.call_count, 1)
+
+    def test_portail_droit_frappe_du_compte_connecte_et_non_du_nom_affiche(self):
+        from customization_app import portail_rdv as P
+        compte = "agent@example.invalid"
+        doc = frappe._dict(doctype=V.DOCTYPE, name="Liste", docstatus=0, clients=[ligne()])
+        meta = frappe._dict(name=V.DOCTYPE, is_submittable=1, permissions=[
+            frappe._dict(role="Maintenance Manager", read=1, write=1, submit=1)])
+        session = frappe._dict(user=compte)
+        cache = Mock()
+        self.enterContext(patch.object(frappe, "session", session))
+        self.enterContext(patch.object(frappe.local, "role_permissions", {}, create=True))
+        self.enterContext(patch.object(frappe.local, "lang", None, create=True))
+        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(), create=True))
+        self.enterContext(patch.object(frappe, "get_doc", return_value=doc))
+        self.enterContext(patch.object(frappe, "is_table", return_value=False))
+        self.enterContext(patch.object(frappe, "get_meta", return_value=meta))
+        self.enterContext(patch.object(frappe, "get_hooks", return_value={}))
+        self.enterContext(patch.object(frappe, "get_roles", side_effect=lambda u: ["Maintenance Manager"] if u == compte else []))
+        self.enterContext(patch("frappe.core.doctype.user_permission.user_permission.get_user_permissions", return_value={}))
+        self.enterContext(patch("frappe.share.get_shared", return_value=[]))
+        self.enterContext(patch.object(P, "_cache", return_value=cache))
+        self.enterContext(patch.object(P, "_seance_commande"))
+        P._ouvrir_session("", {"client":"C", "nom":"Exemple"}, agent="Nom Affiché",
+                          origine={"liste_appelle":"Liste", "ligne":"L"}, commande_seule="SO")
+        donnees = cache.set_value.call_args.args[1]
+        self.assertEqual(donnees["agent"], "Nom Affiché")
+        self.assertEqual(P._appel_origine(donnees), (doc, doc.clients[0]))
+        for compte_invalide in ("Guest", "lecteur"):
+            session.user = compte_invalide
+            with self.assertRaises(ValueError):
+                P._appel_origine(donnees)
+        with self.assertRaisesRegex(ValueError, "non autorisée"):
+            P._appel_origine(dict(donnees, utilisateur_agent="lecteur"))
 
     def test_rendez_vous_refuse_si_la_liste_ne_peut_pas_etre_sauvee(self):
         self.enterContext(patch.object(frappe.local, "flags", frappe._dict(in_test=True), create=True))
@@ -87,13 +121,24 @@ class TestSaisie(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Ligne 17"):
             V._controle_ligne(l, 17, {})
 
-    def test_deux_contacts_interdits_meme_sur_autre_machine(self):
+    def test_rappel_entrant_permis_sans_seconde_relance_sortante(self):
         self.db.get_value.return_value = JOUR
-        with self.assertRaisesRegex(ValueError, "Ligne 3"):
-            V._controle_ligne(ligne(resume_appel=A.MAGASIN, échéancier_dentretien="E2"), 3, {})
+        appel = ligne(resume_appel=A.MAGASIN, échéancier_dentretien="E2")
+        V._controle_ligne(appel, 3, {})
+        self.assertEqual((appel.a_été_appelé, appel.custom_tentative_le), (1, HEURE))
         self.assertFalse(contacts.reserver("C", JOUR))
         self.db.set_value.assert_not_called()
         self.assertTrue(contacts.reserver("C", "2026-12-18"))
+
+    def test_principal_avant_porte_filtre_plus_ancien_y_compris_brouillon(self):
+        l = ligne(resume_appel=A.FAIT_LUI_MEME, detail_articles='{"PF":"2025-01-01","RO":"2026-01-01"}',
+                  custom_appareils_relance='[["E1","PF"],["E2","RO"]]')
+        with patch.object(frappe, "get_all", return_value=[["PF","Porte-filtres"], ["RO","RO flux direct"]]), \
+                patch.object(L.RC, "familles", return_value=L.RC.DEFAUT_FAMILLES):
+            self.assertEqual(A.appareils_principaux([l]), {"L": ("E2","RO")})
+            self.assertEqual(A.appareils_confirmes(l), [("E2","RO")])
+            l.custom_appareils_confirmes = '[["E1","PF"]]'
+            self.assertEqual(A.appareils_confirmes(l), [("E1","PF")])
 
     def test_corriger_la_reponse_ne_compte_pas_deux_fois(self):
         avant = ligne(a_été_appelé=1, resume_appel=A.MAGASIN, custom_tentative_le=HEURE)
@@ -239,6 +284,25 @@ class TestListes(unittest.TestCase):
             self.assertEqual([r.client for r in liste.clients], ["D", "C"])
             db.set_value.assert_called_once_with(L.DOCTYPE, "S", "liste_2iéme_relance", 1, update_modified=False)
 
+    def test_reveil_echoue_ne_bloque_pas_un_appel(self):
+        from customization_app import bons_reduction
+        from customization_app.Maintenance import relance_maintenance_sms as sms, sms_reveil as reveil
+        client = frappe._dict(name="C", customer_name="Exemple", telephones="numéro")
+        for module, nom, resultat in (
+                (reveil, "nowdate", str(JOUR)), (reveil, "candidats", [client]), (reveil, "appareil_du_client", ""),
+                (reveil, "message_reveil", "Relance"), (reveil, "remises_du_reveil", {}), (reveil, "log", None),
+                (reveil, "_noter_entonnoir", None), (reveil.modeles_sms, "textes", {}), (bons_reduction, "reglages", {}),
+                (reveil.RC, "config", {}), (contacts, "occupes", set()), (sms, "get_relance_config", ("", [])),
+                (sms, "simulation_envois", False), (sms, "traiter_numero_tel", ["numéro"]), (sms, "lien_rdv_pour_client", "")):
+            self.enterContext(patch.object(module, nom, return_value=resultat))
+        with patch.object(frappe, "db", Mock()) as db, patch.object(sms, "envoyer_sms_winsms") as envoyer:
+            db.get_value.return_value = None
+            db.table_exists.return_value = False
+            envoyer.return_value.json.return_value = {"message": "Failed"}
+            self.assertEqual(reveil.envoyer_reveils()["echecs"], 1)
+            db.set_value.assert_not_called()
+            self.assertTrue(contacts.reserver("C", JOUR))
+
     def test_sms_apres_appel_et_succes_sur_un_seul_numero(self):
         from customization_app.Maintenance import relance_maintenance_sms as sms
         envoi = dict(customer="C", principale={"maintenance": "MS"}, visites=[{}], secteur="S")
@@ -248,12 +312,14 @@ class TestListes(unittest.TestCase):
                               ("traiter_numero_tel", ["premier", "autre"]), ("emails_du_client", []), ("log", None)):
             self.enterContext(patch.object(sms, nom, return_value=resultat))
         self.enterContext(patch.object(sms.modeles_sms, "textes", return_value={}))
+        self.enterContext(patch.object(sms, "_logger"))
         self.enterContext(patch.object(L.RC, "config", return_value={"familles": [{}]}))
         self.enterContext(patch.object(L.RC, "cout_entretien", return_value=("PF", 1)))
         self.enterContext(patch.object(L.partenaire_clients, "zones_partenaires", return_value=[]))
         with patch.object(frappe, "db", Mock()), patch.object(frappe, "get_doc", return_value=client), \
                 patch.object(sms, "marquer_envoi") as marquer, patch.object(sms, "envoyer_sms_winsms") as envoyer, \
-                patch.object(contacts, "reserver", side_effect=[False, True]) as reserver:
+                patch.object(contacts, "disponible_sous_verrou", side_effect=[False, True, True]) as reserver, \
+                patch.object(contacts, "noter") as noter:
             envoyer.return_value.json.return_value = {"message": "Successfully Send"}
             sms.envoyer_et_marquer_sms([envoi], ["S"], str(JOUR), dry_run=True)
             reserver.assert_not_called()
@@ -263,3 +329,8 @@ class TestListes(unittest.TestCase):
             sms.envoyer_et_marquer_sms([envoi], ["S"], str(JOUR))
             envoyer.assert_called_once_with("premier", "Relance")
             marquer.assert_called_once()
+            noter.assert_called_once_with("C", JOUR)
+            envoyer.side_effect = TimeoutError
+            sms.envoyer_et_marquer_sms([envoi], ["S"], str(JOUR))
+            self.assertEqual(marquer.call_args.args[1], "Failed")
+            self.assertEqual(noter.call_count, 1)

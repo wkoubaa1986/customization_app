@@ -70,7 +70,7 @@ class TestAccessoires(unittest.TestCase):
         self.docs = {ms.name: ms for ms in (self.ms, self.source)}
         self.db = self.enterContext(patch.object(frappe, "db", Mock()))
         self.db.sql_list.side_effect = lambda sql, args: ["CLIENT"] if "distinct m.customer" in sql else [UV]
-        self.enterContext(patch.object(frappe, "get_doc", side_effect=lambda dt, nom: self.docs[nom]))
+        self.enterContext(patch.object(frappe, "get_doc", side_effect=lambda dt, nom, for_update=False: self.docs[nom]))
         self.enterContext(patch.object(RC, "config", return_value=CFG))
         self.enterContext(patch.object(U, "_item", side_effect=article))
         self.enterContext(patch.object(U, "log"))

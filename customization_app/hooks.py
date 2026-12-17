@@ -1201,6 +1201,7 @@ doctype_js = {
     # (API Aramex — aramex_expedition.py). woocommerce_fusion a aussi un doctype_js sur
     # Sales Order : Frappe concatène les deux, aucun n'écrase l'autre.
     "Sales Order": ["public/js/sales_order_aramex.js",
+                    "public/js/sales_order_entretien.js",
                     # Livraison calculée : retaper le prix de la livraison la garde à la main (frais_livraison).
                     "public/js/sales_order_livraison.js",
                     # Calculatrice « Livraison et main d'œuvre » sous le tableau des articles, en direct

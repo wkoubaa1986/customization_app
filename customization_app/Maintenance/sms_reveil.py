@@ -250,7 +250,7 @@ def envoyer_reveils(dry_run: bool = False) -> dict:
                 log(f"[REVEIL dry] {c.name} -> {numeros[0]} : {texte[:90]!r}")
                 apercu.append({"client": c.name, "nom": nom, "remise": False, "motif": offre, "sms": texte})
                 continue
-            if not contacts.reserver(c.name, today):
+            if not contacts.disponible_sous_verrou(c.name, today):
                 continue
             ok = False
             if simulation:
@@ -264,6 +264,7 @@ def envoyer_reveils(dry_run: bool = False) -> dict:
             if not ok:
                 resume["echecs"] += 1
                 continue
+            contacts.noter(c.name, today)
         frappe.db.set_value("Customer", c.name, "custom_sms_reveil_le", today)
         frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Customer", "reference_name": c.name,
                         "content": texte_trace(today, jours, texte)}).insert(ignore_permissions=True)

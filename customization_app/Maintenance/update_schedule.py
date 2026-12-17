@@ -58,7 +58,7 @@ from __future__ import unicode_literals
 import json
 
 import frappe
-from frappe.utils import add_days, add_months, add_years, cint, date_diff, getdate, nowdate
+from frappe.utils import add_days, add_months, add_years, cint, date_diff, get_datetime, getdate, nowdate
 
 from customization_app import relances_config as RC
 from customization_app.Maintenance import accessoires as ACC, appareils as AP
@@ -1062,10 +1062,21 @@ def familles_cibles(items, fams=None):
     return cibles, sures
 
 
-def _controle_entretien(commande, motifs, stats):
-    _compter(stats, "entretiens_a_controler")
-    frappe.db.set_value("Sales Order", commande, "custom_suivi_entretien", AP.CONTROLE, update_modified=False)
-    log(f"[À CONTRÔLER] {commande} — appareil ou quantité à confirmer pour {', '.join(sorted(motifs))}")
+def _suivi_entretien(vente, cibles, controles, quantites, stats):
+    """Conserver aussi les appareils certains d’une commande partiellement résolue."""
+    surplus = {service for service, paires in cibles.items() if quantites[service] > len(paires)}
+    etat = AP.CONTROLE if controles else AP.QUANTITE if surplus else AP.SOLDE
+    commande = vente["sales_order"]
+    if etat != vente.get("custom_suivi_entretien") and (controles or surplus):
+        _compter(stats, "entretiens_a_controler")
+        log(f"[{etat}] {commande} — {', '.join(sorted(controles | surplus))}")
+    valeurs = {"custom_suivi_entretien": etat}
+    if cibles:
+        valeurs["custom_appareils_entretien"] = json.dumps(
+            {**dict.fromkeys(controles, []), **cibles}, sort_keys=True)
+    if any(vente.get(k) != v for k, v in valeurs.items()):
+        frappe.db.set_value("Sales Order", commande, valeurs, update_modified=False)
+        vente.update(valeurs)
 
 
 def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats):
@@ -1109,8 +1120,7 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
     cfg, fams = cfg or RC.config(), fams or RC.familles()
     nom, commande, jour = i_sal["customer"], i_sal["sales_order"], i_sal["delivery_date"]
     client = _client(nom)
-    if i_sal.get("custom_suivi_entretien") == AP.PIECES or (
-            i_sal.get("custom_suivi_entretien") == AP.CONTROLE and not i_sal.get("custom_appareils_entretien")):
+    if i_sal.get("custom_suivi_entretien") in (AP.PIECES, AP.SOLDE, AP.QUANTITE):
         return "rien"
     if is_b2b_group(client.customer_group, cfg) or nom in clients_generiques(cfg):
         return "skip"
@@ -1145,7 +1155,7 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
     except (ValueError, TypeError):
         choix = None
     if not isinstance(choix, dict):
-        choix = {code: [] for code in codes}
+        choix = {code: "invalide" for code in codes}
     cibles, controles = AP.repartir(quantites, choix, parc, fams)
     services = AP.services(fams)
     fait, devine = False, False
@@ -1165,7 +1175,7 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
                 _compter(stats, "devines_non_interesses")
             cibles[service] = [(ms.name, ms.items[0].item_code)]
         for echeancier, code in cibles[service]:
-            ms = frappe.get_doc("Maintenance Schedule", echeancier)
+            ms = frappe.get_doc("Maintenance Schedule", echeancier, for_update=True)
             if ms.docstatus != 1 or ms.customer != nom:
                 controles.add(service)
                 continue
@@ -1175,8 +1185,7 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
                 fait = True
             else:
                 controles.add(service)
-    if controles and i_sal.get("custom_suivi_entretien") != AP.CONTROLE:
-        _controle_entretien(commande, controles, stats)
+    _suivi_entretien(i_sal, cibles, controles, quantites, stats)
     if fait:
         return "guess" if devine else "update"
     return "controle" if controles else "rien"
@@ -1213,8 +1222,17 @@ def traiter_commande(i_sal, cfg, fams, cache, creer=True, stats=None, annule_le=
     au moment de la migration. Ne jamais appliquer rétroactivement les nouvelles
     règles aux visites des livraisons antérieures.
     """
+    historique = activation and i_sal["livraison_creee_le"] < activation
+    if activation and not historique:
+        # Le bureau peut avoir soldé la visite depuis la lecture du lot de nuit.
+        suivi = frappe.db.get_value("Sales Order", i_sal["sales_order"],
+                                    ["docstatus", "custom_suivi_entretien", "custom_appareils_entretien"],
+                                    as_dict=True, for_update=True)
+        if not suivi or suivi.docstatus != 1 or suivi.custom_suivi_entretien in (AP.SOLDE, AP.QUANTITE, AP.PIECES):
+            return False, "rien"
+        i_sal.update(suivi)
     cree = bool(creer and create_maintenance_for_machines(i_sal, cfg, fams, cache, stats=stats))
-    if activation and i_sal["livraison_creee_le"] < activation:
+    if historique:
         _compter(stats, "entretiens_historiques_ecartes")
         return cree, "historique"
     return cree, update_maintenance_schedule(i_sal, cfg, fams, cache, creer=creer, stats=stats, annule_le=annule_le)
@@ -1237,7 +1255,40 @@ def clients_generiques(cfg=None) -> list:
     return RC.liste(v if str(v or "").strip() else CLIENTS_GENERIQUES_DEFAUT)
 
 
-def commandes_a_traiter(cfg, de=None, a=None):
+CLE_ACTIVATION = "debut_suivi_entretien_par_appareil"
+
+
+def derniere_nuit_avant_migration():
+    """Le début du passage couvre aussi une livraison validée pendant son exécution.
+    run_safely peut intercepter une erreur sans faire échouer le job Frappe.
+    Écarter les nuits que l’entonnoir signale en erreur.
+    """
+    migration = frappe.db.get_value("Custom Field", {"dt": "Sales Order", "fieldname": "custom_suivi_entretien"}, "creation")
+    if not migration:
+        frappe.throw("Le champ de suivi de l’entretien doit être installé avant la séparation des livraisons.")
+    nuits = frappe.db.sql("""
+        select j.creation, e.sources from `tabScheduled Job Log` j
+        left join `tabEntonnoir Relances` e on e.jour = date(j.creation)
+        where j.scheduled_job_type='update_schedule.run_cron' and j.status='Complete'
+          and j.creation < %s order by j.creation desc""", (migration,))
+    sans_bilan = None
+    for debut, sources in nuits:
+        passage = json.loads(sources or "{}").get("nuit", {}).get("dernier_passage", {})
+        if not passage:
+            sans_bilan = sans_bilan or debut
+        elif not passage.get("errors") and not (passage.get("cleanup") or {}).get("erreurs"):
+            return debut
+    # Sans bilan exploitable, préférer le journal Frappe. Sans journal,
+    # conserver au minimum les livraisons du jour de la migration.
+    return sans_bilan or get_datetime(getdate(migration))
+
+
+def debut_suivi():
+    borne = frappe.db.get_default(CLE_ACTIVATION)
+    return get_datetime(borne) if borne else derniere_nuit_avant_migration()
+
+
+def commandes_a_traiter(cfg, de=None, a=None, commande=None, activation=None):
     """Commandes livrées (ou BL rapproché) de clients non B2B, dans la fenêtre du réglage (ou [de, a] pour un rattrapage).
     26/11/2026 (lot 4) : les clients « Non » à l'entretien sans échéancier sont lus aussi — leur machine reçoit son
     échéancier (create_maintenance_for_machines) ; leurs achats de consommables ne créent rien (pas de devinette). Les
@@ -1245,7 +1296,12 @@ def commandes_a_traiter(cfg, de=None, a=None):
     today = nowdate()
     return frappe.db.sql("""
         SELECT so.name AS sales_order, so.customer, so.delivery_date, so.custom_appareils_entretien,
-               so.custom_suivi_entretien, coalesce(max(dn.creation), so.creation) as livraison_creee_le,
+               so.custom_suivi_entretien,
+               coalesce(max(case when dn.creation < %(borne)s and dn.modified >= %(borne)s then
+                   coalesce((select min(v.creation) from `tabVersion` v
+                             where v.ref_doctype='Delivery Note' and v.docname=dn.name and v.creation >= %(borne)s
+                               and locate('["docstatus",0,1]', replace(v.data, ' ', '')) > 0), dn.creation)
+                   else dn.creation end), so.creation) as livraison_creee_le,
                GROUP_CONCAT(DISTINCT so_item.item_code SEPARATOR ",, ") AS items
         FROM `tabSales Order` so
         JOIN `tabCustomer` cust ON so.customer = cust.name
@@ -1253,6 +1309,7 @@ def commandes_a_traiter(cfg, de=None, a=None):
         LEFT JOIN `tabDelivery Note Item` dni ON so.name = dni.against_sales_order
         LEFT JOIN `tabDelivery Note` dn ON dni.parent = dn.name AND dn.docstatus = 1 AND dn.status != 'Closed'
         WHERE so.docstatus = 1
+          AND (%(commande)s is null OR so.name = %(commande)s)
           AND IFNULL(cust.customer_group, '') NOT IN %(b2b)s
           AND cust.name NOT IN %(generiques)s
           AND (so.delivery_status = 'Fully Delivered' OR (dn.name IS NOT NULL AND dn.custom_reconciliation_stock IS NOT NULL))
@@ -1260,6 +1317,7 @@ def commandes_a_traiter(cfg, de=None, a=None):
         GROUP BY so.name, so.customer, so.delivery_date
         ORDER BY so.delivery_date""",
         {"b2b": tuple(cfg["groupes_b2b_liste"]) or ("",), "generiques": tuple(clients_generiques(cfg)) or ("",),
+         "commande": commande, "borne": activation,
          "de": de or add_months(today, -cfg["fenetre_mois_avant"]), "a": a or add_months(today, cfg["fenetre_mois_apres"])},
         as_dict=True)
 
@@ -1372,9 +1430,8 @@ def run_maintenance_planning():
     summary["prolonges"] = _etape(prolonger_echeanciers_epuises, "Prolongation échéancier — passage de nuit", None)
     if summary["prolonges"] is None:
         summary["prolonges"], summary["errors"] = 0, summary["errors"] + 1
-    commandes = commandes_a_traiter(cfg)
-    # Aucun rejeu automatique de la fenêtre historique après migration (y compris les anciens M-E-PF).
-    activation = frappe.db.get_value("Custom Field", {"dt": "Sales Order", "fieldname": "custom_suivi_entretien"}, "creation")
+    activation = debut_suivi()
+    commandes = commandes_a_traiter(cfg, activation=activation)
     couvertes = commandes_couvertes(cfg)
     # Relecture du 26/11/2026 : après une réponse « pas de système » dont l'échéancier a été SUPPRIMÉ, les commandes
     # livrées jusqu'à ce jour-là ne créent plus rien. Une panne de cette lecture n'arrête pas la nuit (rien d'écarté,
@@ -1389,7 +1446,7 @@ def run_maintenance_planning():
     summary["total_sales_orders"] = len(commandes)
     erreurs = []
     for i_sal in commandes:
-        if i_sal["sales_order"] in couvertes or i_sal.get("custom_suivi_entretien") == AP.PIECES:
+        if i_sal["sales_order"] in couvertes or i_sal.get("custom_suivi_entretien") in (AP.PIECES, AP.SOLDE, AP.QUANTITE):
             summary["already_covered"] += 1
             continue
         creer = creation_permise(i_sal["delivery_date"], refus.get(i_sal["customer"]))

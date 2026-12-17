@@ -44,7 +44,9 @@ import frappe
 from frappe.utils import cint, cstr, getdate, now_datetime, nowdate
 
 from customization_app import relances_config as RC
-from customization_app.liste_appels import PAS_DE_SYSTEME, FAIT_LUI_MEME, NE_REPOND_PAS, appareils_confirmes, _s
+from customization_app.liste_appels import (
+    PAS_DE_SYSTEME, FAIT_LUI_MEME, NE_REPOND_PAS, appareils_confirmes, appareils_principaux, _s,
+)
 from customization_app.Maintenance import contacts
 from customization_app.utils.run_safely import run_safely
 
@@ -138,8 +140,9 @@ def _controle_ligne(ligne, numero, precedente):
         _s(ligne, "custom_appareils_relance", precedente.get("custom_appareils_relance"))
     _s(ligne, "custom_tentative_le", precedente.get("custom_tentative_le"))
     if _appelee(ligne) and not _appelee(precedente) and not ligne.get("custom_tentative_le"):
-        if not contacts.reserver(ligne.get("client"), nowdate()):
-            frappe.throw(f"Ligne {numero} — ce client a déjà reçu une relance aujourd’hui.")
+        # Le client peut rappeler après le SMS. Le verrou empêche une nouvelle
+        # relance sortante, jamais la saisie de la réponse ou du rendez-vous.
+        contacts.reserver(ligne.get("client"), nowdate())
         _s(ligne, "custom_tentative_le", now_datetime())
     if resume == FAIT_LUI_MEME:
         try:
@@ -172,9 +175,9 @@ def controle_saisie(doc, method=None):
         frappe.msgprint(messages)
 
 
-def _ligne_rdv(liste, ligne, client, ancienne=None, agent=None):
+def _ligne_rdv(liste, ligne, client, ancienne=None):
     doc = frappe.get_doc(DOCTYPE, liste, for_update=True)
-    if not frappe.has_permission(DOCTYPE, "write", doc=doc, user=agent or frappe.session.user):
+    if not frappe.has_permission(DOCTYPE, "write", doc=doc):
         frappe.throw("Modification de cette liste non autorisée.", frappe.PermissionError)
     l = next((r for r in doc.clients if r.name == ligne), None)
     if not l or doc.docstatus != 0:
@@ -184,12 +187,11 @@ def _ligne_rdv(liste, ligne, client, ancienne=None, agent=None):
     return doc, l
 
 
-def lier_rdv(doc, ligne, tache, portail=False):
+def lier_rdv(doc, ligne, tache):
     ligne.tache_de_travail = tache.name
     ligne.resume_appel = LIVRAISON_PREVUE if tache.custom_type_dintervention == "Livraison" else RDV_PRIS
     ligne.a_été_appelé = 1
-    # Le portail s'exécute comme invité. _ligne_rdv a contrôlé le droit de l’agent de la session.
-    doc.save(ignore_permissions=portail)
+    doc.save()
     return {"liste_appelle": doc.name, "ligne": ligne.name}
 
 
@@ -210,13 +212,16 @@ def enregistrer_rdv(liste, ligne, valeurs, ancienne=None):
 
 
 @frappe.whitelist()
-def etat_appels(liste):
+def etat_appels(liste, avec_appareils=0):
     """Éviter de composer le numéro d’un client déjà relancé ou qui a pris rendez-vous depuis la liste."""
     doc = frappe.get_doc(DOCTYPE, liste)
     doc.check_permission("read")
     deja, rdv = contacts.occupes(nowdate()), RC.clients_avec_rdv()
-    return {l.name: ("Déjà relancé aujourd’hui" if l.client in deja else "Rendez-vous au calendrier")
-            for l in doc.clients if l.client in deja or (not _appelee(l) and l.client in rdv)}
+    raisons = {l.name: ("Déjà relancé aujourd’hui" if l.client in deja else "Rendez-vous au calendrier")
+               for l in doc.clients if l.client in deja or (not _appelee(l) and l.client in rdv)}
+    if cint(avec_appareils):
+        return {"raisons": raisons, "principaux": appareils_principaux(doc.clients)}
+    return raisons
 
 
 # =============================================================================

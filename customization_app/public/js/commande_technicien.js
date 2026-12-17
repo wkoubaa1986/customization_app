@@ -298,19 +298,20 @@
             return Object.entries(quantites).map(([service, n]) => {
                 const options = this.ctx.appareils[service];
                 const choix = this.appareils[service] = [];
-                if (!Number.isInteger(n) || n > options.length) return '<div class="ct-alerte">Quantité à contrôler.</div>';
-                return Array.from({length: n}, (_, i) => {
-                    const seul = options[0].unique ? [options[0].ms, options[0].code] : null;
-                    const appareil = ancien[service]?.[i] === undefined ? seul : ancien[service][i];
+                const alerte = '<div class="ct-alerte">Quantité à contrôler.</div>';
+                if (!Number.isInteger(n) || n < 1) return alerte;
+                const unique = options.length === 1 && options[0].unique;
+                return Array.from({length: Math.min(n, options.length)}, (_, i) => {
+                    const appareil = unique ? [options[0].ms, options[0].code] : ancien[service]?.[i] || null;
                     choix.push(appareil);
                     return `<label style="display:block;margin:10px 0">Appareil entretenu · ${esc(service)}${n > 1 ? ' · ' + (i + 1) : ''}
                         <select class="ct-appareil form-control" data-service="${esc(service)}" data-unite="${i}" style="height:44px">
-                        <option value="null">À contrôler</option>
+                        ${unique ? "" : '<option value="null">À contrôler</option>'}
                         ${options.map(o => {
                             const valeur = JSON.stringify([o.ms, o.code]);
                             return `<option value="${esc(valeur)}" ${valeur === JSON.stringify(appareil) ? 'selected' : ''}>${esc(o.code)} · ${esc(o.debut)} · ${esc(o.ms)}</option>`;
                         }).join("")}</select></label>`;
-                }).join("");
+                }).join("") + (n > options.length ? alerte : "");
             }).join("");
         }
 

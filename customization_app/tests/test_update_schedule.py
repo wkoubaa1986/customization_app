@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime
 import unittest
+from unittest.mock import Mock, patch
 
 import frappe
 
@@ -13,6 +14,11 @@ from customization_app.Maintenance import update_schedule as U
 FAMS = RC.familles() if False else [  # défauts, sans base
     {"code": f["code"], "libelle_sms": f["libelle_sms"], "article_entretien": f["article_entretien"], "article_type": f["article_type"],
      "groupes_machines": RC.liste(f["groupes_machines"]), "groupes_consommables": RC.liste(f["groupes_consommables"])} for f in RC.DEFAUT_FAMILLES]
+
+
+def setUpModule():
+    if not getattr(frappe.local, "site", None):
+        unittest.enterModuleContext(patch.object(U, "log"))
 
 
 def _ligne(code, date, actual=None, so=None, statut="Pending", idx=0):
@@ -204,8 +210,8 @@ class TestDecalage(unittest.TestCase):
         saved = []
         ms = types.SimpleNamespace(name="MS", customer="C", items=[frappe._dict(item_code="OSMO", periodicity="Half Yearly")], schedules=rows,
                                    flags=frappe._dict(), save=lambda: saved.append(True), append=lambda champ, v: rows.append(frappe._dict(v)))
-        U._famille_de_la_ligne = lambda ms_, code, fams=None, cache=None: "RO_DOM"
-        ok = U.shift_schedule_for_delivery(ms, "2026-02-20", "SO-7", "RO_DOM", aujourd_hui="2026-10-03")
+        with patch.object(U, "_famille_de_la_ligne", return_value="RO_DOM"), patch.object(U, "_reactiver_client"):
+            ok = U.shift_schedule_for_delivery(ms, "2026-02-20", "SO-7", "RO_DOM", aujourd_hui="2026-10-03")
         self.assertTrue(ok and saved)
         self.assertEqual((str(rows[0].actual_date), rows[0].custom_sales_order, rows[0].completion_status), ("2026-02-20", "SO-7", "Fully Completed"))
         self.assertEqual([str(r.scheduled_date) for r in rows[:3]], ["2026-02-20", "2026-08-23", "2027-02-20"])   # + 356 j
@@ -213,12 +219,45 @@ class TestDecalage(unittest.TestCase):
 
 
 class TestActivation(unittest.TestCase):
+    def test_derniere_nuit_reussie_figee_meme_apres_purge_des_journaux(self):
+        from customization_app.patches import suivi_entretien as migration
+        heure = datetime.datetime(2026, 12, 17, 16)
+        borne = datetime.datetime(2026, 12, 16, 0, 0, 54)
+        with patch.object(frappe, "db", Mock()) as db, patch.object(migration, "create_custom_fields") as fields:
+            db.get_default.return_value = None
+            db.get_value.return_value = heure
+            db.sql.return_value = [(datetime.datetime(2026, 12, 17, 1), '{}'),
+                                   (datetime.datetime(2026, 12, 17), '{"nuit":{"dernier_passage":{"errors":1}}}'),
+                                   (borne, '{"nuit":{"dernier_passage":{"errors":0}}}')]
+            migration.execute()
+            db.set_default.assert_called_once_with(U.CLE_ACTIVATION, str(borne))
+            self.assertIn("Quantité à contrôler", fields.call_args.args[0]["Sales Order"][0]["options"])
+            db.get_default.return_value = str(borne)
+            migration.execute()
+            self.assertEqual(U.debut_suivi(), borne)
+            self.assertEqual(db.sql.call_count, 1)
+            db.get_default.return_value = None
+            db.sql.return_value = [(borne, None)]
+            self.assertEqual(U.debut_suivi(), borne)
+            db.sql.return_value = []
+            self.assertEqual(U.debut_suivi(), datetime.datetime(2026,12,17))
+
+    def test_commande_soldee_au_bureau_pendant_la_nuit(self):
+        with patch.object(frappe, "db", Mock()) as db, patch.object(U, "update_maintenance_schedule") as traiter:
+            db.get_value.return_value = frappe._dict(docstatus=1, custom_suivi_entretien=U.AP.SOLDE)
+            jour = datetime.datetime(2026, 12, 17)
+            vente = {"sales_order":"SO", "livraison_creee_le":jour}
+            self.assertEqual(U.traiter_commande(vente, {}, FAMS, {}, activation=jour), (False, "rien"))
+            self.assertTrue(db.get_value.call_args.kwargs["for_update"])
+            traiter.assert_not_called()
+
     def test_vente_en_attente_sans_reprise_des_anciennes_visites(self):
-        from unittest.mock import patch
-        vente = {"livraison_creee_le": datetime.datetime(2026, 12, 16, 17)}
+        vente = {"sales_order":"SO", "livraison_creee_le": datetime.datetime(2026, 12, 16, 17)}
         activation = datetime.datetime(2026, 12, 17, 8)
-        with patch.object(U, "create_maintenance_for_machines", return_value=True) as creer, \
+        with patch.object(frappe, "db", Mock()) as db, \
+                patch.object(U, "create_maintenance_for_machines", return_value=True) as creer, \
                 patch.object(U, "update_maintenance_schedule", return_value="update") as appliquer:
+            db.get_value.return_value = frappe._dict(docstatus=1)
             self.assertEqual(U.traiter_commande(vente, {}, FAMS, {}, activation=activation), (True, "historique"))
             creer.assert_called_once()
             appliquer.assert_not_called()
@@ -307,6 +346,8 @@ class TestUnEcheancierParCommande(unittest.TestCase):
     consommable de la même commande) se crée sans lien de commande sur sa ligne machine (WEB1-008619, 26-27/10/2026)."""
 
     def setUp(self):
+        if not getattr(frappe.local, "db", None):
+            self.skipTest("Cet essai nécessite un site Frappe.")
         frappe.set_user("Administrator")
         frappe.db.savepoint("un_par_commande")
 

@@ -19,14 +19,19 @@ def disponibles(candidats, jour):
     return [c for c in candidats if c["client"] not in exclus]
 
 
-def reserver(client, jour):
-    """Lecture courante sous verrou, même si deux traitements ont déjà calculé leurs candidats.
-
-    L’appel consomme le jour dans la transaction de la liste. Une correction de la même
-    ligne ne repasse pas ici. Les SMS réservent juste avant l’envoi, jamais à l’aperçu.
-    """
+def disponible_sous_verrou(client, jour):
+    """Le verrou court jusqu’à la fin de la transaction, même si l’envoi échoue."""
     precedent = frappe.db.get_value("Customer", client, "custom_contact_entretien_le", for_update=True)
-    if precedent and getdate(precedent) >= getdate(jour):
-        return False
+    return not precedent or getdate(precedent) < getdate(jour)
+
+
+def noter(client, jour):
     frappe.db.set_value("Customer", client, "custom_contact_entretien_le", jour)
+
+
+def reserver(client, jour):
+    """Appel enregistré ou campagne qui annule sa transaction en cas d’échec."""
+    if not disponible_sous_verrou(client, jour):
+        return False
+    noter(client, jour)
     return True

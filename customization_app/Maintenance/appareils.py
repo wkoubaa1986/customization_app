@@ -9,6 +9,8 @@ from customization_app import relances_config as RC
 from customization_app.Maintenance import accessoires as ACC
 
 CONTROLE = "À contrôler"
+QUANTITE = "Quantité à contrôler"
+SOLDE = "Entretien soldé"
 PIECES = "Pièces achetées"
 
 
@@ -60,8 +62,12 @@ def proposer(client, jour):
     return options(parc(client, jour, fams), fams)
 
 
+def _sans_choix(selection):
+    return selection is None or (isinstance(selection, list) and all(p is None for p in selection))
+
+
 def repartir(quantites, choix, par_famille, fams):
-    """La sélection doit être complète pour la référence. Une sélection périmée
+    """La sélection doit être complète dans la limite du parc. Une sélection périmée
     ne bascule jamais automatiquement sur l’autre appareil. Une même paire
     ne peut servir deux fois, même sur une commande de quantité deux.
     """
@@ -81,14 +87,17 @@ def repartir(quantites, choix, par_famille, fams):
                 controles.add(service)
             continue
         selection = choix.get(service)
-        if service not in choix and len(parc_client) == len(offres) == 1 and qte == 1:
+        if len(parc_client) == len(offres) == 1 and _sans_choix(selection):
             selection = offres
-        if not isinstance(selection, list) or len(selection) != qte or any(
+        # Si chaque appareil est identifiable, la quantité en trop ne peut
+        # jamais consommer une seconde visite de l’un d’eux.
+        attendu = min(qte, len(offres)) if len(offres) == len(parc_client) else qte
+        if not attendu or not isinstance(selection, list) or len(selection) != attendu or any(
                 not isinstance(p, (list, tuple)) or tuple(p) not in offres for p in selection):
             controles.add(service)
             continue
         paires = [tuple(p) for p in selection]
-        if len(set(paires)) != qte or vus.intersection(paires):
+        if len(set(paires)) != attendu or vus.intersection(paires):
             controles.add(service)
             continue
         retenus[service] = paires
@@ -107,9 +116,11 @@ def memoriser(so, choix, jour):
         return
     retenus, controles = repartir(quantites, choix, parc(so.customer, jour, fams), fams)
     if controles:
-        # Mémoriser le choix manquant, même si le parc change avant le passage de nuit.
+        # Seule une absence de choix peut être résolue automatiquement à la livraison.
+        # Un appareil explicitement choisi puis retiré du parc nécessite le bureau.
         so.custom_suivi_entretien = CONTROLE
-        retenus.update({code: [] for code in controles})
+        for code in controles:
+            retenus[code] = [] if _sans_choix(choix.get(code)) else {"a_revoir": True}
     so.custom_appareils_entretien = json.dumps(retenus)
 
 

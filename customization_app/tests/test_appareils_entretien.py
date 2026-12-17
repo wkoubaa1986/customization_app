@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 import frappe
 from customization_app import relances_config as RC
-from customization_app.Maintenance import appareils as AP, update_schedule as U
+from customization_app.Maintenance import appareils as AP, choix_entretien as B, update_schedule as U
 
 JOUR = date(2026, 12, 12)
 FAMS = RC.familles()
@@ -72,8 +72,8 @@ class TestAppareils(unittest.TestCase):
     def test_05019_sans_choix_ne_solde_rien(self):
         self.assertEqual(self.traiter({"M-E-OD":1}), "controle")
         self.assertFalse(self.faites())
-        self.db.set_value.assert_called_once_with("Sales Order","SAL-ORD-2026-05019","custom_suivi_entretien",
-                                                   "À contrôler",update_modified=False)
+        self.db.set_value.assert_called_once_with("Sales Order", "SAL-ORD-2026-05019",
+                                                  {"custom_suivi_entretien": AP.CONTROLE}, update_modified=False)
         self.assertEqual(self.fiches[AP2].schedules[0].scheduled_date, date(2027,1,16))
 
     def test_05019_choix_explicite_et_rejeu(self):
@@ -112,18 +112,120 @@ class TestAppareils(unittest.TestCase):
     def test_choix_perime_et_machine_vendue_en_deux_exemplaires(self):
         self.parc.pop()
         self.assertEqual(self.traiter({"M-E-OD":1}, {"M-E-OD":[[AP2,CODES[AP2]]]}), "controle")
+        so = SimpleNamespace(items=[frappe._dict(item_code="M-E-OD", qty=1)], customer="C")
+        AP.memoriser(so, {"M-E-OD":[[AP2,CODES[AP2]]]}, JOUR)
+        self.assertEqual(self.traiter({"M-E-OD":1}, json.loads(so.custom_appareils_entretien)), "controle")
         self.parc[-1]["quantite"] = 2
         self.assertEqual(self.traiter({"M-E-OD":1}), "controle")
         self.assertFalse(self.faites())
 
-    def test_technicien_choix_unique_automatique_et_ambigu_conserve(self):
+    def test_choix_technicien_et_appareil_devenu_certain_a_la_livraison(self):
         so = SimpleNamespace(items=[frappe._dict(item_code="M-E-OD", qty=1)], customer="C")
         AP.memoriser(so, {}, JOUR)
         self.assertEqual((so.custom_suivi_entretien, json.loads(so.custom_appareils_entretien)), (AP.CONTROLE, {"M-E-OD":[]}))
         self.parc.pop()
-        self.assertEqual(self.traiter({"M-E-OD":1}, json.loads(so.custom_appareils_entretien)), "controle")
+        self.assertEqual(self.traiter({"M-E-OD":1}, json.loads(so.custom_appareils_entretien)), "update")
+        self.assertEqual(self.faites(), {AP1})
         AP.memoriser(so, {}, JOUR)
         self.assertEqual(json.loads(so.custom_appareils_entretien), {"M-E-OD":[[AP1,CODES[AP1]]]})
+
+    def test_formulaire_complet_et_appareil_unique_meme_si_deja_a_controler(self):
+        self.parc.pop()
+        vente = dict(customer="C", sales_order="SO", delivery_date=JOUR, items="M-E-OD",
+                     custom_suivi_entretien=AP.CONTROLE, quantites_livrees={"M-E-OD":1})
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "update")
+        self.assertEqual(vente["custom_suivi_entretien"], AP.SOLDE)
+        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "rien")
+        self.fiches[AP1].save.assert_called_once()
+
+    def test_04967_une_visite_et_quantite_en_trop_sans_rejeu(self):
+        self.parc.pop()
+        vente = dict(customer="C", sales_order="SAL-ORD-2026-04967", delivery_date=JOUR, items="M-E-OD",
+                     quantites_livrees={"M-E-OD":2})
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "update")
+        self.assertEqual(vente["custom_suivi_entretien"], AP.QUANTITE)
+        self.assertEqual(json.loads(vente["custom_appareils_entretien"]), {"M-E-OD":[[AP1, CODES[AP1]]]})
+        self.parc.append(machine(AP2,CODES[AP2]))
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "rien")
+        self.assertEqual(self.faites(), {AP1})
+        self.fiches[AP1].save.assert_called_once()
+
+    def bureau(self, qte=1):
+        nom = "SAL-ORD-2026-05019"
+        so = SimpleNamespace(name=nom, customer="C", docstatus=1, custom_suivi_entretien=AP.CONTROLE,
+                             delivery_date=JOUR, items=[frappe._dict(item_code="M-E-OD")],
+                             custom_appareils_entretien=None, check_permission=Mock(), add_comment=Mock())
+        self.fiches[nom] = so
+        vente = frappe._dict(customer="C", sales_order=nom, delivery_date=JOUR, items="M-E-OD",
+                             custom_suivi_entretien=AP.CONTROLE, livraison_creee_le=JOUR)
+        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(in_test=True), create=True))
+        self.enterContext(patch.object(RC, "config", return_value=CFG))
+        self.enterContext(patch.object(AP, "livrees", return_value={"M-E-OD":qte}))
+        self.enterContext(patch.object(U, "debut_suivi", return_value=JOUR))
+        self.enterContext(patch.object(U, "commandes_a_traiter", return_value=[vente]))
+        self.droit = self.enterContext(patch.object(frappe, "has_permission", return_value=True))
+        self.enterContext(patch.object(frappe, "throw", side_effect=ValueError))
+        self.db.sql.return_value = []
+        return so, vente
+
+    def test_05019_bureau_choisit_une_seule_machine_trace_et_verrou(self):
+        so, vente = self.bureau()
+        proposition, = B.proposer(so.name)
+        self.assertEqual([o["ms"] for o in proposition["options"]], [AP1, AP2])
+        self.assertEqual(proposition["quantite"], 1)
+        so.check_permission.assert_called_once_with("read")
+        choix = {"M-E-OD":[[AP2,CODES[AP2]]]}
+        self.assertEqual(B.enregistrer(so.name, json.dumps(choix)), AP.SOLDE)
+        frappe.get_doc.assert_any_call("Sales Order", so.name, for_update=True)
+        self.assertEqual(json.loads(vente.custom_appareils_entretien), choix)
+        self.assertIn(AP2, so.add_comment.call_args.args[1])
+        self.fiches[AP1].save.assert_not_called()
+        so.custom_suivi_entretien = vente.custom_suivi_entretien
+        with self.assertRaises(ValueError):
+            B.enregistrer(so.name, choix)
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "rien")
+        self.fiches[AP2].save.assert_called_once()
+        self.db.commit.assert_not_called()
+
+    def test_bureau_droits_et_commandes_hors_perimetre(self):
+        so, vente = self.bureau()
+        self.droit.return_value = False
+        with self.assertRaises(ValueError):
+            B.proposer(so.name)
+        self.droit.assert_called_once_with("Liste Appelle Entretien", "submit", ignore_share_permissions=True)
+        with self.assertRaises(ValueError):
+            B.enregistrer(so.name, {})
+        self.droit.return_value = True
+        vente.livraison_creee_le = date(2026,12,11)
+        with self.assertRaises(ValueError):
+            B.proposer(so.name)
+        U.commandes_a_traiter.return_value = []
+        with self.assertRaises(ValueError):
+            B.proposer(so.name)
+        self.db.set_value.assert_not_called()
+
+    def test_bureau_deux_unites_deux_choix_valides_ou_aucun_solde(self):
+        so, vente = self.bureau(qte=2)
+        premier, second = [AP1,CODES[AP1]], [AP2,CODES[AP2]]
+        for paires in ([], [premier], [premier,premier], [premier,[PF,CODES[PF]]]):
+            with self.assertRaises(ValueError):
+                B.enregistrer(so.name, {"M-E-OD":paires})
+        self.db.set_value.assert_not_called()
+        self.assertEqual(B.enregistrer(so.name, {"M-E-OD":[premier,second]}), AP.SOLDE)
+        for nom in (AP1,AP2):
+            self.fiches[nom].save.assert_called_once()
+
+    def test_bureau_ne_reaffecte_pas_une_visite_mais_accepte_son_accessoire_lie(self):
+        so, vente = self.bureau()
+        choix = {"M-E-OD":[[AP2,CODES[AP2]]]}
+        self.db.sql.return_value = [(AP1, CODES[AP1])]
+        with self.assertRaises(ValueError):
+            B.enregistrer(so.name, choix)
+        self.db.set_value.assert_not_called()
+        self.db.sql.return_value = [(AP2, AP.ACC.UV)]
+        with patch.object(AP.ACC, "liaison", return_value=(CODES[AP2], {AP.ACC.UV})):
+            self.assertEqual(B.enregistrer(so.name, choix), AP.SOLDE)
 
     def test_pieces_seules_trace_sans_decalage_ni_visite_et_rejeu(self):
         self.parc.pop()

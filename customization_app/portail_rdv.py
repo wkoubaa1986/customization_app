@@ -927,6 +927,7 @@ def _ouvrir_session(numero, entree, agent=None, origine=None, commande_seule=Non
     _cache().set_value("rdv_session:%s" % jeton,
                        {"client": entree["client"], "nom": entree["nom"],
                         "telephone": numero, "agent": agent,
+                        "utilisateur_agent": frappe.session.user if agent else None,
                         # d'où le magasin a lancé l'app (liste d'appels, rattrapage) :
                         # la liste d’appel est enregistrée en même temps que la tâche.
                         "origine": origine or None,
@@ -1896,11 +1897,8 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
         tache.flags.duree_fixee = True
         import datetime as _dt
         tache.ends_on = starts_on + _dt.timedelta(minutes=duree)
-        origine = session.get("origine") or {}
-        appel = None
-        if origine.get("liste_appelle"):
-            from customization_app.liste_validation import _ligne_rdv, lier_rdv
-            appel = _ligne_rdv(origine["liste_appelle"], origine["ligne"], tache.custom_client, agent=session["agent"])
+        from customization_app.liste_validation import lier_rdv
+        appel = _appel_origine(session)
         tache.insert()
         # Le portail impose SES durées (décision 27/08 : Réparation 60'), reposées ici après les hooks de création.
         maj = {"ends_on": starts_on + _dt.timedelta(minutes=duree)}
@@ -1911,7 +1909,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                 maj["duree_detail"] = None
             maj["duree_auto"] = cint(duree)
         tache.db_set(maj, update_modified=False)
-        lien_appel = lier_rdv(*appel, tache, portail=True) if appel else None
+        lien_appel = lier_rdv(*appel, tache) if appel else None
         frappe.db.commit()
 
     # Heure fixée par le magasin : le client la lit dans son message — lui écrire « nous vous confirmerons
@@ -1947,6 +1945,18 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                        "heure_fixe": bool(heure_fixe), "employe_fixe": bool(employe_fixe),
                        "lien_position": bool(lien_position)})
     return retour
+
+
+def _appel_origine(session):
+    """Seule la séance du magasin identifie l’utilisateur. Le nom affiché reste sur la tâche."""
+    origine = session.get("origine") or {}
+    if not origine.get("liste_appelle"):
+        return None
+    utilisateur = session.get("utilisateur_agent")
+    if not utilisateur or utilisateur == "Guest" or utilisateur != frappe.session.user:
+        frappe.throw(_("Rouvrez le rendez-vous depuis votre liste d’appels."), frappe.PermissionError)
+    from customization_app.liste_validation import _ligne_rdv
+    return _ligne_rdv(origine["liste_appelle"], origine["ligne"], session["client"])
 
 
 def _lier_origine(session, tache):

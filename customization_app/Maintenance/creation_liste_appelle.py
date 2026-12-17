@@ -46,7 +46,7 @@ from frappe.utils import add_days, cint, getdate, nowdate
 from customization_app import partenaire_clients, relances_config as RC
 # Lot 5.1 (26/11/2026) : une visite échue « couverte » par un appel plus récent sur le même article ne ramène plus le client
 # (marquer toutes les vieilles visites aurait gonflé la lassitude de 64 clients — voir liste_appels).
-from customization_app.liste_appels import SQL_VISITE_NON_COUVERTE, appareils_ligne
+from customization_app.liste_appels import SQL_VISITE_NON_COUVERTE, appareils_ligne, trier_appareils
 from customization_app.Maintenance import accessoires as ACC, contacts
 from customization_app.utils.run_safely import run_safely
 
@@ -414,9 +414,9 @@ def _create_liste_appel_doc(today, clients, type_liste, related_tache=None, cfg=
                 f = RC.famille_du_groupe_machine(cache_items[code], fams)
                 if f:
                     familles.add(f)
-        principal = min(c["echeanciers"], key=lambda ms: min(c["echeanciers"][ms].values()))
         appareils = [(ms, code) for ms, codes in c["echeanciers"].items() for code in codes]
-        appareils.sort(key=lambda pair: (pair[0] != principal, c["echeanciers"][pair[0]][pair[1]], pair))
+        appareils = trier_appareils(appareils, cache_items, fams, lambda p: c["echeanciers"][p[0]][p[1]])
+        principal = appareils[0][0]
         doc.append("clients", {
             "custom_appareils_relance": json.dumps(appareils),
             "client": customer, "échéancier_dentretien": principal, "telephone": client.custom_liste_telephone,

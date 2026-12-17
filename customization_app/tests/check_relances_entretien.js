@@ -17,7 +17,12 @@ panier.ctx = { appareils: { MO: [a] } };
 assert.match(panier.choix_appareils(), /selected>A .*E1/);
 assert.equal(JSON.stringify(panier.appareils.MO), '[["E1","A"]]');
 panier.appareils.MO[0] = null;
-assert.doesNotMatch(panier.choix_appareils(), / selected/);
+assert.match(panier.choix_appareils(), /selected>A .*E1/);
+assert.doesNotMatch(panier.choix_appareils(), /À contrôler/);
+panier.panier[0].qty = 2;
+assert.match(panier.choix_appareils(), /selected>A .*E1.*Quantité à contrôler/s);
+assert.equal(JSON.stringify(panier.appareils.MO), '[["E1","A"]]');
+panier.panier[0].qty = 1;
 panier.appareils = {};
 panier.ctx.appareils.MO = [{ ...a, unique: false }, b];
 assert.doesNotMatch(panier.choix_appareils(), / selected/);
@@ -37,6 +42,7 @@ vm.runInNewContext(ui.slice(ui.indexOf("function lae_appareils("), ui.indexOf("f
 const r = { resume_appel: "Fait lui-même", custom_appareils_relance: '[["E1","A"],["E2","A"]]' };
 const cases = () => [...liste.lae_confirmation(r, false).matchAll(/data-appareil='(\d+)' checked/g)].map(m => m[1]);
 assert.deepEqual(cases(), ["0"]);
+assert.match(liste.lae_confirmation(r, false, ["E2", "A"]), /data-appareil='1' checked/);
 r.custom_appareils_confirmes = '[["E2","A"]]';
 assert.deepEqual(cases(), ["1"]);
 assert.match(liste.lae_confirmation(r, true), /checked disabled/);
@@ -46,3 +52,55 @@ r.resume_appel = "Rendez-vous pris";
 assert.equal(liste.lae_confirmation(r, false), "");
 const ancien = { "échéancier_dentretien": "E3", detail_articles: '{"A":"2026-03-01","B":"2025-01-01"}' };
 assert.equal(JSON.stringify(liste.lae_appareils(ancien)), '[["E3","B"],["E3","A"]]');
+
+// Formulaire complet, deux unités, aucun choix proposé à la place du bureau.
+async function verifierBureau() {
+    let events, ouvrir, dialogue, droit = false;
+    const actions = [];
+    const frm = {
+        doc: {name: "SO", docstatus: 1, custom_suivi_entretien: "À contrôler"},
+        add_custom_button(label, fn) { assert.match(label, /Choisir l’appareil entretenu/); ouvrir = fn; },
+        is_dirty: () => false,
+        reload_doc: () => actions.push("rechargé")
+    };
+    const frappe = {
+        utils: {escape_html: String},
+        model: {can_submit: dt => droit && dt === "Liste Appelle Entretien"},
+        ui: {
+            form: {on(dt, e) { assert.equal(dt, "Sales Order"); events = e; }},
+            Dialog: class {
+                constructor(config) { dialogue = config; }
+                show() { actions.push("ouvert"); }
+                hide() { actions.push("fermé"); }
+            }
+        },
+        msgprint: s => actions.push(s),
+        show_alert: ({message}) => actions.push(message),
+        async call({method, args, type}) {
+            assert.equal(args.commande, "SO");
+            if (method.endsWith(".proposer")) return {message: [{service:"MO", quantite:2, options:[a,b]}]};
+            assert.match(method, /\.enregistrer$/);
+            assert.equal(type, "POST");
+            assert.deepEqual(JSON.parse(args.choix), {MO:[["E2","A"],["E1","A"]]});
+            return {message: "Entretien soldé"};
+        }
+    };
+    vm.runInNewContext(lire("public/js/sales_order_entretien.js"), {frappe});
+    events.refresh(frm);
+    assert.equal(ouvrir, undefined);
+    droit = true;
+    events.refresh(frm);
+    await ouvrir();
+    assert.equal(dialogue.fields.length, 2);
+    assert.equal(dialogue.fields[0].options[0], "");
+    assert.equal(dialogue.fields[1].options[2].label, "A · E2");
+    await dialogue.primary_action({appareil_0:"1", appareil_1:"1"});
+    assert.match(actions.pop(), /différent/);
+    await dialogue.primary_action({appareil_0:"2", appareil_1:"1"});
+    assert.deepEqual(actions, ["ouvert", "fermé", "Entretien soldé", "rechargé"]);
+    ouvrir = undefined;
+    frm.doc.custom_suivi_entretien = "Quantité à contrôler";
+    events.refresh(frm);
+    assert.equal(ouvrir, undefined);
+}
+verifierBureau().catch(e => { console.error(e); process.exitCode = 1; });
