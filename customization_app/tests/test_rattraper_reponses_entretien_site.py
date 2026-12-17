@@ -127,13 +127,46 @@ class TestRepriseSite(unittest.TestCase):
         self.assertEqual(self.visites(), avant)
         self.assertFalse(LA._deja_traite(self.client, LA.TRACE_FAIT_LUI_MEME, LISTE))
 
-    def test_refus_et_perdu_intacts(self):
+    def test_perdu_et_magasin_non_intacts(self):
         avant = self.visites()
-        for statut, choix in (("Perdu", "Oui"), (LA.A_REQUALIFIER, "Non")):
+        for statut, choix, reponse in (("Perdu", "Oui", LA.FAIT_LUI_MEME), (LA.A_REQUALIFIER, "Non", LA.MAGASIN)):
+            self.ligne.resume_appel = reponse
             frappe.db.set_value("Customer", self.client, {"custom_statut_relance": statut,
                 "custom_intéressé_par_le_service_entretien": choix})
-            P.execute()
+            bilan = P.execute()
+            self.assertEqual((bilan["magasins"], bilan["reactives"]), (0, 0))
             a = self.appels()[0]
             self.assertEqual((a.statut, a.interesse), (statut, choix))
+            self.assertFalse(a.report)
             self.assertEqual(self.visites(), avant)
             self.assertFalse(LA._deja_traite(self.client, LA.TRACE_FAIT_LUI_MEME, LISTE))
+            self.assertFalse(LA._deja_traite(self.client, LA.TRACE_MAGASIN, LISTE))
+
+    def verifier_non(self, groupe):
+        statut = LA.A_REQUALIFIER if groupe == "A" else ""
+        frappe.db.set_value("Customer", self.client, {"custom_statut_relance": statut,
+            "custom_intéressé_par_le_service_entretien": "Non", "custom_envoi_sms": "Non"})
+        bilan = P.execute()
+        self.assertEqual(bilan["dont_non"][groupe], {"visites": 1, "lignes": 1, "clients": 1})
+        self.assertEqual(bilan[groupe], bilan["dont_non"][groupe])
+        self.assertEqual(bilan["reactives"], int(groupe == "A"))
+        apres = self.visites()
+        self.assertEqual(apres[0].actual_date, JOUR)
+        for doctype, nom in (("Customer", self.client), ("Maintenance Schedule", self.ms)):
+            self.assertTrue(frappe.db.exists("Comment", {"reference_doctype": doctype, "reference_name": nom,
+                "content": ["like", "%liste " + LISTE + "%reste « Non »%" + P.TRACES[groupe]]}))
+        second = P.execute()
+        self.assertFalse(any(second[g]["visites"] for g in ("A", "B")))
+        self.assertEqual(self.visites(), apres)
+        U.requalifier_clients_silencieux(self.cfg)
+        a = self.appels()[0]
+        self.assertFalse(a.statut or a.report)
+        self.assertEqual(a.interesse, "Non")
+        self.assertEqual(frappe.db.get_value("Customer", self.client, "custom_envoi_sms"), "Non")
+        self.assertIn(self.client, RC.clients_exclus_relance(dict(self.cfg, relancer_non_interesses=0)))
+
+    def test_A_non_reactivation_sans_lever_le_refus(self):
+        self.verifier_non("A")
+
+    def test_B_non_inscription_sans_lever_le_refus(self):
+        self.verifier_non("B")

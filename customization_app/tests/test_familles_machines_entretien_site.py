@@ -1,4 +1,4 @@
-"""Recette n° 97 et 99 sur le DEV uniquement, dans la transaction annulée des tests de nuit."""
+"""Recette des n° 97, 99 et 101 sur le DEV uniquement, dans la transaction annulée des tests de nuit."""
 from datetime import datetime
 import json
 from unittest.mock import patch
@@ -189,3 +189,53 @@ class TestFamillesSite(nuit._SansTrace):
             self.assertFalse(cree)
             self.assertIn(r, ("rien", "skip"))
             self.assertEqual(self.photo([client]), avant)
+
+    def test_f8_osmoseur_solde_et_fontaine_devinee(self):
+        client = self.client()
+        pose, commande = self.commandes(2, sans_famille="FONTAINE")
+        osmoseur = self.echeancier(client, "2026-02-01", [nuit.OSMOSEUR], pose)
+        vente = self.vente(client, commande, "M-E-OD,,B-P-F")
+        self.assertEqual(U.traiter_commande(vente, self.cfg, self.fams, {}), (False, "update"))
+        self.assertEqual(frappe.db.get_value("Sales Order", commande, "custom_suivi_entretien"), AP.SOLDE)
+        self.assertEqual(self.premiere(osmoseur.name, nuit.OSMOSEUR).custom_sales_order, commande)
+        ms = self.ms_de(commande)
+        self.assertEqual(frappe.db.get_value("Maintenance Schedule Item", {"parent": ms}, "item_code"), "FF-5-Mini-75GPD")
+        self.assertFalse(self.premiere(ms, "FF-5-Mini-75GPD").actual_date)
+        self.assertTrue(frappe.db.exists("Maintenance Schedule Detail", {"parent": ms,
+            "custom_pieces_achetees": ["like", "% · " + commande + " · " + AP.PIECES + "%"]}))
+        self.assertEqual(len(self.photo([client])[0]), 2)
+
+    def test_f9_fontaine_devinee_puis_choix_du_bureau(self):
+        client = self.client()
+        commande, = self.commandes(1, sans_famille="FONTAINE")
+        vente = self.vente(client, commande, "M-E-OD,,B-P-F")
+        stats = {}
+        for _ in range(2):
+            self.assertEqual(U.traiter_commande(vente, self.cfg, self.fams, {}, stats=stats), (False, "controle"))
+        self.assertEqual(stats, {"pieces_achetees": 1, "entretiens_a_controler": 1})
+        ms = self.ms_de(commande)
+        fiches, visites, _ = self.photo([client])
+        self.assertEqual(list(fiches), [(ms, 1)])
+        self.assertFalse(visites)
+        so = frappe.get_doc("Sales Order", commande)
+        self.assertEqual(so.custom_suivi_entretien, AP.CONTROLE)
+        # La commande empruntée fournit le lien. Présenter au bureau la même livraison simulée.
+        so.customer, so.delivery_date = client, JOUR
+        so.set("items", [dict(item_code=code, qty=1) for code in (SERVICE, "B-P-F")])
+        vente.livraison_creee_le = JOUR
+        get_doc = frappe.get_doc
+
+        def lire(*args, **kwargs):
+            return so if args == ("Sales Order", commande) else get_doc(*args, **kwargs)
+
+        with patch.object(frappe, "get_doc", side_effect=lire), patch.object(U, "debut_suivi", return_value=JOUR), \
+                patch.object(U, "commandes_a_traiter", return_value=[vente]):
+            ligne, = B.proposer(commande)
+            fontaine, nouveau = ligne["options"]
+            self.assertEqual((fontaine["ms"], fontaine["code"]), (ms, "FF-5-Mini-75GPD"))
+            self.assertEqual((nouveau["ms"], nouveau["code"]), (None, RC.famille("RO_DOM", self.fams)["article_type"]))
+            self.assertEqual(B.enregistrer(commande, {SERVICE: [[ms, fontaine["code"]]]}), AP.SOLDE)
+        visite = self.premiere(ms, fontaine["code"])
+        self.assertEqual(visite.custom_sales_order, commande)
+        trace = frappe.db.get_value("Maintenance Schedule Detail", visite.name, "custom_pieces_achetees")
+        self.assertEqual(trace.count(AP.PIECES), 1)

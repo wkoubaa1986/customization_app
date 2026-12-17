@@ -69,7 +69,11 @@ class TestFamillesMachines(unittest.TestCase):
         self.articles = {c: frappe._dict(item_code=c, item_name=c, item_group="Fontaines")
                          for c in (*P.PIECES, "FF-5-Mini-75GPD", "FF-5-75GPD")}
         self.articles["CHARBON"] = frappe._dict(item_code="CHARBON", item_group="Cartouches à charbon")
+        self.articles["M-E-OD"] = frappe._dict(item_code="M-E-OD", item_group="Entretien")
+        self.articles["RO"] = frappe._dict(item_code="RO", item_group="RO flux direct")
         self.vente = dict(customer="C", delivery_date="2026-12-17", sales_order="VENTE", items=",,".join(pieces))
+        if "M-E-OD" in pieces:
+            self.vente["quantites_livrees"] = {"M-E-OD": 1}
         self.client = frappe._dict(name="C", customer_group=groupe, custom_intéressé_par_le_service_entretien=accord)
         self.enterContext(patch.object(U, "_client", return_value=self.client))
         self.commenter = self.enterContext(patch.object(U, "_commenter"))
@@ -80,7 +84,7 @@ class TestFamillesMachines(unittest.TestCase):
         self.enterContext(patch.object(AP.ACC, "parc", return_value=lignes))
         self.docs = {c: fiche(c, c, date(2027, 1, 1)) for c, _ in parc}
         self.docs["TYPE"] = fiche("TYPE", "FF-5-Mini-75GPD", date(2027, 6, 17))
-        self.enterContext(patch.object(frappe, "get_doc", side_effect=lambda dt, nom: self.docs[nom]))
+        self.enterContext(patch.object(frappe, "get_doc", side_effect=lambda dt, nom, **kw: self.docs[nom]))
         self.creer = self.enterContext(patch.object(U, "_nouvel_echeancier", return_value=self.docs["TYPE"]))
 
     def test_pieces_seules_une_fontaine_type_sans_visite_soldee(self):
@@ -111,6 +115,49 @@ class TestFamillesMachines(unittest.TestCase):
         self.assertEqual(U.traiter_commande(self.vente, self.cfg, self.fams, {}), (False, "pieces"))
         self.assertEqual(self.creer.call_args.args[2][0]["item_code"], "FF-5-Mini-75GPD")
         self.assertFalse(self.docs["RO"].schedules[0].custom_pieces_achetees)
+
+    def test_f8_main_oeuvre_solde_osmoseur_et_piece_tracee_sur_la_fontaine(self):
+        self.preparer_achat(["M-E-OD", "B-P-F", "CHARBON"], [("RO", "RO_DOM")])
+        self.docs["RO"].add_comment = Mock()
+        with patch.object(U, "extend_schedule_for_sms"), patch.object(U, "_reactiver_client"):
+            self.assertEqual(U.traiter_commande(self.vente, self.cfg, self.fams, {}), (False, "update"))
+        self.creer.assert_called_once()
+        self.assertEqual(self.creer.call_args.args[2][0]["item_code"], "FF-5-Mini-75GPD")
+        self.assertEqual(self.vente["custom_suivi_entretien"], AP.SOLDE)
+        osmoseur = self.docs["RO"].schedules[0]
+        self.assertEqual(osmoseur.custom_sales_order, "VENTE")
+        self.assertFalse(osmoseur.custom_pieces_achetees)
+        fontaine = self.docs["TYPE"].schedules[0]
+        self.assertIn(AP.PIECES, fontaine.custom_pieces_achetees)
+        self.assertFalse(fontaine.actual_date)
+
+    def test_f9_piece_avant_main_oeuvre_sans_machine_controle_sans_solde(self):
+        for accord in ("Oui", "Non"):
+            for piece in P.PIECES:
+                with self.subTest(accord=accord, piece=piece):
+                    self.preparer_achat([piece, "M-E-OD"], accord=accord)
+                    cfg = dict(self.cfg, echeancier_non_avec_entretien=0)
+                    stats = {}
+                    self.assertEqual(U.traiter_commande(self.vente, cfg, self.fams, {}, stats=stats), (False, "controle"))
+                    self.creer.assert_called_once()
+                    self.assertEqual(self.creer.call_args.args[2][0]["item_code"], "FF-5-Mini-75GPD")
+                    self.assertEqual(self.vente["custom_suivi_entretien"], AP.CONTROLE)
+                    self.assertNotIn("custom_appareils_entretien", self.vente)
+                    self.assertFalse(self.docs["TYPE"].schedules[0].actual_date)
+                    self.assertEqual(stats["pieces_achetees"], 1)
+                    self.assertEqual(stats["entretiens_a_controler"], 1)
+                    self.assertEqual(stats.get("devines_non_interesses", 0), int(accord == "Non"))
+                    self.assertEqual(self.client.custom_intéressé_par_le_service_entretien, accord)
+
+    def test_piece_avec_main_oeuvre_pas_de_deuxieme_fontaine(self):
+        self.preparer_achat(["M-E-OD", "C-F-Froid"], [("B-P-F", "FONTAINE")])
+        for _ in range(2):
+            self.assertEqual(U.traiter_commande(self.vente, self.cfg, self.fams, {}), (False, "controle"))
+        self.creer.assert_not_called()
+        visite = self.docs["B-P-F"].schedules[0]
+        self.assertEqual(visite.custom_pieces_achetees.count(AP.PIECES), 1)
+        self.assertFalse(visite.actual_date)
+        self.assertEqual(self.vente["custom_suivi_entretien"], AP.CONTROLE)
 
     def test_non_chaque_piece_suffit_meme_sans_entretien(self):
         for piece in P.PIECES:
@@ -186,17 +233,18 @@ class TestFamillesMachines(unittest.TestCase):
 
     def test_pas_de_devinette_si_b2b_passager_annulation_ou_creation_interdite(self):
         for accord in ("Oui", "Non"):
-            for groupe, nom, options in (("Compte Pro", "C", {}), ("Particulier", "PASSAGER", {}),
-                                         ("Particulier", "C", {"annule_le": "2026-12-17"}),
-                                         ("Particulier", "C", {"creer": False})):
-                with self.subTest(accord=accord, groupe=groupe, nom=nom, options=options):
-                    self.preparer_achat(["B-P-F"], accord=accord, groupe=groupe)
-                    self.vente["customer"] = nom
-                    cree, resultat = U.traiter_commande(self.vente, self.cfg, self.fams, {}, **options)
-                    self.assertFalse(cree)
-                    self.assertIn(resultat, ("skip", "rien"))
-                    self.creer.assert_not_called()
-                    self.commenter.assert_not_called()
+            for articles, sans_creation in ((["B-P-F"], "rien"), (["M-E-OD", "B-P-F"], "controle")):
+                for groupe, nom, options in (("Compte Pro", "C", {}), ("Particulier", "PASSAGER", {}),
+                                             ("Particulier", "C", {"annule_le": "2026-12-17"}),
+                                             ("Particulier", "C", {"creer": False})):
+                    with self.subTest(accord=accord, articles=articles, groupe=groupe, nom=nom, options=options):
+                        self.preparer_achat(articles, accord=accord, groupe=groupe)
+                        self.vente["customer"] = nom
+                        cree, resultat = U.traiter_commande(self.vente, self.cfg, self.fams, {}, **options)
+                        self.assertFalse(cree)
+                        self.assertEqual(resultat, sans_creation if options else "skip")
+                        self.creer.assert_not_called()
+                        self.commenter.assert_not_called()
 
     def test_patch_preserve_le_reste_et_ne_reecrit_rien_au_rejeu(self):
         famille = frappe._dict(name="ligne", groupes_machines="Maisons, Entreprises")

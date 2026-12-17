@@ -68,8 +68,26 @@ class TestReprise(unittest.TestCase):
                                ligne(client="D", statut=None, parent="LIST-3", name="3"))
         self.assertEqual(bilan["A"], dict(lignes=1, clients=1, visites=1))
         self.assertEqual(bilan["B"], dict(lignes=2, clients=1, visites=2))
+        for groupe in ("A", "B"):
+            self.assertEqual(bilan["dont_non"][groupe], dict(lignes=0, clients=0, visites=0))
         self.assertEqual(bilan["reactives"], 1)
         self.statut.assert_called_once_with("C", LA.FAIT_LUI_MEME, True, "LIST-1", JOUR)
+
+    def test_non_compte_seulement_les_soldes_et_distingue_clients_lignes_et_visites(self):
+        self.inscrire.side_effect = [["A"], ["A", "B"], ["C"], ["A"], []]
+        bilan = self.appliquer(ligne(client="Oui"), ligne(interesse="Non"),
+                               ligne(client="D", statut="", interesse="Non", parent="LIST-2"),
+                               ligne(client="D", statut="", interesse="Non", parent="LIST-3"),
+                               ligne(client="E", interesse="Non"))
+        self.assertEqual(bilan["A"], dict(lignes=2, clients=2, visites=3))
+        self.assertEqual(bilan["dont_non"]["A"], dict(lignes=1, clients=1, visites=2))
+        self.assertEqual(bilan["B"], dict(lignes=2, clients=1, visites=2))
+        self.assertEqual(bilan["dont_non"]["B"], bilan["B"])
+        self.assertEqual(bilan["reactives"], 2)
+        self.assertEqual([c.args[0] for c in self.statut.call_args_list], ["Oui", "C"])
+        traces = [c.kwargs["rattrapage"] for c in self.inscrire.call_args_list]
+        self.assertNotIn("« Non »", traces[0])
+        self.assertTrue(all("« Non »" in t for t in traces[1:]))
 
     def test_pas_de_bascule_de_A_vers_B_au_second_passage(self):
         self.db.sql_list.return_value = ["C"]
@@ -85,10 +103,13 @@ class TestReprise(unittest.TestCase):
         self.inscrire.assert_not_called()
         self.statut.assert_not_called()
 
-    def test_ni_perdu_ni_refus_ni_desactive(self):
-        for champs in (dict(statut="Perdu"), dict(interesse="Non"), dict(disabled=1)):
+    def test_ni_perdu_ni_desactive_ni_magasin_non(self):
+        for champs in (dict(statut="Perdu"), dict(statut="Perdu", interesse="Non"), dict(disabled=1)):
             for reponse in (LA.MAGASIN, LA.FAIT_LUI_MEME):
                 self.appliquer(ligne(resume_appel=reponse, **champs))
+        bilan = self.appliquer(ligne(resume_appel=LA.MAGASIN, interesse=" Non "))
+        self.assertEqual(bilan["ecarts"], {"refus entretien": 1})
+        self.assertEqual(bilan["magasins"], 0)
         self.inscrire.assert_not_called()
         self.statut.assert_not_called()
         self.magasin.assert_not_called()

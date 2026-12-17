@@ -1,8 +1,9 @@
 """Reprendre les réponses antérieures à la mise en service du 26/11/2026.
 
 A : uniquement le dernier appel d’un client à requalifier. B : tous les « Fait
-lui-même » d’un client en relance normale, dans l’ordre des appels. Ne jamais
-réenregistrer une liste ni recopier ses anciennes préférences sur le client.
+lui-même » d’un client au statut normal, dans l’ordre des appels. La case
+« Non » interdit le report magasin, pas l’inscription d’un entretien déclaré.
+Ne jamais réenregistrer une liste ni recopier ses anciennes préférences sur le client.
 La transaction et le commit appartiennent au gestionnaire de patches.
 """
 from collections import Counter, defaultdict
@@ -17,8 +18,9 @@ from customization_app.entonnoir_relances import appels_des_versions
 DEBUT_TRAITEMENT = date(2026, 11, 26)
 TRACES = {
     "A": " Fait lui-même — rattrapage (dernier appel du client à requalifier).",
-    "B": " Fait lui-même — rattrapage (client en relance normale).",
+    "B": " Fait lui-même — rattrapage (client au statut normal).",
 }
+TRACE_NON = " La case « Intéressé par le service entretien » reste « Non »."
 
 
 def dater_et_trier(lignes, versions):
@@ -101,7 +103,7 @@ def _magasin(ligne, jours):
     return None
 
 
-def _fait_lui_meme(ligne, groupe, temoins):
+def _fait_lui_meme(ligne, groupe, temoins, refus):
     # Avant octobre, une même liste pouvait porter deux lignes du client, chacune
     # avec son échéancier. Le témoin de la première ne doit pas masquer la seconde.
     cle = ligne.client, ligne.parent
@@ -112,7 +114,9 @@ def _fait_lui_meme(ligne, groupe, temoins):
     paires, raison = _ouverts(ligne)
     if not paires:
         return 0, raison
-    soldes = LA.inscrire_entretien_client(ligne.client, paires, ligne.parent, ligne.jour, rattrapage=TRACES[groupe])
+    # Garder le suffixe de A pour reconnaître ces clients après leur réactivation.
+    trace = (TRACE_NON if refus else "") + TRACES[groupe]
+    soldes = LA.inscrire_entretien_client(ligne.client, paires, ligne.parent, ligne.jour, rattrapage=trace)
     if not soldes:
         return 0, "aucune visite soldée"
     if groupe == "A":
@@ -120,19 +124,28 @@ def _fait_lui_meme(ligne, groupe, temoins):
     return len(soldes), None
 
 
+def _refus_entretien(ligne):
+    return (ligne.interesse or "").strip().casefold() == "non"
+
+
 def perimetre(a, dernier, reactives):
     if a.statut == "Perdu" or a.disabled:
         return None, "perdu ou désactivé"
-    if (a.interesse or "").strip().casefold() == "non":
-        return None, "refus entretien"
     if a.statut == LA.A_REQUALIFIER or a.client in reactives:
         # Un même appel peut couvrir plusieurs lignes du client sur une ancienne liste.
         if (a.jour, a.parent, a.resume_appel) != (dernier.jour, dernier.parent, dernier.resume_appel):
             return None, "appel plus récent"
+        if a.resume_appel == LA.MAGASIN and _refus_entretien(a):
+            return None, "refus entretien"
         return "A", None
     if not a.statut and a.resume_appel == LA.FAIT_LUI_MEME:
         return "B", None
     return None, "hors périmètre"
+
+
+def _compteurs(soldes):
+    return {"clients": len({client for client, _ in soldes}), "lignes": len(soldes),
+            "visites": sum(n for _, n in soldes)}
 
 
 def execute():
@@ -147,8 +160,8 @@ def execute():
     reglages = LA.reglages()
     temoins = {}
     ecarts = Counter()
-    clients = {"A": set(), "B": set()}
-    bilan = {groupe: {"lignes": 0, "visites": 0} for groupe in clients}
+    soldes = {"A": [], "B": []}
+    dont_non = {"A": [], "B": []}
     magasins = 0
     for a in lignes:
         if a.docstatus != 1 or a.jour >= DEBUT_TRAITEMENT or a.resume_appel not in (LA.FAIT_LUI_MEME, LA.MAGASIN):
@@ -167,16 +180,17 @@ def execute():
         if not reglages["fait_lui_meme_solde"]:
             ecarts["solde désactivé"] += 1
             continue
-        n, raison = _fait_lui_meme(a, groupe, temoins)
+        refus = _refus_entretien(a)
+        n, raison = _fait_lui_meme(a, groupe, temoins, refus)
         if raison:
             ecarts[raison] += 1
             continue
-        clients[groupe].add(a.client)
-        bilan[groupe]["lignes"] += 1
-        bilan[groupe]["visites"] += n
-    for groupe, noms in clients.items():
-        bilan[groupe]["clients"] = len(noms)
-    bilan.update(reactives=len(clients["A"]), magasins=magasins, ecarts=dict(ecarts))
+        soldes[groupe].append((a.client, n))
+        if refus:
+            dont_non[groupe].append((a.client, n))
+    bilan = {g: _compteurs(soldes[g]) for g in soldes}
+    bilan["dont_non"] = {g: _compteurs(dont_non[g]) for g in dont_non}
+    bilan.update(reactives=bilan["A"]["clients"], magasins=magasins, ecarts=dict(ecarts))
     RC.journal("maintenance_scheduler").info("[RATTRAPAGE APPELS] %s", bilan)
     print("Rattrapage des réponses d’entretien", bilan)
     return bilan

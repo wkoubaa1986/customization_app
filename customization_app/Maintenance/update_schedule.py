@@ -1150,8 +1150,8 @@ def _suivi_entretien(vente, cibles, controles, quantites, stats):
         vente.update(valeurs)
 
 
-def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats, existantes, *, interet):
-    """Le plan des consommables ne sert plus qu’à placer la trace, sans déplacer de visite."""
+def _traiter_pieces(vente, items, parc, cfg, fams, deviner, stats, existantes, *, interet):
+    """Compléter le parc et tracer l’achat, sans solder de visite ni clore la commande."""
     commande, jour = vente["sales_order"], vente["delivery_date"]
     cibles, sures = familles_cibles(items, fams)
     if not cibles:
@@ -1167,7 +1167,8 @@ def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats, existantes, *,
         famille = RC.famille_prioritaire(manquantes or sures or cibles, fams)
         ms = create_maintenance_from_consumable_guess(vente["customer"], famille, jour, commande, cfg, fams)
         if ms:
-            parc[famille] = [dict(parent=ms.name, item_code=ms.items[0].item_code)]
+            parc[famille] = [dict(parent=ms.name, item_code=ms.items[0].item_code, famille=famille,
+                                  start_date=jour, sales_order=commande, quantite=None)]
             if interet == "NON":
                 _compter(stats, "devines_non_interesses")
                 relance = ("Le réglage actuel autorise les relances d’entretien."
@@ -1193,7 +1194,6 @@ def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats, existantes, *,
     familles_a_solder(items, parc, fams, tracer)
     if not nouvelles:
         return "rien"
-    frappe.db.set_value("Sales Order", commande, "custom_suivi_entretien", AP.PIECES, update_modified=False)
     _compter(stats, "pieces_achetees")
     return "pieces"
 
@@ -1258,9 +1258,16 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
     deviner = creer and devinette_permise(jour, annule_le)
     if creer and not deviner:
         _compter(stats, "achats_avant_annulation")
-    if not codes:
-        return _pieces_seules(i_sal, items, parc, cfg, fams, deviner, stats, existantes,
-                              interet=_interet_entretien(client))
+    # Avec main-d’œuvre, seules les pièces du réglage prouvent une machine.
+    # Elle doit être proposée dès cette livraison, avant de répartir les services.
+    pieces = items if not codes else [i for i in items if RC.piece_indiquant_une_machine(i["item_code"], cfg)]
+    if pieces:
+        resultat = _traiter_pieces(i_sal, pieces, parc, cfg, fams, deviner, stats, existantes,
+                                   interet=_interet_entretien(client))
+        if not codes:
+            if resultat == "pieces":
+                frappe.db.set_value("Sales Order", commande, "custom_suivi_entretien", AP.PIECES, update_modified=False)
+            return resultat
 
     quantites = i_sal.get("quantites_livrees")
     if quantites is None:
