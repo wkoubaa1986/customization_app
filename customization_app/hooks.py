@@ -510,6 +510,9 @@ doc_events = {
             # bundle retirés, lignes composants remises à 0 DT comme sur le BL.
             "customization_app.retour_echange.retirer_pieces_reprises",
             "customization_app.echeancier.exiger_mode_de_paiement",
+            # La série repart à 1 chaque 1er janvier : un brouillon redaté dans une autre année à sa
+            # validation reprend un numéro dans la série de sa nouvelle année (17/12/2026).
+            "customization_app.facturation_numbering.renumeroter_si_l_annee_change",
             # Dernier rempart : un numéro de facture déjà porté par une autre facture de l'année
             # est refusé, quel que soit le script qui l'a choisi (19 doublons le 07/10/2026).
             "customization_app.facturation_numbering.refuser_numero_en_double",

@@ -98,7 +98,7 @@ class TestNumerosPrisParDAutresMois(unittest.TestCase):
         self.assertLess(s.index("RESERVED_OUTSIDE_MONTH = get_reserved_numbers_outside_month("),
                         s.index("initial_gaps = left_invoices("))
         self.assertIn('"reserved_outside_month_count"', s[s.index("if PREVIEW:"):])
-        self.assertIn('SCRIPT_VERSION = "v9-', s)
+        self.assertIn('SCRIPT_VERSION = "v10-', s)
 
     def test_ni_trou_ni_suite(self):
         ns = _fonctions_numerotation(self.script)
@@ -121,11 +121,14 @@ class TestNumerosPrisParDAutresMois(unittest.TestCase):
         self.assertEqual(ns["left_invoices"](serie, 9), {11})
         self.assertEqual(ns["get_next_invoice_number"](serie, 9), 13)
 
-    def test_le_bilan_cherche_les_doublons_dans_toute_la_base(self):
+    def test_le_bilan_cherche_les_doublons_dans_toute_l_annee(self):
+        """Tous les mois de l'année, pas seulement la période — mais pas les autres années : la série
+        repart à 1 chaque 1er janvier (17/12/2026)."""
         import inspect
         src = inspect.getsource(FA._enrich_result)
         bloc = src[src.index("collisions = set()"):src.index("existing_set = ")]
-        self.assertNotIn("posting_date", bloc)
+        self.assertNotIn("posting_date BETWEEN", bloc)
+        self.assertIn("YEAR(posting_date) = YEAR(%s)", bloc)
         self.assertIn("docstatus IN (0, 1)", bloc)
         self.assertIn("CAST(custom_numero_facture AS UNSIGNED) BETWEEN %s AND %s", bloc)
 

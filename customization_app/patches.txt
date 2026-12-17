@@ -288,3 +288,5 @@ customization_app.patches.paie_civp_badis_nasri
 customization_app.patches.conge_sadok_20261207_paye
 # CIVP de Mohamed Amine Ferchichi : 700 DT, fiches de paie à partir du début du contrat (04/12/2026).
 customization_app.patches.paie_civp_mohamed_amine_ferchichi
+# Numérotation : la série repart à 1 chaque 1er janvier — la facturation mensuelle des Comptes Pro ne cherche plus les numéros pris que dans l'année (17/12/2026).
+customization_app.patches.versionner_cron_facturation_mensuelle #2026-12-17

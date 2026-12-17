@@ -26,13 +26,21 @@ def _guard():
 
 
 def _enrich_next_month(result):
-    """Ajoute le 1er n° de facture déjà existant pour le mois SUIVANT la période (M+1)."""
+    """Ajoute le 1er n° de facture déjà existant pour le mois SUIVANT la période (M+1).
+
+    Après décembre, M+1 est janvier de l'année suivante : une autre série (elle repart à 1), pas
+    un plafond pour décembre → rien à afficher."""
     if not (isinstance(result, dict) and result.get("date_end")):
         return result
     try:
         from frappe.utils import getdate, add_months, get_first_day, get_last_day
         ns = get_first_day(add_months(getdate(result["date_end"]), 1))
         ne = get_last_day(ns)
+        if ns.year != getdate(result["date_end"]).year:
+            result["first_fac_num_next_month"] = None
+            result["next_month_start"] = str(ns)
+            result["next_month_end"] = str(ne)
+            return result
         row = frappe.db.sql(
             """SELECT MIN(CAST(custom_numero_facture AS UNSIGNED))
                FROM `tabSales Invoice`
@@ -98,10 +106,11 @@ def _enrich_result(result):
         internal = set(n for n in gen_nums if gen_nums.count(n) > 1)
         # collisions avec des factures déjà en base, QUEL QUE SOIT LEUR MOIS (hors générées) :
         # limité à la période, ce contrôle a laissé passer 19 doublons le 07/10/2026 (numéros
-        # de septembre repris sur des factures d'octobre saisies à la main).
+        # de septembre repris sur des factures d'octobre saisies à la main). Même ANNÉE seulement :
+        # la série repart à 1 chaque 1er janvier, le 1 de 2026 ne double pas le 1 de 2027.
         collisions = set()
-        if gen_nums:
-            params = [min(gen_nums), max(gen_nums)]
+        if gen_nums and ds:
+            params = [ds, min(gen_nums), max(gen_nums)]
             not_in = ""
             if gen_names:
                 not_in = " AND name NOT IN (%s)" % ", ".join(["%s"] * len(gen_names))
@@ -110,6 +119,7 @@ def _enrich_result(result):
                 """SELECT DISTINCT CAST(custom_numero_facture AS UNSIGNED) AS n
                    FROM `tabSales Invoice`
                    WHERE docstatus IN (0, 1) AND custom_numero_facture REGEXP '^[0-9]+$'
+                     AND YEAR(posting_date) = YEAR(%s)
                      AND CAST(custom_numero_facture AS UNSIGNED) BETWEEN %s AND %s""" + not_in,
                 params,
                 as_dict=True,

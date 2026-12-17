@@ -131,6 +131,13 @@ Max_invoice = frappe.db.sql("""
 max_val = Max_invoice[0]["max_invoice_number"] if Max_invoice and Max_invoice[0].get("max_invoice_number") else 0
 Max_invoice = int(max_val)
 
+# La série repart à 1 chaque 1er janvier (17/12/2026) : un numéro n'est « déjà pris » que par une
+# facture de la MÊME année. Sans cette borne, janvier 2027 sauterait par-dessus les 1, 2, 3… de 2025
+# et 2026 jusqu'au premier numéro libre de toutes les années.
+annee_serie = frappe.utils.getdate(today).year
+debut_serie = str(annee_serie) + "-01-01"
+fin_serie = str(annee_serie) + "-12-31"
+
 errors = []
 i = 1
 
@@ -270,7 +277,8 @@ for icus in CP_SL:
 
         while frappe.db.exists("Sales Invoice", {
             "custom_numero_facture": str(Max_invoice + i), "docstatus": ["<", 2],
-            "name": ["!=", new_invoice.name]
+            "name": ["!=", new_invoice.name],
+            "posting_date": ["between", [debut_serie, fin_serie]]
         }):
             i = i + 1
         new_invoice.custom_numero_facture = str(Max_invoice + i)
