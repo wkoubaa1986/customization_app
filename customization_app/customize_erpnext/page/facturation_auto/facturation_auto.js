@@ -106,7 +106,7 @@ class FacturationAuto {
         <td>${p.sales_order ? this._link("Sales Order", p.sales_order) : '<span class="fac-muted">—</span>'}</td>
         <td style="font-size:11px;">${esc(p.reference || "")}</td>
         <td>${p.excluded ? '<span class="fac-badge" style="background:#b02a37;color:#fff;">ÉCARTÉ</span>'
-              : low ? '<span class="fac-badge" style="background:#6b7280;color:#fff;">IGNORÉ ≤1</span>'
+              : low ? '<span class="fac-badge" style="background:#6b7280;color:#fff;" title="1 DT ou moins : jamais facturé">IGNORÉ ≤ 1 DT</span>'
               : '<span class="fac-badge commit">À FACTURER</span>'}</td>
       </tr>`;
     }).join("");
@@ -252,7 +252,7 @@ class FacturationAuto {
         ? '<span class="fac-badge" style="background:#b02a37;color:#fff;">ÉCARTÉ</span>'
         : p.to_invoice
         ? '<span class="fac-badge commit">À FACTURER</span>'
-        : '<span class="fac-badge" style="background:#6b7280;color:#fff;">IGNORÉ ≤1</span>';
+        : '<span class="fac-badge" style="background:#6b7280;color:#fff;" title="1 DT ou moins : jamais facturé">IGNORÉ ≤ 1 DT</span>';
       return `<tr${p.to_invoice ? "" : ' style="background:#f4f5f7;"'}>
         <td>${this._link("Payment Entry", p.payment_entry)}</td>
         <td class="fac-muted">${p.date || ""}</td>
