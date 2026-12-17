@@ -1,4 +1,4 @@
-"""Recette n° 97 sur le DEV uniquement, dans la transaction annulée des tests de nuit."""
+"""Recette n° 97 et 99 sur le DEV uniquement, dans la transaction annulée des tests de nuit."""
 from datetime import datetime
 import json
 from unittest.mock import patch
@@ -157,9 +157,32 @@ class TestFamillesSite(nuit._SansTrace):
         self.assertEqual(self.photo([client]), avant)
         self.verifier_achat_sans_visite(nom, vente.sales_order)
 
-    def test_piece_sans_accord_ou_client_exclu(self):
-        clients = [self.client("Non"), self.client("Non", b2b=True), "PASSAGER", self.client()]
-        for client, so in zip(clients, self.commandes(4)):
+    def test_piece_pour_un_non_et_changement_du_reglage_de_relance(self):
+        cfg = dict(self.cfg, relancer_non_interesses=0, echeancier_non_avec_entretien=0)
+        actif = dict(cfg, relancer_non_interesses=1)
+        client = self.client("Non", sms="Oui", sauf=RC.clients_exclus_relance(actif))
+        achat, rachat = self.commandes(2)
+        stats = {}
+        vente = self.vente(client, achat, "B-P-F")
+        self.assertEqual(U.traiter_commande(vente, cfg, self.fams, {}, stats=stats), (False, "pieces"))
+        ms = self.ms_de(achat)
+        self.assertEqual(frappe.db.get_value("Maintenance Schedule Item", {"parent": ms}, "item_code"), "FF-5-Mini-75GPD")
+        self.assertEqual(frappe.db.get_value("Maintenance Schedule", ms, ["docstatus", "customer"]), (1, client))
+        self.verifier_achat_sans_visite(ms, achat)
+        self.assertEqual(self.commentaires("Maintenance Schedule", ms, "ni SMS ni appel"), 1)
+        self.assertEqual(frappe.db.get_value("Customer", client, "custom_intéressé_par_le_service_entretien"), "Non")
+        self.assertIn(client, RC.clients_exclus_relance(cfg))
+        self.assertNotIn(client, RC.clients_exclus_relance(actif))
+        avant = self.photo([client])
+        self.assertEqual(U.traiter_commande(self.vente(client, rachat, "RI-C-F"), actif, self.fams, {},
+                                            stats=stats), (False, "pieces"))
+        self.verifier_achat_sans_visite(ms, rachat)
+        self.assertEqual(self.photo([client]), avant)
+        self.assertEqual(stats, {"devines_non_interesses": 1, "pieces_achetees": 2})
+
+    def test_piece_client_exclu_ou_annulation(self):
+        clients = [self.client("Non", b2b=True), "PASSAGER", self.client("Non")]
+        for client, so in zip(clients, self.commandes(3)):
             avant = self.photo([client])
             annule_le = JOUR if client == clients[-1] else None
             cree, r = U.traiter_commande(self.vente(client, so, "B-P-F"), self.cfg, self.fams, {}, annule_le=annule_le)

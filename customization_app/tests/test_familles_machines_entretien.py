@@ -9,6 +9,7 @@ import frappe
 
 from customization_app import relances_config as RC
 from customization_app.Maintenance import appareils as AP, update_schedule as U
+from customization_app.Maintenance import creation_liste_appelle as L, relance_maintenance_sms as R
 from customization_app.patches import familles_machines_entretien as P
 from customization_app.tests.test_appareils_entretien import fiche
 
@@ -69,8 +70,9 @@ class TestFamillesMachines(unittest.TestCase):
                          for c in (*P.PIECES, "FF-5-Mini-75GPD", "FF-5-75GPD")}
         self.articles["CHARBON"] = frappe._dict(item_code="CHARBON", item_group="Cartouches à charbon")
         self.vente = dict(customer="C", delivery_date="2026-12-17", sales_order="VENTE", items=",,".join(pieces))
-        client = frappe._dict(customer_group=groupe, custom_intéressé_par_le_service_entretien=accord)
-        self.enterContext(patch.object(U, "_client", return_value=client))
+        self.client = frappe._dict(name="C", customer_group=groupe, custom_intéressé_par_le_service_entretien=accord)
+        self.enterContext(patch.object(U, "_client", return_value=self.client))
+        self.commenter = self.enterContext(patch.object(U, "_commenter"))
         self.enterContext(patch.object(U, "_item", side_effect=lambda code, cache=None: self.articles.get(code)))
         self.enterContext(patch.object(U, "log"))
         lignes = [dict(parent=c, item_code=c, start_date="2026-01-01", sales_order="POSE", famille=f)
@@ -110,17 +112,91 @@ class TestFamillesMachines(unittest.TestCase):
         self.assertEqual(self.creer.call_args.args[2][0]["item_code"], "FF-5-Mini-75GPD")
         self.assertFalse(self.docs["RO"].schedules[0].custom_pieces_achetees)
 
-    def test_pas_de_devinette_si_non_b2b_passager_ou_annulation(self):
-        for accord, groupe, nom, annulation in (("Non", "Particulier", "C", None), ("Oui", "Compte Pro", "C", None),
-                                               ("Oui", "Particulier", "PASSAGER", None),
-                                               ("Oui", "Particulier", "C", "2026-12-17")):
-            with self.subTest(accord=accord, groupe=groupe, nom=nom, annulation=annulation):
-                self.preparer_achat(["B-P-F"], accord=accord, groupe=groupe)
-                self.vente["customer"] = nom
-                cree, resultat = U.traiter_commande(self.vente, self.cfg, self.fams, {}, annule_le=annulation)
-                self.assertFalse(cree)
-                self.assertIn(resultat, ("skip", "rien"))
+    def test_non_chaque_piece_suffit_meme_sans_entretien(self):
+        for piece in P.PIECES:
+            for relancer in (0, 1):
+                with self.subTest(piece=piece, relancer=relancer):
+                    self.preparer_achat([piece], accord="Non")
+                    cfg = dict(self.cfg, relancer_non_interesses=relancer, echeancier_non_avec_entretien=0)
+                    stats = {}
+                    self.assertEqual(U.traiter_commande(self.vente, cfg, self.fams, {}, stats=stats), (False, "pieces"))
+                    self.creer.assert_called_once()
+                    self.assertEqual(self.creer.call_args.args[2][0]["item_code"], "FF-5-Mini-75GPD")
+                    self.assertEqual(stats, {"devines_non_interesses": 1, "pieces_achetees": 1})
+                    self.assertFalse(self.docs["TYPE"].schedules[0].actual_date)
+                    self.assertEqual(self.client.custom_intéressé_par_le_service_entretien, "Non")
+                    self.commenter.assert_called_once()
+                    doctype, nom, texte = self.commenter.call_args.args
+                    self.assertEqual((doctype, nom), ("Maintenance Schedule", "TYPE"))
+                    self.assertIn("reste « Non »", texte)
+                    self.assertEqual("ni SMS ni appel" in texte, not relancer)
+
+    def test_non_relances_sms_et_appels_selon_le_reglage_sur_la_meme_fontaine(self):
+        self.preparer_achat(["B-P-F"], accord="Non")
+        self.assertEqual(U.traiter_commande(self.vente, self.cfg, self.fams, {}), (False, "pieces"))
+        # La première visite est échue. Simuler aussi sa candidature à l’appel après les deux SMS.
+        ms = self.creer.return_value
+        secteur = "Secteur 1"
+        self.db.sql.return_value = [dict(customer=ms.customer, schedule_name=ms.name, secteurs=secteur)]
+        self.db.get_value.return_value = "Fontaines"
+        self.db.has_column.return_value = False
+        candidats = {ms.customer: dict(secteurs=secteur, dernier_appel=None)}
+
+        def clients(doctype, filters, pluck=None, fields=None):
+            if fields and filters == {"name": ["in", [ms.customer]]}:
+                return [self.client]  # Motif d’exclusion dans le journal des appels.
+            self.assertEqual((doctype, pluck), ("Customer", "name"))
+            return [ms.customer] if all(self.client[k] == v for k, v in filters.items()) else []
+
+        jour = "2027-06-18"
+        with (
+            patch.object(frappe, "get_all", clients),
+            patch.object(L.partenaire_clients, "clients_geres", return_value=set()),
+            patch.object(L.partenaire_clients, "zones_partenaires", return_value=[]),
+            patch.object(RC, "clients_avec_rdv", return_value=set()),
+            patch.object(R.contacts, "occupes", return_value=set()),
+            patch.object(R, "nowdate", return_value=jour), patch.object(R, "log"),
+            patch.object(R, "envoyer_et_marquer_sms", return_value=([], {})),
+            patch.object(L, "get_urgence_context", return_value=dict(secteur_urgence=[], gener_urgence=False)),
+            patch.object(L, "echeances_a_appeler", return_value=candidats), patch.object(L, "log"),
+        ):
+            for relancer in (0, 1, 0):
+                with self.subTest(relancer=relancer):
+                    self.cfg["relancer_non_interesses"] = relancer
+                    sms = R.envoyer_relances_maintenance(dry_run=True)["summary"]
+                    self.assertEqual((sms["erreurs"], sms["total_sms_prevus"]), (0, relancer))
+                    self.assertEqual(sms["exclus_par_motif"]["non_interesse"], 1 - relancer)
+                    appels = L._generate_normal_urgence_list(jour, set(), create_normal=False, ignore_draft_normal=True)
+                    self.assertEqual(appels["repartition"]["normal"], relancer)
+                    self.assertEqual(appels["ecartes"]["non_interesse"], 1 - relancer)
+                    self.assertEqual(ms.customer in L.clients_exclus_du_2e_appel(self.cfg), not relancer)
+
+    def test_non_cartouche_seule_ou_fontaine_deja_suivie(self):
+        for code in (None, "FF-5-75GPD", *P.PIECES):
+            with self.subTest(code=code):
+                parc = [(code, "FONTAINE")] if code else []
+                self.preparer_achat(["B-P-F", "CHARBON"] if code else ["CHARBON"], parc, accord="Non")
+                stats = {}
+                resultat = U.traiter_commande(self.vente, dict(self.cfg, relancer_non_interesses=1),
+                                              self.fams, {}, stats=stats)
+                self.assertEqual(resultat, (False, "pieces" if code else "rien"))
                 self.creer.assert_not_called()
+                self.commenter.assert_not_called()
+                self.assertNotIn("devines_non_interesses", stats)
+
+    def test_pas_de_devinette_si_b2b_passager_annulation_ou_creation_interdite(self):
+        for accord in ("Oui", "Non"):
+            for groupe, nom, options in (("Compte Pro", "C", {}), ("Particulier", "PASSAGER", {}),
+                                         ("Particulier", "C", {"annule_le": "2026-12-17"}),
+                                         ("Particulier", "C", {"creer": False})):
+                with self.subTest(accord=accord, groupe=groupe, nom=nom, options=options):
+                    self.preparer_achat(["B-P-F"], accord=accord, groupe=groupe)
+                    self.vente["customer"] = nom
+                    cree, resultat = U.traiter_commande(self.vente, self.cfg, self.fams, {}, **options)
+                    self.assertFalse(cree)
+                    self.assertIn(resultat, ("skip", "rien"))
+                    self.creer.assert_not_called()
+                    self.commenter.assert_not_called()
 
     def test_patch_preserve_le_reste_et_ne_reecrit_rien_au_rejeu(self):
         famille = frappe._dict(name="ligne", groupes_machines="Maisons, Entreprises")

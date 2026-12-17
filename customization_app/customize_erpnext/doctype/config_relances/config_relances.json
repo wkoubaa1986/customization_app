@@ -152,7 +152,7 @@
    "fieldtype": "Check",
    "default": "1",
    "label": "Échéancier pour un client « Non » qui paie un entretien",
-   "description": "(oui) Un client « Non » à l’entretien qui paie une main-d’œuvre d’entretien (M-E-…) sans avoir d’échéancier en reçoit un, avec une machine type : la mémoire de ses entretiens, sans aucune relance (il reste « Non »). Un simple achat de cartouches ne crée rien pour lui. Décoché : aucun échéancier deviné pour un « Non »."
+   "description": "(oui) Si le client « Non » n’a aucun échéancier, la main-d’œuvre d’entretien (M-E-…) permet de déduire une machine type. Cette case concerne uniquement la main-d’œuvre. Un simple achat de cartouches ne crée rien pour lui."
   },
   {
    "fieldname": "sec_familles",
@@ -171,7 +171,7 @@
    "fieldtype": "Small Text",
    "label": "Pièces qui prouvent la présence d’une machine",
    "default": "B-P-F\nRI-C-F\nC-F-Froid",
-   "description": "Un code article par ligne. Si le client n’a pas encore de machine du même groupe, l’achat de la pièce permet de déduire la machine type de sa famille, comme pour les cartouches. Les échéanciers existants restent actifs. Vide = B-P-F, RI-C-F et C-F-Froid."
+   "description": "Un code article par ligne. Si le client n’a pas encore de machine du même groupe, la pièce suffit à déduire la machine type, même sans main-d’œuvre. Un client « Non » reste « Non » et ne reçoit ni SMS ni appel d’entretien, sauf si « Relancer quand même les clients Non » est coché. Les échéanciers existants restent actifs. Vide = B-P-F, RI-C-F et C-F-Froid."
   },
   {
    "fieldname": "sec_pieces",

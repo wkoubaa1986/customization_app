@@ -32,8 +32,10 @@ Lots 4 et 5 du 26/11/2026 (décisions par défaut du propriétaire, prudentes et
   annulé COUVRE encore ses commandes (commandes_couvertes) : sinon la nuit suivante le recréerait ;
 - un client « Non » à l'entretien reçoit quand même l'échéancier de la machine qu'il achète (mémoire de la machine,
   28 machines de septembre à novembre), sans relance (SMS et listes : relances_config.clients_exclus_relance l'écarte
-  par son statut) ; le nettoyage ne touche plus aux « Non » (sinon boucle création / annulation) ; pas de devinette
-  pour eux ; il ne redevient jamais « Oui » tout seul ; il ne passe plus « À requalifier » ; jamais PASSAGER ;
+  par son statut, sauf réglage contraire) ; le nettoyage ne touche plus aux « Non » (sinon boucle création / annulation).
+  Il ne redevient jamais « Oui » tout seul et ne passe plus « À requalifier ». PASSAGER reste exclu.
+  Les pièces qui prouvent la présence d’une machine permettent de la déduire aussi pour un « Non » (17/12/2026).
+  Un simple achat de cartouches ne suffit pas pour lui.
 - depuis le 17/12/2026, seule la main-d’œuvre livrée solde une visite sur un appareil choisi.
   Les pièces seules laissent une trace sur la visite ouverte. Le porte-filtre suit la machine qu’il protège,
   même sur une fiche séparée. Les accessoires du n° 85 partagent le calendrier de leur osmoseur.
@@ -99,9 +101,12 @@ def is_b2b_group(customer_group, cfg=None):
     return RC.est_b2b(customer_group, cfg)
 
 
+def _interet_entretien(customer):
+    return (getattr(customer, "custom_intéressé_par_le_service_entretien", "") or "").strip().upper()
+
+
 def is_customer_interested(customer):
-    val = (getattr(customer, "custom_intéressé_par_le_service_entretien", "") or "").strip()
-    return val.upper() == "OUI"
+    return _interet_entretien(customer) == "OUI"
 
 
 def _client(name, cache=None):
@@ -1145,7 +1150,7 @@ def _suivi_entretien(vente, cibles, controles, quantites, stats):
         vente.update(valeurs)
 
 
-def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats, existantes):
+def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats, existantes, *, interet):
     """Le plan des consommables ne sert plus qu’à placer la trace, sans déplacer de visite."""
     commande, jour = vente["sales_order"], vente["delivery_date"]
     cibles, sures = familles_cibles(items, fams)
@@ -1156,11 +1161,20 @@ def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats, existantes):
     preuves = {famille_machine(i, fams) for i in items if RC.piece_indiquant_une_machine(i["item_code"], cfg)}
     existantes = existantes.union(parc)
     manquantes = (preuves - {None}) - existantes
-    if deviner and (manquantes or not cibles.intersection(existantes)):
+    # Une pièce du réglage suffit même pour un « Non ». Seul un « Oui »
+    # permet de déduire une machine à partir des autres consommables.
+    if deviner and (manquantes or (interet == "OUI" and cibles.isdisjoint(existantes))):
         famille = RC.famille_prioritaire(manquantes or sures or cibles, fams)
         ms = create_maintenance_from_consumable_guess(vente["customer"], famille, jour, commande, cfg, fams)
         if ms:
             parc[famille] = [dict(parent=ms.name, item_code=ms.items[0].item_code)]
+            if interet == "NON":
+                _compter(stats, "devines_non_interesses")
+                relance = ("Le réglage actuel autorise les relances d’entretien."
+                           if cint(cfg.get("relancer_non_interesses"))
+                           else "Avec le réglage actuel, il ne recevra ni SMS ni appel d’entretien.")
+                _commenter("Maintenance Schedule", ms.name, f"Machine déduite de l’achat de pièces du {_jj(jour)}. "
+                           f"Le client reste « Non » à l’entretien. {relance}")
 
     nouvelles = 0
 
@@ -1245,7 +1259,8 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
     if creer and not deviner:
         _compter(stats, "achats_avant_annulation")
     if not codes:
-        return _pieces_seules(i_sal, items, parc, cfg, fams, deviner and is_customer_interested(client), stats, existantes)
+        return _pieces_seules(i_sal, items, parc, cfg, fams, deviner, stats, existantes,
+                              interet=_interet_entretien(client))
 
     quantites = i_sal.get("quantites_livrees")
     if quantites is None:
@@ -1414,9 +1429,8 @@ def debut_suivi():
 
 def commandes_a_traiter(cfg, de=None, a=None, commande=None, activation=None):
     """Commandes livrées (ou BL rapproché) de clients non B2B, dans la fenêtre du réglage (ou [de, a] pour un rattrapage).
-    26/11/2026 (lot 4) : les clients « Non » à l'entretien sans échéancier sont lus aussi — leur machine reçoit son
-    échéancier (create_maintenance_for_machines) ; leurs achats de consommables ne créent rien (pas de devinette). Les
-    clients génériques (PASSAGER) ne sont jamais lus."""
+    Les clients « Non » à l’entretien sans échéancier sont lus aussi, notamment pour les machines vendues
+    et les pièces qui prouvent la présence d’une machine. Les clients génériques (PASSAGER) ne sont jamais lus."""
     today = nowdate()
     return frappe.db.sql("""
         SELECT so.name AS sales_order, so.customer, so.delivery_date, so.custom_appareils_entretien,
