@@ -192,12 +192,12 @@ class TestAccessoires(unittest.TestCase):
         self.assertEqual([r.scheduled_date for r in A.ouvertes(self.ms, UV)],
                          [r.scheduled_date for r in A.ouvertes(self.ms, RO)])
         # Régulariser une autre ligne au bureau accepte ces trois traces de la même intervention.
-        self.db.sql.return_value = [(self.ms.name, code) for code, _, _ in faites]
+        self.db.sql.return_value = [(self.ms.name, code, jour) for code, jour, _ in faites]
         choix = {"M-E-OD": [[self.ms.name, RO]]}
-        B._verifier_visites("VENTE", choix, FAMS)
-        self.db.sql.return_value.append((self.source.name, PORTE_FILTRE))
+        B._verifier_visites(vente, choix, FAMS)
+        self.db.sql.return_value.append((self.source.name, PORTE_FILTRE, JOUR))
         with patch.object(frappe, "throw", side_effect=ValueError), self.assertRaises(ValueError):
-            B._verifier_visites("VENTE", choix, FAMS)
+            B._verifier_visites(vente, choix, FAMS)
 
     def test_main_oeuvre_commerciale_choix_domestique_avec_uv_et_porte_filtre(self):
         self.ms.ajouter(PORTE_FILTRE)

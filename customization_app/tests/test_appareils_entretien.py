@@ -46,7 +46,7 @@ class TestAppareils(unittest.TestCase):
 
     def article(self, code, cache=None):
         groupe = {CODES[PF]:"Porte-filtres", CODES[AP1]:"RO flux direct", CODES[AP2]:"RO flux direct",
-                  "F-T33-C":"Cartouches à charbon", "AP-M-AJ-5-SM":"RO flux direct",
+                  "F-T33-C":"Cartouches à charbon", "AP-M-AJ-5-SM":"RO flux direct", "AD":"Adoucisseurs Domestiques",
                   "FF-5-75GPD":"Fontaines", "FF-5-Mini-75GPD":"Fontaines",
                   "FF-5-75GPD-M":"Appareils commerciaux"}.get(code, "Entretien")
         return frappe._dict(item_code=code, item_group=groupe, item_name=code)
@@ -95,7 +95,7 @@ class TestAppareils(unittest.TestCase):
                      quantites_livrees={"M-E-OD": 1})
         cfg = dict(CFG, echeancier_non_avec_entretien=0)
         self.assertEqual(U.update_maintenance_schedule(vente, cfg, FAMS), "update")
-        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(self.faites(), {AP1, PF})
 
     def test_livraison_avant_les_machines_sans_choix_ni_visite(self):
         for ligne in self.parc[1:]:
@@ -119,7 +119,7 @@ class TestAppareils(unittest.TestCase):
         self.parc[2]["start_date"] = "2026-12-13"
         self.assertEqual([o["ms"] for o in AP.proposer("C", JOUR)["M-E-OD"]], [AP1, PF])
         self.assertEqual(self.traiter({"M-E-OD": 1}), "update")
-        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(self.faites(), {AP1, PF})
 
     def test_pas_de_controle_residuel_si_le_seul_appareil_est_posterieur(self):
         self.parc.pop()
@@ -153,6 +153,86 @@ class TestAppareils(unittest.TestCase):
     def test_porte_filtre_et_osmoseur(self):
         self.traiter({"M-E-PF":1, "M-E-OD":1}, {"M-E-OD":[[AP2,CODES[AP2]]]}, ["F-T33-C"])
         self.assertEqual(self.faites(), {PF,AP2})
+        self.fiches[PF].save.assert_called_once()
+        self.assertFalse(self.fiches[PF].schedules[1].actual_date)
+
+    def test_porte_filtre_seul_avance_avec_la_machine_choisie_et_non_le_tarif(self):
+        self.parc.pop()
+        filtre = self.fiches[PF]
+        filtre.add_comment = Mock()
+        filtre.schedules[0].scheduled_date = date(2027, 3, 10)
+        choix = {"M-E-Ad": [[AP1, CODES[AP1]]]}
+        vente = dict(customer="C", sales_order="SO", delivery_date=JOUR, items="M-E-Ad",
+                     quantites_livrees={"M-E-Ad": 1}, custom_appareils_entretien=json.dumps(choix))
+        stats = {}
+        self.assertEqual(U.update_maintenance_schedule(vente.copy(), CFG, FAMS, stats=stats), "update")
+        self.assertEqual(U.update_maintenance_schedule(vente.copy(), CFG, FAMS, stats=stats), "rien")
+        self.assertEqual(self.faites(), {AP1, PF})
+        self.assertEqual(stats, {"porte_filtres_avec_machine": 1})
+        self.assertEqual((filtre.schedules[0].actual_date, filtre.schedules[0].custom_sales_order), (JOUR, "SO"))
+        self.assertEqual(filtre.schedules[1].scheduled_date, date(2027, 4, 4))
+        self.assertFalse(filtre.schedules[1].actual_date)
+        filtre.save.assert_called_once()
+        filtre.add_comment.assert_called_once()
+        self.assertIn(U.NOTE_PF_SEUL, filtre.add_comment.call_args.args[1])
+        self.assertEqual(json.loads(self.db.set_value.call_args.args[2]["custom_appareils_entretien"]), choix)
+
+    def test_tarif_osmoseur_sur_adoucisseur_ne_solde_pas_le_porte_filtre(self):
+        self.parc.append(dict(machine("AD", "AD"), famille="ADOUCISSEUR"))
+        self.fiches["AD"] = fiche("AD", "AD", JOUR)
+        self.assertEqual(self.traiter({"M-E-OD": 1}, {"M-E-OD": [["AD", "AD"]]}), "update")
+        self.assertEqual(self.faites(), {"AD"})
+
+    def test_porte_filtre_vendu_ou_posterieur_pas_de_visite(self):
+        self.parc.pop()
+        self.parc[0]["sales_order"] = "POSE-PF"
+        self.assertEqual(self.traiter({"M-E-OD": 1}, nom="POSE-PF"), "update")
+        self.parc[0]["start_date"] = "2026-12-13"
+        self.assertEqual(self.traiter({"M-E-OD": 1}, nom="AVANT-PF"), "update")
+        self.assertEqual(self.faites(), {AP1})
+        self.fiches[PF].save.assert_not_called()
+
+    def test_porte_filtre_en_attente_du_bureau_ou_affecte_pas_de_solde_automatique(self):
+        self.parc.pop()
+        self.parc.append(machine("PF2", CODES[PF]))
+        self.fiches["PF2"] = fiche("PF2", CODES[PF], JOUR)
+        self.assertEqual(self.traiter({"M-E-OD": 1, "M-E-PF": 1}, nom="AMBIGU"), "update")
+        self.assertEqual(self.db.set_value.call_args.args[2]["custom_suivi_entretien"], AP.CONTROLE)
+        self.assertEqual(self.faites(), {AP1})
+        choix = {"M-E-OD": [[AP1, CODES[AP1]], ["PF2", CODES[PF]]]}
+        self.assertEqual(self.traiter({"M-E-OD": 2}, choix, nom="CHOISI"), "update")
+        self.assertEqual(self.faites(), {AP1, "PF2"})
+        self.fiches[PF].save.assert_not_called()
+
+    def ajouter_porte_filtre_integre(self):
+        self.parc.append(machine(AP1, CODES[PF]))
+        integre = fiche(AP1, CODES[PF], JOUR)
+        self.fiches[AP1].items.extend(integre.items)
+        self.fiches[AP1].schedules.extend(integre.schedules)
+        return integre
+
+    def test_le_porte_filtre_de_la_meme_fiche_prime_sur_la_fiche_separee(self):
+        self.ajouter_porte_filtre_integre()
+        services = {"M-E-OD": 1, "M-E-OC": 1}
+        choix = {"M-E-OD": [[AP1, CODES[AP1]]]}
+        self.assertEqual(self.traiter(services, choix), "update")
+        self.assertEqual(self.db.set_value.call_args.args[2]["custom_suivi_entretien"], AP.CONTROLE)
+        self.assertEqual([r.item_code for r in self.fiches[AP1].schedules if r.actual_date], [CODES[AP1], CODES[PF]])
+        # Si le bureau complète la même commande, la première fiche reste prioritaire.
+        choix["M-E-OC"] = [[AP2, CODES[AP2]]]
+        self.assertEqual(self.traiter(services, choix), "update")
+        self.fiches[AP1].save.assert_called_once()
+        self.fiches[AP2].save.assert_called_once()
+        self.fiches[PF].save.assert_not_called()
+
+    def test_porte_filtre_integre_sans_visite_ouverte_pas_de_report_sur_une_autre_fiche(self):
+        self.parc.pop()
+        integre = self.ajouter_porte_filtre_integre()
+        for r in integre.schedules:
+            r.completion_status = "Fully Completed"
+        self.assertEqual(self.traiter({"M-E-OD": 1}), "update")
+        self.assertEqual(self.faites(), {AP1})
+        self.fiches[PF].save.assert_not_called()
 
     def test_05019_sans_choix_ne_solde_rien(self):
         self.assertEqual(self.traiter({"M-E-OD":1}), "controle")
@@ -165,8 +245,10 @@ class TestAppareils(unittest.TestCase):
         choix = {"M-E-OD":[[AP1,CODES[AP1]]]}
         self.assertEqual(self.traiter({"M-E-OD":1}, choix), "update")
         self.assertEqual(self.traiter({"M-E-OD":1}, choix), "rien")
-        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(self.faites(), {AP1, PF})
         self.fiches[AP1].save.assert_called_once()
+        self.fiches[PF].save.assert_called_once()
+        self.fiches[AP2].save.assert_not_called()
         self.assertEqual(self.fiches[AP2].schedules[0].scheduled_date, date(2027,1,16))
 
     def test_un_service_ne_paiera_jamais_deux_visites(self):
@@ -180,7 +262,8 @@ class TestAppareils(unittest.TestCase):
         self.assertEqual(self.traiter(qte, {"M-E-OD":[paire,paire]}), "controle")
         self.assertFalse(self.faites())
         self.assertEqual(self.traiter(qte, {"M-E-OD":[paire,[AP2,CODES[AP2]]]}), "update")
-        self.assertEqual(self.faites(), {AP1,AP2})
+        self.assertEqual(self.faites(), {AP1, AP2, PF})
+        self.fiches[PF].save.assert_called_once()
 
     def test_deux_modeles_sur_un_seul_echeancier(self):
         self.parc[-1]["parent"] = AP1
@@ -211,7 +294,7 @@ class TestAppareils(unittest.TestCase):
         self.assertEqual((so.custom_suivi_entretien, json.loads(so.custom_appareils_entretien)), (AP.CONTROLE, {"M-E-OD":[]}))
         self.parc.pop()
         self.assertEqual(self.traiter({"M-E-OD":1}, json.loads(so.custom_appareils_entretien)), "update")
-        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(self.faites(), {AP1, PF})
         AP.memoriser(so, {}, JOUR)
         self.assertEqual(json.loads(so.custom_appareils_entretien), {"M-E-OD":[[AP1,CODES[AP1]]]})
 
@@ -221,7 +304,7 @@ class TestAppareils(unittest.TestCase):
                      custom_suivi_entretien=AP.CONTROLE, quantites_livrees={"M-E-OD":1})
         self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "update")
         self.assertEqual(vente["custom_suivi_entretien"], AP.SOLDE)
-        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(self.faites(), {AP1, PF})
         self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "rien")
         self.fiches[AP1].save.assert_called_once()
 
@@ -234,8 +317,9 @@ class TestAppareils(unittest.TestCase):
         self.assertEqual(json.loads(vente["custom_appareils_entretien"]), {"M-E-OD":[[AP1, CODES[AP1]]]})
         self.parc.append(machine(AP2,CODES[AP2]))
         self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "rien")
-        self.assertEqual(self.faites(), {AP1})
+        self.assertEqual(self.faites(), {AP1, PF})
         self.fiches[AP1].save.assert_called_once()
+        self.fiches[PF].save.assert_called_once()
 
     def bureau(self, qte=1):
         nom = "SAL-ORD-2026-05019"
@@ -368,13 +452,15 @@ class TestAppareils(unittest.TestCase):
         self.assertEqual(B.enregistrer(so.name, {"M-E-OD": [[AP1, CODES[AP1]], [PF, CODES[PF]]]}), AP.SOLDE)
         self.assertEqual(self.faites(), {AP1, PF})
 
-    def test_bureau_ne_force_pas_un_porte_filtre_pour_le_surplus(self):
-        so, _ = self.bureau(qte=3)
+    def test_bureau_le_porte_filtre_accompagne_sans_absorber_le_surplus(self):
+        so, vente = self.bureau(qte=3)
         ligne, = B.proposer(so.name)
         self.assertEqual((ligne["minimum"], ligne["quantite"], len(ligne["options"])), (2, 3, 3))
         choix = {"M-E-OD": [[AP1, CODES[AP1]], [AP2, CODES[AP2]]]}
         self.assertEqual(B.enregistrer(so.name, choix), AP.QUANTITE)
-        self.assertEqual(self.faites(), {AP1, AP2})
+        self.assertEqual(json.loads(vente.custom_appareils_entretien), choix)
+        self.assertEqual(self.faites(), {AP1, AP2, PF})
+        self.fiches[PF].save.assert_called_once()
 
     def test_05019_bureau_choisit_une_seule_machine_trace_et_verrou(self):
         so, vente = self.bureau()
@@ -436,14 +522,47 @@ class TestAppareils(unittest.TestCase):
         for nom in (AP1,AP2):
             self.fiches[nom].save.assert_called_once()
 
+    def test_bureau_reconnait_le_porte_filtre_seul_d_une_machine_deja_soldee(self):
+        self.parc.pop()
+        so, vente = self.bureau()
+        choix = {"M-E-OD": [[AP1, CODES[AP1]]]}
+        filtre = (PF, CODES[PF], JOUR)
+        machine = (AP1, CODES[AP1], JOUR)
+        for visites in ([filtre], [machine, (PF, CODES[PF], date(2026, 12, 11))]):
+            self.db.sql.return_value = visites
+            with self.assertRaises(ValueError):
+                B._verifier_visites(vente, choix, FAMS)
+        self.db.sql.return_value = [machine, filtre]
+        self.fiches[PF].customer = "AUTRE"
+        with self.assertRaises(ValueError):
+            B._verifier_visites(vente, choix, FAMS)
+        self.fiches[PF].customer = so.customer
+        B._verifier_visites(vente, choix, FAMS)
+
+    def test_bureau_complete_la_commande_mixte_sans_deuxieme_visite_du_porte_filtre(self):
+        so, vente = self.bureau()
+        so.items.append(frappe._dict(item_code="M-E-OC"))
+        AP.livrees.return_value = {"M-E-OD": 1, "M-E-OC": 1}
+        vente["items"] = "M-E-OD,,M-E-OC"
+        vente.custom_appareils_entretien = json.dumps({"M-E-OD": [[AP1, CODES[AP1]]]})
+        self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "update")
+        self.assertEqual(vente.custom_suivi_entretien, AP.CONTROLE)
+        self.assertEqual(self.faites(), {AP1, PF})
+        so.custom_appareils_entretien = vente.custom_appareils_entretien
+        self.db.sql.return_value = [(ms, CODES[ms], JOUR) for ms in self.faites()]
+        self.assertEqual(B.enregistrer(so.name, {"M-E-OC": [[AP2, CODES[AP2]]]}), AP.SOLDE)
+        self.assertEqual(self.faites(), {AP1, AP2, PF})
+        for ms in self.faites():
+            self.fiches[ms].save.assert_called_once()
+
     def test_bureau_ne_reaffecte_pas_une_visite_mais_accepte_son_accessoire_lie(self):
         so, vente = self.bureau()
         choix = {"M-E-OD":[[AP2,CODES[AP2]]]}
-        self.db.sql.return_value = [(AP1, CODES[AP1])]
+        self.db.sql.return_value = [(AP1, CODES[AP1], JOUR)]
         with self.assertRaises(ValueError):
             B.enregistrer(so.name, choix)
         self.db.set_value.assert_not_called()
-        self.db.sql.return_value = [(AP2, AP.ACC.UV)]
+        self.db.sql.return_value = [(AP2, AP.ACC.UV, JOUR)]
         with patch.object(AP.ACC, "liaison", return_value=(CODES[AP2], {AP.ACC.UV})):
             self.assertEqual(B.enregistrer(so.name, choix), AP.SOLDE)
 

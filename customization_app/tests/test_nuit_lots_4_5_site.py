@@ -460,6 +460,25 @@ class TestAchatsLots5(_SansTrace):
         self.assertEqual(U.update_maintenance_schedule({"sales_order": so, "customer": client, "delivery_date": livraison,
                                                         "items": "M-E-OD"}, self.cfg, self.fams, {}), "rien")   # rejouée : rien
 
+    def test_le_porte_filtre_sur_sa_propre_fiche_suit_la_visite_de_l_osmoseur(self):
+        client, osmoseur = self._client_et_echeancier([OSMOSEUR])
+        pose, so = self.commandes(2)
+        filtre = self.echeancier(client, "2025-12-05", [PORTE_FILTRE], pose)
+        premiere = self.premiere(filtre.name, PORTE_FILTRE)
+        self.assertLess(getdate(premiere.scheduled_date), getdate(JOUR))
+        vente = dict(customer=client, sales_order=so, delivery_date=JOUR, items="M-E-OD")
+        stats = {}
+        self.assertEqual(U.update_maintenance_schedule(vente.copy(), self.cfg, self.fams, {}, stats=stats), "update")
+        for ms, code in ((osmoseur, OSMOSEUR), (filtre, PORTE_FILTRE)):
+            visite = self.premiere(ms.name, code)
+            self.assertEqual((str(visite.actual_date), visite.custom_sales_order), (JOUR, so))
+            self.assertEqual(self.commentaires("Maintenance Schedule", ms.name, so), 1)
+        self.assertEqual(self.premiere(filtre.name, PORTE_FILTRE).name, premiere.name)
+        avant = self.photo([client])
+        self.assertEqual(U.update_maintenance_schedule(vente, self.cfg, self.fams, {}, stats=stats), "rien")
+        self.assertEqual(self.photo([client]), avant)
+        self.assertEqual(stats["porte_filtres_avec_machine"], 1)
+
     def test_sans_main_d_oeuvre_pas_d_avance_lointaine(self):
         client, ms = self._client_et_echeancier([OSMOSEUR, PORTE_FILTRE])
         so_tot, so_proche = self.commandes(2)

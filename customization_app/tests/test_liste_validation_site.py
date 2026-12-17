@@ -195,16 +195,28 @@ class TestRetourDesLignesNonAppelees(_SansTrace):
         source.clients[0].a_été_appelé, source.clients[0].resume_appel = 1, L.NE_REPOND_PAS
         source.save()
         source.submit()
-        frappe.db.set_value(DOCTYPE, source.name, "date_fin", add_days(self.today, -self.cfg["delai_2e_appel_jours"]), update_modified=False)
-        r1 = L._generate_second_call_list(self.today, set(), self.cfg)
-        rel1 = frappe.db.get_value("Appelle Client", {"client": c, "parenttype": DOCTYPE,
-                                                      "parent": ["in", [x["name"] for x in r1.get("listes") or []] or [""]]}, "parent")
+
+        def relance_du_client(resultat):
+            noms = [x["name"] for x in resultat.get("listes") or []]
+            return frappe.db.get_value("Appelle Client", {"client": c, "parenttype": DOCTYPE,
+                                                           "parent": ["in", noms]}, "parent") if noms else None
+
+        # Même sans délai, l’appel du jour diffère la ligne sans épuiser sa source.
+        self.assertIn(c, L.contacts.occupes(self.today))
+        immediat = L._generate_second_call_list(self.today, set(), dict(self.cfg, delai_2e_appel_jours=0))
+        self.assertFalse(relance_du_client(immediat))
+        self.assertFalse(frappe.db.get_value(DOCTYPE, source.name, "liste_2iéme_relance"))
+        self.assertFalse(frappe.db.get_value("Appelle Client", source.clients[0].name, "custom_transmis"))
+
+        jour = str(add_days(self.today, max(1, self.cfg["delai_2e_appel_jours"])))
+        rel1 = relance_du_client(L._generate_second_call_list(jour, set(), self.cfg))
         self.assertTrue(rel1, "le 1er appel sans réponse doit partir en Relance")
-        frappe.get_doc(DOCTYPE, rel1).submit()           # Relance validée sans avoir appelé
+        self.assertEqual(frappe.db.get_value("Appelle Client", source.clients[0].name, "custom_transmis"), 1)
+        with mock.patch.object(V, "nowdate", return_value=jour):
+            frappe.get_doc(DOCTYPE, rel1).submit()       # Relance validée sans avoir appelé
         self.assertIn(rel1, L._reprises_relance())
-        r2 = L._generate_second_call_list(self.today, set(), self.cfg)
-        rel2 = frappe.db.get_value("Appelle Client", {"client": c, "parenttype": DOCTYPE,
-                                                      "parent": ["in", [x["name"] for x in r2.get("listes") or []] or [""]]}, "parent")
+        r2 = L._generate_second_call_list(jour, set(), self.cfg)
+        rel2 = relance_du_client(r2)
         self.assertTrue(rel2, "la ligne non appelée de la Relance doit revenir dans la Relance suivante")
         self.assertNotEqual(rel1, rel2)
         self.assertEqual(frappe.db.get_value(DOCTYPE, rel1, "liste_2iéme_relance"), 1)
@@ -315,12 +327,15 @@ class TestPassage8h19h(_SansTrace):
     def test_valide_le_brouillon_appele_et_tient_le_compteur(self):
         if not frappe.db.exists("Appel journalier", V.APPEL_JOURNALIER):
             self.skipTest("document Appel journalier absent")
-        clients, (c,), _g = self.candidats()
+        clients, (c, autre), _g = self.candidats(2)
         doc = self.liste(clients, [c], L.TYPE_NORMAL)
         doc.clients[0].a_été_appelé, doc.clients[0].resume_appel = 1, "Fait lui-même"
         doc.nb_appels_restant = "0"
         doc.save()
-        faux = self.liste(clients, [c], L.TYPE_URGENCE)        # compteur à 0 mais ligne non appelée : laissée
+        self.assertIn(c, L.contacts.occupes(self.today))
+        doublon = L._create_liste_appel_doc(self.today, {c: clients[c]}, L.TYPE_URGENCE, cfg=self.cfg)
+        self.assertFalse(doublon["created"], "un seul contact par client dans la journée, même en Urgence")
+        faux = self.liste(clients, [autre], L.TYPE_URGENCE)    # compteur à 0 mais ligne non appelée : laissée
         frappe.db.set_value(DOCTYPE, faux.name, "nb_appels_restant", "0", update_modified=False)
         attendu = sum(V._entier(v) or 0 for n, v in frappe.get_all(DOCTYPE, filters={"docstatus": 0}, fields=["name", "nb_appels_restant"], as_list=True))
         jour = getdate(self.today)

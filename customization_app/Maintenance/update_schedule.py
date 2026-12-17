@@ -35,8 +35,8 @@ Lots 4 et 5 du 26/11/2026 (décisions par défaut du propriétaire, prudentes et
   par son statut) ; le nettoyage ne touche plus aux « Non » (sinon boucle création / annulation) ; pas de devinette
   pour eux ; il ne redevient jamais « Oui » tout seul ; il ne passe plus « À requalifier » ; jamais PASSAGER ;
 - depuis le 17/12/2026, seule la main-d’œuvre livrée solde une visite sur un appareil choisi.
-  Les pièces seules laissent une trace sur la visite ouverte. Un porte-filtre indépendant exige sa propre
-  main-d’œuvre, les accessoires rattachés par le travail n° 85 partagent le calendrier de leur osmoseur.
+  Les pièces seules laissent une trace sur la visite ouverte. Le porte-filtre suit la machine qu’il protège,
+  même sur une fiche séparée. Les accessoires du n° 85 partagent le calendrier de leur osmoseur.
 - un achat antérieur à la naissance d'un échéancier ne le solde pas ; la prolongation passe avant les commandes ;
 - le compte rendu de la nuit est noté dans l'entonnoir des relances (noter("nuit", …)) ;
 - deux nuits simulées de suite sur la copie du 25/11/2026 : la 2e ne crée, n'annule, ne prolonge ni ne marque rien.
@@ -712,10 +712,32 @@ def porte_filtres_de_l_osmoseur(ms, fams, cache=None, jour=None):
 
 
 NOTE_PORTE_FILTRE = "Porte-filtre soldé avec la machine qu’il protège (même échéancier, même date, même commande)."
+NOTE_PF_SEUL = "Porte-filtre soldé avec la machine qu’il protège (échéancier séparé, même date, même commande)."
+
+
+def fiche_porte_filtres_seuls(ms, fams, cache=None):
+    return est_accessoire({_famille_de_la_ligne(ms, i.item_code, fams, cache) for i in ms.items})
+
+
+def _solder_porte_filtres_seuls(vente, parc, fams, cache, stats):
+    """Une visite par fiche exclusivement porte-filtre, après le solde de la machine.
+    Le parc exclut déjà les poses de la commande et les appareils encore à venir.
+    """
+    jour, commande = vente["delivery_date"], vente["sales_order"]
+    par_fiche = {}
+    for i in parc.get("PF", ()):
+        par_fiche.setdefault(i["parent"], set()).add(i["item_code"])
+    for nom, codes in par_fiche.items():
+        ms = frappe.get_doc("Maintenance Schedule", nom, for_update=True)
+        if ms.docstatus != 1 or ms.customer != vente["customer"] or not fiche_porte_filtres_seuls(ms, fams, cache):
+            continue
+        eligibles = {i.item_code for i in ms.items if i.item_code in codes and AP.installe(i, jour)}
+        if eligibles and shift_schedule_for_delivery(ms, jour, commande, "PF", fams, cache, filtres_seuls=eligibles):
+            _compter(stats, "porte_filtres_avec_machine")
 
 
 def shift_schedule_for_delivery(target_ms, delivery_date, sales_order, famille=None, fams=None, cache=None, aujourd_hui=None,
-                                jours_avance=None, stats=None, article=None):
+                                jours_avance=None, stats=None, article=None, filtres_seuls=None):
     """Une seule visite indépendante. Les lignes techniques liées du n° 85
     sont alignées par le hook de l’échéancier. Un ancien appel sans main-d’œuvre
     (jours_avance renseigné) ne peut plus solder une visite.
@@ -730,11 +752,13 @@ def shift_schedule_for_delivery(target_ms, delivery_date, sales_order, famille=N
     famille_de = lambda code: _famille_de_la_ligne(target_ms, code, fams, cache)
     _, lies = ACC.liaison(target_ms, fams, cache)
     autonomes = [r for r in lignes if r.item_code not in lies and (not article or r.item_code == article)]
+    if filtres_seuls is not None:
+        autonomes = [r for r in autonomes if r.item_code in filtres_seuls]
     ref = ligne_a_marquer(autonomes, delivery_date, famille, famille_de, sales_order)
     if ref is None:
         log(f"[UPDATE] {target_ms.name} : rien à marquer pour {sales_order} (famille {famille}) — déjà appliqué ou aucune visite en attente")
         return False
-    marques = [(ref, _realiser(lignes, ref, delivery_date, sales_order), "")]
+    marques = [(ref, _realiser(lignes, ref, delivery_date, sales_order), NOTE_PF_SEUL if filtres_seuls else "")]
     if famille in ACC.OSMOSEURS and len(target_ms.items) > 1:
         machine, filtres = porte_filtres_de_l_osmoseur(target_ms, fams, cache, delivery_date)
         if machine == ref.item_code and filtres:
@@ -1243,6 +1267,10 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
     cibles, controles = AP.repartir(quantites, choix, parc, fams)
     services = AP.services(fams)
     fait, devine = False, False
+    machine_protegee = False
+    # Une affectation propre au porte-filtre (même en attente du bureau)
+    # ou sa visite sur la fiche de la machine prime sur les fiches séparées.
+    pf_traite = any(services.get(s) == "PF" for s in controles)
     for service in sorted(quantites.keys() - controles):
         famille = services[service]
         if service not in cibles:
@@ -1261,16 +1289,26 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
             ms = frappe.get_doc("Maintenance Schedule", echeancier, for_update=True)
             # La main-d’œuvre fixe le prix. La machine choisie détermine la visite et ses accessoires.
             cible = famille_machine(_item(code, cache), fams)
+            if cible == "PF":
+                pf_traite = True
             if (not cible or ms.docstatus != 1 or ms.customer != nom
                     or not any(i.item_code == code and AP.installe(i, jour) for i in ms.items)):
                 controles.add(service)
                 continue
-            if any(r.item_code == code and r.get("custom_sales_order") == commande for r in ms.schedules):
-                continue
-            if shift_schedule_for_delivery(ms, jour, commande, cible, fams, cache, article=code, stats=stats):
+            deja = any(r.item_code == code and r.get("custom_sales_order") == commande for r in ms.schedules)
+            if not deja:
+                if not shift_schedule_for_delivery(ms, jour, commande, cible, fams, cache, article=code, stats=stats):
+                    controles.add(service)
+                    continue
                 fait = True
-            else:
-                controles.add(service)
+                machine_protegee = machine_protegee or pf_protege(cible, fams)
+            # La fiche commune garde la priorité même si la nuit a déjà soldé
+            # sa visite ou s’il ne reste aucune échéance ouverte du porte-filtre.
+            if not pf_traite and cible in ACC.OSMOSEURS and len(ms.items) > 1 and parc.get("PF"):
+                machine, filtres = porte_filtres_de_l_osmoseur(ms, fams, cache, jour)
+                pf_traite = machine == code and bool(filtres)
+    if machine_protegee and not pf_traite:
+        _solder_porte_filtres_seuls(i_sal, parc, fams, cache, stats)
     _suivi_entretien(i_sal, cibles, controles, quantites, stats)
     if fait:
         return "guess" if devine else "update"

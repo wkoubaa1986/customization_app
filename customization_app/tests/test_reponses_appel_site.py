@@ -116,7 +116,7 @@ class _Base(unittest.TestCase):
 
 
 class TestFaitLuiMeme(_Base):
-    def _cas(self, plusieurs=False):
+    def _cas(self, plusieurs=False, avec_cycle=False):
         """Un client réel : un article avec une visite échue non faite et au moins une visite suivante, sur des
         échéanciers dont les visites faites ont date prévue = date réelle (le Server Script « Update Schedule based on
         Real Date » ne bouge alors rien d'autre à l'enregistrement)."""
@@ -136,42 +136,51 @@ class TestFaitLuiMeme(_Base):
             mal = frappe.db.sql("""select count(*) from `tabMaintenance Schedule Detail` x join `tabMaintenance Schedule` ms on ms.name = x.parent
                                    where ms.customer = %s and ms.docstatus = 1 and x.actual_date is not null and x.actual_date <> x.scheduled_date""",
                                 (r.customer,))[0][0]
-            if not mal:
+            if not mal and (not avec_cycle or _cycles(r.customer)):
+                visites = _visites(r.customer, [r.item_code])
+                r.appareils = sorted({(v.parent, v.item_code) for v in visites.values()
+                                      if not LA.visite_faite(v) and v.scheduled_date and getdate(v.scheduled_date) <= self.today})
                 return r
         self.skipTest("aucun client réel dans ce cas")
 
-    def _attendu(self, avant, item):
+    def _confirmer(self, cas, liste, confirmes):
+        ligne = _ligne(cas.customer, LA.FAIT_LUI_MEME, {cas.item_code: cas.premiere}, liste)
+        ligne.échéancier_dentretien = cas.appareils[0][0]
+        ligne.custom_appareils_relance = json.dumps(cas.appareils)
+        ligne.custom_appareils_confirmes = json.dumps(confirmes)
+        self.assertEqual(LA.appareils_confirmes(ligne), confirmes)
+        return ligne
+
+    def _attendu(self, avant, confirmes):
         """L'état attendu des visites, calculé par la règle pure sur une copie."""
         attendu = copy.deepcopy(avant)
-        par_ech = {}
-        for r in attendu.values():
-            if r.item_code == item:
-                par_ech.setdefault(r.parent, []).append(r)
-        for rows in par_ech.values():
+        for paire in confirmes:
+            rows = [r for r in attendu.values() if (r.parent, r.item_code) == paire]
             LA.solder_fait_lui_meme(sorted(rows, key=lambda r: r.idx), self.today)
         return attendu
 
-    def _verifier(self, cas, liste):
+    def _verifier(self, cas, liste, confirmes):
         avant = _visites(cas.customer)
-        attendu = self._attendu(avant, cas.item_code)
-        LA._synchroniser_ligne(_ligne(cas.customer, LA.FAIT_LUI_MEME, {cas.item_code: cas.premiere}, liste), liste)
+        attendu = self._attendu(avant, confirmes)
+        ligne = self._confirmer(cas, liste, confirmes)
+        LA._synchroniser_ligne(ligne, liste)
         apres = _visites(cas.customer)
         for nom, r in attendu.items():
             self.assertEqual([apres[nom][c] for c in COMPARES], [r[c] for c in COMPARES], nom)
         for nom in set(apres) - set(avant):                                     # prolongation éventuelle
             self.assertGreater(getdate(apres[nom].scheduled_date), self.today)
         soldees = [n for n in avant if not avant[n].actual_date and apres[n].actual_date]
-        self.assertTrue(soldees)
+        self.assertCountEqual([(apres[n].parent, apres[n].item_code) for n in soldees], confirmes)
         self.assertTrue(all(str(apres[n].actual_date) == str(self.today) and apres[n].completion_status == "Fully Completed" for n in soldees))
-        self.assertEqual(len({apres[n].parent for n in soldees}), len(soldees))  # une visite par échéancier et par article
-        return avant, apres, soldees
+        return ligne, apres
 
     def test_solde_decale_trace_et_reactive(self):
-        cas = self._cas()
+        cas = self._cas(avec_cycle=True)
         liste = "LIST-TEST-REPONSES-FLM1"
         self._statut(cas.customer, "À requalifier")
-        _avant, apres, soldees = self._verifier(cas, liste)
-        ech = apres[soldees[0]].parent
+        self.assertGreater(_cycles(cas.customer), 0)
+        ligne, apres = self._verifier(cas, liste, cas.appareils[:1])
+        ech = ligne.échéancier_dentretien
         self.assertEqual(_nb_commentaires("Maintenance Schedule", ech, LA.TRACE_FAIT_LUI_MEME, liste), 1)
         self.assertEqual(_nb_commentaires("Customer", cas.customer, LA.TRACE_FAIT_LUI_MEME, liste), 1)       # témoin
         self.assertEqual(frappe.db.get_value("Customer", cas.customer, "custom_statut_relance") or "", "")    # réactivé
@@ -182,36 +191,44 @@ class TestFaitLuiMeme(_Base):
         # IDEMPOTENT : réenregistrer la liste, le jour même puis trois jours plus tard, ne solde ni ne décale rien.
         for jour in (self.today, add_days(self.today, 3)):
             with mock.patch("customization_app.liste_appels.nowdate", return_value=str(jour)):
-                LA._synchroniser_ligne(_ligne(cas.customer, LA.FAIT_LUI_MEME, {cas.item_code: cas.premiere}, liste), liste)
+                LA._synchroniser_ligne(ligne, liste)
             encore = _visites(cas.customer)
             self.assertEqual({n: [r[c] for c in ("scheduled_date", "actual_date", "completion_status")] for n, r in encore.items()},
                              {n: [r[c] for c in ("scheduled_date", "actual_date", "completion_status")] for n, r in apres.items()}, jour)
             self.assertEqual(_nb_commentaires("Maintenance Schedule", ech, LA.TRACE_FAIT_LUI_MEME, liste), 1)
             self.assertEqual(_nb_commentaires("Customer", cas.customer, LA.TRACE_FAIT_LUI_MEME, liste), 1)
 
-    def test_tous_les_echeanciers_du_client_qui_portent_l_article(self):
+    def test_meme_article_seul_le_deuxieme_appareil_est_confirme(self):
         cas = self._cas(plusieurs=True)
-        _avant, _apres, soldees = self._verifier(cas, "LIST-TEST-REPONSES-FLM2")
-        self.assertGreaterEqual(len(soldees), 2)
+        liste = "LIST-TEST-REPONSES-FLM2"
+        self._verifier(cas, liste, [cas.appareils[1]])
+        for i, (ms, _) in enumerate(cas.appareils):
+            self.assertEqual(_nb_commentaires("Maintenance Schedule", ms, LA.TRACE_FAIT_LUI_MEME, liste), int(i == 1))
+
+    def test_meme_article_deux_appareils_confirmes_deux_visites(self):
+        cas = self._cas(plusieurs=True)
+        self._verifier(cas, "LIST-TEST-REPONSES-FLM5", cas.appareils[:2])
 
     def test_rien_d_echu_ni_solde_ni_reactivation(self):
         """Un article sans visite échue : rien n'est soldé, le témoin le dit, et le client « À requalifier » le reste (le
         réactiver sans rien solder, c'est le requalifier la nuit même)."""
         r = frappe.db.sql("""
-            select ms.customer, d.item_code from `tabMaintenance Schedule Detail` d
+            select ms.customer, d.item_code, d.parent from `tabMaintenance Schedule Detail` d
             join `tabMaintenance Schedule` ms on ms.name = d.parent and ms.docstatus = 1
             join tabCustomer c on c.name = ms.customer
             where ifnull(c.custom_statut_relance, '') <> 'Perdu'
-            group by ms.customer, d.item_code
+            group by ms.customer, d.item_code, d.parent
             having sum(d.actual_date is null and ifnull(d.completion_status, '') != 'Fully Completed' and d.scheduled_date <= %s) = 0
                and sum(d.actual_date is null and d.scheduled_date > %s) > 0
             limit 1""", (self.today, self.today), as_dict=True)
         if not r:
             self.skipTest("aucun article sans visite échue")
-        client, item, liste = r[0].customer, r[0].item_code, "LIST-TEST-REPONSES-FLM4"
+        cas, liste = r[0], "LIST-TEST-REPONSES-FLM4"
+        client = cas.customer
+        cas.appareils, cas.premiere = [(cas.parent, cas.item_code)], self.today
         self._statut(client, "À requalifier")
         avant = _visites(client)
-        LA._synchroniser_ligne(_ligne(client, LA.FAIT_LUI_MEME, {item: self.today}, liste), liste)
+        LA._synchroniser_ligne(self._confirmer(cas, liste, cas.appareils), liste)
         apres = _visites(client)
         self.assertEqual({n: [x[c] for c in COMPARES] for n, x in apres.items()}, {n: [x[c] for c in COMPARES] for n, x in avant.items()})
         self.assertTrue(frappe.db.exists("Comment", {"reference_doctype": "Customer", "reference_name": client, "comment_type": "Info",
@@ -226,7 +243,7 @@ class TestFaitLuiMeme(_Base):
         cfg = dict(RC.config(), fait_lui_meme_solde=0)
         avant = _visites(cas.customer)
         with mock.patch.object(RC, "config", return_value=cfg):
-            LA._synchroniser_ligne(_ligne(cas.customer, LA.FAIT_LUI_MEME, {cas.item_code: cas.premiere}, liste), liste)
+            LA._synchroniser_ligne(self._confirmer(cas, liste, cas.appareils[:1]), liste)
         apres = _visites(cas.customer)
         self.assertEqual({n: [r[c] for c in COMPARES] for n, r in apres.items()}, {n: [r[c] for c in COMPARES] for n, r in avant.items()})
         self.assertEqual(_nb_commentaires("Customer", cas.customer, LA.TRACE_FAIT_LUI_MEME, liste), 0)

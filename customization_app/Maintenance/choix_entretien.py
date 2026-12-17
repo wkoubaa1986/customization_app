@@ -2,7 +2,7 @@
 import json
 
 import frappe
-from frappe.utils import escape_html
+from frappe.utils import escape_html, getdate
 
 from customization_app import relances_config as RC
 from customization_app.Maintenance import appareils as AP, update_schedule as U
@@ -78,13 +78,17 @@ def proposer(commande):
     return _preparer(commande).lignes
 
 
-def _verifier_visites(commande, affectations, fams):
+def _verifier_visites(vente, affectations, fams):
     """Une visite commune répète la commande de l’osmoseur sur son accessoire."""
     prevues = {tuple(p) for paires in affectations.values() for p in paires}
     deja = frappe.db.sql("""
-        select parent, item_code from `tabMaintenance Schedule Detail`
-        where custom_sales_order=%s and actual_date is not null""", (commande,))
-    for ms, code in set(deja) - prevues:
+        select parent, item_code, actual_date from `tabMaintenance Schedule Detail`
+        where custom_sales_order=%s and actual_date is not null""", (vente["sales_order"],))
+    jour = getdate(vente["delivery_date"])
+    soldees = {(ms, code) for ms, code, date in deja if getdate(date) == jour} & prevues
+    for ms, code, date in deja:
+        if (ms, code) in prevues:
+            continue
         if any(nom == ms for nom, _ in prevues):
             fiche = frappe.get_doc("Maintenance Schedule", ms)
             machine, lies = AP.ACC.liaison(fiche, fams)
@@ -92,6 +96,14 @@ def _verifier_visites(commande, affectations, fams):
                 continue
             machine, filtres = U.porte_filtres_de_l_osmoseur(fiche, fams)
             if code in filtres and (ms, machine) in prevues:
+                continue
+        # Sur une commande partiellement traitée, la machine doit déjà avoir été
+        # soldée le même jour. Un nouveau choix ne justifie pas une visite antérieure.
+        elif getdate(date) == jour and any(U.pf_protege(U.famille_machine(U._item(c), fams), fams) for _, c in soldees):
+            fiche = frappe.get_doc("Maintenance Schedule", ms)
+            if (fiche.customer == vente["customer"] and fiche.docstatus == 1
+                    and any(i.item_code == code and AP.installe(i, jour) for i in fiche.items)
+                    and U.fiche_porte_filtres_seuls(fiche, fams)):
                 continue
         frappe.throw("Une visite est déjà enregistrée sur un autre appareil. Vérifiez les échéanciers.")
 
@@ -122,7 +134,7 @@ def enregistrer(commande, choix):
                 trace.append(f"{service} · {code} · {ms}")
     # Une visite déjà soldée sur une commande mixte ne peut être réaffectée.
     affectations = {**dossier.retenus, **{s: p for s, p in choix.items() if s not in creations}}
-    _verifier_visites(dossier.so.name, affectations, dossier.fams)
+    _verifier_visites(dossier.vente, affectations, dossier.fams)
     # Seul ce POST sous verrou autorise une fiche type en présence d’autres appareils.
     # Le marqueur du navigateur n’est jamais écrit sur la commande.
     for service, code in creations.items():
