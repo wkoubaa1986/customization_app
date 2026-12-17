@@ -20,6 +20,13 @@ def remise(caisse="A", jour="2026-12-14", **kw):
     return c
 
 
+def comptage(jour=FIN, compte=0, ecart=0, remis=0, statut=None, **kw):
+    return remise(jour=jour, name="C-" + jour, collecte_par=None, collecte_le=None,
+                  docstatus=0 if statut else 1, statut=statut or M.CC.STATUT_VALIDEE,
+                  validation_seule=not statut, especes_comptees=compte, solde_theorique=compte - ecart,
+                  fond_conserve=compte - remis, especes_remises=remis, ecart=ecart, **kw)
+
+
 def paiement(nom, caisse="A", mode="Chèque", **kw):
     return dict(name=nom, saisi_par=caisse, mode=mode, amount=50, **kw)
 
@@ -71,9 +78,8 @@ class TestMaCaisse(unittest.TestCase):
         self.log.assert_not_called()
         return v
 
-    def test_remise_tardive_et_comptage_du_jour_non_collecte(self):
-        self.db.sql.return_value.insert(0, remise(jour=FIN, docstatus=0, collecte_le=None,
-            statut=M.CC.STATUT_A_COLLECTER, fond_conserve=0, especes_remises=105))
+    def test_remise_tardive_avec_fond_garde_et_mouvements_depuis_le_comptage(self):
+        self.db.sql.return_value = [remise(especes_comptees=112.3, especes_remises=100, ecart=2)]
         self.rapport.return_value = {
             "recap": {"par_employe": [{"employe": "A", "par_mode": {"Espèces": 100.234, "Virement": 200}}]},
             "depenses": {"lignes": [
@@ -90,9 +96,50 @@ class TestMaCaisse(unittest.TestCase):
         c, = d["caisses"]
         self.assertEqual(c["collecte_le"], "2026-12-15 09:14")
         self.assertEqual(c["collecteur"], "Collecteur")
+        self.assertEqual((c["comptage"], c["compte"]), ("2026-12-14", None))
+        self.assertEqual(c["ecarts"], [{"date": "2026-12-14", "montant": 2}])
         self.assertEqual((c["fond"], c["recu"], c["apports"], c["depenses"]), (12.3, 100.234, 10, 3.434))
         self.assertEqual(c["especes"], 119.1)
         self.rapport.assert_called_once_with("2026-12-15", FIN, employe="A", sans_detail_ventes=True)
+
+    def test_ecart_negatif_valide_puis_comptage_a_zero_sans_collecte(self):
+        self.db.sql.return_value = [
+            comptage(), comptage("2026-12-11", ecart=-1040),
+            remise(jour="2026-12-03"), comptage("2026-12-02", ecart=12)]
+        c, = self.resume()["caisses"]
+        self.assertEqual((c["comptage"], c["du"], c["au"]), (FIN, FIN, FIN))
+        self.assertEqual((c["compte"], c["especes"]), (0, 0))
+        self.assertEqual(c["ecarts"], [{"date": "2026-12-11", "montant": -1040}])
+        self.rapport.assert_not_called()
+        self.apports.assert_not_called()
+
+    def test_ecart_positif_valide_et_mouvements_du_lendemain_seulement(self):
+        self.db.sql.return_value = [comptage("2026-12-15", compte=55.25, ecart=5.25), remise()]
+        self.rapport.return_value = {
+            "recap": {"par_employe": [{"employe": "A", "par_mode": {"Espèces": 12}}]},
+            "depenses": {"lignes": [dict(mode="Espèces", caisse="A", montant=3.125)]}}
+        self.apports.return_value = [dict(date="2026-12-15", caisse="A", montant=70),
+                                     dict(date=FIN, caisse="A", montant=4)]
+        c, = self.resume()["caisses"]
+        self.assertEqual((c["du"], c["compte"], c["especes"]), (FIN, 55.25, 68.125))
+        self.assertEqual(c["ecarts"], [{"date": "2026-12-15", "montant": 5.25}])
+        self.rapport.assert_called_once_with(FIN, FIN, employe="A", sans_detail_ventes=True)
+
+    def test_comptage_en_attente_avec_ecart_et_deux_enveloppes(self):
+        for statut in M.CC.STATUTS_EN_ATTENTE:
+            with self.subTest(statut=statut):
+                self.db.sql.return_value = [
+                    comptage(compte=105, ecart=-14.1, remis=85, statut=statut),
+                    comptage("2026-12-15", compte=42, remis=30, statut=M.CC.STATUT_A_COLLECTER), remise()]
+                c, = self.resume()["caisses"]
+                self.assertEqual((c["compte"], c["attente"], c["especes"]), (105, 30, 135))
+                self.assertEqual(c["ecarts"], [{"date": FIN, "montant": -14.1}])
+        self.rapport.assert_not_called()
+
+    def test_brouillon_hors_comptage_ignore(self):
+        self.db.sql.return_value = [comptage(compte=100, ecart=50, statut="Brouillon"), remise()]
+        c, = self.resume()["caisses"]
+        self.assertEqual((c["comptage"], c["especes"], c["ecarts"]), ("2026-12-14", 12.3, []))
 
     def test_sans_remise_depuis_la_date_de_depart_propre(self):
         frappe.session.user = "b"
@@ -109,11 +156,11 @@ class TestMaCaisse(unittest.TestCase):
 
     def test_ancienne_enveloppe_en_attente_et_validation_sans_collecte(self):
         self.db.sql.return_value = [
-            remise(jour=FIN, collecte_le=None, validation_seule=1, ecart=-10),
-            remise(), remise(jour="2026-12-13", collecte_le=None, docstatus=0, statut=M.CC.STATUT_ECART,
-                             especes_remises=20)]
+            comptage(compte=2.3, ecart=-10), remise(),
+            comptage("2026-12-13", compte=20, remis=20, statut=M.CC.STATUT_ECART)]
         c, = self.resume()["caisses"]
-        self.assertEqual((c["especes"], c["attente"], c["ecarts"]), (32.3, 20, 1))
+        self.assertEqual((c["especes"], c["attente"]), (22.3, 20))
+        self.assertEqual(c["ecarts"], [{"date": FIN, "montant": -10}])
 
     def test_direction_toutes_triees_meme_periode_un_seul_rapport(self):
         self.toutes.return_value = True
@@ -137,6 +184,51 @@ class TestMaCaisse(unittest.TestCase):
         c, = self.resume()["caisses"]
         self.assertEqual(c["cheques"], {"nb": 1, "total": 100})
         self.assertEqual(c["traites"], {"nb": 1, "total": 50})
+
+    def test_pointage_valide_et_nouvelles_pieces_sans_doublon_chez_le_principal(self):
+        self.toutes.return_value = True
+        self.principal.return_value = ("b", "B")
+        pointage = M.PP.pointer({"Chèque": [50], "Traite": [90]}, {"Chèque": [], "Traite": [80]})
+        dernier = comptage("2026-12-15", pointage_pieces=json.dumps(pointage))
+        self.db.sql.return_value = [dernier, remise()]
+        self.portefeuille.return_value["pieces"] = [
+            papier("manquant", chez_principal=True), papier("ancien", "Traite", 90, chez_principal=True),
+            papier("nouveau", montant=65), papier("autre", "Traite", 120)]
+        self.liens.return_value = {p: {"cloture": dernier.name} for p in ("manquant", "ancien")}
+        self.rapport.return_value = {"anciens": {"paiements": [
+            paiement("nouveau"), paiement("autre", mode="Traite bancaire LC")]}}
+        a, b = self.resume()["caisses"]
+        self.assertEqual(a["caisse"], "A")
+        self.assertEqual(a["cheques"], {"nb": 1, "total": 65})
+        self.assertEqual(a["traites"], {"nb": 2, "total": 200})
+        self.assertEqual((b["cheques"]["nb"], b["traites"]["nb"]), (0, 0))
+
+    def test_pointage_en_attente_depot_et_ancienne_enveloppe_sans_pointage(self):
+        pointage = M.PP.pointer({"Chèque": [50, 50]}, {"Chèque": [50, 50], "Traite": [85]})
+        hier = comptage("2026-12-15", statut=M.CC.STATUT_A_COLLECTER, pointage_pieces=json.dumps(pointage))
+        avant = comptage("2026-12-14", statut=M.CC.STATUT_ECART)
+        self.db.sql.return_value = [hier, avant]
+        self.portefeuille.return_value["pieces"] = [
+            papier("garde"), papier("depose", depose_le=FIN), papier("vieille", "Traite", 30)]
+        self.liens.return_value = {"garde": {"cloture": hier.name}, "depose": {"cloture": hier.name},
+                                   "vieille": {"cloture": avant.name}}
+        c, = self.resume()["caisses"]
+        self.assertEqual(c["cheques"], {"nb": 1, "total": 50})
+        self.assertEqual(c["traites"], {"nb": 2, "total": 115})
+
+    def test_tiroir_garde_le_solde_et_le_portefeuille_actuels(self):
+        self.toutes.return_value = True
+        self.principal.return_value = ("a", "A")
+        pointage = M.PP.pointer({"Traite": [90]}, {"Traite": [90]})
+        self.db.sql.return_value = [comptage(compte=998, ecart=20, pointage_pieces=json.dumps(pointage))]
+        self.portefeuille.return_value["pieces"] = [
+            papier("depose", "Traite", 90, chez_principal=True, depose_le=FIN),
+            papier("reste", montant=15, chez_principal=True)]
+        a, _ = self.resume()["caisses"]
+        self.assertTrue(a["tiroir"])
+        self.assertEqual(a["ecarts"], [])
+        self.tiroir.assert_called_once()
+        self.assertEqual((a["especes"], a["cheques"]["total"], a["traites"]["nb"]), (150.25, 15, 0))
 
     def test_tiroir_papiers_gardes_et_remis_separes_sans_doublon(self):
         self.toutes.return_value = True
@@ -177,6 +269,16 @@ class TestMaCaisse(unittest.TestCase):
         c, = self.resume()["caisses"]
         self.assertEqual(c["cheques"], {"nb": 1, "total": 50})
         self.assertFalse(self.rapport.call_args.kwargs["sans_detail_ventes"])
+
+    def test_sous_traitant_pieces_pointees_encore_en_attente_et_nouvelles(self):
+        self.sous_traitants.return_value = {"A"}
+        pointage = M.PP.pointer({}, {"Chèque": [110], "Traite": [70]})
+        self.db.sql.return_value = [comptage("2026-12-15", statut=M.CC.STATUT_A_COLLECTER,
+                                              pointage_pieces=json.dumps(pointage))]
+        self.rapport.return_value = {"anciens": {"paiements": [paiement("ch")]}}
+        c, = self.resume()["caisses"]
+        self.assertEqual(c["cheques"], {"nb": 2, "total": 160})
+        self.assertEqual(c["traites"], {"nb": 1, "total": 70})
 
     def test_sans_date_de_depart_une_remise_existante_reste_valable(self):
         with patch.object(M.CC, "config", return_value={}):

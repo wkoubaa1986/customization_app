@@ -86,20 +86,30 @@
     function detail(c, i, seule) {
         const ligne = (texte, valeur) =>
             `<div class="aw-mc-montant"><span>${texte}</span><b>${montant(valeur)}</b></div>`;
-        const depuis = c.collecte_le
-            ? `Depuis la remise du ${date(c.collecte_le)} à ${esc(c.collecte_le.slice(11))}${c.collecteur ? " à " + esc(c.collecteur) : ""}`
-            : `Depuis le ${date(c.du)} · Aucune remise enregistrée`;
-        const mouvements = [`Reçu ${montant(c.recu)}`, `dépenses ${montant(c.depenses)}`];
-        if (c.apports) mouvements.push(`apports ${montant(c.apports)}`);
-        if (!c.tiroir) mouvements.push(`fond gardé ${montant(c.fond)}`);
-        if (c.attente) mouvements.push(`remise antérieure en attente ${montant(c.attente)}`);
+        const depuis = c.comptage ? `Dernier comptage du ${date(c.comptage)}` : `Depuis le ${date(c.du)} · Aucun comptage`;
+        const remise = c.collecte_le
+            ? `Dernière remise le ${date(c.collecte_le)} à ${esc(c.collecte_le.slice(11))}${c.collecteur ? " à " + esc(c.collecteur) : ""}`
+            : "Aucune remise enregistrée";
+        const mouvements = [];
+        if (!c.tiroir && c.comptage) {
+            mouvements.push(c.compte == null ? `Fond gardé ${montant(c.fond)}` : `Compté ${montant(c.compte)}`);
+        }
+        if (c.attente) mouvements.push(`remises antérieures en attente ${montant(c.attente)}`);
+        if (c.comptage !== c.au) {
+            mouvements.push(`Reçu ${montant(c.recu)}`, `dépenses ${montant(c.depenses)}`);
+            if (c.apports) mouvements.push(`apports ${montant(c.apports)}`);
+        }
+        const ecarts = !c.tiroir && Array.isArray(c.ecarts) ? c.ecarts.map(e =>
+            `<div>Écart ${e.montant < 0 ? "−" : "+"}${montant(Math.abs(e.montant))} au comptage du ${date(e.date)}</div>`
+        ).join("") : "";
         const contenu = `<div class="aw-mc-detail">
             ${seule ? `<h5>${esc(c.caisse)}</h5>` : ""}
             <small>${depuis}</small>
+            <small>${remise}</small>
             ${ligne(c.tiroir ? "Espèces du tiroir principal" : "Espèces en main", c.especes)}
-            ${c.tiroir ? "<small>Solde du tiroir après collectes et versements. Activité propre de la caisse depuis la remise</small>" : ""}
-            <small>${mouvements.join(" · ")}</small>
-            ${!c.tiroir && c.ecarts ? '<div class="aw-mc-alerte">Un comptage diffère du solde théorique. Vérifiez la caisse journalière.</div>' : ""}
+            ${c.tiroir ? "<small>Solde du tiroir après collectes et versements.</small>" : ""}
+            ${mouvements.length ? `<small>${c.tiroir ? "Activité propre de la caisse · " : ""}${mouvements.join(" · ")}</small>` : ""}
+            ${ecarts ? `<div class="aw-mc-alerte">${ecarts}</div>` : ""}
             ${papiers.map(([cle, libelle]) => c[cle].nb ? ligne(`${libelle} en main (${c[cle].nb})`, c[cle].total) : "").join("")}
             <a class="btn btn-primary" href="/app/caisse-journaliere" data-ouvrir-mc="${i}">${seule ? "Ouvrir ma caisse" : "Ouvrir cette caisse"}</a>
         </div>`;
@@ -115,7 +125,7 @@
         const alertes = data.a_verifier.map(p =>
             `<div>${esc(p.name)} · ${esc(p.mode)} · <b>${montant(p.amount)}</b> · ${esc(p.motif)}</div>`).join("");
         d.fields_dict.contenu.$wrapper.html(`
-            <p class="text-muted">Solde théorique en main · ${date(data.caisses[0].au)}</p>
+            <p class="text-muted">En main au ${date(data.caisses[0].au)}</p>
             ${alertes ? `<div class="aw-mc-alerte"><b>À vérifier · hors des caisses</b>${alertes}</div>` : ""}
             ${data.caisses.map((c, i) => detail(c, i, data.restreint)).join("")}
         `).on("click", "[data-ouvrir-mc]", (e) => {

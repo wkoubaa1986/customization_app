@@ -46,7 +46,7 @@ def extend_bootinfo(bootinfo):
 
 
 def _periodes(noms, cfg, jour):
-    """La remise emporte les journées jusqu'au comptage, même si elle est signée le lendemain."""
+    """Même comptage que l'ouverture du lendemain. Une collecte peut être signée bien plus tard."""
     departs = {n: CC.plancher_report(jour, CC.date_depart_pour(n, cfg)) for n in noms}
     plancher = min(d or getdate("1900-01-01") for d in departs.values())
     lignes = frappe.db.sql(
@@ -57,31 +57,43 @@ def _periodes(noms, cfg, jour):
                   detail_cheques_remis, detail_traites_remis
            FROM `tabCloture Caisse`
            WHERE caisse IN %s AND date_cloture BETWEEN %s AND %s AND docstatus < 2
-             AND (collecte_le IS NOT NULL OR docstatus = 0 OR ecart != 0)
-           ORDER BY date_cloture DESC, collecte_le DESC, creation DESC""",
+           ORDER BY date_cloture DESC, docstatus DESC, creation DESC""",
         (tuple(noms), plancher, jour), as_dict=True)
-    periodes = {n: {"debut": d or jour, "remise": None, "attente": [], "ecarts": 0} for n, d in departs.items()}
+    periodes = {n: {"debut": d or jour, "comptage": None, "remise": None, "en_main": [], "ecarts": []}
+                for n, d in departs.items()}
     for c in lignes:
         if departs[c.caisse] and getdate(c.date_cloture) < departs[c.caisse]:
             continue
+        if c.docstatus == 0 and c.statut not in CC.STATUTS_EN_ATTENTE:
+            continue
         p = periodes[c.caisse]
-        if c.docstatus == 1 and c.collecte_le and not p["remise"]:
-            p["remise"] = c
+        collecte = c.docstatus == 1 and bool(c.collecte_le)
+        if not p["comptage"]:
+            p["comptage"] = c
             p["debut"] = getdate(add_days(c.date_cloture, 1))
-        elif not c.collecte_le and (c.docstatus == 1 or c.statut in CC.STATUTS_EN_ATTENTE):
-            if not p["remise"] and flt(c.ecart, 3):
-                p["ecarts"] += 1
-            if c.docstatus == 0:
-                p["attente"].append(c)
+        # Le dernier comptage sans collecte et les enveloppes antérieures non collectées.
+        if c.docstatus == 0 or (c is p["comptage"] and not collecte):
+            p["en_main"].append(c)
+        # Garder l'explication même si un comptage à zéro a suivi l'écart.
+        if not p["remise"]:
+            if flt(c.ecart, 3):
+                p["ecarts"].append({"date": str(c.date_cloture), "montant": flt(c.ecart, 3)})
+            if collecte:
+                p["remise"] = c
     return periodes
 
 
 def _especes(nom, periode, data, apports, jour):
-    remise, debut = periode["remise"], periode["debut"]
-    fond = AL.fond_de(remise) if remise else 0
-    # Si deux enveloppes ont été collectées dans le désordre, la plus ancienne
-    # n'entre ni dans le fond conservé, ni dans le rapport qui suit la remise.
-    attente = sum(flt(c.especes_remises) for c in periode["attente"] if getdate(c.date_cloture) < debut)
+    dernier, remise, debut = periode["comptage"], periode["remise"], periode["debut"]
+    fond = AL.fond_de(dernier) if dernier else 0
+    compte = None
+    if dernier and dernier is not remise:
+        # L'enveloppe de ce comptage est encore comprise dans les espèces comptées.
+        compte = (flt(dernier.especes_comptees, 3) if dernier.especes_comptees is not None
+                  else flt(fond + flt(dernier.especes_remises), 3))
+    # Les ouvertures successives ne reprennent que le fond. Les enveloppes antérieures
+    # non collectées restent donc à ajouter, même en cas de collecte dans le désordre.
+    attente = sum(flt(c.especes_remises) for c in periode["en_main"] if c is not dernier)
     recu = next((flt(e["par_mode"].get("Espèces")) for e in data.get("recap", {}).get("par_employe", [])
                  if e["employe"] == nom), 0)
     depenses = sum(flt(l["montant"]) for l in data.get("depenses", {}).get("lignes", [])
@@ -90,11 +102,12 @@ def _especes(nom, periode, data, apports, jour):
     collecteur = remise.collecte_par if remise else None
     return {
         "caisse": nom, "du": str(min(debut, jour)), "au": str(jour),
+        "comptage": str(dernier.date_cloture) if dernier else None, "compte": compte,
         "collecte_le": str(remise.collecte_le)[:16] if remise else None,
         "collecteur": frappe.db.get_value("User", collecteur, "full_name") if collecteur else None,
         "fond": fond, "attente": flt(attente, 3), "recu": flt(recu, 3), "ecarts": periode["ecarts"],
         "apports": flt(apport, 3), "depenses": flt(depenses, 3),
-        "especes": flt(fond + attente + recu + apport - depenses, 3),
+        "especes": flt((compte if compte is not None else fond) + attente + recu + apport - depenses, 3),
     }
 
 
@@ -121,25 +134,49 @@ def _gardes(remise, type_piece, montants):
     return list((Counter(montants) & Counter(reste)).elements())
 
 
-def _papiers(periodes, prises, principal, jour, cfg):
-    """Le portefeuille enlève les dépôts. La prise du rapport prime sur l'auteur de la pièce."""
-    pieces = [p for p in AL._portefeuille(jour, cfg)["pieces"] if not p["depose_le"] and not p["sans_caisse"]]
+def _pieces_pointees(comptage, liees, deposees, cles):
+    """Un dépôt retire une seule occurrence du montant, y compris pour deux chèques égaux."""
+    pointage = PP.lire(comptage.pointage_pieces) or {}
+    depots = PP.par_piece(deposees, cles)
+    montants = PP.par_piece(liees, cles)
+    for cle in montants:
+        # Une liste vide signifie zéro pointé. Sans détail historique, conserver les paiements liés.
+        declarees = (pointage.get(cle) or {}).get("declarees")
+        if declarees is not None:
+            montants[cle] = PP.comparer(declarees, depots[cle])["manquantes"]
+    return montants
+
+
+def _papiers(periodes, prises, principal, jour, cfg, comptes_propres):
+    """Les pièces pointées encore en main, puis celles du rapport depuis le comptage."""
+    pieces = [p for p in AL._portefeuille(jour, cfg)["pieces"] if not p["sans_caisse"]]
     liens = CP.liens([p["name"] for p in pieces])
     cles = PP._cles_aramex([p["name"] for p in pieces if "Aramex" in p["numero"]])
     par_caisse, a_la_remise = defaultdict(list), defaultdict(list)
-    attentes = {c.name: nom for nom, p in periodes.items() for c in p["attente"]}
+    # Le principal pointe tout son portefeuille. Pour les autres, chaque enveloppe
+    # en attente est distincte, et une validation seule ne transfère aucune pièce.
+    pointages = {c.name: c for nom, p in periodes.items() if nom != principal for c in p["en_main"]}
+    liees, deposees = defaultdict(list), defaultdict(list)
     remises = {p["remise"].name: nom for nom, p in periodes.items() if p["remise"]}
     for piece in pieces:
         nom = piece["name"]
         cloture = liens.get(nom, {}).get("cloture")
-        if cloture in remises and remises[cloture] != principal:
+        if cloture in pointages:
+            (deposees if piece["depose_le"] else liees)[cloture].append(piece)
+        elif piece["depose_le"]:
+            continue
+        elif cloture in remises and remises[cloture] != principal:
             a_la_remise[remises[cloture]].append(piece)
-        elif nom in prises or cloture in attentes:
-            par_caisse[prises.get(nom) or attentes[cloture]].append(piece)
+        elif nom in prises:
+            par_caisse[prises[nom]].append(piece)
         elif piece["chez_principal"] and principal:
             par_caisse[principal].append(piece)
 
     montants = {n: PP.par_piece(par_caisse[n], cles) for n in periodes}
+    montants.update(comptes_propres)
+    for ref, c in pointages.items():
+        for cle, valeurs in _pieces_pointees(c, liees[ref], deposees[ref], cles).items():
+            montants[c.caisse][cle].extend(valeurs)
     for caisse, lignes in a_la_remise.items():
         for cle, valeurs in PP.par_piece(lignes, cles).items():
             gardes = _gardes(periodes[caisse]["remise"], cle, valeurs)
@@ -169,14 +206,14 @@ def _calcul(restreint, noms, jour):
         premier = min(premier, getdate(cfg.get("date_depart") or jour))
     apports = AL.apports(premier, jour) if premier <= jour else []
     lignes, verifier, prises, comptes_propres = {}, {}, {}, {}
-    # Un rapport par période distincte, y compris les comptages en attente figés par caisse_paiements.
+    # Un rapport par période distincte, à partir du lendemain du dernier comptage.
     for debut, caisses in groupes.items():
         data = lire_rapport(str(debut), str(jour), employe=caisses[0] if restreint else "") if debut <= jour else {}
         for nom in caisses:
             lignes[nom] = _especes(nom, periodes[nom], data, apports, jour)
             if nom in sous_traitants:
                 # Sur son compte propre jusqu'au transfert vers le portefeuille à la collecte.
-                comptes_propres[nom] = CL.pieces_attendues(data, nom)
+                comptes_propres[nom] = PP.attendu_pour(nom, {"data": data})
                 continue
             for p in CP.pris_par(data, nom):
                 if p["mode"] in PP.MODE_DU_TYPE.values():
@@ -190,10 +227,8 @@ def _calcul(restreint, noms, jour):
     if principal:
         employes = AL._employes(jour, cfg, apports, lire_rapport=lire_rapport)
         tiroir = CT.etat_tiroir(cfg, jour, employes=employes)
-        lignes[principal]["especes"] = tiroir["attendu"]
-        lignes[principal]["tiroir"] = True
-    papiers = _papiers(periodes, prises, principal, jour, cfg)
-    papiers.update(comptes_propres)
+        lignes[principal].update(especes=tiroir["attendu"], tiroir=True, ecarts=[], compte=None)
+    papiers = _papiers(periodes, prises, principal, jour, cfg, comptes_propres)
     for nom, ligne in lignes.items():
         ligne.update(cheques=papiers[nom]["Chèque"], traites=papiers[nom]["Traite"])
 
@@ -215,7 +250,7 @@ def resume():
         restreint, noms = _perimetre(jour)
         if not noms:
             return None
-        cle = f"ma_caisse|{frappe.session.user}|{jour}|{restreint}|{CL._est_direction()}|{noms!r}"
+        cle = f"ma_caisse|comptage|{frappe.session.user}|{jour}|{restreint}|{CL._est_direction()}|{noms!r}"
         cache = frappe.cache()
         resultat = cache.get_value(cle)
         if resultat is None:

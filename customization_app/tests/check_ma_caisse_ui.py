@@ -42,10 +42,12 @@ window.temps = Date.now();
 Date.now = () => temps;
 window.plein = {
     caisse: "Caisse de démonstration", du: "2026-12-15", au: "2026-12-16", collecte_le: "2026-12-15 08:52",
+    comptage: "2026-12-14", compte: null, ecarts: [],
     collecteur: "Responsable", fond: 25, recu: 605.5, apports: 50, depenses: 45.5, especes: 635,
     cheques: {nb: 3, total: 2190.5}, traites: {nb: 1, total: 500}
 };
-window.vide = {...plein, collecte_le: null, caisse: "Autre caisse", especes: 0, fond: 0,
+window.vide = {...plein, du: "2026-12-16", comptage: "2026-12-16", compte: 0,
+    ecarts: [{date: "2026-12-11", montant: -1040}], collecte_le: null, caisse: "Autre caisse", especes: 0, fond: 0,
     recu: 0, apports: 0, depenses: 0, cheques: {nb: 0, total: 0}, traites: {nb: 0, total: 0}};
 window.jeu = {restreint: true, caisses: [plein], a_verifier: []};
 window.direction = {restreint: false, caisses: [plein, {...vide, caisse: "Caisse <test>"}],
@@ -201,7 +203,9 @@ def verifier(navigateur, largeur):
     toucher = page.tap if mobile else page.click
     toucher(BOUTON)
     controle(page, largeur, "detail", ".aw-mc-detail")
-    assert "15/12/2026 à 08:52 à Responsable" in page.locator(".aw-mc-detail").inner_text()
+    detail = page.locator(".aw-mc-detail").inner_text()
+    assert "Dernier comptage du 14/12/2026" in detail and "Fond gardé 25,000" in detail
+    assert "15/12/2026 à 08:52 à Responsable" in detail
     page.click("[data-ouvrir-mc]")
     assert page.evaluate("destination") == "caisse-journaliere"
     assert page.evaluate("frappe.route_options") == {"voir_caisse": "Caisse de démonstration",
@@ -227,12 +231,19 @@ def verifier(navigateur, largeur):
     page.locator("summary").first.click()
     controle(page, largeur, "direction", ".aw-mc-card[open]")
     assert "rien en main" in page.locator("summary").last.inner_text()
-    assert "<inconnue>" in page.locator(".aw-mc-alerte").inner_text()
+    assert "<inconnue>" in page.locator(".aw-mc-alerte").first.inner_text()
     assert page.locator("test, inconnue").count() == 0
     page.click(".aw-mc-card[open] [data-ouvrir-mc]")
 
     page.evaluate("jeu = {restreint:true, caisses:[vide], a_verifier:[]}; allerPage('/app', 60000)")
-    assert "rien en main" in page.locator(BOUTON).get_attribute("aria-label")
+    etiquette = page.locator(BOUTON).get_attribute("aria-label")
+    assert "rien en main" in etiquette and "040" not in etiquette and "Écart" not in etiquette
+    toucher(BOUTON)
+    controle(page, largeur, "ecart", ".aw-mc-detail")
+    detail = page.locator(".aw-mc-detail").inner_text().replace("\u202f", " ")
+    assert "Compté 0,000" in detail and "Dernier comptage du 16/12/2026" in detail
+    assert "Écart −1 040,000 DT au comptage du 11/12/2026" in detail
+    page.click("[data-ouvrir-mc]")
     page.evaluate("jeu.caisses = [{...vide, especes:12}]; allerPage('/app', 60000)")
     assert "Chèques" not in page.locator(BOUTON).get_attribute("aria-label")
     page.evaluate("panne = true; allerPage('/app', 60000); void maJournee_ouvrir()")
