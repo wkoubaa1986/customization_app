@@ -46,7 +46,8 @@ from frappe.utils import add_days, cint, getdate, nowdate
 from customization_app import partenaire_clients, relances_config as RC
 # Lot 5.1 (26/11/2026) : une visite échue « couverte » par un appel plus récent sur le même article ne ramène plus le client
 # (marquer toutes les vieilles visites aurait gonflé la lassitude de 64 clients — voir liste_appels).
-from customization_app.liste_appels import SQL_VISITE_NON_COUVERTE
+from customization_app.liste_appels import SQL_VISITE_NON_COUVERTE, appareils_ligne
+from customization_app.Maintenance import accessoires as ACC, contacts
 from customization_app.utils.run_safely import run_safely
 
 DOCTYPE = "Liste Appelle Entretien"
@@ -257,7 +258,7 @@ def echeances_a_appeler(today, cfg=None, stats=None):
     # 02/11/2026 : la marque `custom_appelle` manquait sur plus de la moitié des appels (date de visite non retrouvée),
     # et la règle des `jours_entre_deux_appels` ne voyait rien : des clients « Fait lui-même » rappelés trois fois en un
     # mois. Les listes validées font foi aussi : le dernier appel = le plus récent des deux.
-    for c, d in frappe.db.sql("""select a.client, max(l.date) from `tabAppelle Client` a join `tabListe Appelle Entretien` l on l.name = a.parent
+    for c, d in frappe.db.sql("""select a.client, max(coalesce(date(a.custom_tentative_le), l.date)) from `tabAppelle Client` a join `tabListe Appelle Entretien` l on l.name = a.parent
                                  where l.docstatus = 1 and a.a_été_appelé = 1 and a.client in %s group by a.client""", (noms,)):
         if d and (not clients[c].get("dernier_appel") or getdate(d) > getdate(clients[c]["dernier_appel"])):
             clients[c]["dernier_appel"] = d
@@ -391,6 +392,8 @@ def _create_liste_appel_doc(today, clients, type_liste, related_tache=None, cfg=
     """Une liste à partir de {customer: {echeanciers, secteurs, premiere, nb_appels}} : UNE ligne par client, triée par nombre
     d'appels puis secteur (numérique) puis ancienneté de l'échéance, plafonnée (réglage) avec le reste annoncé dans le titre."""
     cfg = cfg or RC.config()
+    indisponibles = contacts.occupes(today, pour_sms=True)
+    clients = {c: v for c, v in clients.items() if c not in indisponibles}
     if not clients:
         return {"created": False, "type": type_liste, "count_clients": 0, "name": None}
     fams, cache_items = RC.familles(), {}
@@ -412,7 +415,10 @@ def _create_liste_appel_doc(today, clients, type_liste, related_tache=None, cfg=
                 if f:
                     familles.add(f)
         principal = min(c["echeanciers"], key=lambda ms: min(c["echeanciers"][ms].values()))
+        appareils = [(ms, code) for ms, codes in c["echeanciers"].items() for code in codes]
+        appareils.sort(key=lambda pair: (pair[0] != principal, c["echeanciers"][pair[0]][pair[1]], pair))
         doc.append("clients", {
+            "custom_appareils_relance": json.dumps(appareils),
             "client": customer, "échéancier_dentretien": principal, "telephone": client.custom_liste_telephone,
             "intéressé_par_le_service_dentretien": client.custom_intéressé_par_le_service_entretien,
             "intéressé_par_le_service_de_relance": client.custom_envoi_sms, "adresse": _adresses(customer),
@@ -427,6 +433,7 @@ def _create_liste_appel_doc(today, clients, type_liste, related_tache=None, cfg=
     doc.titre = ("%s!!! %s" if type_liste == TYPE_URGENCE else "%s %s") % (type_liste, today) + (" (+%d en attente)" % en_attente if en_attente else "")
     doc.flags.ignore_permissions = True
     doc.insert()
+    _solder_rappels([l.client for l in doc.clients], today)
     log(f"[CREATE {type_liste}] {doc.name} : {len(retenus)} client(s), {en_attente} en attente")
     return {"created": True, "type": type_liste, "count_clients": len(retenus), "en_attente": en_attente, "name": doc.name}
 
@@ -472,21 +479,38 @@ def _generate_second_call_list(today, rdv_clients, cfg=None):
     if not sources and not reprises:
         return {"created": False, "count_clients": 0}
     exclus = clients_exclus_du_2e_appel(cfg)
+    indisponibles = contacts.occupes(today, pour_sms=True)
     lots = {"secteurs": {}, "zone": {}}
+    retenus, transmis = {}, []
     traitees = []
     a_lire = [(src.name, src.type_liste, {"resume_appel": NE_REPOND_PAS, "a_été_appelé": 1}) for src in sources]
     a_lire += [(nom, TYPE_RELANCE, {"a_été_appelé": 0}) for nom in reprises]
     for nom_src, type_src, filtre in a_lire:
         try:
             lignes = frappe.get_all("Appelle Client", filters=dict(filtre, parent=nom_src, parenttype=DOCTYPE), fields=["*"], order_by="idx")
+            differer = False
             for l in lignes:
+                if l.get("custom_transmis"):
+                    continue
                 if not l.client or l.client in rdv_clients or l.client in exclus or not l.échéancier_dentretien:
                     continue
                 if not _toujours_a_appeler(l.client, l.échéancier_dentretien, today):
                     continue
+                if l.client in indisponibles:
+                    differer = True
+                    continue
+                # Deux anciennes séries peuvent arriver le même jour. Même appareil,
+                # même appel. Une autre machine garde sa tentative pour la suite.
+                appareils = set(appareils_ligne(l)) or {(l.échéancier_dentretien, None)}
+                if l.client in retenus and not appareils.issubset(retenus[l.client]):
+                    differer = True
+                    continue
+                transmis.append(l.name)
+                retenus[l.client] = appareils
                 lot = lots["zone" if (type_src == TYPE_ZONE or (l.secteur or "").startswith("Zone partenaire")) else "secteurs"]
                 lot.setdefault(l.client, l)             # un client une fois, sa première ligne
-            traitees.append(nom_src)
+            if not differer:
+                traitees.append(nom_src)
         except Exception:
             frappe.log_error(frappe.get_traceback(), f"2e appel — liste source {nom_src}")
             RC.alerter("[ERPNext] Listes d’appels : liste source %s en erreur au 2e appel" % nom_src,
@@ -500,7 +524,7 @@ def _generate_second_call_list(today, rdv_clients, cfg=None):
         cases = cases_actuelles_des_clients(list(lot))
         for l in lot.values():
             ligne = {k: l.get(k) for k in ("client", "échéancier_dentretien", "telephone", "intéressé_par_le_service_dentretien",
-                                           "intéressé_par_le_service_de_relance", "info", "secteur", "adresse", "detail_articles")}
+                                           "intéressé_par_le_service_de_relance", "info", "secteur", "adresse", "detail_articles", "custom_appareils_relance")}
             # Les deux cases suivent la fiche client d'AUJOURD'HUI, pas la ligne du 1er appel : un client passé Non entre les
             # deux appels redevenait « Oui » si l'opératrice enregistrait la ligne sans y toucher (26/11/2026).
             ligne.update({k: v for k, v in cases.get(l.client, {}).items() if v})
@@ -510,9 +534,13 @@ def _generate_second_call_list(today, rdv_clients, cfg=None):
         doc.titre = f"{TYPE_RELANCE} {today}" + (" zone partenaire" if cle == "zone" else "")
         doc.flags.ignore_permissions = True
         doc.insert()
+        _solder_rappels(list(lot), today)
         resultats.append({"name": doc.name, "count_clients": len(lot)})
         log(f"[2e APPEL] {doc.name} : {len(lot)} client(s) ({cle})")
     # Marquage des sources APRÈS création (et seulement celles lues sans erreur), sans re-valider de vieilles listes.
+    # Un SMS peut différer une seule ligne. Ne pas rejouer ses voisines demain.
+    if transmis:
+        frappe.db.sql("update `tabAppelle Client` set custom_transmis=1 where name in %s", (tuple(transmis),))
     for name in traitees:
         frappe.db.set_value(DOCTYPE, name, "liste_2iéme_relance", 1, update_modified=False)
     if reprises:
@@ -609,15 +637,13 @@ def _generate_normal_urgence_list(today, rdv_clients, create_normal=True, create
             derriere, dedans = _noter_bloque(bloques, bloques_clients, deja_en_brouillon, TYPE_ZONE, zone)
             precision = f" : {derriere} derrière le brouillon, {dedans} déjà dedans"
         log(f"[ZONE PARTENAIRE] {len(zone)} client(s) en attente (brouillon existant ou génération non demandée){precision}")
-    rappels = RC.clients_reportes_echus(today, statut="") - set(normal) - set(zone) - set(urgence)
+    rappels = RC.clients_reportes_echus(today, statut="") - exclus - rdv_clients - set(normal) - set(zone) - set(urgence) - set(hors)
     if rappels:
         normal.update(_clients_depuis_visites_echues(rappels, today))
         log(f"[RAPPEL] {len(rappels)} client(s) « rappeler plus tard » à échéance repris dans la liste Normal")
     results["rappels"] = len(rappels)
     if create_normal and normal and (ignore_draft_normal or not has_draft_of_type(TYPE_NORMAL)):
         results["normal"] = _create_liste_appel_doc(today, normal, TYPE_NORMAL, cfg=cfg)
-        if results["normal"].get("created"):
-            _solder_rappels(rappels, today)
     elif normal:
         precision = ""
         if not ignore_draft_normal and has_draft_of_type(TYPE_NORMAL):
@@ -625,7 +651,7 @@ def _generate_normal_urgence_list(today, rdv_clients, create_normal=True, create
             precision = f" : {derriere} derrière le brouillon, {dedans} déjà dedans"
         log(f"[NORMAL] {len(normal)} client(s) en attente (brouillon existant ou génération non demandée){precision}")
     if create_normal and (ignore_draft_normal or not has_draft_of_type(TYPE_REQUALIFICATION)):
-        results["requalification"] = _generate_requalification_list(today, cfg)
+        results["requalification"] = _generate_requalification_list(today, cfg, rdv_clients)
     if create_hors and hors and (ignore_draft_normal or not has_draft_of_type(TYPE_HORS_SECTEUR)):
         results["hors_secteur"] = _create_liste_appel_doc(today, hors, TYPE_HORS_SECTEUR, cfg=cfg)
     elif hors:
@@ -662,13 +688,18 @@ def _clients_depuis_visites_echues(noms, today) -> dict:
     noms = tuple(noms)
     if not noms:
         return {}
-    clients = {}
+    clients, lies = {}, {}
     for r in frappe.db.sql("""select ms.customer, d.parent, d.item_code, min(d.scheduled_date) premiere,
                                      (select group_concat(distinct a.custom_secteur separator ', ') from `tabDynamic Link` dl join `tabAddress` a on a.name = dl.parent
                                        where dl.parenttype = 'Address' and dl.link_doctype = 'Customer' and dl.link_name = ms.customer) secteurs
                               from `tabMaintenance Schedule Detail` d join `tabMaintenance Schedule` ms on ms.name = d.parent and ms.docstatus = 1
                               where ms.customer in %s and d.actual_date is null and d.scheduled_date < %s group by ms.customer, d.parent, d.item_code""",
                            (noms, getdate(today)), as_dict=True):
+        if r.item_code in ACC.ACCESSOIRES:
+            if r.parent not in lies:
+                lies[r.parent] = ACC.liaison(frappe.get_doc("Maintenance Schedule", r.parent))[1]
+            if r.item_code in lies[r.parent]:
+                continue
         c = clients.setdefault(r.customer, {"echeanciers": {}, "secteurs": r.secteurs or "", "premiere": None, "nb_appels": 0})
         c["echeanciers"].setdefault(r.parent, {})[r.item_code] = getdate(r.premiere)
         c["premiere"] = getdate(r.premiere) if c["premiere"] is None or getdate(r.premiere) < c["premiere"] else c["premiere"]
@@ -683,22 +714,47 @@ def _solder_rappels(noms, today):
                       (noms, getdate(today)))
 
 
-def _generate_requalification_list(today, cfg=None):
+def series_ouvertes(noms):
+    """Du brouillon du premier appel jusqu’au second, y compris les lignes à reprendre."""
+    if not noms:
+        return set()
+    lignes = frappe.db.sql("""
+        select a.client, a.échéancier_dentretien, a.detail_articles, a.custom_appareils_relance
+        from `tabAppelle Client` a join `tabListe Appelle Entretien` l on l.name=a.parent
+        where a.client in %s and (l.docstatus=0 or
+            (l.docstatus=1 and ifnull(l.liste_2iéme_relance,0)=0 and ifnull(a.custom_transmis,0)=0
+             and ((l.type_liste=%s and ifnull(a.a_été_appelé,0)=0) or
+                  (l.type_liste not in %s and a.a_été_appelé=1 and a.resume_appel=%s))))""",
+        (tuple(noms), TYPE_RELANCE, (TYPE_RELANCE, TYPE_HORS_SECTEUR), NE_REPOND_PAS), as_dict=True)
+    return {(l.client, ms, code) for l in lignes
+            for ms, code in (appareils_ligne(l) or [(l.échéancier_dentretien, None)])}
+
+
+def sans_series_ouvertes(clients, en_cours):
+    retenus = {}
+    for nom, client in clients.items():
+        libres = {}
+        for ms, codes in client["echeanciers"].items():
+            for code, date in codes.items():
+                if (nom, ms, code) not in en_cours and (nom, ms, None) not in en_cours:
+                    libres.setdefault(ms, {})[code] = date
+        if libres:
+            premiere = min(min(d.values()) for d in libres.values())
+            retenus[nom] = dict(client, echeanciers=libres, premiere=premiere)
+    return retenus
+
+
+def _generate_requalification_list(today, cfg=None, rdv_clients=None):
     """La liste du dernier appel humain : les clients requalifiés, avec leurs visites échues non réalisées."""
     cfg = cfg or RC.config()
-    noms = clients_requalification_a_lister(today)
-    if not noms:
-        return None
-    clients = _clients_depuis_visites_echues(noms, today)
-    for n in noms:
-        clients.setdefault(n, {"echeanciers": {}, "secteurs": "", "premiere": getdate(today), "nb_appels": 0})
-    # Un client sans visite échue ne peut pas porter de ligne (échéancier requis) : il reste « À requalifier » sans appel.
-    clients = {k: v for k, v in clients.items() if v["echeanciers"]}
+    rdv = get_recent_rdv_customers(cfg=cfg) if rdv_clients is None else rdv_clients
+    noms = set(clients_requalification_a_lister(today)) - rdv - RC.clients_reportes(today)
+    noms -= set(partenaire_clients.clients_geres())
+    clients = sans_series_ouvertes(_clients_depuis_visites_echues(noms, today), series_ouvertes(noms))
     if not clients:
         return None
     r = _create_liste_appel_doc(today, clients, TYPE_REQUALIFICATION, cfg=cfg)
     if r.get("created"):
-        _solder_rappels(clients, today)
         frappe.db.set_value(DOCTYPE, r["name"], "titre", "%s %s — dernier appel : %d cycles de relance sans réponse" % (TYPE_REQUALIFICATION, today, cint(cfg["cycles_sans_reponse"])), update_modified=False)
     return r
 

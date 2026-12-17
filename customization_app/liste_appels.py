@@ -3,13 +3,13 @@ n'existait qu'en base ; éteint par patch desactiver_server_script_update_donnee
 
 Pour chaque ligne cochée « a été appelé » : la fiche client reprend les deux cases « intéressé par l'entretien » et
 « envoi SMS » (le script d'origine n'en mettait à jour qu'UNE par passage : `elif`), et les visites concernées
-(detail_articles = {article: date}) sont marquées `custom_appelle` sur TOUS les échéanciers soumis du client — un
-client regroupé n'a plus qu'une ligne, ses autres échéanciers doivent aussi savoir qu'il a été appelé. Une visite déjà
+sont marquées `custom_appelle` sur les couples échéancier et article de la ligne. Les anciennes listes sans
+ventilation conservent leur marquage par article sur les échéanciers soumis du client. Une visite déjà
 marquée garde sa date (le script réécrivait la date du jour à chaque enregistrement).
 
 Réponses à choix — décisions du 25/11/2026 (analyse « cartographie entretien » sur la copie de prod du jour) :
-- « Fait lui-même » = l'entretien est fait le jour de l'appel (réglage `fait_lui_meme_solde`) : sur chaque échéancier
-  du client qui porte un article de la ligne, la plus ancienne visite échue non faite est soldée à la date de l'appel et
+- « Fait lui-même » = l'entretien est fait le jour de l'appel (réglage `fait_lui_meme_solde`) : sur chaque appareil
+  confirmé pendant l'appel, la plus ancienne visite échue non faite est soldée à la date de l'appel et
   les suivantes sont décalées comme après un achat. Avant, la visite restait ouverte et comptait comme un cycle « sans
   réponse » : 221 des 260 réponses depuis le 01/09 ne soldaient rien, 27 clients relancés étaient à un cycle du seuil.
 - « Il va passer au magasin » = rappel dans `jours_rappel_magasin` jours (15) : la relance est reportée d'autant.
@@ -136,6 +136,30 @@ def articles_appeles(detail_articles) -> dict:
         return {k: getdate(v) for k, v in d.items() if k and v and not k.startswith("_")}
     except Exception:
         return {}
+
+
+def appareils_ligne(ligne):
+    """Les couples (échéancier, article) dans l’ordre proposé. Sur une ancienne ligne
+    sans ventilation, ne jamais déduire un deuxième appareil du seul code article.
+    """
+    codes = articles_appeles(ligne.get("detail_articles"))
+    principal = ligne.get("échéancier_dentretien")
+    if ligne.get("custom_appareils_relance"):
+        return [(ms, code) for ms, code in json.loads(ligne.get("custom_appareils_relance")) if code in codes]
+    return [(principal, code) for code in sorted(codes, key=codes.get)] if principal else []
+
+
+def appareils_confirmes(ligne):
+    if ligne.get("resume_appel") != FAIT_LUI_MEME:
+        return []
+    offres = appareils_ligne(ligne)
+    choix = ligne.get("custom_appareils_confirmes")
+    if not choix:
+        return offres[:1]
+    selection = json.loads(choix)
+    if not isinstance(selection, list) or not selection or any(p not in [list(a) for a in offres] for p in selection):
+        raise ValueError("Appareil absent de la ligne ou non confirmé.")
+    return [p for p in offres if list(p) in selection]
 
 
 def ligne_a_marquer(rows, date_voulue, today):
@@ -296,14 +320,14 @@ def _synchroniser_ligne(ligne, liste=None, definitif=True):
     `definitif` : la liste est validée — sinon (brouillon) ni « Fait lui-même » ni le report « magasin » ne jouent."""
     liste = liste or ligne.get("parent") or ""
     client = ligne.client
-    aujourd_hui = nowdate()
+    aujourd_hui = getdate(ligne.get("custom_tentative_le")) if ligne.get("custom_tentative_le") else nowdate()
     regl = reglages()
     issue = ligne.get("resume_appel") or ""
     articles = articles_appeles(ligne.get("detail_articles"))
     _etape("cases du client", liste, client, _cases_client, ligne)
     soldee = False
     if issue == FAIT_LUI_MEME and regl["fait_lui_meme_solde"] and definitif:
-        soldee = bool(_etape("« Fait lui-même »", liste, client, _fait_lui_meme, client, articles, liste, aujourd_hui, defaut=[]))
+        soldee = bool(_etape("« Fait lui-même »", liste, client, _fait_lui_meme, client, appareils_confirmes(ligne), liste, aujourd_hui, defaut=[]))
     _etape("statut de relance", liste, client, _appliquer_statut, client, issue, soldee, liste, aujourd_hui)
     if articles:
         _etape("marquage des visites", liste, client, _marquer_visites, ligne, articles, aujourd_hui)
@@ -351,7 +375,10 @@ def _marquer_visites(ligne, articles, aujourd_hui):
     par_echeancier_article = {}
     for r in rows:
         par_echeancier_article.setdefault((r.parent, r.item_code), []).append(r)
+    appareils = set(appareils_ligne(ligne))
     for (_ech, item_code), lignes_article in par_echeancier_article.items():
+        if ligne.get("custom_appareils_relance") and (_ech, item_code) not in appareils:
+            continue
         row = ligne_a_marquer(lignes_article, articles[item_code], aujourd_hui)
         if not row:
             continue
@@ -390,33 +417,25 @@ def _tracer_echeancier(ms, texte):
         frappe.log_error(frappe.get_traceback(), f"Trace « Fait lui-même » {ms.name}")
 
 
-def _fait_lui_meme(client, articles, liste, jour) -> list:
-    """« Fait lui-même » : l'entretien est inscrit à la date de l'appel.
-
-    QUELS ÉCHÉANCIERS (décision du 25/11/2026) : tous les échéanciers soumis du client qui portent un article de la
-    ligne, là où une visite de cet article est ÉCHUE au jour de l'appel — le même périmètre que la marque « appelé ».
-    La ligne regroupe depuis le 03/10 tous les échéanciers du client (une ligne par client, la carte cite chaque famille
-    due) et la réponse vaut pour l'appel entier ; un doublon de la même machine (164 couples client × famille en ont deux)
-    le relancerait sinon six mois plus tard pour rien. Mesuré depuis le 01/09 : 225 lignes sur 260 n'ont qu'un
-    échéancier, 18 en ont deux, 3 en ont trois. Jamais une visite à venir, jamais un article absent de la ligne (cet
-    appareil n'était pas encore relancé), jamais une visite déjà faite.
-
-    Tout ou rien (point de sauvegarde) ; une seule fois par liste (témoin sur la fiche client), même si la liste est
-    réenregistrée un autre jour. → [(échéancier, article, date prévue d'origine)]."""
-    if not liste or not articles or _deja_traite(client, TRACE_FAIT_LUI_MEME, liste):
+def _fait_lui_meme(client, appareils, liste, jour) -> list:
+    """Uniquement les appareils confirmés. Revérifier la propriété et le statut
+    au moment du solde, même en cas de réaffectation après l’appel.
+    """
+    if not liste or not appareils or _deja_traite(client, TRACE_FAIT_LUI_MEME, liste):
         return []
     from customization_app.Maintenance import update_schedule as U
-    noms = frappe.db.sql_list("""select distinct ms.name from `tabMaintenance Schedule` ms
-                                 join `tabMaintenance Schedule Detail` d on d.parent = ms.name
-                                 where ms.customer = %s and ms.docstatus = 1 and d.item_code in %s
-                                 order by ms.name""", (client, tuple(articles)))
+    noms = sorted({ms for ms, _code in appareils})
     soldes = []
     frappe.db.savepoint("fait_lui_meme")
     try:
         for nom in noms:
-            ms = frappe.get_doc("Maintenance Schedule", nom)
+            ms = frappe.get_doc("Maintenance Schedule", nom, for_update=True)
+            if ms.customer != client or ms.docstatus != 1:
+                continue
             textes = []
-            for code in articles:
+            for echeancier, code in appareils:
+                if echeancier != nom:
+                    continue
                 res = solder_fait_lui_meme([r for r in ms.schedules if r.item_code == code], jour)
                 if not res:
                     continue

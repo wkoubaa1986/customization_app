@@ -28,6 +28,7 @@ chaque matin (relance_bon.run_cron). Dev : ni SMS, ni e-mail, ni appel au site.
 """
 from __future__ import annotations
 
+from customization_app.Maintenance import contacts
 import frappe
 from frappe.utils import add_days, add_months, cint, flt, getdate, nowdate
 
@@ -223,6 +224,7 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
     today = getdate(today or nowdate())
     cfg = B.reglages()
     choisis, ecartes = candidats(today, cfg)
+    choisis = contacts.disponibles(choisis, today)
     T = modeles_sms.textes()
     boutique, _phones = get_relance_config()
     if dry_run:
@@ -237,7 +239,7 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
         if not lot:
             continue
         r = OS._envoyer_les_codes(
-            lot, cfg, today, titre="Code filtres après un rappel sans réponse",
+            lot, cfg, today, relance=True, titre="Code filtres après un rappel sans réponse",
             texte=lambda nom, p, code, fin: OS.texte_sms(T, nom, p, code, fin, boutique),
             contenu_email=lambda nom, reduction, fin, code: bons_email.contenu_offre_site(nom, reduction, fin, code, boutique,
                                                                                         signature=T["signature"]),

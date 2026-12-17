@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Échéanciers de maintenance — création à la vente d'une machine, décalage à l'achat de consommables,
+"""Échéanciers de maintenance — création à la vente d'une machine, décalage à l’entretien confirmé,
 prolongation quand les visites sont épuisées, nettoyage des clients B2B / non intéressés. Cron de nuit (daily_long).
 
 Revue du 03/10/2026 (bugs corrigés ici, règles dans « Config Relances » = customization_app.relances_config) :
@@ -34,11 +34,9 @@ Lots 4 et 5 du 26/11/2026 (décisions par défaut du propriétaire, prudentes et
   28 machines de septembre à novembre), sans relance (SMS et listes : relances_config.clients_exclus_relance l'écarte
   par son statut) ; le nettoyage ne touche plus aux « Non » (sinon boucle création / annulation) ; pas de devinette
   pour eux ; il ne redevient jamais « Oui » tout seul ; il ne passe plus « À requalifier » ; jamais PASSAGER ;
-- un achat solde d'abord la famille désignée par sa main-d'œuvre d'entretien, le porte-filtre est soldé AVEC l'osmoseur
-  qu'il protège (même échéancier, même date, même commande), et une cartouche ne solde qu'UNE famille
-  (familles_a_solder) : 114 visites échues restaient ouvertes sur les familles laissées ;
-- un achat sans main-d'œuvre d'entretien ne consomme une visite que si elle est échue ou due dans
-  `jours_avance_sans_main_oeuvre` jours (60) : 78 des 143 avances de 7 semaines n'avaient aucune main-d'œuvre ;
+- depuis le 17/12/2026, seule la main-d’œuvre livrée solde une visite sur un appareil choisi.
+  Les pièces seules laissent une trace sur la visite ouverte. Un porte-filtre indépendant exige sa propre
+  main-d’œuvre, les accessoires rattachés par le travail n° 85 partagent le calendrier de leur osmoseur.
 - un achat antérieur à la naissance d'un échéancier ne le solde pas ; la prolongation passe avant les commandes ;
 - le compte rendu de la nuit est noté dans l'entonnoir des relances (noter("nuit", …)) ;
 - deux nuits simulées de suite sur la copie du 25/11/2026 : la 2e ne crée, n'annule, ne prolonge ni ne marque rien.
@@ -57,11 +55,13 @@ Relecture des lots 4 et 5 (26/11/2026) :
 """
 from __future__ import unicode_literals
 
+import json
+
 import frappe
 from frappe.utils import add_days, add_months, add_years, cint, date_diff, getdate, nowdate
 
 from customization_app import relances_config as RC
-from customization_app.Maintenance import accessoires as ACC
+from customization_app.Maintenance import accessoires as ACC, appareils as AP
 from customization_app.utils.run_safely import run_safely
 
 # ----------------------------------------------------------------------
@@ -540,8 +540,7 @@ def ligne_a_marquer(lignes, delivery_date, famille, famille_de, deja_commande=No
 
 CHAMPS_RELANCE = ("custom_sms_1", "custom_sms_2", "custom_sms1_status", "custom_sms2_status", "custom_appelle", "custom_1er_appel")
 
-# Proposition 13 de l'analyse du 25/11/2026 : sans main-d'œuvre d'entretien, un achat ne consomme une visite que si
-# elle est échue ou due dans ce nombre de jours (réglage `jours_avance_sans_main_oeuvre` de Config Relances).
+# Ancien calcul conservé pour les analyses. Une pièce seule ne consomme plus de visite.
 JOURS_AVANCE_SANS_MAIN_OEUVRE = 60
 
 
@@ -554,8 +553,7 @@ def jours_avance_sans_main_oeuvre(cfg=None) -> int:
 
 def est_main_oeuvre_entretien(code, fams=None) -> bool:
     """Une main-d'œuvre d'ENTRETIEN : l'article d'entretien d'une famille du réglage (M-E-OD, M-E-Ad…), ou tout code
-    « M-E-… » (convention des articles : M-E = entretien, M-I = installation, M-R = réparation ; M-E-PF « Entretien
-    Porte Filtre » n'est l'article d'aucune famille du réglage). PURE avec `fams`."""
+    « M-E-… » (convention des articles : M-E = entretien, M-I = installation, M-R = réparation ; M-E-PF désigne la famille PF). PURE avec `fams`."""
     code = (code or "").strip()
     if not code:
         return False
@@ -684,22 +682,14 @@ def _tracer(ms, texte):
         log(f"[UPDATE] trace de décalage non écrite sur {getattr(ms, 'name', '?')}")
 
 
-NOTE_PORTE_FILTRE = "Porte-filtre soldé avec la machine qu’il protège (même échéancier, même date, même commande)."
-
-
 def shift_schedule_for_delivery(target_ms, delivery_date, sales_order, famille=None, fams=None, cache=None, aujourd_hui=None,
-                                jours_avance=None, stats=None, avec_porte_filtre=True):
-    """Marque la visite de la famille concernée comme réalisée par la commande, et décale les visites SUIVANTES du même
-    article d'autant. Les autres machines de l'échéancier et les visites déjà réalisées ne bougent pas ; une commande
-    déjà appliquée à cette famille ne rejoue pas. → True si quelque chose a changé.
-
-    26/11/2026 (lot 5) :
-    - `jours_avance` (achat SANS main-d'œuvre d'entretien) : une visite qui n'est ni échue ni due dans ce délai n'est
-      pas consommée (avance_permise) ; rien n'est écrit, la raison est journalisée. None = règle d'avant ;
-    - le porte-filtre du MÊME échéancier est soldé avec la machine qu'il protège (pf_protege), même date, même commande,
-      même règle d'avance : il est changé pendant l'entretien de l'osmoseur. Avant, la commande soldait l'osmoseur et
-      laissait le porte-filtre en retard, relancé pour rien : 10 cas en 7 semaines avec le code d'alors (x10_multifam,
-      142 échéanciers à plusieurs familles dont 57 « osmoseur + porte-filtre »)."""
+                                jours_avance=None, stats=None, article=None):
+    """Une seule visite indépendante. Les lignes techniques liées du n° 85
+    sont alignées par le hook de l’échéancier. Un ancien appel sans main-d’œuvre
+    (jours_avance renseigné) ne peut plus solder une visite.
+    """
+    if jours_avance is not None:
+        return False
     lignes = getattr(target_ms, "schedules", None) or []
     if not lignes:
         log(f"[UPDATE] {target_ms.name} sans visites")
@@ -707,31 +697,17 @@ def shift_schedule_for_delivery(target_ms, delivery_date, sales_order, famille=N
     delivery_date = getdate(delivery_date)
     famille_de = lambda code: _famille_de_la_ligne(target_ms, code, fams, cache)
     _, lies = ACC.liaison(target_ms, fams, cache)
-    autonomes = [r for r in lignes if r.item_code not in lies]
+    autonomes = [r for r in lignes if r.item_code not in lies and (not article or r.item_code == article)]
     ref = ligne_a_marquer(autonomes, delivery_date, famille, famille_de, sales_order)
     if ref is None:
         log(f"[UPDATE] {target_ms.name} : rien à marquer pour {sales_order} (famille {famille}) — déjà appliqué ou aucune visite en attente")
         return False
-    if not avance_permise(ref.scheduled_date, delivery_date, jours_avance):
-        _compter(stats, "avances_evitees")
-        log(f"[AVANCE] {target_ms.name} : visite {ref.item_code} du {ref.scheduled_date} gardée — {sales_order} (livré le "
-            f"{delivery_date}) n'a pas de main-d'œuvre d'entretien et la visite est due dans plus de {jours_avance} j")
-        return False
-    marques = [(ref, _realiser(lignes, ref, delivery_date, sales_order), "")]
-    if avec_porte_filtre and pf_protege(famille, fams):
-        for accessoire in FAMILLES_ACCESSOIRES:
-            ref_pf = ligne_a_marquer(autonomes, delivery_date, accessoire, famille_de, sales_order)
-            if ref_pf is None or not avance_permise(ref_pf.scheduled_date, delivery_date, jours_avance):
-                continue
-            marques.append((ref_pf, _realiser(lignes, ref_pf, delivery_date, sales_order), NOTE_PORTE_FILTRE))
-            _compter(stats, "porte_filtres_avec_machine")
+    ancienne, decalage, deplacees = _realiser(lignes, ref, delivery_date, sales_order)
     extend_schedule_for_sms(target_ms, aujourd_hui=aujourd_hui)
     target_ms.flags.ignore_permissions = True
     target_ms.save()
-    for r, (ancienne, decalage, deplacees), note in marques:
-        _tracer(target_ms, texte_decalage(r.item_code, ancienne, delivery_date, sales_order, decalage, deplacees, note))
-        log(f"[UPDATE] {target_ms.name} ({target_ms.customer}) : visite {r.item_code} du {ancienne} réalisée par {sales_order}, "
-            f"suivantes décalées de {decalage} j" + (" (porte-filtre avec la machine)" if note else ""))
+    _tracer(target_ms, texte_decalage(ref.item_code, ancienne, delivery_date, sales_order, decalage, deplacees))
+    log(f"[UPDATE] {target_ms.name} : visite {ref.item_code} du {ancienne} réalisée par {sales_order}, décalage {decalage} j")
     _reactiver_client(target_ms.customer)
     return True
 
@@ -791,7 +767,7 @@ def devinette_sans_histoire(lignes, origine) -> bool:
     """Une devinette n'a servi à rien d'autre qu'à naître : aucune visite faite, sauf celle que sa commande d'origine a
     soldée à sa naissance. PURE.
 
-    Relecture du 26/11/2026 : la devinette solde sa 1re visite dès sa création (update_single_machine_schedule appelle
+    Relecture du 26/11/2026 : une devinette avec main-d’œuvre solde sa 1re visite dès sa création (la nuit appelle
     shift_schedule_for_delivery avec la commande d'origine). L'ancienne garde « aucune visite réalisée » la gardait donc
     TOUJOURS : 599 devinettes soumises sur la copie du 25/11/2026, toutes avec une visite faite, 467 sans autre visite
     que celle-là ; Amjad Mejri (MAT-MSH-2026-00524 / 01455) et Monoom Mrabti (00656 / 00867) gardent leur devinette à
@@ -994,42 +970,8 @@ def create_maintenance_from_consumable_guess(customer_name, family, delivery_dat
     return ms
 
 
-def update_single_machine_schedule(customer_name, family, delivery_date, sales_order, cfg=None, fams=None, cache=None, creer=True,
-                                   jours_avance=None, stats=None, filtre=None):
-    """Les échéanciers de cette famille chez ce client sont décalés (sauf celui que la commande vient de créer) ; s'il n'y
-    en a aucun et que `creer` le permet, un échéancier deviné est créé. `jours_avance` : voir avance_permise (achat sans
-    main-d'œuvre) ; la devinette, elle, solde toujours sa 1re visite (c'est sa naissance, pas une avance : elle fait
-    partir le cycle de la date d'achat). `filtre(ms)` : ne garder que certains échéanciers (porte-filtres seuls)."""
-    cfg, fams = cfg or RC.config(), fams or RC.familles()
-    delivery_date = getdate(delivery_date)
-    tous = find_machine_schedules(customer_name, family, fams, cache)
-    if filtre is not None:
-        tous = [ms for ms in tous if filtre(ms)]
-    if not tous:
-        if not creer or filtre is not None:
-            return False
-        ms = create_maintenance_from_consumable_guess(customer_name, family, delivery_date, sales_order, cfg, fams)
-        if ms:
-            shift_schedule_for_delivery(ms, delivery_date, sales_order, family, fams, cache, stats=stats)
-        return bool(ms)
-    existants = echeanciers_hors_commande(tous, sales_order, fams, cache)
-    if not existants:
-        log(f"[UPDATE] {customer_name} : l'échéancier {family} a été créé par {sales_order}, rien à décaler")
-        return False
-    anterieurs = [ms for ms in existants if achat_anterieur(delivery_date, ms, ACC.liaison(ms, fams, cache)[1])]
-    if anterieurs:
-        _compter(stats, "achats_anterieurs", len(anterieurs))
-        log(f"[UPDATE] {sales_order} (livré le {delivery_date}) antérieur à " + ", ".join(ms.name for ms in anterieurs) + " : rien à y solder")
-        noms = {ms.name for ms in anterieurs}
-        existants = [ms for ms in existants if ms.name not in noms]
-    fait = False
-    for ms in existants:
-        fait = shift_schedule_for_delivery(ms, delivery_date, sales_order, family, fams, cache, jours_avance=jours_avance, stats=stats) or fait
-    return fait
-
-
 def plan_des_familles(items, existantes, fams=None) -> dict:
-    """Ce qu'un achat peut solder chez ce client, avant de regarder les visites. PURE avec `fams`.
+    """Familles auxquelles attribuer les articles d’un achat. PURE avec `fams`.
     → {"sures": [(famille, motif)], "cartouches": [[familles candidates, dans l'ordre du réglage]]}, restreint aux
     familles que le client possède (`existantes`) :
     - « main-d'œuvre » : la famille de chaque main-d'œuvre d'entretien (M-E-OD → RO_DOM, M-E-Ad → ADOUCISSEUR…) ;
@@ -1039,7 +981,7 @@ def plan_des_familles(items, existantes, fams=None) -> dict:
     existantes = set(existantes or ())
     ordre = [f["code"] for f in fams]
     rang = lambda c: (ordre.index(c) if c in ordre else len(ordre), c)
-    entretien = {f["article_entretien"]: f["code"] for f in fams if f.get("article_entretien")}
+    entretien = AP.services(fams)
     mo, sures, cartouches = [], [], []
     for item in items or []:
         code = ((item or {}).get("item_code") or "").strip()
@@ -1061,21 +1003,12 @@ def plan_des_familles(items, existantes, fams=None) -> dict:
 
 
 def solder_selon_le_plan(plan, essayer) -> list:
-    """Applique le plan : `essayer(famille)` solde cette famille chez le client et dit si une visite l'a été. PURE avec
-    `essayer`. → [(famille soldée, motif)].
-
-    Revue du 26/11/2026 (proposition 6, mesures x09_multifam) : une commande ne soldait que la première famille du
-    réglage parmi celles du client, même quand sa main-d'œuvre désignait l'autre (M-E-Ad sur un échéancier osmoseur +
-    adoucisseur soldait l'osmoseur) ; 114 visites échues restaient ouvertes sur les familles laissées, dont 52
-    appelables. Désormais :
-    1. chaque famille « sûre » (main-d'œuvre, puis consommable à famille unique) est essayée ;
-    2. une cartouche commune ne solde qu'UNE famille : rien si elle est expliquée par une famille sûre ou par une
-       cartouche déjà soldée (hors porte-filtre) — l'entretien de l'osmoseur domestique avec ses 3 cartouches ne solde
-       pas aussi l'osmoseur commercial ; sinon la PREMIÈRE de ses candidates, dans l'ordre du réglage, qui a vraiment
-       une visite à solder (MAT-MSH-2023-00469 : l'osmoseur domestique n'avait plus rien d'ouvert, la cartouche
-       revenait au commercial ; s'arrêter à la première candidate l'aurait perdue).
-    Le porte-filtre n'est pas choisi ici pour accompagner une machine : il suit l'osmoseur qu'il protège
-    (shift_schedule_for_delivery et _solder_porte_filtres_seuls)."""
+    """Attribuer les pièces aux familles ayant une visite ouverte.
+    Une cartouche commune, déjà expliquée par une pièce spécifique, ne doit
+    pas être comptée deux fois. Sinon retenir la première famille possible
+    dans l’ordre du réglage. Le porte-filtre indépendant garde son propre suivi.
+    Le nom historique de cette fonction est conservé pour les analyses.
+    """
     soldees, essayees, expliquees = [], {}, set()
 
     def tenter(fam):
@@ -1103,26 +1036,8 @@ def solder_selon_le_plan(plan, essayer) -> list:
 
 
 def familles_a_solder(items, existantes, fams=None, essayer=None) -> list:
-    """Les familles qu'un achat solde chez ce client, dans l'ordre : [(famille, motif)] (plan_des_familles puis
-    solder_selon_le_plan). Sans `essayer`, chaque famille est supposée avoir une visite à solder : la vue « sur le
-    papier », PURE avec `fams`."""
+    """Familles et motifs retenus pour une trace. Sans fonction, simuler le plan seul."""
     return solder_selon_le_plan(plan_des_familles(items, existantes, fams), essayer or (lambda fam: True))
-
-
-def _solder_porte_filtres_seuls(customer_name, delivery_date, sales_order, cfg, fams, cache, jours_avance=None, stats=None):
-    """Les échéanciers faits UNIQUEMENT d'un porte-filtre (26 clients au 26/11/2026 ont un tel échéancier À CÔTÉ de
-    celui de leur osmoseur) sont soldés avec l'osmoseur, comme le porte-filtre d'un même échéancier : avant, une cartouche
-    commune les soldait aussi (toutes les familles du client), et familles_a_solder ne choisit plus qu'une famille par
-    cartouche. → True si quelque chose a changé."""
-    fait = False
-    for accessoire in FAMILLES_ACCESSOIRES:
-        if update_single_machine_schedule(customer_name, accessoire, delivery_date, sales_order, cfg, fams, cache, creer=False,
-                                          jours_avance=jours_avance, stats=stats,
-                                          filtre=lambda ms: est_accessoire({famille_machine(_item(i.item_code, cache), fams)
-                                                                           for i in ms.items} - {None})):
-            fait = True
-            _compter(stats, "porte_filtres_avec_machine")
-    return fait
 
 
 def familles_cibles(items, fams=None):
@@ -1131,7 +1046,7 @@ def familles_cibles(items, fams=None):
     1 121 entretiens de 2026 la portent, et 45 d'entre eux n'avaient AUCUN consommable connu (filtres offerts, pièces hors
     familles) et restaient invisibles. PURE."""
     cibles, sures = set(), set()
-    entretien = {f["article_entretien"]: f["code"] for f in (fams or RC.familles()) if f.get("article_entretien")}
+    entretien = AP.services(fams or RC.familles())
     for item in items:
         code = ((item or {}).get("item_code") or "").strip()
         if code in entretien:
@@ -1147,75 +1062,124 @@ def familles_cibles(items, fams=None):
     return cibles, sures
 
 
-def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=True, stats=None, annule_le=None):
-    """Achat de consommables : on décale les échéanciers des familles concernées que le client possède ; s'il n'en a aucune,
-    on en devine UNE (famille sûre puis ordre de priorité du réglage — plus de tirage dans un set).
-    Un client « Non » à l'entretien qui a quand même un échéancier voit sa visite marquée réalisée (il a bien fait
-    l'entretien : 104 clients « Non » entretenus en 12 mois au 15/10/2026 restaient « en retard » pour toujours) ; le
-    « Non » ne gouverne que les relances et la DEVINETTE : pas d'échéancier deviné pour lui sur un simple achat de
-    cartouches, mais OUI s'il paie une main-d'œuvre d'entretien (devinette_pour_un_non, 26/11/2026) — sans relance. Il
-    reste « Non » : rien ici ne touche à cette case. `creer=False` (rattrapage) : jamais de devinette.
-    26/11/2026 (lot 5) : les familles soldées sont celles de familles_a_solder (main-d'œuvre d'abord, une seule famille
-    par cartouche), le porte-filtre suit l'osmoseur, et sans main-d'œuvre d'entretien une visite n'est consommée que si
-    elle est échue ou due dans `jours_avance_sans_main_oeuvre` jours."""
-    cfg, fams = cfg or RC.config(), fams or RC.familles()
-    client = _client(i_sal["customer"])
-    if is_b2b_group(client.customer_group, cfg) or i_sal["customer"] in clients_generiques(cfg):
-        return "skip"
-    interesse = is_customer_interested(client)
-    items = [it for it in (resoudre_article(b, cache) for b in (i_sal.get("items") or "").split(",,") if b.strip()) if it]
-    # La lampe, le tube et l’adaptateur 6 W n’installent pas un nouveau stérilisateur.
-    # La proposition de lampe lit directement les achats, indépendamment des visites.
-    if any(i["item_code"] in ACC.PIECES_UV for i in items):
-        parc = ACC.parc(i_sal["customer"], fams)
-        machine, motif = ACC.cible(parc)
-        if machine and not any(i["item_code"] == ACC.UV and i["parent"] != machine["parent"] for i in parc):
-            items = [i for i in items if i["item_code"] not in ACC.PIECES_UV]
-        elif motif:
-            _compter(stats, "accessoires_a_controler")
-            log(f"[À CONTRÔLER] {i_sal['sales_order']} : pièce UV 6 W — {motif}, traitement habituel")
+def _controle_entretien(commande, motifs, stats):
+    _compter(stats, "entretiens_a_controler")
+    frappe.db.set_value("Sales Order", commande, "custom_suivi_entretien", AP.CONTROLE, update_modified=False)
+    log(f"[À CONTRÔLER] {commande} — appareil ou quantité à confirmer pour {', '.join(sorted(motifs))}")
+
+
+def _pieces_seules(vente, items, parc, cfg, fams, deviner, stats):
+    """Le plan des consommables ne sert plus qu’à placer la trace, sans déplacer de visite."""
+    commande, jour = vente["sales_order"], vente["delivery_date"]
     cibles, sures = familles_cibles(items, fams)
     if not cibles:
-        log(f"[NO-LINK] SO {i_sal['sales_order']} : aucun lien machine/consommable")
         return "no-link"
-    existantes = get_customer_machine_families(i_sal["customer"], fams, cache)
-    if cibles & existantes:
-        jours = None if commande_avec_main_oeuvre(items, fams) else jours_avance_sans_main_oeuvre(cfg)
-        plan = plan_des_familles(items, existantes, fams)
-        soldees = solder_selon_le_plan(plan, lambda fam: update_single_machine_schedule(
-            i_sal["customer"], fam, i_sal["delivery_date"], i_sal["sales_order"], cfg, fams, cache, creer=creer,
-            jours_avance=jours, stats=stats))
-        log(f"[UPDATE] SO {i_sal['sales_order']} : plan {plan}, soldées {soldees}"
-            + ("" if jours is None else f" (sans main-d'œuvre : avance de {jours} j au plus)"))
-        fait = bool(soldees)
-        # Porte-filtres seuls : avec l'osmoseur soldé, sauf si le plan a déjà essayé leur famille (cartouche propre au
-        # porte-filtre, ou cartouche commune qu'il a reçue).
-        deja_pf = {f for f, _m in plan["sures"] + soldees if f in FAMILLES_ACCESSOIRES}
-        if any(pf_protege(f, fams) for f, _m in soldees) and (existantes & set(FAMILLES_ACCESSOIRES)) - deja_pf:
-            fait = _solder_porte_filtres_seuls(i_sal["customer"], i_sal["delivery_date"], i_sal["sales_order"], cfg, fams, cache,
-                                               jours_avance=jours, stats=stats) or fait
-        return "update" if fait else "rien"
-    if not creer:
+    if not (cibles & set(parc)) and deviner:
+        famille = RC.famille_prioritaire(sures or cibles, fams)
+        ms = create_maintenance_from_consumable_guess(vente["customer"], famille, jour, commande, cfg, fams)
+        if ms:
+            parc = {famille: [dict(parent=ms.name, item_code=ms.items[0].item_code)]}
+
+    nouvelles = 0
+
+    def tracer(famille):
+        nonlocal nouvelles
+        candidats = parc[famille]
+        fait = False
+        for i in candidats:
+            ms = frappe.get_doc("Maintenance Schedule", i["parent"])
+            if ms.docstatus == 1 and ms.customer == vente["customer"]:
+                statut = AP.tracer_pieces(ms, i["item_code"], jour, commande, ambigu=len(candidats) > 1)
+                fait |= statut is not False
+                nouvelles += int(statut is True)
+        return fait
+
+    familles_a_solder(items, parc, fams, tracer)
+    if not nouvelles:
+        return "rien"
+    frappe.db.set_value("Sales Order", commande, "custom_suivi_entretien", AP.PIECES, update_modified=False)
+    _compter(stats, "pieces_achetees")
+    return "pieces"
+
+
+def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=True, stats=None, annule_le=None):
+    """Une main-d’œuvre livrée, un appareil. La commande et le sélecteur du technicien
+    ne suffisent pas seuls. Le parc, la famille et les quantités sont relus à la livraison.
+    """
+    cfg, fams = cfg or RC.config(), fams or RC.familles()
+    nom, commande, jour = i_sal["customer"], i_sal["sales_order"], i_sal["delivery_date"]
+    client = _client(nom)
+    if i_sal.get("custom_suivi_entretien") == AP.PIECES or (
+            i_sal.get("custom_suivi_entretien") == AP.CONTROLE and not i_sal.get("custom_appareils_entretien")):
+        return "rien"
+    if is_b2b_group(client.customer_group, cfg) or nom in clients_generiques(cfg):
         return "skip"
-    pour_un_non = not interesse
-    if pour_un_non and not devinette_pour_un_non(items, cfg, fams):
-        return "skip"
-    if not devinette_permise(i_sal["delivery_date"], annule_le):
-        # Relecture finale du 26/11/2026 : l'échéancier du client a été ANNULÉ (machine rendue, commande annulée, « pas de
-        # système », à la main) après cet achat. Un vieil achat de cartouches resté libre (règle des 60 jours) faisait
-        # naître la nuit suivante une machine devinée — relancée pour une machine que le client n'a plus.
-        if stats is not None:
-            stats["achats_avant_annulation"] = stats.get("achats_avant_annulation", 0) + 1
-        log(f"[ANNULE] SO {i_sal['sales_order']} ({i_sal['customer']}) : livrée le {i_sal['delivery_date']}, avant l'annulation "
-            f"d'un échéancier du client le {annule_le} — pas de devinette")
-        return "skip"
-    devinee = RC.famille_prioritaire(sures or cibles, fams)
-    log(f"[GUESS] SO {i_sal['sales_order']} : famille devinée {devinee} (sûres={sorted(sures)}, cibles={sorted(cibles)})"
-        + (" — client « Non » qui paie un entretien : échéancier sans relance" if pour_un_non else ""))
-    devine = update_single_machine_schedule(i_sal["customer"], devinee, i_sal["delivery_date"], i_sal["sales_order"], cfg, fams, cache)
-    if devine and pour_un_non and stats is not None:
-        stats["devines_non_interesses"] = stats.get("devines_non_interesses", 0) + 1
-    return "guess" if devine else "no-guess"
+    items = [it for it in (resoudre_article(b, cache) for b in (i_sal.get("items") or "").split(",,") if b.strip()) if it]
+    codes = {i["item_code"] for i in items if est_main_oeuvre_entretien(i["item_code"], fams)}
+    if not codes and not familles_cibles(items, fams)[0]:
+        return "no-link"
+    lignes = ACC.parc(nom, fams)
+    parc = AP.parc(nom, jour, fams, commande, lignes)
+    if not codes and any(i["item_code"] in ACC.PIECES_UV for i in items):
+        machine, _ = ACC.cible(lignes)
+        if machine and machine in parc.get(machine["famille"], ()) and not parc.get("UV"):
+            # Une pièce 6 W appartient au calendrier commun. La tracer sur la
+            # visite de l’osmoseur sans créer une machine ni solder l’entretien.
+            parc["UV"] = [machine]
+    # Une machine déjà suivie mais postérieure à la vente, ou vendue dans
+    # la commande elle-même, n’autorise pas une seconde fiche supposée.
+    existantes = {i["famille"] for i in lignes}
+    deviner = creer and devinette_permise(jour, annule_le)
+    if creer and not deviner:
+        _compter(stats, "achats_avant_annulation")
+    if not codes:
+        return _pieces_seules(i_sal, items, parc, cfg, fams,
+                              deviner and is_customer_interested(client) and not (familles_cibles(items, fams)[0] & existantes), stats)
+
+    quantites = i_sal.get("quantites_livrees")
+    if quantites is None:
+        quantites = AP.livrees(commande, codes)
+    quantites = {code: quantites.get(code, 0) for code in codes}
+    try:
+        choix = json.loads(i_sal.get("custom_appareils_entretien") or "{}")
+    except (ValueError, TypeError):
+        choix = None
+    if not isinstance(choix, dict):
+        choix = {code: [] for code in codes}
+    cibles, controles = AP.repartir(quantites, choix, parc, fams)
+    services = AP.services(fams)
+    fait, devine = False, False
+    for service in sorted(codes - controles):
+        famille = services[service]
+        if service not in cibles:
+            if famille in existantes or not deviner or (not is_customer_interested(client)
+                    and not devinette_pour_un_non(items, cfg, fams)):
+                controles.add(service)
+                continue
+            ms = create_maintenance_from_consumable_guess(nom, famille, jour, commande, cfg, fams)
+            if not ms:
+                controles.add(service)
+                continue
+            devine = True
+            if not is_customer_interested(client):
+                _compter(stats, "devines_non_interesses")
+            cibles[service] = [(ms.name, ms.items[0].item_code)]
+        for echeancier, code in cibles[service]:
+            ms = frappe.get_doc("Maintenance Schedule", echeancier)
+            if ms.docstatus != 1 or ms.customer != nom:
+                controles.add(service)
+                continue
+            if any(r.item_code == code and r.get("custom_sales_order") == commande for r in ms.schedules):
+                continue
+            if shift_schedule_for_delivery(ms, jour, commande, famille, fams, cache, article=code, stats=stats):
+                fait = True
+            else:
+                controles.add(service)
+    if controles and i_sal.get("custom_suivi_entretien") != AP.CONTROLE:
+        _controle_entretien(commande, controles, stats)
+    if fait:
+        return "guess" if devine else "update"
+    return "controle" if controles else "rien"
 
 
 def devinette_pour_un_non(items, cfg=None, fams=None) -> bool:
@@ -1244,12 +1208,15 @@ def clients_echeancier_annule(depuis) -> dict:
         where docstatus = 2 and ifnull(customer, '') <> '' and modified >= %s group by customer""", (getdate(depuis),))}
 
 
-def traiter_commande(i_sal, cfg, fams, cache, creer=True, stats=None, annule_le=None):
-    """Une commande livrée : ses machines (échéancier neuf) PUIS ses consommables (visite réalisée sur les échéanciers
-    existants). Avant le 15/10/2026, une commande qui créait une machine n'allait pas plus loin : l'entretien d'un
-    osmoseur avec un porte-filtre de rechange créait un échéancier « porte-filtre » et ne soldait jamais la visite.
-    → (machine créée ?, résultat des consommables)."""
+def traiter_commande(i_sal, cfg, fams, cache, creer=True, stats=None, annule_le=None, activation=None):
+    """Conserver la création normale des machines, même pour une vente en attente
+    au moment de la migration. Ne jamais appliquer rétroactivement les nouvelles
+    règles aux visites des livraisons antérieures.
+    """
     cree = bool(creer and create_maintenance_for_machines(i_sal, cfg, fams, cache, stats=stats))
+    if activation and i_sal["livraison_creee_le"] < activation:
+        _compter(stats, "entretiens_historiques_ecartes")
+        return cree, "historique"
     return cree, update_maintenance_schedule(i_sal, cfg, fams, cache, creer=creer, stats=stats, annule_le=annule_le)
 
 
@@ -1277,7 +1244,8 @@ def commandes_a_traiter(cfg, de=None, a=None):
     clients génériques (PASSAGER) ne sont jamais lus."""
     today = nowdate()
     return frappe.db.sql("""
-        SELECT so.name AS sales_order, so.customer, so.delivery_date,
+        SELECT so.name AS sales_order, so.customer, so.delivery_date, so.custom_appareils_entretien,
+               so.custom_suivi_entretien, coalesce(max(dn.creation), so.creation) as livraison_creee_le,
                GROUP_CONCAT(DISTINCT so_item.item_code SEPARATOR ",, ") AS items
         FROM `tabSales Order` so
         JOIN `tabCustomer` cust ON so.customer = cust.name
@@ -1378,7 +1346,7 @@ def clients_pas_de_systeme(depuis) -> dict:
 @frappe.whitelist()
 def run_maintenance_planning():
     """Nettoyage (B2B annulés), prolongation, puis chaque commande livrée de la fenêtre : machine → échéancier,
-    consommables → décalage / devinette ; enfin la lassitude. CHAQUE COMMANDE EST ISOLÉE (savepoint) : une erreur est
+    entretien → décalage, pièces seules → trace, puis la lassitude. CHAQUE COMMANDE EST ISOLÉE (savepoint) : une erreur est
     journalisée et n'arrête pas les autres. Le compte rendu va dans le journal, l'entonnoir (« nuit ») et, en cas
     d'erreur, l'alerte e-mail. Rejouée la même nuit, elle ne crée, n'annule ni ne marque rien de plus (deux nuits
     simulées de suite sur la copie du 25/11/2026)."""
@@ -1390,7 +1358,8 @@ def run_maintenance_planning():
     # entier (savepoint) : ses compteurs sont recopiés seulement si elle aboutit.
     detail = {"new_ms_non_interesses": 0, "devines_annules": 0, "avances_evitees": 0, "porte_filtres_avec_machine": 0,
               "achats_anterieurs": 0, "pas_de_systeme": 0, "achats_avant_annulation": 0, "devines_non_interesses": 0,
-              "accessoires_rattaches": 0, "accessoires_a_controler": 0}
+              "accessoires_rattaches": 0, "accessoires_a_controler": 0,
+              "entretiens_historiques_ecartes": 0, "entretiens_a_controler": 0, "pieces_achetees": 0}
     summary = {"total_sales_orders": 0, "new_ms_created": 0, "updated_from_consumables": 0, "guessed": 0,
                "no_link": 0, "already_covered": 0, "errors": 0,
                "cleanup": _etape(lambda: verify_data_base(cfg), "Nettoyage échéancier — passage de nuit",
@@ -1404,6 +1373,8 @@ def run_maintenance_planning():
     if summary["prolonges"] is None:
         summary["prolonges"], summary["errors"] = 0, summary["errors"] + 1
     commandes = commandes_a_traiter(cfg)
+    # Aucun rejeu automatique de la fenêtre historique après migration (y compris les anciens M-E-PF).
+    activation = frappe.db.get_value("Custom Field", {"dt": "Sales Order", "fieldname": "custom_suivi_entretien"}, "creation")
     couvertes = commandes_couvertes(cfg)
     # Relecture du 26/11/2026 : après une réponse « pas de système » dont l'échéancier a été SUPPRIMÉ, les commandes
     # livrées jusqu'à ce jour-là ne créent plus rien. Une panne de cette lecture n'arrête pas la nuit (rien d'écarté,
@@ -1418,7 +1389,7 @@ def run_maintenance_planning():
     summary["total_sales_orders"] = len(commandes)
     erreurs = []
     for i_sal in commandes:
-        if i_sal["sales_order"] in couvertes:
+        if i_sal["sales_order"] in couvertes or i_sal.get("custom_suivi_entretien") == AP.PIECES:
             summary["already_covered"] += 1
             continue
         creer = creation_permise(i_sal["delivery_date"], refus.get(i_sal["customer"]))
@@ -1429,7 +1400,8 @@ def run_maintenance_planning():
         frappe.db.savepoint("ms_so")
         stats = {}
         try:
-            cree, r = traiter_commande(i_sal, cfg, fams, cache, creer=creer, stats=stats, annule_le=annules.get(i_sal["customer"]))
+            cree, r = traiter_commande(i_sal, cfg, fams, cache, creer=creer, stats=stats,
+                                       annule_le=annules.get(i_sal["customer"]), activation=activation)
             if cree:
                 summary["new_ms_created"] += 1
             if r == "update":
@@ -1454,7 +1426,8 @@ def run_maintenance_planning():
                     "pf_avec_machine=%(porte_filtres_avec_machine)s pas_de_systeme=%(pas_de_systeme)s "
                     "avant_annulation=%(achats_avant_annulation)s devines_non=%(devines_non_interesses)s "
                     "accessoires_rattaches=%(accessoires_rattaches)s accessoires_a_controler=%(accessoires_a_controler)s "
-                    "prolonges=%(prolonges)s requalifies=%(requalifies)s errors=%(errors)s" % summary)
+                    "historiques_ecartes=%(entretiens_historiques_ecartes)s a_controler=%(entretiens_a_controler)s "
+                    "pieces_achetees=%(pieces_achetees)s prolonges=%(prolonges)s requalifies=%(requalifies)s errors=%(errors)s" % summary)
     summary_line += " cleanup_annules=%s" % summary["cleanup"].get("annules", 0)
     if erreurs:
         summary_line += " (" + ", ".join(erreurs[:10]) + ")"

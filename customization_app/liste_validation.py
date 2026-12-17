@@ -38,12 +38,14 @@ Relecture du 26/11/2026 :
 from __future__ import annotations
 
 import html
+import json
 
 import frappe
 from frappe.utils import cint, cstr, getdate, now_datetime, nowdate
 
 from customization_app import relances_config as RC
-from customization_app.liste_appels import PAS_DE_SYSTEME
+from customization_app.liste_appels import PAS_DE_SYSTEME, FAIT_LUI_MEME, NE_REPOND_PAS, appareils_confirmes, _s
+from customization_app.Maintenance import contacts
 from customization_app.utils.run_safely import run_safely
 
 DOCTYPE = "Liste Appelle Entretien"
@@ -112,17 +114,109 @@ def _rendez_vous(client, date_liste, type_intervention) -> int:
           AND TT.custom_client = %s AND TT.custom_type_dintervention = %s""", (date_liste, client, type_intervention)))
 
 
+def _controle_ligne(ligne, numero, precedente):
+    """La réponse fait foi sur tous les écrans. Ne jamais antidater une tentative depuis le navigateur."""
+    resume = (ligne.get("resume_appel") or "").strip()
+    tache = ligne.get("tache_de_travail")
+    if not tache and resume in (RDV_PRIS, LIVRAISON_PREVUE):
+        frappe.msgprint(f"Ligne {numero} — aucun rendez-vous lié à cette réponse. Vérifiez le calendrier.")
+    if tache:
+        if resume not in (RDV_PRIS, LIVRAISON_PREVUE):
+            frappe.throw(f"Ligne {numero} — la tâche liée ne correspond pas à la réponse.")
+        rdv = frappe.db.get_value("Tache de travail", tache, ["custom_client", "status", "custom_type_dintervention"], as_dict=True)
+        if not rdv or rdv.custom_client != ligne.get("client") or (
+                (resume == LIVRAISON_PREVUE) != (rdv.custom_type_dintervention == "Livraison")):
+            frappe.throw(f"Ligne {numero} — vérifiez le client et le type de la tâche liée.")
+        if rdv.status not in ("Open", "Completed"):
+            frappe.msgprint(f"Ligne {numero} — la tâche liée n’est plus active.")
+    if resume and not _appelee(ligne):
+        _s(ligne, "a_été_appelé", 1)
+        frappe.msgprint(f"Ligne {numero} — réponse enregistrée, case « appelé » cochée automatiquement.")
+    if precedente:
+        if precedente.get("client") != ligne.get("client") and (precedente.get("custom_tentative_le") or _appelee(precedente)):
+            frappe.throw(f"Ligne {numero} — le client d’un appel déjà enregistré ne peut pas changer.")
+        _s(ligne, "custom_appareils_relance", precedente.get("custom_appareils_relance"))
+    _s(ligne, "custom_tentative_le", precedente.get("custom_tentative_le"))
+    if _appelee(ligne) and not _appelee(precedente) and not ligne.get("custom_tentative_le"):
+        if not contacts.reserver(ligne.get("client"), nowdate()):
+            frappe.throw(f"Ligne {numero} — ce client a déjà reçu une relance aujourd’hui.")
+        _s(ligne, "custom_tentative_le", now_datetime())
+    if resume == FAIT_LUI_MEME:
+        try:
+            appareils = appareils_confirmes(ligne)
+        except (ValueError, TypeError):
+            frappe.throw(f"Ligne {numero} — vérifiez les appareils confirmés.")
+        if not appareils:
+            frappe.throw(f"Ligne {numero} — aucun appareil identifié pour cet entretien.")
+        _s(ligne, "custom_appareils_confirmes", json.dumps(appareils))
+    else:
+        _s(ligne, "custom_appareils_confirmes", None)
+
+
 def controle_saisie(doc, method=None):
-    """Hook `validate` de Liste Appelle Entretien (ex-Server Script « Valider Liste appelle », Before Save) : un appel
-    coché exige son résumé ; les rendez-vous et livraisons annoncés sont recherchés au calendrier (nb_r_c)."""
+    """Hook validate, y compris à la validation automatique et depuis le portail."""
     lignes = doc.get("clients") or []
     manque = premiere_ligne_sans_resume(lignes)
     if manque:
-        frappe.throw("Merci d'indiquer le Résumé d'appel pour le client: " + cstr(manque[1]) + " dans la ligne: " + str(manque[0]))
+        frappe.throw("Merci d'indiquer le Résumé d'appel pour le client: " + html.escape(cstr(manque[1])) + " dans la ligne: " + str(manque[0]))
+    avant = doc.get_doc_before_save()
+    anciennes = {l.name: l for l in avant.clients} if avant else {}
+    for i, ligne in enumerate(lignes, 1):
+        _controle_ligne(ligne, i, anciennes.get(ligne.get("name"), {}))
+    doc.nb_appels_restant = sum(not _appelee(l) for l in lignes)
+    doc.nb_r_p = sum(l.get("resume_appel") in (RDV_PRIS, LIVRAISON_PREVUE) for l in lignes)
+    doc.nb_2_r = sum(l.get("resume_appel") == NE_REPOND_PAS for l in lignes)
     total, messages = controles_rendez_vous(lignes, doc.get("date"), _rendez_vous)
     doc.nb_r_c = total
     if messages:
         frappe.msgprint(messages)
+
+
+def _ligne_rdv(liste, ligne, client, ancienne=None, agent=None):
+    doc = frappe.get_doc(DOCTYPE, liste, for_update=True)
+    if not frappe.has_permission(DOCTYPE, "write", doc=doc, user=agent or frappe.session.user):
+        frappe.throw("Modification de cette liste non autorisée.", frappe.PermissionError)
+    l = next((r for r in doc.clients if r.name == ligne), None)
+    if not l or doc.docstatus != 0:
+        frappe.throw("Liste clôturée ou ligne introuvable. Rechargez la liste.")
+    if l.client != client or (l.tache_de_travail or "") != (ancienne or ""):
+        frappe.throw(f"Ligne {l.idx} — le client ou le rendez-vous a changé. Rechargez la liste.")
+    return doc, l
+
+
+def lier_rdv(doc, ligne, tache, portail=False):
+    ligne.tache_de_travail = tache.name
+    ligne.resume_appel = LIVRAISON_PREVUE if tache.custom_type_dintervention == "Livraison" else RDV_PRIS
+    ligne.a_été_appelé = 1
+    # Le portail s'exécute comme invité. _ligne_rdv a contrôlé le droit de l’agent de la session.
+    doc.save(ignore_permissions=portail)
+    return {"liste_appelle": doc.name, "ligne": ligne.name}
+
+
+@frappe.whitelist(methods=["POST"])
+def enregistrer_rdv(liste, ligne, valeurs, ancienne=None):
+    """Le calendrier et la liste sont enregistrés dans la même requête, sous les droits de l’employé."""
+    valeurs = frappe.parse_json(valeurs)
+    doc, l = _ligne_rdv(liste, ligne, valeurs.get("custom_client"), ancienne)
+    tache = frappe.get_doc("Tache de travail", ancienne, for_update=True) if ancienne else frappe.new_doc("Tache de travail")
+    if ancienne and (tache.custom_client != l.client or tache.status != "Open"):
+        frappe.throw(f"Ligne {l.idx} — le rendez-vous n’est plus modifiable.")
+    for champ in ("custom_client", "custom_type_dintervention", "custom_choix_du_staff", "custom_employé",
+                  "starts_on", "ends_on", "select_address", "details_adresse", "secteur", "subject", "color", "titre"):
+        if champ in valeurs:
+            tache.set(champ, valeurs[champ])
+    tache.save()
+    return lier_rdv(doc, l, tache)
+
+
+@frappe.whitelist()
+def etat_appels(liste):
+    """Éviter de composer le numéro d’un client déjà relancé ou qui a pris rendez-vous depuis la liste."""
+    doc = frappe.get_doc(DOCTYPE, liste)
+    doc.check_permission("read")
+    deja, rdv = contacts.occupes(nowdate()), RC.clients_avec_rdv()
+    return {l.name: ("Déjà relancé aujourd’hui" if l.client in deja else "Rendez-vous au calendrier")
+            for l in doc.clients if l.client in deja or (not _appelee(l) and l.client in rdv)}
 
 
 # =============================================================================
@@ -422,7 +516,7 @@ def _passage_8h_19h(maintenant=None) -> dict:
                 log("[INFO] Validation auto : %s ignorée, nb_appels_restant illisible (%r)" % (nom, doc.get("nb_appels_restant")))
                 continue
             if restant == 0:
-                # Le compteur est tenu par l'écran : avant le 25/11/2026 une liste au compteur faux échouait à la
+                # Le compteur est recalculé à la saisie : avant le 25/11/2026 une liste au compteur faux échouait à la
                 # validation finale ; désormais elle passerait avec des lignes non appelées → on la laisse.
                 if any(not _appelee(l) for l in doc.get("clients") or []):
                     bilan["ecartees"].append(nom)

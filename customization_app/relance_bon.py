@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import random
 
+from customization_app.Maintenance import contacts
 import frappe
 from frappe.utils import add_days, cint, flt, formatdate, getdate, now_datetime, nowdate
 
@@ -399,6 +400,7 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
     today = getdate(today or nowdate())
     cfg = B.reglages()
     choisis, ecartes = candidats(today, cfg)
+    choisis = contacts.disponibles(choisis, today)
     T = modeles_sms.textes()
     _site, phones = get_relance_config()
     telephones = _format_phones_for_message(phones or [])
@@ -426,6 +428,8 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
                                   add_days(nowdate(), cint(cfg["validite_appel_jours"]) or 30), "AWXXXXX", lien, telephones,
                                   complet=o["complet"])
                 apercu.append(dict(c, groupe=groupe, sms=texte, sms2_le=str(c["sms2_le"])))
+                continue
+            if not contacts.reserver(c["client"], today):
                 continue
             bon = _creer_bon(c, cfg) if groupe == AVEC else None
             texte = texte_sms(T, groupe, bon.type_reduction if bon else o["type"], c["nom"], c["appareil"],

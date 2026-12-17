@@ -150,7 +150,7 @@ class TestAccessoires(unittest.TestCase):
         del self.docs["UV"]
         self.ms.schedules[0].actual_date = date(2026, 6, 1)
         self.ms.schedules[1].custom_sms_1 = date(2026, 12, 2)
-        vente = dict(customer="CLIENT", sales_order="VENTE", delivery_date=JOUR, items=UV+",,"+PF+",,M-E-OD")
+        vente = dict(customer="CLIENT", sales_order="VENTE", delivery_date=JOUR, quantites_livrees={"M-E-OD": 1}, items=UV+",,"+PF+",,M-E-OD")
         client = frappe._dict(customer_group="Particulier", custom_intéressé_par_le_service_entretien="Oui")
         stats = {}
         with patch.object(U, "_client", return_value=client), patch.object(U, "_client_suivi", return_value=True), \
@@ -215,8 +215,10 @@ class TestAccessoires(unittest.TestCase):
         del self.docs["UV"]
         vente = dict(customer="CLIENT", sales_order="LAMPE", items="L-UV-6w", delivery_date=JOUR)
         with patch.object(U, "_client", return_value=frappe._dict(customer_group="Particulier")), \
-                patch.object(U, "update_single_machine_schedule") as traiter:
-            self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "no-link")
+                patch.object(U, "create_maintenance_from_consumable_guess") as traiter:
+            self.assertEqual(U.update_maintenance_schedule(vente, CFG, FAMS), "pieces")
+            self.assertIn("LAMPE", self.ms.schedules[0].custom_pieces_achetees)
+            self.assertFalse(any(r.actual_date for r in self.ms.schedules))
             traiter.assert_not_called()
 
     def test_annuler_vente_uv_ne_supprime_pas_le_suivi_principal(self):

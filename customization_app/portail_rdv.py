@@ -928,7 +928,7 @@ def _ouvrir_session(numero, entree, agent=None, origine=None, commande_seule=Non
                        {"client": entree["client"], "nom": entree["nom"],
                         "telephone": numero, "agent": agent,
                         # d'où le magasin a lancé l'app (liste d'appels, rattrapage) :
-                        # à la réservation, cette origine est mise à jour (`_lier_origine`)
+                        # la liste d’appel est enregistrée en même temps que la tâche.
                         "origine": origine or None,
                         # Lien du site (sans code SMS) : la séance ne voit que cette commande (_verifier_portee).
                         "commande_seule": commande_seule or None,
@@ -1896,6 +1896,11 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
         tache.flags.duree_fixee = True
         import datetime as _dt
         tache.ends_on = starts_on + _dt.timedelta(minutes=duree)
+        origine = session.get("origine") or {}
+        appel = None
+        if origine.get("liste_appelle"):
+            from customization_app.liste_validation import _ligne_rdv, lier_rdv
+            appel = _ligne_rdv(origine["liste_appelle"], origine["ligne"], tache.custom_client, agent=session["agent"])
         tache.insert()
         # Le portail impose SES durées (décision 27/08 : Réparation 60'), reposées ici après les hooks de création.
         maj = {"ends_on": starts_on + _dt.timedelta(minutes=duree)}
@@ -1906,6 +1911,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
                 maj["duree_detail"] = None
             maj["duree_auto"] = cint(duree)
         tache.db_set(maj, update_modified=False)
+        lien_appel = lier_rdv(*appel, tache, portail=True) if appel else None
         frappe.db.commit()
 
     # Heure fixée par le magasin : le client la lit dans son message — lui écrire « nous vous confirmerons
@@ -1934,7 +1940,7 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
     _lien_position_envoye(lien_position, envoye)
     _rdv_au_site(session)
     retour = {"tache": tache.name, "date": str(jour), "demi_journee": annonce,
-              "type": type_intervention, "origine": _lier_origine(session, tache.name)}
+              "type": type_intervention, "origine": lien_appel or _lier_origine(session, tache.name)}
     if session.get("agent"):
         # Le magasin voit ce que l'app a décidé : qui, à quelle heure, et ce qui est épinglé.
         retour.update({"employe": nom_employe, "heure": starts_on.strftime("%H:%M"),
@@ -1944,25 +1950,9 @@ def reserver(jeton, type_intervention, date, demi_journee, adresse=None,
 
 
 def _lier_origine(session, tache):
-    """Le rendez-vous pris depuis une liste d'appels (Liste Appelle Entretien) ou depuis le
-    rapport de rattrapage y est reporté — exactement ce que fait le calendrier interne
-    (« Prendre RDV ») : la ligne d'appel prend la tâche et « Rendez-vous pris », la tâche
-    manquée passe « planifié ». Jamais bloquant : le rendez-vous est déjà posé, un
-    rattachement qui échoue se voit dans le journal, pas chez le client."""
+    """Le rattrapage seul reste facultatif. La liste est enregistrée avant le commit du rendez-vous."""
     origine = (session or {}).get("origine") or {}
-    if not origine:
-        return None
     try:
-        if origine.get("liste_appelle") and origine.get("ligne"):
-            ligne = frappe.db.get_value("Appelle Client", origine["ligne"], ["parent", "name"], as_dict=True)
-            if not ligne or ligne.parent != origine["liste_appelle"]:
-                return None
-            frappe.db.set_value("Appelle Client", ligne.name,
-                                {"tache_de_travail": tache, "resume_appel": "Rendez-vous pris",
-                                 "a_été_appelé": 1})
-            frappe.db.set_value("Liste Appelle Entretien", ligne.parent, "modified", frappe.utils.now_datetime())
-            frappe.db.commit()
-            return {"liste_appelle": ligne.parent, "ligne": ligne.name}
         if origine.get("tache_rattrapage") and frappe.db.exists("Tache de travail", origine["tache_rattrapage"]):
             from customization_app.api import marquer_tache_rattrapee
             marquer_tache_rattrapee(origine["tache_rattrapage"], "planifié")

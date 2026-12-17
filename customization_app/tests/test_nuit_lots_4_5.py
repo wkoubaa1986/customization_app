@@ -219,7 +219,7 @@ class TestDecalageLots45(unittest.TestCase):
         self.assertEqual(U.ligne_a_marquer(lignes, "2026-09-04", "PF", fam, "SO-1").item_code, "PF")   # pas au porte-filtre
         self.assertIsNone(U.ligne_a_marquer(lignes, "2026-09-04", None, fam, "SO-1"))                  # sans famille : tout l'échéancier
 
-    def test_le_porte_filtre_est_solde_avec_l_osmoseur(self):
+    def test_le_porte_filtre_independant_attend_sa_main_d_oeuvre(self):
         lignes = [_ligne("AP", "2026-09-01", idx=1), _ligne("AP", "2027-03-01", idx=2),
                   _ligne("PF", "2026-09-01", idx=3), _ligne("PF", "2027-03-01", idx=4)]
         ms, saved, traces = self._ms(lignes)
@@ -227,13 +227,11 @@ class TestDecalageLots45(unittest.TestCase):
         self.assertTrue(U.shift_schedule_for_delivery(ms, "2026-11-17", "SO-9", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26",
                                                       jours_avance=None, stats=stats))
         faites = [(l.item_code, str(l.actual_date), l.custom_sales_order) for l in lignes if l.actual_date]
-        self.assertEqual(faites, [("AP", "2026-11-17", "SO-9"), ("PF", "2026-11-17", "SO-9")])          # même date, même commande
-        self.assertEqual([str(l.scheduled_date) for l in lignes if not l.actual_date], ["2027-05-17", "2027-05-17"])  # +77 j chacune
-        self.assertEqual(stats, {"porte_filtres_avec_machine": 1})
-        self.assertEqual(len(saved), 1)                                                                # un seul enregistrement
-        self.assertEqual(len(traces), 2)
+        self.assertEqual(faites, [("AP", "2026-11-17", "SO-9")])
+        self.assertEqual([str(l.scheduled_date) for l in lignes if not l.actual_date], ["2027-05-17", "2026-09-01", "2027-03-01"])
+        self.assertEqual(stats, {})
+        self.assertEqual((len(saved), len(traces)), (1, 1))
         self.assertTrue(traces[0].startswith("📅 Visite AP du 01/09/2026 réalisée par SO-9 (livraison du 17/11/2026)"))
-        self.assertTrue(traces[1].endswith(U.NOTE_PORTE_FILTRE))
         self.assertFalse(U.shift_schedule_for_delivery(ms, "2026-11-17", "SO-9", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26"))  # rejoué : rien
 
     def test_l_adoucisseur_n_emporte_pas_le_porte_filtre(self):
@@ -251,21 +249,21 @@ class TestDecalageLots45(unittest.TestCase):
         stats = {}
         self.assertFalse(U.shift_schedule_for_delivery(ms, "2026-11-10", "SO-C", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26",
                                                        jours_avance=60, stats=stats))
-        self.assertEqual(stats, {"avances_evitees": 1})
+        self.assertEqual(stats, {})
         self.assertEqual((saved, traces), ([], []))
         self.assertEqual([str(l.scheduled_date) for l in lignes], ["2026-11-01", "2027-04-20", "2027-10-20"])   # rien n'a bougé
-        # Due dans 60 j : consommée, comme avant.
-        self.assertTrue(U.shift_schedule_for_delivery(ms, "2027-03-01", "SO-D", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26",
+        # Même à moins de 60 jours, la pièce ne solde rien.
+        self.assertFalse(U.shift_schedule_for_delivery(ms, "2027-03-01", "SO-D", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26",
                                                       jours_avance=60, stats=stats))
-        self.assertEqual(str(lignes[1].actual_date), "2027-03-01")
+        self.assertIsNone(lignes[1].actual_date)
 
-    def test_sans_main_d_oeuvre_la_visite_echue_est_consommee_mais_pas_le_porte_filtre_lointain(self):
+    def test_sans_main_d_oeuvre_meme_la_visite_echue_reste_ouverte(self):
         lignes = [_ligne("AP", "2026-09-01", idx=1), _ligne("AP", "2027-03-01", idx=2), _ligne("PF", "2027-06-01", idx=3)]
         ms, _saved, _traces = self._ms(lignes)
         stats = {}
-        self.assertTrue(U.shift_schedule_for_delivery(ms, "2026-11-17", "SO-C", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26",
+        self.assertFalse(U.shift_schedule_for_delivery(ms, "2026-11-17", "SO-C", "RO_DOM", FAMS, {}, aujourd_hui="2026-11-26",
                                                       jours_avance=60, stats=stats))
-        self.assertEqual([l.item_code for l in lignes if l.actual_date], ["AP"])
+        self.assertEqual([l.item_code for l in lignes if l.actual_date], [])
         self.assertEqual(stats, {})
 
     def test_trace_sans_note_inchangee(self):

@@ -212,6 +212,21 @@ class TestDecalage(unittest.TestCase):
         self.assertIsNone(rows[1].custom_sms_1) ; self.assertIsNone(rows[1].custom_appelle)                      # repoussée → neuve
 
 
+class TestActivation(unittest.TestCase):
+    def test_vente_en_attente_sans_reprise_des_anciennes_visites(self):
+        from unittest.mock import patch
+        vente = {"livraison_creee_le": datetime.datetime(2026, 12, 16, 17)}
+        activation = datetime.datetime(2026, 12, 17, 8)
+        with patch.object(U, "create_maintenance_for_machines", return_value=True) as creer, \
+                patch.object(U, "update_maintenance_schedule", return_value="update") as appliquer:
+            self.assertEqual(U.traiter_commande(vente, {}, FAMS, {}, activation=activation), (True, "historique"))
+            creer.assert_called_once()
+            appliquer.assert_not_called()
+            vente["livraison_creee_le"] = activation
+            self.assertEqual(U.traiter_commande(vente, {}, FAMS, {}, activation=activation), (True, "update"))
+            appliquer.assert_called_once()
+
+
 class TestFamilles(unittest.TestCase):
     def test_familles_cibles_et_priorite(self):
         items = [{"item_code": "C1", "item_name": "Cartouche charbon", "item_group": "Cartouches à charbon"},

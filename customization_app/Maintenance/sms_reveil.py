@@ -26,6 +26,7 @@ remise en service » de « Config Bons Reduction ». Sans réponse, le code filt
 `motif_sans_remise` est PURE."""
 from __future__ import annotations
 
+from customization_app.Maintenance import contacts
 import frappe
 from frappe.utils import add_days, cint, getdate, nowdate
 
@@ -201,7 +202,8 @@ def envoyer_reveils(dry_run: bool = False) -> dict:
     telephones = _format_phones_for_message(phones or [])
     simulation = simulation_envois()
     resume = {"candidats": 0, "envoyes": 0, "sans_numero": 0, "echecs": 0, "simules": simulation, "remises": 0}
-    liste = candidats(today, cfg)
+    occupes = contacts.occupes(today, pour_sms=True)
+    liste = [c for c in candidats(today, cfg) if c.name not in occupes]
     cfg_bons, remises = None, {}
     try:                                             # la remise en service ne doit jamais empêcher le réveil de partir
         from customization_app import bons_reduction as B
@@ -247,6 +249,8 @@ def envoyer_reveils(dry_run: bool = False) -> dict:
             if dry_run:
                 log(f"[REVEIL dry] {c.name} -> {numeros[0]} : {texte[:90]!r}")
                 apercu.append({"client": c.name, "nom": nom, "remise": False, "motif": offre, "sms": texte})
+                continue
+            if not contacts.reserver(c.name, today):
                 continue
             ok = False
             if simulation:

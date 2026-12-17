@@ -17,6 +17,7 @@ from __future__ import unicode_literals
 
 from collections import Counter
 
+from customization_app.Maintenance import contacts
 import frappe
 
 from customization_app import modeles_sms, relances_config as RC
@@ -358,8 +359,9 @@ def envoyer_relances_maintenance(dry_run: bool = False):
     def famille_de(code):
         return _famille_article(code, familles_articles, fams)
 
+    occupes = contacts.occupes(today, pour_sms=True) - refus_sms
     for imant in all_maintenance:
-        if imant["customer"] in clients_avec_rdv or imant["customer"] in exclus:
+        if imant["customer"] in clients_avec_rdv or imant["customer"] in exclus or imant["customer"] in occupes:
             # Rendez-vous planifié ou client hors relance : on ne l'inclut pas
             summary["echeanciers_exclus"] += 1
             continue
@@ -1064,18 +1066,21 @@ def envoyer_et_marquer_sms(list_sms, secteurs_autorises, today, dry_run: bool = 
             continue
 
         # ----------- MODE NORMAL (envoi réel) ----------------
+        if (list_tel or list_email) and not contacts.reserver(customer_name, today_date):
+            continue
         status_sms = "Invalid Number" if not list_tel else "Failed"
 
         for tel in list_tel:
             if simulation:
                 status_sms = "Success"
                 log(f"[SIMULÉ dev] SMS -> {tel}")
-                continue
+                break
             try:
                 resp = envoyer_sms_winsms(tel, message)
                 data = resp.json()
                 if data.get("message") == "Successfully Send":
                     status_sms = "Success"
+                    break
             except Exception:
                 _logger().error(
                     f"Echec SMS vers {tel} pour client {client.customer_name}"
@@ -1113,6 +1118,8 @@ def envoyer_et_marquer_sms(list_sms, secteurs_autorises, today, dry_run: bool = 
         # Mise à jour des flags custom_sms_1 / custom_sms_2 de TOUTES les visites couvertes, puis 🔁 extension de
         # chaque échéancier touché UNIQUEMENT SI SMS considéré "envoyé"
         marquer_envoi(envoi, status_sms, today_date, maintenance_cache, extended_maintenances, stats)
+        # Libérer le verrou du client et conserver la trace même si un autre envoi échoue.
+        frappe.db.commit()
 
     if dry_run:
         # Pas de commit, on renvoie juste la preview + stats

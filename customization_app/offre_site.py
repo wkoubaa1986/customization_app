@@ -36,6 +36,7 @@ pro qui n'a jamais commandé — lancée à la main depuis la page « Bilan des 
 """
 from __future__ import annotations
 
+from customization_app.Maintenance import contacts
 import frappe
 from frappe.utils import add_days, cint, flt, formatdate, getdate, now_datetime, nowdate
 
@@ -290,7 +291,7 @@ def _creer_bon(c: dict, cfg: dict, today, motif=None, origine=None, pourcent=Non
     return doc
 
 
-def _envoyer_les_codes(choisis: list, cfg: dict, today, *, titre: str, texte, contenu_email, bon: dict) -> dict:
+def _envoyer_les_codes(choisis: list, cfg: dict, today, *, titre: str, texte, contenu_email, bon: dict, relance=False) -> dict:
     """Le cœur d'un envoi de codes du site : pour chaque client, le bon, le coupon sur le site, le SMS, l'e-mail, la
     trace. `texte(nom, pourcent, code, fin)` → le SMS ; `contenu_email(nom, reduction, fin, code)` → (sujet, page) ;
     `bon` : ce que `_creer_bon` reçoit en plus (motif, origine, pourcent, jours, note)."""
@@ -303,6 +304,8 @@ def _envoyer_les_codes(choisis: list, cfg: dict, today, *, titre: str, texte, co
     for c in choisis:
         frappe.db.savepoint("offre_site")
         try:
+            if relance and not contacts.reserver(c["client"], today):
+                continue
             doc = _creer_bon(c, cfg, today, **bon)
             creer_code_sur_le_site(doc, cfg)                 # lève : sans code sur le site, ni bon ni message
             sms = texte(c["nom"], doc.montant, doc.name, doc.valable_jusquau)
@@ -346,6 +349,7 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
     today = getdate(today or nowdate())
     cfg = B.reglages()
     choisis, ecartes = candidats(today, cfg)
+    choisis = contacts.disponibles(choisis, today)
     T = modeles_sms.textes()
     boutique, _phones = get_relance_config()
     pourcent = flt(cfg.get("offre_site_pourcent")) or 10
@@ -355,7 +359,7 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
         resume = {"candidats": len(choisis), "codes": 0, "emails": 0, "echecs": 0, "simules": simulation()}
     else:
         resume = _envoyer_les_codes(
-            choisis, cfg, today, titre="Offre du site",
+            choisis, cfg, today, relance=True, titre="Offre du site",
             texte=lambda nom, p, code, fin: texte_sms(T, nom, p, code, fin, boutique),
             contenu_email=lambda nom, reduction, fin, code: bons_email.contenu_offre_site(nom, reduction, fin, code, boutique,
                                                                                         signature=T["signature"]),

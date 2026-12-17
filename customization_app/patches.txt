@@ -290,3 +290,5 @@ customization_app.patches.conge_sadok_20261207_paye
 customization_app.patches.paie_civp_mohamed_amine_ferchichi
 # Numérotation : la série repart à 1 chaque 1er janvier — la facturation mensuelle des Comptes Pro ne cherche plus les numéros pris que dans l'année (17/12/2026).
 customization_app.patches.versionner_cron_facturation_mensuelle #2026-12-17
+# Relances d'entretien : tentative réelle, appareils confirmés, choix du technicien et pièces achetées.
+customization_app.patches.relances_entretien

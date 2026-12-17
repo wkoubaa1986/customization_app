@@ -75,6 +75,7 @@
         constructor(tache, opts) {
             poser_css();
             this.tache = tache; this.opts = opts || {};
+            this.appareils = {};
             this.panier = [];        // {item_code, item_name, image, qty, prix, hors_stock, service, stock}
             this.paiements = [];     // {mode, montant, numero, banque}
             this.resume = null;      // le calcul du serveur pour le panier courant
@@ -121,6 +122,10 @@
               <div class="ct-sec"><h5>💰 ${__("Règlement")}</h5><div class="ct-reglement"></div></div>
               <div style="text-align:center;margin:4px 0 2px"><a href="#" class="ct-complet ct-muted">${__("Client avec ristourne ou avoir ? Ouvrir le formulaire complet")}</a></div>`);
             const $c = this.$c;
+            $c.on("change", ".ct-appareil", (e) => {
+                const el = e.currentTarget;
+                this.appareils[el.dataset.service][Number(el.dataset.unite)] = JSON.parse(el.value);
+            });
             $c.on("click", ".ct-chip[data-hors]", (e) => this.choisir_source($(e.currentTarget).attr("data-hors") === "1"));
             $c.on("input", ".ct-rech", frappe.utils.debounce(() => this.chercher(), 300));
             $c.on("click", ".ct-res", (e) => this.ajouter(this.resultats[Number($(e.currentTarget).attr("data-i"))]));
@@ -282,6 +287,33 @@
             this.piece_reparation = piece ? piece.item_name : "";
         }
 
+        choix_appareils() {
+            const quantites = {}, ancien = this.appareils;
+            this.appareils = {};
+            for (const {item_code, qty} of this.panier) {
+                if ((this.ctx.appareils || {})[item_code]?.length) {
+                    quantites[item_code] = (quantites[item_code] || 0) + Number(qty);
+                }
+            }
+            return Object.entries(quantites).map(([service, n]) => {
+                const options = this.ctx.appareils[service];
+                const choix = this.appareils[service] = [];
+                if (!Number.isInteger(n) || n > options.length) return '<div class="ct-alerte">Quantité à contrôler.</div>';
+                return Array.from({length: n}, (_, i) => {
+                    const seul = options[0].unique ? [options[0].ms, options[0].code] : null;
+                    const appareil = ancien[service]?.[i] === undefined ? seul : ancien[service][i];
+                    choix.push(appareil);
+                    return `<label style="display:block;margin:10px 0">Appareil entretenu · ${esc(service)}${n > 1 ? ' · ' + (i + 1) : ''}
+                        <select class="ct-appareil form-control" data-service="${esc(service)}" data-unite="${i}" style="height:44px">
+                        <option value="null">À contrôler</option>
+                        ${options.map(o => {
+                            const valeur = JSON.stringify([o.ms, o.code]);
+                            return `<option value="${esc(valeur)}" ${valeur === JSON.stringify(appareil) ? 'selected' : ''}>${esc(o.code)} · ${esc(o.debut)} · ${esc(o.ms)}</option>`;
+                        }).join("")}</select></label>`;
+                }).join("");
+            }).join("");
+        }
+
         peindre_panier() {
             const exact = {};
             ((this.resume || {}).lignes || []).forEach((x) => { exact[x.item_code + "|" + (x.hors_stock ? 1 : 0)] = x; });
@@ -299,7 +331,7 @@
                   <div class="ct-qte"><button type="button" data-q="-1">−</button><input type="number" inputmode="decimal" value="${l.qty}"><button type="button" data-q="1">+</button></div>
                   <div class="ct-prix">${n3(montant)}</div>
                   <button type="button" class="ct-x" data-retirer="${i}" title="${esc(__("Retirer"))}">✕</button></div>`;
-            }).join("") : `<div class="ct-vide">${__("Aucun article : ajoutez-en ci-dessous.")}</div>`));
+            }).join("") : `<div class="ct-vide">${__("Aucun article : ajoutez-en ci-dessous.")}</div>`) + this.choix_appareils());
             const r = this.perime ? null : this.resume, c = this.ctx, rm = this.remise;
             const maj = this.majoration_affichee();
             const case_remise = `<div class="ct-remise">
@@ -467,13 +499,14 @@
             if (this.remise_manque()) return frappe.msgprint(__("Remise de {0} : {1}", [n3(this.remise.montant), this.remise_manque()]));
             frappe.call({ method: API + "creer", type: "POST", freeze: true, freeze_message: __("Enregistrement de la commande…"),
                 args: { tache: this.tache, articles: JSON.stringify(this.envoi()), paiements: JSON.stringify(this.paiements),
-                        remise: JSON.stringify(this.remise.montant > 0 ? this.remise : {}) } }).then((r) => {
+                        appareils: JSON.stringify(this.appareils), remise: JSON.stringify(this.remise.montant > 0 ? this.remise : {}) } }).then((r) => {
                 const m = r.message;
                 if (!m || !m.name) return;
                 this.d.hide();
                 frappe.msgprint({ title: __("Commande {0} validée", [m.name]), indicator: "green",
                     message: `<div style="font-size:15px;margin-bottom:6px">${__("À encaisser")} : <b>${n3(m.total)} DT</b>${
                         m.majoration ? ` <span class="text-muted">(${__("dont {0} de majoration carte", [n3(m.majoration)])})</span>` : ""}</div>
+                      ${m.a_controler ? '<div class="ct-alerte">Appareil à contrôler avant de solder la visite.</div>' : ''}
                       ${m.bon && m.bon.montant > 0 ? `<div style="color:#166534">🎁 ${__("Bon de réduction {0} déduit : − {1}", [esc(m.bon.code), n3(m.bon.montant)])}</div>` : ""}
                       ${(m.echeances || []).map((e) => `<div>${esc(COURT[e.mode] || e.mode)} : <b>${n3(e.montant)}</b></div>`).join("")}` });
                 if (this.opts.cree) this.opts.cree(m.name, m);

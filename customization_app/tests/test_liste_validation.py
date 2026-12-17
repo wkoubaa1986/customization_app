@@ -50,10 +50,12 @@ class TestControleSaisie(unittest.TestCase):
                          "Ligne :1 Client : C1 A plusieurs entretiens prevus dans le calendrier<br>")
 
     def test_hook_validate(self):
-        doc = frappe._dict(clients=[ligne("C1", 1, V.RDV_PRIS)], date="2026-11-25", nb_r_c=None)
-        with mock.patch.object(V, "_rendez_vous", return_value=1), mock.patch.object(frappe, "msgprint") as mp:
+        doc = frappe._dict(get_doc_before_save=lambda: None, clients=[ligne("C1", 1, V.RDV_PRIS)], date="2026-11-25", nb_r_c=None)
+        with mock.patch.object(V, "_rendez_vous", return_value=1), mock.patch.object(frappe, "msgprint") as mp, \
+                mock.patch.object(V.contacts, "reserver", return_value=True):
             V.controle_saisie(doc)
-        self.assertEqual(doc.nb_r_c, 1) ; mp.assert_not_called()
+        self.assertEqual(doc.nb_r_c, 1)
+        self.assertIn("Ligne 1", mp.call_args.args[0])
         doc = frappe._dict(clients=[ligne("C1", 1, V.RDV_PRIS), ligne("C2", 1, "")], date="2026-11-25")
         with mock.patch.object(V, "_rendez_vous", return_value=0):
             with self.assertRaises(frappe.ValidationError) as e:

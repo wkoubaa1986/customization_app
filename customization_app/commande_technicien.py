@@ -27,6 +27,8 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
+from customization_app.Maintenance import appareils as AP
+
 MODE_CARTE = "Carte de crédit"
 MODES = ("Espèces", "Chèque", MODE_CARTE, "Virement", "Traite bancaire LC", "Dette non payée")
 #: ce que chaque moyen exige — les mêmes règles que le bloc de paiement de la commande (sales_order_paiement.js)
@@ -245,6 +247,7 @@ def preparer(tache):
             "date": nowdate(), "type": doc.get("custom_type_dintervention") or "", "entrepot": emp.custom_warehouse or "",
             "liste_prix": liste, "modes": list(MODES), "regles": REGLES, "mode_carte": MODE_CARTE,
             "carte": MC.taux_pour_ecran(), "main_oeuvre": mo, "propose": propose,
+            "appareils": AP.proposer(doc.custom_client, nowdate()),
             # 08/12/2026 : « ça devient une réparation s'il change autre chose que les pièces consommables » — la main
             # d'œuvre d'entretien de chaque machine et celle de réparation qui la remplace (l'écran bascule en direct,
             # la validation refait la même règle).
@@ -447,7 +450,7 @@ def apercu(tache, articles=None, remise=None, paiements=None):
 
 
 @frappe.whitelist(methods=["POST"])
-def creer(tache, articles=None, paiements=None, remise=None):
+def creer(tache, articles=None, paiements=None, remise=None, appareils=None):
     """La commande, VALIDÉE (une tâche ne se clôture pas sur un brouillon), liée à la tâche. Sous l'identité du
     technicien : les paiements naissent comme pour toute commande d'un employé."""
     doc, emp = _contexte(tache)
@@ -459,6 +462,7 @@ def creer(tache, articles=None, paiements=None, remise=None):
     if erreurs:
         frappe.throw("<br>".join(erreurs), title=_("Règlement"))
     _poser_echeancier(so, echeances)
+    AP.memoriser(so, _lire_dict(appareils), so.delivery_date)
     so.insert()
     so = frappe.get_doc("Sales Order", so.name)
     so.submit()
@@ -483,5 +487,5 @@ def creer(tache, articles=None, paiements=None, remise=None):
     ST._tracer_remise(so)
     so.reload()
     resume = _resume(so, lignes)
-    resume.update({"name": so.name, "notes": _messages()})
+    resume.update({"name": so.name, "notes": _messages(), "a_controler": so.get("custom_suivi_entretien") == AP.CONTROLE})
     return resume

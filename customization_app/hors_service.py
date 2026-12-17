@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import unicodedata
 
+from customization_app.Maintenance import contacts
 import frappe
 from frappe.utils import add_days, add_months, cint, flt, formatdate, getdate, now_datetime, nowdate
 
@@ -228,6 +229,8 @@ def _envoyer_remises(choisis: list, cfg: dict, today, origine: str = ORIGINE,
     for c in choisis:
         frappe.db.savepoint("hors_service")
         try:
+            if not contacts.reserver(c["client"], today):
+                continue
             doc = frappe.new_doc(B.DOCTYPE)
             doc.update({"client": c["client"], "motif": B.MOTIF_RETOUR, "type_reduction": o["type"], "montant": o["montant"],
                         "valable_jusquau": add_days(today, cint(cfg.get("validite_appel_jours")) or 30), "liste_appel": origine,
@@ -274,6 +277,7 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
     today = getdate(today or nowdate())
     cfg = B.reglages()
     choisis, ecartes = candidats(today, cfg)
+    choisis = contacts.disponibles(choisis, today)
     attente = _ouverts(cfg, today)
     T = modeles_sms.textes()
     boutique, phones = get_relance_config()
@@ -297,7 +301,7 @@ def envoyer(dry_run: bool = False, today=None) -> dict:
     remises = [c for c in choisis if c["envoi"] == REMISE and not attente[REMISE]]
     if codes:
         r = OS._envoyer_les_codes(
-            codes, cfg, today, titre="Client « Hors service » : code filtres",
+            codes, cfg, today, relance=True, titre="Client « Hors service » : code filtres",
             texte=lambda nom, p, code, fin: OS.texte_sms(T, nom, p, code, fin, boutique),
             contenu_email=lambda nom, reduction, fin, code: bons_email.contenu_offre_site(nom, reduction, fin, code, boutique,
                                                                                         signature=T["signature"]),

@@ -36,8 +36,8 @@ DEFAUTS = {
     # Réponses d'appel : « Fait lui-même » = entretien fait le jour de l'appel ; « magasin » = rappel dans N jours ;
     # premier SMS de réveil des « À requalifier » N jours après le dernier appel.
     "fait_lui_meme_solde": 1, "jours_rappel_magasin": 15, "jours_reveil_requalifies": 180,
-    # Passage de nuit : un achat SANS main-d'œuvre d'entretien ne solde une visite qu'échue ou due sous N jours (0 = échue
-    # seulement) ; les clients « génériques » (comptoir) n'ont jamais d'échéancier.
+    # Ancien délai d’avance conservé pour les analyses. Les pièces ne soldent plus les visites.
+    # Les clients « génériques » (comptoir) n'ont jamais d'échéancier.
     "jours_avance_sans_main_oeuvre": 60, "clients_generiques": "PASSAGER",
     # Un client « Non » qui paie une main-d'œuvre d'entretien sans avoir d'échéancier en reçoit un, sans relance (sa demande
     # du 26/11/2026).
@@ -91,7 +91,7 @@ DEFAUT_FAMILLES = [
     # « Filtres UV » n'est plus AUSSI un consommable (il créait un échéancier de 5 ans pour une lampe de rechange).
     {"code": "UV", "libelle_sms": "votre stérilisateur UV", "article_entretien": "", "article_type": "F-UV-6w",
      "groupes_machines": "Filtres UV", "groupes_consommables": "Accessoires UV"},
-    {"code": "PF", "libelle_sms": "votre porte-filtre", "article_entretien": "", "article_type": "P-F-T-10'-T-SC",
+    {"code": "PF", "libelle_sms": "votre porte-filtre", "article_entretien": "M-E-PF", "article_type": "P-F-T-10'-T-SC",
      "groupes_machines": "Bouteilles FRP\nPorte-filtres",
      "groupes_consommables": "Cartouches à charbon\nCartouches anti-calcaire\nCartouches anti-sédiment\nCartouches lavables\n"
                              "Cartouches plissées (anti-bactériennes inf 1 micron)"},
@@ -165,7 +165,7 @@ def familles() -> list:
         if not code:
             continue
         out.append({"code": code, "libelle_sms": (r.get("libelle_sms") or "").strip() or LIBELLE_FAMILLE_DEFAUT,
-                    "article_entretien": (r.get("article_entretien") or "").strip(), "article_type": (r.get("article_type") or "").strip(),
+                    "article_entretien": (r.get("article_entretien") or "").strip() or ("M-E-PF" if code == "PF" else ""), "article_type": (r.get("article_type") or "").strip(),
                     "groupes_machines": liste(r.get("groupes_machines")), "groupes_consommables": liste(r.get("groupes_consommables"))})
     return out
 
