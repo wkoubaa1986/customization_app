@@ -713,7 +713,7 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   # téléphone, entre deux interventions.
                   # Position du téléphone relevée à chaque action (clôture, photo, appel, caisse) : suivi terrain.
                   _js("flotte_position.js"),
-                  # Solde en main partagé par Commande client et Ma journée.
+                  # Solde en main partagé par l’en-tête du bureau et Ma journée.
                   _js("ma_caisse.js"),
                   _js("ma_journee.js"),
                   # Stock cible (réglage + fiche véhicule) : articles suivis seulement,
@@ -1252,6 +1252,9 @@ boot_session = [
     "customization_app.sous_traitant.boot_session",
     "customization_app.stock_achats_assistant_access.boot_session",
 ]
+
+# L’accès peut changer avec la date de fin d’une délégation, même si le boot est en cache.
+extend_bootinfo = ["customization_app.ma_caisse.extend_bootinfo"]
 
 # Sessions Articles : gardes actives uniquement dans une copie marquée, sans effet sur le site courant.
 before_request = ["customization_app.sessions_articles.sandbox.before_request"]

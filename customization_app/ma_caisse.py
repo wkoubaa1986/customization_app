@@ -1,6 +1,7 @@
-"""Ce que la session a en main, partagé par Commande client et Ma journée."""
+"""Ce que la session a en main, partagé par l’en-tête du bureau et Ma journée."""
 
 from collections import Counter, defaultdict
+from contextlib import suppress
 from functools import lru_cache
 
 import frappe
@@ -29,6 +30,19 @@ def _perimetre(jour):
         mienne = rapport._ma_caisse(employes, [u for u in comptes if u.name in roles])
         noms &= {mienne}
     return restreint, sorted(noms)
+
+
+def extend_bootinfo(bootinfo):
+    """Un booléen pour éviter l’appel sans caisse. Le solde attend l’affichage du bureau."""
+    bootinfo["ma_caisse_visible"] = False
+    try:
+        _, noms = _perimetre(getdate(nowdate()))
+        bootinfo["ma_caisse_visible"] = bool(noms)
+    except Exception:
+        # Le chargement du bureau doit aboutir même si le journal est indisponible.
+        with suppress(Exception):
+            frappe.log_error(title="Ma caisse — accès indisponible", message=frappe.get_traceback(),
+                             defer_insert=True)
 
 
 def _periodes(noms, cfg, jour):

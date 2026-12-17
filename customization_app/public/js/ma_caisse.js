@@ -5,7 +5,7 @@
     const esc = (v) => frappe.utils.escape_html(String(v || ""));
     const date = (iso) => iso.slice(0, 10).split("-").reverse().join("/");
     const papiers = [["cheques", "Chèques"], ["traites", "Traites"]];
-    let enCours;
+    let cache;
 
     function style() {
         if (document.getElementById("aw-mc-style")) return;
@@ -19,6 +19,38 @@
           .aw-mc-btn > b, .aw-mc-modes span {display:inline-block; white-space:nowrap; margin-right:12px}
           .aw-mc-modes span:last-child {margin-right:0}
           .aw-mc-modes b {font-weight:650}
+          .aw-mc-active #navbar-breadcrumbs {flex:1 1 160px; width:0; min-width:0; overflow:hidden; flex-wrap:nowrap; white-space:nowrap}
+          .aw-mc-active #navbar-breadcrumbs li {overflow:hidden; text-overflow:ellipsis}
+          .aw-mc-active .navbar-collapse {flex:1 0 auto; min-width:0; max-width:calc(100% - 48px)}
+          .aw-mc-active .nav-link {white-space:nowrap}
+          .aw-mc-active form[role=search] {flex:1 1 180px; width:180px; min-width:135px; flex-wrap:nowrap}
+          .aw-mc-active .search-bar, .aw-mc-active .awesomplete {min-width:0}
+          .aw-mc-entete {align-self:center; flex:none}
+          .aw-mc-entete button {position:relative; border:1px solid var(--border-color); border-radius:16px;
+              background:var(--control-bg); color:var(--text-color); padding:4px 10px; white-space:nowrap;
+              font-size:12px; line-height:20px; letter-spacing:normal; max-width:min(55vw, 780px);
+              overflow:hidden; text-overflow:ellipsis; vertical-align:middle}
+          .aw-mc-entete button:hover, .aw-mc-entete button:focus-visible {border-color:var(--primary)}
+          .aw-mc-entete .aw-mc-modes {font-size:inherit; margin-left:8px}
+          .aw-mc-entete .aw-mc-modes span:not(:last-child) {margin-right:8px}
+          @media (min-width:992px) and (max-width:1199px) {
+            .aw-mc-entete button {font-size:11px; padding:4px 6px}
+            .aw-mc-active .nav-item, .aw-mc-active .vertical-bar {margin-left:9px}
+            .aw-mc-active .search-bar {margin:0 10px}
+          }
+          @media (max-width:575px) {
+            .aw-mc-active .navbar-collapse {max-width:none}
+            .aw-mc-active form[role=search] {width:0; flex-basis:0; min-width:0}
+          }
+          @media (max-width:991px) {
+            .aw-mc-entete button {width:44px; height:44px; padding:0; border-radius:50%; font-size:18px;
+                background:transparent; border-color:transparent}
+            .aw-mc-entete .aw-mc-libelle {display:none}
+            .aw-mc-entete button::after {content:""; position:absolute; top:6px; right:5px; width:8px; height:8px;
+                background:var(--green-500, #168652); border:1px solid var(--navbar-bg); border-radius:50%}
+            .aw-mc-entete button.text-muted::after {background:var(--text-muted)}
+            .aw-mc-entete button.aw-mc-verifier::after {background:var(--orange-500, #d97706)}
+          }
           .aw-mc-card {border:1px solid var(--border-color); border-radius:12px; margin:0 0 8px; overflow-wrap:anywhere}
           .aw-mc-card summary {cursor:pointer; padding:11px 14px; font-size:14px}
           .aw-mc-card summary .aw-mc-modes {display:block; margin-top:5px}
@@ -99,52 +131,87 @@
         d.show();
     }
 
+    function autorise(user) {
+        return user && user !== "Guest" && user === frappe.session.user
+            && user === frappe.boot?.user?.name && frappe.boot.ma_caisse_visible;
+    }
+
+    async function lire() {
+        // Hors du compteur global de Frappe : même frappe.after_ajax n’attend pas le solde.
+        const reponse = await $.ajax({
+            url: "/api/method/customization_app.ma_caisse.resume",
+            type: "POST", dataType: "json", global: false, timeout: 30000,
+            headers: { "X-Frappe-CSRF-Token": frappe.csrf_token },
+        });
+        return reponse.message?.caisses?.length ? reponse.message : null;
+    }
+
+    function bouton(data, user, journee) {
+        const titre = data.restreint ? "Ma caisse" : `${data.caisses.length} caisses`;
+        const nb = data.a_verifier.length;
+        const resume = modes(data.caisses) + (nb ? ` <span>⚠ ${nb} à vérifier</span>` : "");
+        const $bouton = $('<button type="button" aria-haspopup="dialog">')
+            .on("click", () => { if (autorise(user)) ouvrir(data, journee); });
+        if (journee) {
+            $bouton.addClass("aw-mc-btn").html(`<b>💰 ${titre}</b> ${resume}`);
+        } else {
+            const $libelle = $('<span class="aw-mc-libelle">').html(`<b>${titre}</b> ${resume}`);
+            $bouton.append("💰 ", $libelle).attr({ "aria-label": $libelle.text(), title: $libelle.text() })
+                .toggleClass("aw-mc-verifier", !!nb);
+        }
+        if ($bouton.find(".aw-mc-modes.text-muted").length) $bouton.addClass("text-muted");
+        return $bouton;
+    }
+
+    function entete(data, user) {
+        const $cloche = $("header.navbar .navbar-nav > .dropdown-notifications").first();
+        const $barre = $cloche.closest("header.navbar");
+        $barre.find(".aw-mc-entete").remove();
+        $barre.toggleClass("aw-mc-active", !!data);
+        if (!data || !$cloche.length) return;
+        return $('<li class="aw-mc-entete">').append(bouton(data, user)).insertBefore($cloche)[0];
+    }
+
     async function afficher($zone, journee) {
         const user = frappe.session.user;
+        if (!autorise(user)) {
+            cache = null;
+            entete(null);
+            $zone?.empty();
+            return;
+        }
+        if (cache && cache.user !== user) entete(null);
+        // Une seule promesse pour la barre et Ma journée, y compris pendant le chargement.
+        if (cache?.user !== user || Date.now() >= cache.expire) {
+            const entree = { user, expire: Infinity };
+            entree.appel = lire().catch(() => null).finally(() => { entree.expire = Date.now() + 60000; });
+            cache = entree;
+        }
+        const courant = cache;
+        const data = await courant.appel;
+        if (cache !== courant || !autorise(user)) return;
         try {
-            // Le serveur garde le résultat 60 s. Partager aussi une requête déjà en vol.
-            if (enCours?.user !== user) {
-                const appel = frappe.call({ method: "customization_app.ma_caisse.resume", silent: true });
-                enCours = { user, appel };
+            if (data) style();
+            if (!courant.element?.isConnected) courant.element = entete(data, user);
+            if ($zone?.[0]?.isConnected) {
+                $zone.empty();
+                if (data) $zone.append(bouton(data, user, journee));
             }
-            const { appel } = enCours;
-            let reponse;
-            try {
-                reponse = await appel;
-            } finally {
-                if (enCours?.appel === appel) enCours = null;
-            }
-            const data = reponse?.message;
-            if (frappe.session.user !== user || !$zone[0]?.isConnected) return;
-            $zone.empty();
-            if (!data?.caisses?.length) return;
-            style();
-            const titre = data.restreint ? "Ma caisse" : `${data.caisses.length} caisses`;
-            const alerte = data.a_verifier.length ? ` <span>⚠ ${data.a_verifier.length} à vérifier</span>` : "";
-            const $bouton = $('<button type="button" class="aw-mc-btn" aria-haspopup="dialog">')
-                .html(`<b>💰 ${titre}</b> ${modes(data.caisses)}${alerte}`)
-                .on("click", () => { if (frappe.session.user === user) ouvrir(data, journee); })
-                .appendTo($zone);
-            if ($bouton.find(".aw-mc-modes.text-muted").length) $bouton.addClass("text-muted");
         } catch {
-            // Le serveur journalise l'erreur. Aucune interruption de la liste ou de la tournée.
-            $zone.empty();
+            // Le serveur journalise les erreurs de calcul. Le bureau reste utilisable.
+            entete(null);
+            $zone?.empty();
         }
     }
 
     window.aw_ma_caisse = { journee: afficher };
-    // Le script WooCommerce remplace listview_settings. La barre inner_toolbar
-    // est masquée sur téléphone, d'où cette ligne dans le même en-tête.
-    const liste = frappe.views.ListView.prototype;
-    const precedent = liste.after_render;
-    liste.after_render = function () {
-        const resultat = precedent.apply(this, arguments);
-        if (this.doctype === "Sales Order" && this.page?.inner_toolbar) {
-            const $barre = this.page.inner_toolbar.closest(".page-head-content");
-            let $zone = $barre.siblings(".aw-mc-liste");
-            if (!$zone.length) $zone = $('<div class="aw-mc-liste">').insertAfter($barre);
-            if ($zone.length) afficher($zone);
-        }
-        return resultat;
-    };
+    $(document).one("app_ready", () => {
+        if (window.frameElement) return;
+        const actualiser = () => afficher();
+        requestAnimationFrame(() => {
+            setTimeout(actualiser, 0);
+            frappe.router.on("change", actualiser);
+            $(document).on("toolbar_setup", actualiser);
+        });
+    });
 })();

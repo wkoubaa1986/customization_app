@@ -187,9 +187,40 @@ class TestMaCaisse(unittest.TestCase):
     def test_pas_de_caisse(self):
         for user in ("Guest", "robot@aquaworld.local", "partenaire", "sans-role", "inconnu"):
             frappe.session.user = user
+            boot = {}
+            M.extend_bootinfo(boot)
+            self.assertEqual(boot, {"ma_caisse_visible": False})
             self.assertIsNone(self.resume())
         self.rapport.assert_not_called()
         self.cache.get_value.assert_not_called()
+
+    def test_demarrage_sans_solde_ni_nom_et_fin_de_delegation(self):
+        boot = {}
+        M.extend_bootinfo(boot)
+        self.assertEqual(boot, {"ma_caisse_visible": True})
+        frappe.session.user = "Administrator"
+        self.toutes.return_value = True
+        M.extend_bootinfo(boot)
+        self.assertEqual(boot, {"ma_caisse_visible": True})
+        frappe.session.user = "delegue"
+        M.extend_bootinfo(boot)
+        self.assertTrue(boot["ma_caisse_visible"])
+        self.toutes.return_value = False
+        M.extend_bootinfo(boot)
+        self.assertFalse(boot["ma_caisse_visible"])
+        self.rapport.assert_not_called()
+        self.cache.get_value.assert_not_called()
+        self.log.assert_not_called()
+
+    def test_erreur_acces_ne_bloque_pas_le_bureau(self):
+        self.toutes.side_effect = RuntimeError()
+        boot = {"ma_caisse_visible": True}
+        M.extend_bootinfo(boot)
+        self.assertFalse(boot["ma_caisse_visible"])
+        self.log.assert_called_once()
+        self.log.side_effect = RuntimeError()
+        M.extend_bootinfo(boot)
+        self.assertFalse(boot["ma_caisse_visible"])
 
     def test_erreur_journalisee_rien_affiche(self):
         self.rapport.side_effect = RuntimeError()
