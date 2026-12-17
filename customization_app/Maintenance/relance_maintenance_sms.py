@@ -24,6 +24,7 @@ from frappe.utils import nowdate, add_days, getdate, cint
 from urllib.parse import quote_plus
 import requests
 # On réutilise l'extension depuis update_schedule (les familles viennent du réglage, RC)
+from customization_app.Maintenance import accessoires
 from customization_app.Maintenance.update_schedule import extend_schedule_for_sms
 from customization_app.utils.run_safely import run_safely
 # ---------------------------------------------------------------------------
@@ -582,7 +583,10 @@ def calculer_sms_pour_maintenance(maint_name, today, relance_date, secteur):
     """
     cfg = RC.config()
     maintenance = frappe.get_doc("Maintenance Schedule", maint_name)
-    date_par_item_sms1, date_par_item_sms2 = choisir_relances(maintenance.schedules, today, cfg["delai_sms2_jours"],
+    # Un seul cycle, même quand l’osmoseur avait déjà reçu un SMS avant la pose de l’UV.
+    _, lies = accessoires.liaison(maintenance)
+    visites = [r for r in maintenance.schedules if r.item_code not in lies]
+    date_par_item_sms1, date_par_item_sms2 = choisir_relances(visites, today, cfg["delai_sms2_jours"],
                                                               cfg["jours_entre_deux_appels"])
 
     newsms1 = {}

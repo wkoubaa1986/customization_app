@@ -179,6 +179,45 @@ class TestCouvrir(unittest.TestCase):
         self.assertEqual(EP.couvrir(None, [], None), ([], []))
 
 
+class TestLampeOsmoseur(unittest.TestCase):
+    def setUp(self):
+        self.evts = [
+            {"date": "2025-01-01", "code": "AP-5", "echeancier": "MS",
+             "machine": EP.PC.machine_de_la_ligne("AP-5", "RO flux direct", [])},
+            {"date": "2026-03-17", "code": "F-UV-6w", "echeancier": "MS",
+             "machine": EP.PC.machine_de_la_ligne("F-UV-6w", "Filtres UV", [])},
+        ]
+        self.regles = {p["cle"]: p for p in EP.PC.DEFAUT_PIECES}
+
+    def test_un_appareil_une_lampe_au_bon_rythme(self):
+        import frappe
+        from customization_app import historique_client as HC
+
+        self.evts.append(dict(self.evts[1], echeancier=None))  # vente et ligne de suivi
+        self.assertEqual(EP.machines_du_client(self.evts), {"osmoseur"})
+        detail = EP.PC.calculer(self.evts, self.regles, "2026-12-17")
+        lampe, = [p for p in detail if p["cle"] == "lampe_uv:6"]
+        self.assertEqual((lampe["echeance"], lampe["statut"]), ("2026-12-17", "retard"))
+        lu = {"machines": {"osmoseur"}, "detail": detail, "pieces": [lampe]}
+        references = [frappe._dict(name=code, item_group="Accessoires UV", item_name=code, disabled=0,
+                                    has_variants=0, stock_uom="Unité") for code in ("L-UV-6w", "L-UV-60w")]
+        with patch.object(EP, "_lecture", return_value=lu), patch.object(HC, "echeancier", return_value={}), \
+                patch.object(HC, "_liens_entretien", return_value={}), patch.object(frappe, "get_all", return_value=references):
+            resultat = EP._proposer("CLIENT", {"L-UV-60w": 1}, lambda codes: {}, None)
+        self.assertEqual([l["article"]["item_code"] for l in resultat["lignes"]], ["L-UV-6w"])
+
+    def test_lampe_changee_activation_et_autre_puissance(self):
+        self.evts.append({"date": "2026-10-01", "code": "L-UV-6w", "achat": {"lampe_uv:6"}})
+        lampe, = [p for p in EP.PC.calculer(self.evts, self.regles, "2026-12-17") if p["cle"] == "lampe_uv:6"]
+        self.assertEqual((lampe["echeance"], lampe["statut"]), ("2027-07-01", "ok"))
+        self.evts.append({"date": "2026-07-01", "code": "F-UV-25w", "echeancier": "AUTRE",
+                           "machine": EP.PC.machine_de_la_ligne("F-UV-25w", "Filtres UV", [])})
+        self.evts.append({"date": "2026-10-01", "code": "Rel-24V", "auto_uv": True})
+        self.assertEqual(EP.machines_du_client(self.evts), {"osmoseur", "uv"})
+        self.assertEqual([p["cle"] for p in EP.PC.calculer(self.evts, self.regles, "2026-12-17")
+                          if p["cle"].startswith("lampe")], ["lampe_uv:25"])
+
+
 class TestProposer(unittest.TestCase):
     def setUp(self):
         import frappe

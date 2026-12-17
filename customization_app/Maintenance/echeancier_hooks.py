@@ -186,6 +186,13 @@ def before_update_after_submit(doc, method=None):
     main d'une date prévue). Jamais bloquant."""
     if doc.flags.get("sans_recalage"):
         return
+    _recaler(doc)
+    from customization_app.Maintenance import accessoires
+    if any(i.item_code in accessoires.ACCESSOIRES for i in getattr(doc, "items", ())):
+        accessoires.synchroniser(doc, doc.get_doc_before_save())
+
+
+def _recaler(doc):
     try:
         plan = plan_recalage(doc.get("schedules"))
         if plan.get("futures"):

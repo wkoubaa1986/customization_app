@@ -447,6 +447,8 @@ def _nettoyer_echeanciers(doc) -> dict:
     """Échéanciers de la commande ANNULÉS (jamais supprimés depuis le 26/11/2026, voir l'en-tête), puis calendrier des
     autres échéanciers remis « En Attente ».
     → {"annules": [...], "brouillons": [...], "lignes_remises": n, "listes": [(liste, action, client, remplaçant)]}."""
+    from customization_app.Maintenance.accessoires import liaison
+
     quand, qui = now_datetime(), qui_agit()
     bilan = {"annules": [], "brouillons": [], "lignes_remises": 0, "listes": []}
 
@@ -459,6 +461,16 @@ def _nettoyer_echeanciers(doc) -> dict:
             continue
         ms = frappe.get_doc("Maintenance Schedule", nom)
         if ms.docstatus == 1:
+            lies = liaison(ms)[1]
+            vendus = [i for i in ms.items if i.sales_order == doc.name]
+            if vendus and all(i.item_code in lies for i in vendus):
+                # L’osmoseur était déjà là. Garder son historique, délier la commande annulée
+                # et rouvrir ses éventuelles visites avec les autres à l’étape 2.
+                for i in vendus:
+                    frappe.db.set_value("Maintenance Schedule Item", i.name, "sales_order", None)
+                frappe.db.set_value("Maintenance Schedule", nom, "modified", frappe.utils.now())
+                ms.add_comment("Comment", _("Commande {0} annulée. Accessoires à contrôler sur l’osmoseur.").format(doc.name))
+                continue
             ms.flags.ignore_permissions = True
             ms.flags.ignore_links = True
             ms.cancel()

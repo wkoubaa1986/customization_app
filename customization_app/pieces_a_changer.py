@@ -439,7 +439,7 @@ def evenements_par_client(clients: list) -> tuple[dict, dict]:
     # main en 2022-2023, sans commande liée — ex. l'osmoseur AP-6-DF de Sami Messoud). Une machine déjà vendue par
     # commande y figure aussi : même machine, date voisine, sans effet sur le calcul.
     for m in frappe.db.sql(
-            """SELECT ms.customer, msi.start_date AS d, msi.item_code, msi.item_name, i.item_group
+            """SELECT ms.customer, ms.name AS echeancier, msi.start_date AS d, msi.item_code, msi.item_name, i.item_group
                FROM `tabMaintenance Schedule Item` msi
                JOIN `tabMaintenance Schedule` ms ON ms.name = msi.parent AND ms.docstatus = 1
                LEFT JOIN `tabItem` i ON i.name = msi.item_code
@@ -448,7 +448,8 @@ def evenements_par_client(clients: list) -> tuple[dict, dict]:
         if machine:
             noms[m.item_code] = m.item_name
             par_client.setdefault(m.customer, []).append(
-                {"date": m.d, "achat": set(), "machine": machine, "auto_uv": False, "code": m.item_code})
+                {"date": m.d, "achat": set(), "machine": machine, "auto_uv": False, "code": m.item_code,
+                 "echeancier": m.get("echeancier")})
     for l in lignes:
         noms[l.item_code] = l.item_name
         contenu = emballes.get(l.ligne, [])

@@ -262,6 +262,21 @@ class TestRattrapage(unittest.TestCase):
         self.assertFalse(U.est_accessoire({"PF", "RO_DOM"}))
         self.assertFalse(U.est_accessoire(set()))
 
+    def test_seuls_les_codes_explicites_sont_rattaches(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        def ms(code, commande="VENTE"):
+            return SimpleNamespace(items=[frappe._dict(item_code="AP-5", sales_order=commande),
+                                          frappe._dict(item_code=code, sales_order="VENTE")])
+
+        with patch.object(U, "_item", return_value={"item_group": "RO flux direct"}):
+            apres = ms("F-UV-6w", "ANCIENNE")
+            ensemble = ms("F-UV-6w")
+            self.assertEqual(U.echeanciers_hors_commande([ensemble, apres], "VENTE", FAMS), [apres])
+        for code in ("F-UV-25w", "P-F-T-10'-T-v2", "F-T33-M"):
+            self.assertFalse(U.ACC.liaison(ms(code), FAMS)[1])
+
     def test_main_d_oeuvre_d_entretien_et_doublon_sans_histoire(self):
         cibles, sures = U.familles_cibles([{"item_code": "M-E-OD", "item_name": "Main d’œuvre entretien", "item_group": "Main d’œuvre"}], FAMS)
         self.assertEqual((cibles, sures), ({"RO_DOM"}, {"RO_DOM"}))           # entretien facturé sans consommable : reconnu

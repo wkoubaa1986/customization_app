@@ -59,6 +59,7 @@ from frappe.utils import add_months, cint, flt, formatdate, getdate, nowdate
 
 from customization_app import annulation_commande as A
 from customization_app import relances_config as RC
+from customization_app.Maintenance import accessoires
 from customization_app.Maintenance import update_schedule as U
 
 TRACE = "↩️ Machine rendue"
@@ -335,7 +336,8 @@ def traiter_retour(dn, rattrapage=False, cfg=None, fams=None, cache=None) -> dic
             if echange:
                 action, motif = "garder", MOTIF_ECHANGE % echange
             else:
-                lignes_ms = [(i.item_code, i.sales_order) for i in ms.items]
+                _, lies = accessoires.liaison(ms, fams, cache)
+                lignes_ms = [(i.item_code, i.sales_order) for i in ms.items if i.item_code not in lies]
                 q = {(s, i): quantites(s, i) for i, s in lignes_ms if s and est_machine(i)}
                 action, motif = decision(lignes_ms, q, est_machine)
             if action == "annuler":
@@ -420,7 +422,8 @@ def retablir(paires, raison, client=None, fams=None, cache=None) -> dict:
         frappe.db.savepoint("retour_machine_revenue")
         try:
             ms = frappe.get_doc("Maintenance Schedule", nom)
-            lignes_ms = [(i.item_code, i.sales_order) for i in ms.items]
+            _, lies = accessoires.liaison(ms, fams, cache)
+            lignes_ms = [(i.item_code, i.sales_order) for i in ms.items if i.item_code not in lies]
             machines = [(i, s) for i, s in lignes_ms if s and est_machine(i)]
             q = {(s, i): quantites(s, i) for i, s in machines}
             suivies = {i: echeanciers_de(s, i, 1) for i, s in machines}

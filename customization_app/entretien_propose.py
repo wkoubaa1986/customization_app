@@ -183,7 +183,15 @@ def couvrir(candidats: list | None, besoin, mon_stock: dict | None) -> tuple[lis
 # ── Lecture ──────────────────────────────────────────────────────────────────
 
 def machines_du_client(evenements: list | None) -> set:
-    types = {e["machine"]["type"] for e in evenements or [] if e.get("machine")}
+    from customization_app.Maintenance.accessoires import UV
+
+    # La pose de l’UV et les rachats de lampe restent dans PC.calculer (9 mois, sauf
+    # activation automatique). Ne pas afficher un second appareil pour le même entretien.
+    machines = [e for e in evenements or [] if e.get("machine")]
+    osmoseurs = {e["echeancier"] for e in machines if e.get("echeancier") and e["machine"]["type"] == "osmoseur"}
+    lie = any(e.get("code") == UV and e.get("echeancier") in osmoseurs for e in machines)
+    types = {e["machine"]["type"] for e in machines
+             if not (lie and e.get("code") == UV and (not e.get("echeancier") or e["echeancier"] in osmoseurs))}
     if any((e.get("achat") or set()) & {"membrane", "t33", "mineral", "alcalin"} for e in evenements or []):
         types.add("osmoseur")                        # il rachète membrane ou post-filtres : il a un osmoseur
     return types

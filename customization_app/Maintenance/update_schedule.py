@@ -61,6 +61,7 @@ import frappe
 from frappe.utils import add_days, add_months, add_years, cint, date_diff, getdate, nowdate
 
 from customization_app import relances_config as RC
+from customization_app.Maintenance import accessoires as ACC
 from customization_app.utils.run_safely import run_safely
 
 # ----------------------------------------------------------------------
@@ -479,7 +480,8 @@ def extend_schedule_for_sms(ms, extra_visits_per_item=None, aujourd_hui=None, ex
     flags = getattr(ms, "flags", None)
     if flags is not None:
         flags.articles_geles = geles
-    a_prolonger = [c for c in a_prolonger if c not in geles]
+    machine, lies = ACC.liaison(ms)
+    a_prolonger = [c for c in a_prolonger if c not in geles and c not in lies]
     if not a_prolonger:
         return 0
     n = cint(extra_visits_per_item) or RC.config()["visites_ajoutees"]
@@ -495,9 +497,14 @@ def extend_schedule_for_sms(ms, extra_visits_per_item=None, aujourd_hui=None, ex
             continue
         modele = rows[-1]
         for d in prochaines_dates(max(dates), periodicites.get(code, 6), n, aujourd_hui):
-            ms.append("schedules", {"item_code": code, "item_name": getattr(modele, "item_name", None), "scheduled_date": d,
-                                    "completion_status": "Pending", "sales_person": getattr(modele, "sales_person", None) or SALES_PERSON})
+            visite = ms.append("schedules", {"item_code": code, "item_name": getattr(modele, "item_name", None), "scheduled_date": d,
+                                             "completion_status": "Pending", "sales_person": getattr(modele, "sales_person", None) or SALES_PERSON})
             ajoutees += 1
+            if code == machine:
+                for article in ms.items:
+                    if article.item_code in lies:
+                        ACC.ajouter_visite(ms, article, visite)
+                        ajoutees += 1
     if ajoutees:
         log(f"[EXTEND] {ms.name}: +{ajoutees} visite(s) ({len(par_article)} article(s) × {n})")
     return ajoutees
@@ -699,7 +706,9 @@ def shift_schedule_for_delivery(target_ms, delivery_date, sales_order, famille=N
         return False
     delivery_date = getdate(delivery_date)
     famille_de = lambda code: _famille_de_la_ligne(target_ms, code, fams, cache)
-    ref = ligne_a_marquer(lignes, delivery_date, famille, famille_de, sales_order)
+    _, lies = ACC.liaison(target_ms, fams, cache)
+    autonomes = [r for r in lignes if r.item_code not in lies]
+    ref = ligne_a_marquer(autonomes, delivery_date, famille, famille_de, sales_order)
     if ref is None:
         log(f"[UPDATE] {target_ms.name} : rien à marquer pour {sales_order} (famille {famille}) — déjà appliqué ou aucune visite en attente")
         return False
@@ -711,7 +720,7 @@ def shift_schedule_for_delivery(target_ms, delivery_date, sales_order, famille=N
     marques = [(ref, _realiser(lignes, ref, delivery_date, sales_order), "")]
     if avec_porte_filtre and pf_protege(famille, fams):
         for accessoire in FAMILLES_ACCESSOIRES:
-            ref_pf = ligne_a_marquer(lignes, delivery_date, accessoire, famille_de, sales_order)
+            ref_pf = ligne_a_marquer(autonomes, delivery_date, accessoire, famille_de, sales_order)
             if ref_pf is None or not avance_permise(ref_pf.scheduled_date, delivery_date, jours_avance):
                 continue
             marques.append((ref_pf, _realiser(lignes, ref_pf, delivery_date, sales_order), NOTE_PORTE_FILTRE))
@@ -855,32 +864,85 @@ def machines_de_la_commande(items, fams, client_suivi):
     return out
 
 
-def debut_echeancier(ms):
+def debut_echeancier(ms, lies=()):
     """Le premier jour de suivi d'un échéancier : sa date de transaction ou le début de la plus ancienne machine. PURE."""
+    # Un ancien UV regroupé ne fait pas remonter la naissance de l’osmoseur à sa propre pose.
     dates = [getdate(d) for d in [getattr(ms, "transaction_date", None)]
-             + [getattr(i, "start_date", None) for i in (getattr(ms, "items", None) or [])] if d]
+             + [getattr(i, "start_date", None) for i in (getattr(ms, "items", None) or [])
+                if getattr(i, "item_code", None) not in lies] if d]
     return min(dates) if dates else None
 
 
-def achat_anterieur(delivery_date, ms) -> bool:
+def achat_anterieur(delivery_date, ms, lies=()) -> bool:
     """Un achat livré AVANT la naissance de l'échéancier n'est pas l'entretien de cette machine : il ne la solde pas.
     PURE. Mesure du 26/11/2026 (deux nuits simulées) : depuis que la nuit crée l'échéancier d'un client « Non », ses
     achats plus anciens que la machine — lus avant elle la 1re nuit, après elle la 2e — étaient comparés à la machine
     neuve (26 de plus la 2e nuit). Avec une main-d'œuvre, l'entretien d'une ANCIENNE machine aurait soldé la 1re visite
     de la nouvelle."""
-    debut = debut_echeancier(ms)
+    debut = debut_echeancier(ms, lies)
     return bool(debut and getdate(delivery_date) < debut)
 
 
-def echeanciers_hors_commande(echeanciers, sales_order):
+def echeanciers_hors_commande(echeanciers, sales_order, fams=None, cache=None):
     """Les échéanciers que cette commande n'a pas elle-même créés (ligne machine liée à la commande) : une installation ne
-    doit pas « réaliser » la première visite de la machine qu'elle vient de poser. PURE."""
-    return [ms for ms in echeanciers
-            if not any((getattr(i, "sales_order", None) or "") == sales_order for i in (getattr(ms, "items", None) or []))]
+    doit pas « réaliser » la première visite de la machine qu'elle vient de poser."""
+    def installation(ms):
+        vendus = [i for i in ms.items if i.sales_order == sales_order]
+        if not vendus:
+            return False
+        # La pose d’un UV avec M-E-OD peut aussi solder l’entretien de l’osmoseur déjà en place.
+        _, lies = ACC.liaison(ms, fams, cache)
+        return any(i.item_code not in lies for i in vendus)
+    return [ms for ms in echeanciers if not installation(ms)]
 
 
 def _client_suivi(customer_name) -> bool:
     return bool(frappe.db.exists("Maintenance Schedule", {"customer": customer_name, "docstatus": 1}))
+
+
+def _rattacher_accessoires(vente, items, retenues, fams, stats):
+    """Retirer de la création uniquement les pièces effectivement prises en charge."""
+    pieces = {i["item_code"]: i for i in items if i["item_code"] in ACC.ACCESSOIRES}
+    if not pieces:
+        return retenues
+    parc = ACC.parc(vente["customer"], fams)
+    cible, motif = ACC.cible(parc)
+    commande = vente["sales_order"]
+    neufs = [it["item_code"] for it, f in retenues if f in ACC.OSMOSEURS]
+    if neufs:
+        # Installation groupée : ERPNext génère déjà les deux lignes et les mêmes dates.
+        if len(neufs) == 1 and not any(i["famille"] in ACC.OSMOSEURS for i in parc):
+            quantite = frappe.db.sql("select sum(qty) from `tabSales Order Item` where parent=%s and item_code=%s",
+                                     (commande, neufs[0]))[0][0]
+            if quantite == 1:
+                return retenues
+        motif = "plusieurs osmoseurs, dont un sur cette commande"
+    if motif:
+        _compter(stats, "accessoires_a_controler")
+        log(f"[À CONTRÔLER] {commande} : {', '.join(pieces)} — {motif}, traitement habituel")
+        return retenues
+    ms = frappe.get_doc("Maintenance Schedule", cible["parent"])
+    if not ACC.ouvertes(ms, cible["item_code"]):
+        _compter(stats, "accessoires_a_controler")
+        log(f"[À CONTRÔLER] {commande} : {ms.name} sans visite ouverte, vérifier le suivi avant rattachement")
+        return [(it, f) for it, f in retenues if it["item_code"] not in pieces]
+    autres = [(it, f) for it, f in retenues if it["item_code"] not in pieces]
+    # Une autre machine vendue en même temps garde l’unique lien ERPNext avec la vente.
+    lien = None if autres else commande
+    for code, item in pieces.items():
+        if any(i.item_code == code for i in ms.items):
+            log(f"[ACCESSOIRE] {commande} : {code} déjà sur {ms.name}")
+            continue
+        if any(i["item_code"] == code for i in parc):
+            _compter(stats, "accessoires_a_controler")
+            log(f"[À CONTRÔLER] {commande} : {code} déjà suivi séparément, vérifier le regroupement")
+            continue
+        if ACC.rattacher(ms, cible["item_code"], item, vente["delivery_date"], lien):
+            _compter(stats, "accessoires_rattaches")
+            texte = f"{code} rattaché à {cible['item_code']} sur {ms.name}, commande {commande}. Visites communes."
+            _commenter("Maintenance Schedule", ms.name, texte)
+            log(f"[ACCESSOIRE] {texte}")
+    return autres
 
 
 def create_maintenance_for_machines(i_sal, cfg=None, fams=None, cache=None, stats=None):
@@ -905,6 +967,7 @@ def create_maintenance_for_machines(i_sal, cfg=None, fams=None, cache=None, stat
             continue
         items.append(item)
     retenues = machines_de_la_commande(items, fams, _client_suivi(i_sal["customer"]))
+    retenues = _rattacher_accessoires(i_sal, items, retenues, fams, stats)
     machines = [{"item_code": it["item_code"], "item_name": it["item_name"], "sales_order": i_sal["sales_order"]} for it, _ in retenues]
     familles_vendues = {fam for _, fam in retenues}
     if not machines:
@@ -949,11 +1012,11 @@ def update_single_machine_schedule(customer_name, family, delivery_date, sales_o
         if ms:
             shift_schedule_for_delivery(ms, delivery_date, sales_order, family, fams, cache, stats=stats)
         return bool(ms)
-    existants = echeanciers_hors_commande(tous, sales_order)
+    existants = echeanciers_hors_commande(tous, sales_order, fams, cache)
     if not existants:
         log(f"[UPDATE] {customer_name} : l'échéancier {family} a été créé par {sales_order}, rien à décaler")
         return False
-    anterieurs = [ms for ms in existants if achat_anterieur(delivery_date, ms)]
+    anterieurs = [ms for ms in existants if achat_anterieur(delivery_date, ms, ACC.liaison(ms, fams, cache)[1])]
     if anterieurs:
         _compter(stats, "achats_anterieurs", len(anterieurs))
         log(f"[UPDATE] {sales_order} (livré le {delivery_date}) antérieur à " + ", ".join(ms.name for ms in anterieurs) + " : rien à y solder")
@@ -1101,6 +1164,16 @@ def update_maintenance_schedule(i_sal, cfg=None, fams=None, cache=None, creer=Tr
         return "skip"
     interesse = is_customer_interested(client)
     items = [it for it in (resoudre_article(b, cache) for b in (i_sal.get("items") or "").split(",,") if b.strip()) if it]
+    # La lampe, le tube et l’adaptateur 6 W n’installent pas un nouveau stérilisateur.
+    # La proposition de lampe lit directement les achats, indépendamment des visites.
+    if any(i["item_code"] in ACC.PIECES_UV for i in items):
+        parc = ACC.parc(i_sal["customer"], fams)
+        machine, motif = ACC.cible(parc)
+        if machine and not any(i["item_code"] == ACC.UV and i["parent"] != machine["parent"] for i in parc):
+            items = [i for i in items if i["item_code"] not in ACC.PIECES_UV]
+        elif motif:
+            _compter(stats, "accessoires_a_controler")
+            log(f"[À CONTRÔLER] {i_sal['sales_order']} : pièce UV 6 W — {motif}, traitement habituel")
     cibles, sures = familles_cibles(items, fams)
     if not cibles:
         log(f"[NO-LINK] SO {i_sal['sales_order']} : aucun lien machine/consommable")
@@ -1316,7 +1389,8 @@ def run_maintenance_planning():
     # Compteurs des lots 4 et 5 (26/11/2026), alimentés au fil des commandes. Une commande en erreur est annulée en
     # entier (savepoint) : ses compteurs sont recopiés seulement si elle aboutit.
     detail = {"new_ms_non_interesses": 0, "devines_annules": 0, "avances_evitees": 0, "porte_filtres_avec_machine": 0,
-              "achats_anterieurs": 0, "pas_de_systeme": 0, "achats_avant_annulation": 0, "devines_non_interesses": 0}
+              "achats_anterieurs": 0, "pas_de_systeme": 0, "achats_avant_annulation": 0, "devines_non_interesses": 0,
+              "accessoires_rattaches": 0, "accessoires_a_controler": 0}
     summary = {"total_sales_orders": 0, "new_ms_created": 0, "updated_from_consumables": 0, "guessed": 0,
                "no_link": 0, "already_covered": 0, "errors": 0,
                "cleanup": _etape(lambda: verify_data_base(cfg), "Nettoyage échéancier — passage de nuit",
@@ -1379,6 +1453,7 @@ def run_maintenance_planning():
                     "devines_annules=%(devines_annules)s avances_evitees=%(avances_evitees)s achats_anterieurs=%(achats_anterieurs)s "
                     "pf_avec_machine=%(porte_filtres_avec_machine)s pas_de_systeme=%(pas_de_systeme)s "
                     "avant_annulation=%(achats_avant_annulation)s devines_non=%(devines_non_interesses)s "
+                    "accessoires_rattaches=%(accessoires_rattaches)s accessoires_a_controler=%(accessoires_a_controler)s "
                     "prolonges=%(prolonges)s requalifies=%(requalifies)s errors=%(errors)s" % summary)
     summary_line += " cleanup_annules=%s" % summary["cleanup"].get("annules", 0)
     if erreurs:
