@@ -87,7 +87,10 @@ window.frappe = {
     search: {utils: {setup_recent() {}, get_frequent_links: () => [],
         get_recent_pages: () => [{value: "Commande client", route: "/app/sales-order"}]}},
     get_route: () => ["List", "Sales Order"], set_route: nom => window.destination = nom,
-    datetime: {get_today: () => "2026-12-16"},
+    datetime: {
+        get_today: () => "2026-12-16",
+        add_days: (jour, n) => new Date(Date.parse(jour) + n * 86400000).toISOString().slice(0, 10)
+    },
     utils: {is_mac: () => false, get_random: () => "id" + numero++, icon: () => "", debounce: f => f,
         escape_html: s => $("<div>").text(s).html()},
     call(opts) {
@@ -101,12 +104,20 @@ window.frappe = {
         constructor(opts) {
             this.$wrapper = $('<div class="modal show"><div class="modal-dialog"><div class="modal-content">' +
               '<div class="modal-header"><h4></h4><button class="btn btn-default">×</button></div>' +
-              '<div class="modal-body"></div></div></div></div>').appendTo("body");
+              '<div class="modal-body"></div></div></div></div>');
             this.$wrapper.find("h4").text(opts.title);
             this.$wrapper.find("button").click(() => this.hide());
             this.fields_dict = {[opts.fields[0].fieldname]: {$wrapper: this.$wrapper.find(".modal-body")}};
         }
-        show() {this.$wrapper.css({display: "block", background: "#18232e61"});}
+        show() {
+            this.$wrapper.css({display: "block", background: "#18232e61"});
+            // Comme Bootstrap, attacher la fenêtre après le début du chargement de la journée.
+            const attacher = () => {
+                if (this.$wrapper.find(".mj-en-main button").length) throw Error("Zone remplie avant affichage");
+                this.$wrapper.appendTo("body").trigger("shown.bs.modal");
+            };
+            requestAnimationFrame(() => this.fondu ? requestAnimationFrame(attacher) : attacher());
+        }
         hide() {this.$wrapper.trigger("hidden.bs.modal").remove();}
     }}
 };
@@ -171,6 +182,36 @@ def parcours(page, largeur, prefixe=""):
     verifier_barre(page, largeur, prefixe + "formulaire")
 
 
+def verifier_journee(page, largeur, prefixe=""):
+    appels = page.evaluate("appels")
+    texte = "💰 " + page.locator(BOUTON).get_attribute("aria-label")
+    for froid in (False, True):
+        if froid:
+            page.click(".mj-modal .modal-header button")
+            page.evaluate("temps += 60000")
+            appels += 1
+        assert page.evaluate("""froid => {
+            const j = maJournee_ouvrir("2026-12-01");
+            if (froid) {
+                // Deux rendus avant la fin du fondu, seule la nouvelle zone doit se remplir.
+                j.dialog.fondu = true;
+                window.ancienneZone = j.$corps.find(".mj-en-main")[0];
+                j.charger();
+            }
+            return !j.$corps.find(".mj-en-main")[0].isConnected;
+        }""", froid)
+        controle(page, largeur, prefixe + ("journee-froid" if froid else "journee"), ".mj-en-main button")
+        if froid:
+            assert page.evaluate("!ancienneZone.isConnected && !ancienneZone.hasChildNodes()")
+        for action, jour in ((None, "2026-12-01"), ("[data-recharger]", "2026-12-01"),
+                             ('[data-decaler="-1"]', "2026-11-30"), ('[data-decaler="1"]', "2026-12-01")):
+            if action:
+                page.click(action)
+            assert page.locator("[data-jour]").input_value() == jour
+            assert page.locator(".mj-en-main button").text_content() == texte
+            assert page.evaluate("appels") == appels
+
+
 def verifier(navigateur, largeur):
     mobile = largeur == 390
     page = navigateur.new_page(viewport={"width": largeur, "height": 844 if mobile else 660}, has_touch=mobile)
@@ -211,11 +252,8 @@ def verifier(navigateur, largeur):
     assert page.evaluate("frappe.route_options") == {"voir_caisse": "Caisse de démonstration",
                                                      "du": "2026-12-15", "au": "2026-12-16"}
 
-    page.evaluate("void maJournee_ouvrir('2026-12-01')")
-    controle(page, largeur, "journee", ".mj-en-main button")
-    assert page.evaluate("appels") == 1
-    assert page.locator(".mj-en-main button").text_content().replace("\u202f", " ") == "💰 " + texte
-    page.click(".mj-en-main button")
+    verifier_journee(page, largeur)
+    toucher(".mj-en-main button")
     controle(page, largeur, "journee-detail", ".aw-mc-detail")
     page.click("[data-ouvrir-mc]")
     assert page.locator(".modal").count() == 0
@@ -223,10 +261,10 @@ def verifier(navigateur, largeur):
     page.evaluate("""frappe.session.user = frappe.boot.user.name = "Administrator";
         jeu = direction; allerPage("/app")""")
     parcours(page, largeur, "direction-")
-    page.evaluate("void maJournee_ouvrir()")
+    verifier_journee(page, largeur, "direction-")
     assert "2 caisses" in page.locator(".mj-en-main button").inner_text()
     page.click(".mj-modal .modal-header button")
-    assert page.evaluate("appels") == 2
+    assert page.evaluate("appels") == 4
     toucher(BOUTON)
     page.locator("summary").first.click()
     controle(page, largeur, "direction", ".aw-mc-card[open]")
@@ -248,12 +286,12 @@ def verifier(navigateur, largeur):
     assert "Chèques" not in page.locator(BOUTON).get_attribute("aria-label")
     page.evaluate("panne = true; allerPage('/app', 60000); void maJournee_ouvrir()")
     page.wait_for_selector(".mj-bar")
-    assert page.evaluate("appels") == 5
+    assert page.evaluate("appels") == 7
     assert page.locator(".aw-mc-btn, .aw-mc-entete").count() == 0
     page.click(".mj-modal .modal-header button")
     page.evaluate("""panne = false; frappe.boot.ma_caisse_visible = false;
         allerPage('/app', 60000); void maJournee_ouvrir()""")
-    assert page.evaluate("appels") == 5
+    assert page.evaluate("appels") == 7
     assert page.locator(".aw-mc-btn, .aw-mc-entete").count() == 0
     page.click(".mj-modal .modal-header button")
 
@@ -261,13 +299,13 @@ def verifier(navigateur, largeur):
     page.evaluate("""frappe.boot.ma_caisse_visible = true;
         $.ajax = () => new Promise(resolve => {appels++; window.fin = resolve;});
         allerPage('/app'); allerPage('/app/sales-order', 60000); void maJournee_ouvrir()""")
-    assert page.locator(".mj-bar").is_visible()
-    assert page.evaluate("appels") == 6
+    page.wait_for_selector(".mj-bar")
+    assert page.evaluate("appels") == 8
     page.evaluate("frappe.session.user = 'autre'; allerPage('/app'); fin({message: direction})")
     assert page.locator(".aw-mc-btn, .aw-mc-entete").count() == 0
     assert not erreurs, erreurs
     page.close()
-    print(f"{largeur} px · barre, navigation, recherche, cloche, détail, journée, droits, panne OK")
+    print(f"{largeur} px · barre, navigation, recherche, cloche, détail, journée (cache chaud et froid), droits, panne OK")
 
 
 if __name__ == "__main__":

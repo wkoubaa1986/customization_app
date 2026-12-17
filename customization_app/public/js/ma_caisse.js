@@ -203,7 +203,17 @@
         try {
             if (data) style();
             if (!courant.element?.isConnected) courant.element = entete(data, user);
-            if ($zone?.[0]?.isConnected) {
+            const zone = $zone?.[0];
+            if (data && zone && !zone.isConnected) {
+                // Le cache peut répondre avant que Bootstrap rattache Ma journée au document.
+                await new Promise(requestAnimationFrame);
+                // Si la transition dure encore, attendre l’ouverture uniquement pour la zone en cours.
+                if (!zone.isConnected && journee?.$wrapper?.[0]?.contains(zone)) {
+                    await new Promise(resolve => journee.$wrapper.one("shown.bs.modal", resolve));
+                }
+                if (cache !== courant || !autorise(user)) return;
+            }
+            if (zone?.isConnected) {
                 $zone.empty();
                 if (data) $zone.append(bouton(data, user, journee));
             }
