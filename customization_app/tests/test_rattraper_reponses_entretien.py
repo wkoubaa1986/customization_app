@@ -1,4 +1,4 @@
-"""Reprise des appels avant le 26/11. Données fictives, sans site."""
+"""Reprise des appels jusqu’au 26/11 inclus. Données fictives, sans site."""
 from datetime import date, datetime
 import json
 import unittest
@@ -27,7 +27,7 @@ class TestHistorique(unittest.TestCase):
                                    ligne(), ligne(name="S")],
                                   [("2026-10-15", diff), ("2026-10-07", diff)])
         self.assertEqual([(a.name, a.jour) for a in lignes],
-                         [("S", date(2026, 10, 6)), ("L", JOUR), ("T", P.DEBUT_TRAITEMENT)])
+                         [("S", date(2026, 10, 6)), ("L", JOUR), ("T", date(2026, 11, 26))])
 
     def test_anciens_numeros_regroupes_sur_la_ligne(self):
         a = ligne(info="Appareils\nAutres échéanciers : E2, E3")
@@ -62,10 +62,20 @@ class TestReprise(unittest.TestCase):
         with patch.object(P, "_appels", return_value=lignes):
             return P.execute()
 
+    def test_le_26_novembre_seule_la_reponse_sans_temoin_est_reprise(self):
+        jour = date(2026, 11, 26)
+        with patch.object(LA, "_deja_traite", side_effect=lambda client, trace, liste: client == "D"):
+            bilan = self.appliquer(ligne(client="C", statut="", jour=jour),
+                                   ligne(name="2", client="D", statut="", jour=jour),
+                                   ligne(name="3", client="E", statut="", jour=date(2026, 11, 27)))
+        self.assertEqual(bilan["B"], dict(lignes=1, clients=1, visites=1))
+        self.assertEqual(bilan["ecarts"], {"réponse déjà traitée": 1})
+        self.inscrire.assert_called_once_with("C", [("E1", "A")], "LIST-1", jour, rattrapage=P.TRACES["B"])
+
     def test_derniere_reponse_en_A_toutes_en_B_avec_compte_distinct(self):
         bilan = self.appliquer(ligne(name="ancien", parent="LIST-0"), ligne(type_liste="Relance"),
                                ligne(client="D", statut="", parent="LIST-2", name="2"),
-                               ligne(client="D", statut=None, parent="LIST-3", name="3"))
+                               ligne(client="D", statut=None, parent="LIST-3", name="3", jour=date(2026, 11, 26)))
         self.assertEqual(bilan["A"], dict(lignes=1, clients=1, visites=1))
         self.assertEqual(bilan["B"], dict(lignes=2, clients=1, visites=2))
         for groupe in ("A", "B"):

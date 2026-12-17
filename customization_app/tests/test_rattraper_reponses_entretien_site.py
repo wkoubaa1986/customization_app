@@ -86,13 +86,16 @@ class TestRepriseSite(unittest.TestCase):
         U.requalifier_clients_silencieux(self.cfg)
         self.assertFalse(self.appels()[0].statut)
 
-    def test_B_une_seule_fois(self):
+    def test_B_le_26_novembre_une_seule_fois(self):
+        self.ligne.jour = date(2026, 11, 26)
         bilan = P.execute()
         self.assertEqual(bilan["B"], {"visites": 1, "lignes": 1, "clients": 1})
         self.assertEqual(bilan["reactives"], 0)
         apres = self.visites()
-        self.assertEqual(apres[0].actual_date, JOUR)
-        self.assertEqual(P.execute()["B"]["visites"], 0)
+        self.assertEqual(apres[0].actual_date, self.ligne.jour)
+        second = P.execute()
+        self.assertEqual(second["B"]["visites"], 0)
+        self.assertEqual(second["ecarts"], {"réponse déjà traitée": 1})
         self.assertEqual(self.visites(), apres)
 
     def test_trace_impossible_annule_le_decalage(self):
@@ -107,14 +110,18 @@ class TestRepriseSite(unittest.TestCase):
     def test_magasin_repris_puis_consomme(self):
         frappe.db.set_value("Customer", self.client, "custom_statut_relance", LA.A_REQUALIFIER)
         self.ligne.resume_appel = LA.MAGASIN
+        self.ligne.jour = date(2026, 11, 26)
         avant = self.visites()
         self.assertEqual(P.execute()["magasins"], 1)
-        self.assertEqual(getdate(self.appels()[0].report), date(2026, 10, 22))
+        self.assertEqual(getdate(self.appels()[0].report), date(2026, 12, 11))
+        self.assertEqual(P.execute()["ecarts"], {"report existant": 1})
         self.assertEqual(self.ligne.statut, LA.A_REQUALIFIER)
         self.assertIn(self.client, RC.clients_reportes_echus(statut=LA.A_REQUALIFIER))
         self.assertIn(self.client, CL.clients_requalification_a_lister())
         CL._solder_rappels([self.client], "2026-12-17")
-        self.assertEqual(P.execute()["magasins"], 0)
+        bilan = P.execute()
+        self.assertEqual(bilan["magasins"], 0)
+        self.assertEqual(bilan["ecarts"], {"report désactivé ou déjà traité": 1})
         self.assertFalse(self.appels()[0].report)
         self.assertEqual(self.visites(), avant)
 

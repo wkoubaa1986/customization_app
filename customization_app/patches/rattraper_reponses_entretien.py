@@ -1,4 +1,8 @@
-"""Reprendre les réponses antérieures à la mise en service du 26/11/2026.
+"""Reprendre les réponses non traitées jusqu’au 26/11/2026 inclus.
+
+Le traitement a démarré en cours de journée le 26 novembre. Pour les appels
+de ce jour, le témoin sur la fiche client ou un report magasin existant évite
+de rejouer une réponse déjà traitée. Le 27 est le premier jour complet.
 
 A : uniquement le dernier appel d’un client à requalifier. B : tous les « Fait
 lui-même » d’un client au statut normal, dans l’ordre des appels. La case
@@ -15,7 +19,7 @@ from frappe.utils import getdate
 from customization_app import liste_appels as LA, relances_config as RC
 from customization_app.entonnoir_relances import appels_des_versions
 
-DEBUT_TRAITEMENT = date(2026, 11, 26)
+DEBUT_TRAITEMENT = date(2026, 11, 27)
 TRACES = {
     "A": " Fait lui-même — rattrapage (dernier appel du client à requalifier).",
     "B": " Fait lui-même — rattrapage (client au statut normal).",
