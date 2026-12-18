@@ -204,7 +204,10 @@ class TestTraiteSite(unittest.TestCase):
         res = _confirmer(nom, dict(date=self.echeance, debit=reg["montant"], reference="TEST103DEP"))
         detail, = res["detail"]
         self.assertNotIn("erreur_reglement", detail)
-        self.assertFalse(frappe.db.exists("Journal Entry", depense.name))
+        # Supprimée en dernière position de sa série, l'écriture rend son numéro (revert_series_if_last) :
+        # la recréée peut porter le même nom. Ce qui doit disparaître, c'est la ligne sur le découvert.
+        self.assertFalse(frappe.db.exists("Journal Entry Account",
+                                          {"parent": depense.name, "account": C.COMPTE_DECOUVERT}))
         reglee = frappe.get_doc("Journal Entry", detail["je"])
         self.assertEqual((reglee.docstatus, getdate(reglee.posting_date)), (1, self.jour))
         self.assertEqual({a.account for a in reglee.accounts}, {C.COMPTE_ZITOUNA, C.COMPTE_DEPENSE_DEFAUT})
