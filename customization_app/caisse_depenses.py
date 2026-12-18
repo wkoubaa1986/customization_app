@@ -35,7 +35,8 @@ MODES DE PAIEMENT ET COMPTES (deux banques : Zitouna et BIAT — 16/12/2026) :
                        traite n'est débitée qu'à son ÉCHÉANCE. Un ordre de paiement
                        (bank_retenue_sync) porte cette attente ; l'identification
                        bancaire, quand le débit paraît, recrée l'écriture sur Zitouna
-                       (décision utilisateur 16/09/2026). Remarque « Traite N° … —
+                       pour une dépense. Pour une facture déjà saisie, un transfert
+                       séparé préserve son règlement. Remarque « Traite N° … —
                        échéance … » = la mémoire de la traite, lue par le rapport ;
   - Pas payé        -> réservé à « Facture d'achat », aucune écriture.
 
@@ -1117,12 +1118,12 @@ def _avertissements_pieces(regs):
 def _ordres_traites(regs, je, description, fournisseur=None):
     """Un ordre de paiement bank_retenue_sync PAR TRAITE émise : c'est lui qui porte
     l'attente jusqu'à l'échéance. L'identification bancaire, quand le débit du bon montant
-    paraît dans la fenêtre de l'échéance, passe l'ordre à « Viré » et recrée l'écriture sur
+    paraît dans la fenêtre de l'échéance, passe l'ordre à « Viré » et constate la sortie sur
     Zitouna (cf. bank_retenue_sync.expenses.ordres.confirmer_par_banque). La traite ne change pas
     avec l'arrivée de la BIAT (décision utilisateur 16/12/2026) : l'ordre reste sur Zitouna.
 
     Ne lève JAMAIS : sans bank_retenue_sync (ou si l'ordre échoue), l'écriture et sa remarque
-    restent la mémoire de la traite — on le dit dans le journal, pas à l'employé.
+    restent la mémoire de la traite. Pour une facture déjà saisie, l'appelant exige l'ordre.
     """
     faits = []
     for p in regs:
@@ -2292,7 +2293,7 @@ def factures_a_payer():
 # ------------------------------------------------------ règlement des factures
 # d'achat depuis la caisse (« 💸 Factures à payer » -> bouton « Payer »)
 #
-# ⚠️ UNE PIÈCE = UN SEUL PAYMENT ENTRY (décision utilisateur, ticket #10). Un
+# UNE PIÈCE = UN DOCUMENT (Payment Entry, ou Journal Entry pour une traite). Un
 # chèque de 500 qui couvre deux factures donne UN paiement de 500 portant DEUX
 # lignes de référence (une par facture, avec son `allocated_amount`), JAMAIS un
 # paiement par facture : c'est ce qu'attend l'identification bancaire de
@@ -2307,7 +2308,11 @@ def factures_a_payer():
 # Le règlement est TOUJOURS daté d'aujourd'hui (décision utilisateur 24/08 : pas
 # de rétroactivité en caisse).
 
-MODES_REGLEMENT = ("Espèces", "Chèque", "Virement")
+MODES_REGLEMENT = ("Espèces", "Chèque", "Virement", MODE_TRAITE)
+
+# Le numéro de référence doit rester celui de la traite. Le rapport reconnaît
+# donc ces écritures à la première ligne de leur remarque.
+PREFIXE_TRAITE_FOURNISSEUR = "Règlement fournisseur depuis la caisse (Traite bancaire n° "
 
 #: Le type affiché dans les dépenses du rapport de caisse pour ces paiements.
 TYPE_REGLEMENT = "Règlement fournisseur"
@@ -2337,6 +2342,7 @@ def _valider_reglements(paiements, dispense=False):
     Virement : la RÉFÉRENCE est obligatoire — le paiement sort d'un compte
     bancaire et ERPNext exige `reference_no` ; la photo, elle, est facultative ;
     la banque d'où il part (« Payé depuis ») est obligatoire, Zitouna ou BIAT.
+    Traite : numéro unique, échéance, photo ou dispense. Domiciliation sur Zitouna.
     """
     if isinstance(paiements, str):
         paiements = json.loads(paiements or "[]")
@@ -2352,6 +2358,7 @@ def _valider_reglements(paiements, dispense=False):
             frappe.throw(_("Ligne {0} : le montant doit être positif.").format(i))
         numero = (p.get("n_piece") or p.get("n_cheque") or p.get("reference") or "").strip()
         banque = (p.get("banque") or "").strip()
+        echeance = None
         if mode == "Chèque":
             if not re.fullmatch(r"\d{7}", numero):
                 frappe.throw(_("Ligne {0} : le numéro de chèque doit comporter exactement "
@@ -2369,6 +2376,21 @@ def _valider_reglements(paiements, dispense=False):
                 frappe.throw(_("Ligne {0} : le chèque {1} ({2}) est saisi deux fois.")
                              .format(i, numero, banque))
             vus.add((numero, banque))
+        elif mode == MODE_TRAITE:
+            banque = BANQUE_ZITOUNA
+            echeance = str(p.get("echeance") or "").strip()
+            motif = motif_refus_reglement(mode, numero, banque, p.get("photo"), echeance, dispense)
+            if motif:
+                frappe.throw(_("Ligne {0} : {1}").format(i, _(motif)))
+            # getdate accepte aussi les dates partielles et peut rendre None.
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", echeance) or not getdate(echeance):
+                frappe.throw(_("Ligne {0} : date d’échéance de la traite invalide.").format(i))
+            if not (p.get("photo") or "").strip() and not dispense:
+                frappe.throw(_("Ligne {0} : la photo de la traite ou le code de dispense est obligatoire.")
+                             .format(i))
+            if (mode, numero) in vus:
+                frappe.throw(_("Ligne {0} : la traite {1} est saisie deux fois.").format(i, numero))
+            vus.add((mode, numero))
         elif mode == "Virement":
             if not numero:
                 frappe.throw(_("Ligne {0} : la référence du virement est obligatoire.").format(i))
@@ -2376,7 +2398,7 @@ def _valider_reglements(paiements, dispense=False):
                 frappe.throw(_("Ligne {0} : {1}").format(i, _(motif_banque(mode, banque))))
             banque = banque_societe(banque)
         lignes.append({"mode": mode, "montant": montant, "numero": numero,
-                       "banque": banque, "photo": p.get("photo"),
+                       "banque": banque, "echeance": echeance, "photo": p.get("photo"),
                        "photo_nom": p.get("photo_nom")})
     if not lignes:
         frappe.throw(_("Ajoutez au moins un règlement."))
@@ -2479,12 +2501,50 @@ def _repartir_fifo(factures, reglements):
     return repartition
 
 
+def _traite_fournisseur(supplier, company, date, repartition, dispense):
+    """Solde les factures à l'émission. Seul le découvert attend le débit bancaire."""
+    p = repartition["paiement"]
+    refs = repartition["references"]
+    reg = dict(p, n_cheque=p["numero"], photo_cheque=p["photo"], photo_cheque_nom=p["photo_nom"])
+    description = PREFIXE_TRAITE_FOURNISSEUR + p["numero"] + ") — " + ", ".join(
+        ref["facture"] for ref in refs)
+    je = frappe.new_doc("Journal Entry")
+    je.voucher_type = "Journal Entry"
+    je.company = company
+    je.posting_date = date
+    je.mode_of_payment = MODE_PAIEMENT_TRAITE
+    je.cheque_no = p["numero"]
+    je.cheque_date = p["echeance"]
+    je.user_remark = "\n".join([description, libelle_traite(reg), "Fournisseur : " + supplier,
+                                "Saisie caisse par " + frappe.session.user])
+    for ref in refs:
+        je.append("accounts", {
+            "account": COMPTE_CREDITEURS, "party_type": "Supplier", "party": supplier,
+            "reference_type": "Purchase Invoice", "reference_name": ref["facture"],
+            "debit_in_account_currency": ref["montant"],
+        })
+    je.append("accounts", {"account": COMPTE_DECOUVERT, "credit_in_account_currency": repartition["alloue"]})
+    je.insert(ignore_permissions=True)
+    # JournalEntry.submit met les écritures de plus de 100 lignes en file.
+    # Ici toutes les pièces du règlement doivent réussir dans la même transaction.
+    if len(je.accounts) > 100:
+        je._submit()
+    else:
+        je.submit()
+    ordres = _ordres_traites([reg], je, description, supplier)
+    if not ordres:
+        frappe.throw(_("Impossible de créer l’ordre de paiement de la traite. Règlement annulé."))
+    _attacher_cheques([reg], je.name, dispense=dispense)
+    return {"journal_entry": je.name, "ordres_traites": ordres, "echeance": p["echeance"],
+            "mode": p["mode"], "piece": p["numero"], "banque": p["banque"],
+            "montant": repartition["alloue"], "references": refs}
+
+
 @frappe.whitelist()
 def payer_factures(supplier, factures, paiements, code_sans_photo=None):
     """Règle en caisse les factures d'achat cochées d'UN fournisseur.
 
-    Crée UN Payment Entry PAR PIÈCE (voir l'en-tête de section), soumis, avec la
-    photo du chèque attachée. Rend le compte rendu de l'affectation.
+    Un document soumis par pièce, avec sa photo et ses affectations FIFO.
     """
     frappe.only_for(ROLES)
     # AVANT TOUT : sans le drapeau, un paiement créé ici échapperait pour toujours
@@ -2540,6 +2600,9 @@ def payer_factures(supplier, factures, paiements, code_sans_photo=None):
     pieces = []
     for r in repartition:
         p = r["paiement"]
+        if p["mode"] == MODE_TRAITE:
+            pieces.append(_traite_fournisseur(supplier, company, date, r, dispense))
+            continue
         pe = frappe.new_doc("Payment Entry")
         pe.payment_type = "Pay"
         pe.party_type = "Supplier"
@@ -2593,11 +2656,9 @@ def payer_factures(supplier, factures, paiements, code_sans_photo=None):
                        for f in retenues]
 
     if dispense:
-        for pce in pieces:
-            if pce.get("mode") == "Chèque" and pce.get("payment_entry"):
-                ligne = next((l for l in lignes if l["numero"] == pce.get("piece")), None)
-                if ligne is not None and not ligne.get("photo"):
-                    caisse_pieces.tracer_dispense("Payment Entry", pce["payment_entry"])
+        for ligne, pce in zip(lignes, pieces):
+            if ligne["mode"] == "Chèque" and not ligne.get("photo"):
+                caisse_pieces.tracer_dispense("Payment Entry", pce["payment_entry"])
     frappe.db.commit()
     return {"supplier": supplier, "pieces": pieces, "factures": detail_factures,
             "total_paiements": total, "total_selection": total_selection,

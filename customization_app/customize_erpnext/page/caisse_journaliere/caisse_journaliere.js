@@ -6304,13 +6304,13 @@ function rcj_factures_a_payer(rapport) {
 // ── Règlement des factures d'achat sélectionnées ─────────────────────────────
 // Le serveur (customization_app.caisse_depenses.payer_factures) affecte les
 // pièces aux factures en FIFO — de la plus ancienne à la plus récente — et crée
-// UN SEUL Payment Entry PAR PIÈCE : un chèque qui couvre deux factures donne un
+// un document par pièce (écriture de journal pour la traite). Un chèque couvrant deux factures donne un
 // paiement portant DEUX lignes de référence, jamais un paiement par facture.
-// Ici on saisit les pièces (espèces, chèques, virements — plusieurs de chaque)
+// Ici on saisit les pièces (espèces, chèques, virements ou traites)
 // et on plafonne leur total au reste à payer de la sélection.
 function rcj_reglement_fournisseur(supplier, factures, rapport) {
   const API = "customization_app.caisse_depenses";
-  const MODES = ["Espèces", "Chèque", "Virement"];
+  const MODES = ["Espèces", "Chèque", "Virement", "Traite bancaire"];
   const esc = frappe.utils.escape_html;
   const total_sel = flt(factures.reduce((s, f) => s + flt(f.reste), 0), 3);
   const etat = {
@@ -6368,6 +6368,25 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
           }
           doublons.add(cle);
         }
+        if (p.mode === "Traite bancaire") {
+          if (!/^\d{4,20}$/.test(num)) {
+            frappe.msgprint(__("{0} : le numéro de traite doit comporter de 4 à 20 chiffres.", [no]));
+            return;
+          }
+          if (!p.echeance) {
+            frappe.msgprint(__("{0} : indiquez l’échéance de la traite.", [no]));
+            return;
+          }
+          if (!p.photo && !dispense) {
+            frappe.msgprint(__("{0} : prenez la photo de la traite ou saisissez le code sans photo.", [no]));
+            return;
+          }
+          if (doublons.has(num)) {
+            frappe.msgprint(__("{0} : la traite {1} est saisie deux fois.", [no, num]));
+            return;
+          }
+          doublons.add(num);
+        }
         // Virement : la référence est exigée par ERPNext (paiement bancaire) ;
         // la photo, elle, reste facultative.
         if (p.mode === "Virement" && !num) {
@@ -6394,7 +6413,9 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
           factures: JSON.stringify(factures.map((f) => f.nom)),
           paiements: JSON.stringify(etat.paiements.map((p) => ({
             mode: p.mode, montant: p.montant, n_piece: p.n_piece,
-            banque: rcj_banque_de_ligne(p), photo: p.photo, photo_nom: p.photo_nom }))),
+            banque: rcj_banque_de_ligne(p),
+            echeance: p.mode === "Traite bancaire" ? p.echeance : undefined,
+            photo: p.photo, photo_nom: p.photo_nom }))),
           code_sans_photo: (v && v.code_sans_photo) || null,
         },
         freeze: true, freeze_message: __("Règlement des factures…"),
@@ -6427,6 +6448,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       `<option ${x === b ? "selected" : ""}>${esc(x)}</option>`).join("");
     const lignes = etat.paiements.map((p, i) => {
       const piece = p.mode !== "Espèces";
+      const traite = p.mode === "Traite bancaire";
       return `
       <tr data-i="${i}">
         <td><select class="form-control input-sm rcj-r-mode">${MODES.map((m) =>
@@ -6434,16 +6456,20 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
         <td><input type="number" step="0.001" min="0" class="form-control input-sm rcj-r-montant"
                    value="${p.montant || ""}"></td>
         <td>${piece ? `<input type="text" autocomplete="off" class="form-control input-sm rcj-r-numero"
-                   placeholder="${p.mode === "Chèque" ? __("7 chiffres") : __("Référence")}"
+                   placeholder="${traite ? __("N° de traite") : p.mode === "Chèque" ? __("7 chiffres") : __("Référence")}"
+                   ${traite ? 'inputmode="numeric" maxlength="20"' : ""}
                    value="${esc(p.n_piece || "")}">` : "—"}</td>
         <td>${p.mode === "Chèque" ? `<select class="form-control input-sm rcj-r-banque">${
                    opts_banque(p.banque)}</select>`
-          : p.mode === "Virement" ? rcj_html_choix_banque(p.banque_paiement, true) : "—"}</td>
+          : p.mode === "Virement" ? rcj_html_choix_banque(p.banque_paiement, true)
+          : traite ? `Zitouna · ${__("Échéance")}
+            <input type="date" class="form-control input-sm rcj-r-echeance" required
+                   aria-label="${__("Échéance de la traite")}" value="${esc(p.echeance || "")}">` : "—"}</td>
         <td style="white-space:nowrap">${piece ? `
           <button type="button" class="btn btn-default btn-xs rcj-r-photo">📷</button>
           <span class="text-muted" style="font-size:11px">${p.photo
             ? `<a href="#" class="rcj-r-voir">✓ ${esc(p.photo_nom || "photo")}</a>`
-            : (p.mode === "Chèque" ? __("requise") : __("facultative"))}</span>
+            : (p.mode === "Chèque" || traite ? __("requise") : __("facultative"))}</span>
           <input type="file" accept="image/*,application/pdf" style="display:none">` : "—"}</td>
         <td><button type="button" class="btn btn-default btn-xs rcj-r-suppr">✕</button></td>
       </tr>`;
@@ -6464,14 +6490,23 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
 
     const ligne_de = (el) => etat.paiements[parseInt($(el).closest("tr").attr("data-i"), 10)];
     $z.find(".rcj-r-mode").on("change", function () {
-      ligne_de(this).mode = $(this).val();
+      const p = ligne_de(this);
+      const mode = $(this).val();
+      if (p.mode === "Traite bancaire" || mode === "Traite bancaire") {
+        Object.assign(p, { n_piece: "", banque: mode === "Traite bancaire" ? "Zitouna" : "",
+                           echeance: "", photo: null, photo_nom: null });
+      }
+      p.mode = mode;
       render_paiements();          // les colonnes n°/banque/photo suivent le mode
     });
     $z.find(".rcj-r-montant").on("input", function () {
-      ligne_de(this).montant = parseFloat($(this).val()) || 0;
+      const p = ligne_de(this);
+      p.montant = parseFloat($(this).val()) || 0;
+      p.montant_saisi = p.montant > 0;
       maj_total();
     });
     $z.find(".rcj-r-numero").on("input", function () { ligne_de(this).n_piece = $(this).val(); });
+    $z.find(".rcj-r-echeance").on("change", function () { ligne_de(this).echeance = $(this).val(); });
     $z.find(".rcj-r-banque").on("change", function () { ligne_de(this).banque = $(this).val(); if (guide) guide(); });
     // Virement : « Payé depuis » de CETTE ligne (16/12/2026), obligatoire, rien de choisi d'avance.
     $z.find(".rcj-banque-btn").on("click", function () {
@@ -6494,10 +6529,18 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       lecteur.onload = () => {
         p.photo = lecteur.result; p.photo_nom = f.name; render_paiements();
         rcj_photo_piece_ajoutee(p.photo, p.photo_nom, p.mode, (lu) => {
-          if (lu.mode_propose && !(p.n_piece || "").trim()) p.mode = lu.mode_propose;
+          if (MODES.includes(lu.mode_propose) && !(p.n_piece || "").trim()) {
+            if (p.mode === "Traite bancaire") p.banque = "";
+            p.mode = lu.mode_propose;
+          }
           if (lu.numero) p.n_piece = lu.numero;
-          if (lu.banque) p.banque = lu.banque;
-          if (lu.montant && !(p.montant > 0)) p.montant = lu.montant;
+          if (p.mode === "Traite bancaire") {
+            p.banque = "Zitouna";
+            if (lu.echeance && !p.echeance) p.echeance = lu.echeance;
+          } else if (lu.banque) p.banque = lu.banque;
+          if (lu.montant && (!(p.montant > 0) || (p.mode === "Traite bancaire" && !p.montant_saisi))) {
+            p.montant = lu.montant;
+          }
           render_paiements();
         }, () => flt(p.montant));
       };
@@ -6530,9 +6573,10 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
   function resultat(res) {
     d.hide();
     const pieces = (res.pieces || []).map((p) => `
-      <tr><td>${esc(p.payment_entry)}</td>
+      <tr><td>${esc(p.payment_entry || p.journal_entry)}</td>
           <td>${esc(p.mode || "")}${p.piece ? " n° " + esc(p.piece) : ""}${
-            p.banque ? " (" + esc(p.banque) + ")" : ""}</td>
+            p.banque ? " (" + esc(p.banque) + ")" : ""}${
+            p.echeance ? " · " + __("Échéance") + " " + esc(frappe.datetime.str_to_user(p.echeance)) : ""}</td>
           <td>${(p.references || []).map((x) =>
             `${esc(x.facture)} : ${rcj_dt(x.montant)}`).join("<br>")}</td>
           <td style="text-align:right">${rcj_dt(p.montant)}</td></tr>`).join("");

@@ -192,7 +192,7 @@ class TestValidationDesReglements(_SansSite, unittest.TestCase):
         self.assertEqual(lignes[0]["montant"], 300.0)
 
     def test_un_mode_inconnu_est_refuse(self):
-        for mode in ("Carte de crédit", "Traite bancaire", "Pas payé", ""):
+        for mode in ("Carte de crédit", "Pas payé", ""):
             with self.assertRaises(Refus, msg=mode):
                 self._valider({"mode": mode, "montant": 100})
 
@@ -427,9 +427,9 @@ class TestDialogueDeReglement(unittest.TestCase):
         for argument in ("supplier:", "factures:", "paiements:"):
             self.assertIn(argument, appel)
 
-    def test_les_trois_modes_de_reglement_sont_proposes(self):
+    def test_les_quatre_modes_de_reglement_sont_proposes(self):
         bloc = self.js[self.js.index("function rcj_reglement_fournisseur"):][:400]
-        self.assertIn('["Espèces", "Chèque", "Virement"]', bloc)
+        self.assertIn('["Espèces", "Chèque", "Virement", "Traite bancaire"]', bloc)
 
     def test_seules_les_factures_ont_une_case_a_cocher(self):
         """Les captures caisse (fiches FAS) ne se règlent pas ici : elles n'ont

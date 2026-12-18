@@ -10,7 +10,9 @@ import re
 import frappe
 from frappe.utils import flt, getdate
 
-from customization_app.caisse_depenses import TYPE_AVANCE_COMMANDE
+from customization_app.caisse_depenses import (
+    COMPTE_DECOUVERT, MODE_PAIEMENT_TRAITE, PREFIXE_TRAITE_FOURNISSEUR, TYPE_AVANCE_COMMANDE,
+)
 from customization_app.caisse_depenses import TYPE_REGLEMENT as TYPE_REGLEMENT_FOURNISSEUR
 from customization_app.caisse_paiements import MODES_NON_ENCAISSES, a_compter, total_encaisse
 
@@ -590,9 +592,6 @@ def _paiements_anciennes_commandes(d1, d2, exclude_names):
     }
 
 
-COMPTE_DECOUVERT = "Compte de découvert bancaire - A&S"
-
-
 def _mode_depense(compte_credit, remarque, credit):
     """Le mode d'une ligne de crédit d'une écriture de caisse, ou "" si la ligne n'est pas
     un règlement (part « pas payé » sur le découvert). Fonction pure."""
@@ -630,16 +629,17 @@ def _depenses_caisse(d1, d2, noms_par_user):
     # Le découvert entre dans la lecture pour les TRAITES (16/09/2026) : la ligne
     # est ensuite retenue ou écartée par `_mode_depense`.
     rows = frappe.db.sql(
-        """SELECT je.name, je.posting_date, je.owner, je.cheque_no, je.user_remark,
+        """SELECT je.name, je.posting_date, je.owner, je.cheque_no, je.user_remark, je.pay_to_recd_from,
                   jea.account AS compte_credit,
                   jea.credit_in_account_currency AS credit
            FROM `tabJournal Entry` je
            INNER JOIN `tabJournal Entry Account` jea
                    ON jea.parent = je.name AND jea.credit_in_account_currency > 0
            WHERE je.docstatus = 1 AND je.posting_date BETWEEN %s AND %s
-             AND je.cheque_no LIKE 'Dépense caisse —%%'
+             AND (je.cheque_no LIKE 'Dépense caisse —%%'
+                  OR (je.mode_of_payment = %s AND jea.account = %s AND je.user_remark LIKE %s))
            ORDER BY je.posting_date DESC, je.creation DESC, jea.idx""",
-        (d1, d2), as_dict=True)
+        (d1, d2, MODE_PAIEMENT_TRAITE, COMPTE_DECOUVERT, PREFIXE_TRAITE_FOURNISSEUR + "%"), as_dict=True)
     rows = [r for r in rows if _mode_depense(r.compte_credit, r.user_remark, r.credit)]
     lignes = []
     nb_credits = {}
@@ -650,6 +650,9 @@ def _depenses_caisse(d1, d2, noms_par_user):
         mode = _mode_depense(r.compte_credit, remark, r.credit)
         m = re.search(r"Type : (.+)", remark)
         description = (r.cheque_no or "").replace("Dépense caisse — ", "")
+        traite_fournisseur = remark.startswith(PREFIXE_TRAITE_FOURNISSEUR)
+        if traite_fournisseur:
+            description = " — ".join(filter(None, (r.pay_to_recd_from, remark.splitlines()[0])))
         if nb_credits.get(r.name, 1) > 1:
             description += " (part %s)" % mode.lower()
         saisi_par = noms_par_user.get(r.owner, r.owner)
@@ -662,7 +665,7 @@ def _depenses_caisse(d1, d2, noms_par_user):
             "saisi_par": saisi_par,
             "caisse": payeur or saisi_par,
             "payee_par_collegue": bool(payeur and payeur != saisi_par),
-            "type": (m.group(1).strip() if m else ""),
+            "type": TYPE_REGLEMENT_FOURNISSEUR if traite_fournisseur else (m.group(1).strip() if m else ""),
             "description": description,
             "mode": mode,
             "montant": flt(r.credit, 3),
