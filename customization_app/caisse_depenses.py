@@ -2287,7 +2287,7 @@ def factures_a_payer():
                 "numero_facture", "date_facture", "mode_paiement", "est_bl",
                 "numero_bl", "journal_entry", "purchase_invoice", "creation"],
         order_by="creation desc"))
-    return {"factures": factures, "fiches": fiches}
+    return {"factures": factures, "fiches": fiches, "traites": traites_en_attente()}
 
 
 # ------------------------------------------------------ règlement des factures
@@ -2556,6 +2556,9 @@ def payer_factures(supplier, factures, paiements, code_sans_photo=None):
 
     dispense = caisse_pieces.dispense_photo(code_sans_photo)
     lignes = _valider_reglements(paiements, dispense=dispense)
+    for p in lignes:
+        if p["mode"] == MODE_TRAITE:
+            _refuser_traite_deja_emise(p["numero"])
 
     # ⚠️ ON RELIT LA BASE, on ne fait pas confiance à ce que l'écran a envoyé :
     # l'encours a pu bouger depuis l'affichage (autre caissier, règlement saisi
@@ -2666,6 +2669,197 @@ def payer_factures(supplier, factures, paiements, code_sans_photo=None):
             "avertissements": caisse_pieces.avertissements([
                 {"mode": l["mode"], "numero": l["numero"], "montant": l["montant"],
                  "photo": l.get("photo")} for l in lignes])}
+
+
+# ------------------------------------------- traites émises : liste et annulation
+#
+# Cas d'origine (18-19/12/2026, AQUA SERVICE) : une traite émise depuis « Factures à payer »
+# devait être refaite. L'outil ne savait pas l'annuler : l'écriture a été annulée depuis sa
+# fiche (ACC-JV-2026-01231), son ordre de paiement est resté « En attente » sur une écriture
+# annulée — le débit de l'échéance n'aurait plus été reconnu — puis la traite a été ressaisie à
+# la main sans lien aux factures, qui restaient « à payer ».
+#
+# Désormais : « Factures à payer » liste les traites émises en attente de débit ; « ↩ Annuler »
+# annule l'écriture ET l'ordre ensemble, les factures redeviennent dues et la traite se refait
+# par le même outil. Une annulation faite depuis la fiche de l'écriture annule aussi l'ordre
+# (`je_annuler_ordre_traite`). Un numéro de traite déjà enregistré est refusé.
+
+DOCTYPE_ORDRE = "BRS Ordre de Paiement"
+STATUT_ORDRE_ATTENTE = "En attente"
+STATUT_ORDRE_ANNULE = "Annule"
+
+#: Ce que « ↩ Annuler » fera d'une traite en attente (fonction pure `etat_traite`).
+TRAITE_A_ANNULER = "annuler"      # écriture validée d'un règlement de factures : écriture + ordre
+TRAITE_A_RETIRER = "retirer"      # écriture déjà annulée ou disparue : l'ordre seul reste à annuler
+TRAITE_DEPENSE = "depense"        # traite d'une dépense de caisse : ne s'annule pas ici
+
+
+def est_traite_fournisseur(remarque) -> bool:
+    """L'écriture d'une traite émise par « Factures à payer » (cf. `_traite_fournisseur`)."""
+    return (remarque or "").startswith(PREFIXE_TRAITE_FOURNISSEUR)
+
+
+def numero_de_l_ordre(periode, cheque_no=None) -> str:
+    """Le n° de la traite : la fin de `periode` (« écriture|numéro »), sinon la référence de l'écriture."""
+    morceaux = (periode or "").split("|", 1)
+    return (morceaux[1] if len(morceaux) == 2 else "").strip() or (cheque_no or "").strip()
+
+
+def etat_traite(docstatus, remarque) -> str:
+    """Fonction pure. `docstatus` None = l'écriture n'existe plus."""
+    if docstatus is None or cint(docstatus) != 1:
+        return TRAITE_A_RETIRER
+    return TRAITE_A_ANNULER if est_traite_fournisseur(remarque) else TRAITE_DEPENSE
+
+
+def _factures_de_l_ecriture(journal_entry) -> list:
+    lignes = frappe.get_all(
+        "Journal Entry Account",
+        filters={"parent": journal_entry, "parenttype": "Journal Entry", "reference_type": "Purchase Invoice"},
+        fields=["reference_name", "debit_in_account_currency"], order_by="idx")
+    numeros = {}
+    if lignes:
+        numeros = dict(frappe.get_all("Purchase Invoice",
+                                      filters={"name": ["in", [l.reference_name for l in lignes]]},
+                                      fields=["name", "bill_no"], as_list=True))
+    return [{"facture": l.reference_name, "bill_no": numeros.get(l.reference_name) or "",
+             "montant": flt(l.debit_in_account_currency, 3)} for l in lignes]
+
+
+def traites_en_attente() -> list:
+    """Les traites émises depuis la caisse dont la banque n'a pas encore pris le montant."""
+    if not frappe.db.table_exists(DOCTYPE_ORDRE):
+        return []
+    ordres = frappe.get_all(
+        DOCTYPE_ORDRE,
+        filters={"source_regle": SOURCE_ORDRE_TRAITE, "type_depense": MODE_TRAITE,
+                 "statut": STATUT_ORDRE_ATTENTE},
+        fields=["name", "montant", "date_prevue", "beneficiaire", "journal_entry", "periode"],
+        order_by="date_prevue asc, creation asc")
+    out = []
+    for o in ordres:
+        je = frappe.db.get_value("Journal Entry", o.journal_entry,
+                                 ["docstatus", "cheque_no", "posting_date", "owner", "user_remark"],
+                                 as_dict=True) if o.journal_entry else None
+        etat = etat_traite(je.docstatus if je else None, je.user_remark if je else None)
+        out.append({
+            "ordre": o.name, "journal_entry": o.journal_entry, "etat": etat,
+            "fournisseur": o.beneficiaire or "", "numero": numero_de_l_ordre(o.periode, je and je.cheque_no),
+            "echeance": o.date_prevue, "montant": flt(o.montant, 3),
+            "emise_le": je.posting_date if je else None,
+            "par": frappe.utils.get_fullname(je.owner) if je else "",
+            "factures": _factures_de_l_ecriture(o.journal_entry) if je else [],
+        })
+    return out
+
+
+def traite_deja_emise(numero):
+    """L'ordre vivant ou l'écriture validée qui porte déjà ce n° de traite émise — sinon None."""
+    numero = (numero or "").strip()
+    if not numero:
+        return None
+    if frappe.db.table_exists(DOCTYPE_ORDRE):
+        o = frappe.db.get_value(
+            DOCTYPE_ORDRE,
+            {"source_regle": SOURCE_ORDRE_TRAITE, "periode": ["like", "%|" + numero],
+             "statut": ["!=", STATUT_ORDRE_ANNULE]},
+            ["name", "journal_entry", "statut"], as_dict=True)
+        if o:
+            return {"ordre": o.name, "journal_entry": o.journal_entry, "statut": o.statut}
+    # Une traite saisie à la main (hors outil) : même n° en référence, crédit sur le découvert.
+    je = frappe.db.sql("""
+        SELECT je.name FROM `tabJournal Entry` je
+          JOIN `tabJournal Entry Account` a ON a.parent = je.name AND a.parenttype = 'Journal Entry'
+         WHERE je.docstatus = 1 AND je.cheque_no = %s
+           AND a.account = %s AND a.credit_in_account_currency > 0
+         LIMIT 1""", (numero, COMPTE_DECOUVERT))
+    return {"ordre": None, "journal_entry": je[0][0], "statut": None} if je else None
+
+
+def message_traite_deja_emise(numero, deja) -> str:
+    """Fonction pure."""
+    ou = _("écriture {0}").format(deja.get("journal_entry") or "?")
+    if deja.get("ordre"):
+        ou += _(", ordre de paiement {0}").format(deja["ordre"])
+    if deja.get("statut") and deja["statut"] != STATUT_ORDRE_ATTENTE:
+        return _("La traite n° {0} est déjà enregistrée et déjà débitée par la banque ({1}). "
+                 "Rien n'a été enregistré.").format(numero, ou)
+    if deja.get("ordre"):
+        return _("La traite n° {0} est déjà enregistrée ({1}). Pour la refaire, annulez-la d'abord : "
+                 "« Factures à payer » → « Traites émises en attente » → « ↩ Annuler ». "
+                 "Rien n'a été enregistré.").format(numero, ou)
+    return _("La traite n° {0} est déjà enregistrée par une écriture saisie à la main ({1}). Annulez cette "
+             "écriture avant de refaire la traite ici. Rien n'a été enregistré.").format(numero, ou)
+
+
+def _refuser_traite_deja_emise(numero):
+    deja = traite_deja_emise(numero)
+    if deja:
+        frappe.throw(message_traite_deja_emise(numero, deja))
+
+
+@frappe.whitelist()
+def annuler_traite(ordre):
+    """Annule une traite émise en attente : son écriture ET son ordre de paiement.
+
+    Les factures qu'elle réglait redeviennent dues et rejoignent « Factures à payer » ; la traite se
+    refait ensuite par le même outil (même numéro accepté). Une traite déjà débitée par la banque
+    ne s'annule pas ici. Si l'écriture a déjà été annulée depuis sa fiche, seul l'ordre est annulé.
+    """
+    frappe.only_for(ROLES)
+    if not frappe.db.table_exists(DOCTYPE_ORDRE):
+        frappe.throw(_("Les ordres de paiement ne sont pas disponibles sur ce site."))
+    o = frappe.get_doc(DOCTYPE_ORDRE, ordre, for_update=True)
+    if o.source_regle != SOURCE_ORDRE_TRAITE or o.type_depense != MODE_TRAITE:
+        frappe.throw(_("{0} n'est pas une traite émise depuis la caisse.").format(o.name))
+    if o.statut == STATUT_ORDRE_ANNULE:
+        frappe.throw(_("Cette traite est déjà annulée."))
+    if o.statut != STATUT_ORDRE_ATTENTE:
+        frappe.throw(_("Cette traite a déjà été débitée par la banque : elle ne s'annule plus ici."))
+
+    je = frappe.get_doc("Journal Entry", o.journal_entry) \
+        if o.journal_entry and frappe.db.exists("Journal Entry", o.journal_entry) else None
+    etat = etat_traite(je.docstatus if je else None, je.user_remark if je else None)
+    if etat == TRAITE_DEPENSE:
+        frappe.throw(_("Cette traite règle une dépense de caisse, pas des factures d'achat : "
+                       "elle ne s'annule pas ici (voir le comptable)."))
+    numero = numero_de_l_ordre(o.periode, je and je.cheque_no)
+    factures = _factures_de_l_ecriture(je.name) if je else []
+    if etat == TRAITE_A_ANNULER:
+        je.flags.ignore_permissions = True
+        je.cancel()            # `je_annuler_ordre_traite` passe l'ordre à « Annule »
+    frappe.db.set_value(DOCTYPE_ORDRE, o.name, "statut", STATUT_ORDRE_ANNULE)
+
+    trace = _("↩ Traite n° {0} ({1}, {2} DT, échéance {3}) annulée depuis la caisse par {4}.").format(
+        numero or "?", o.beneficiaire or "?", "%.3f" % flt(o.montant, 3), o.date_prevue,
+        frappe.utils.get_fullname(frappe.session.user))
+    if etat == TRAITE_A_RETIRER:
+        trace += " " + _("L'écriture était déjà annulée : seul l'ordre de paiement restait.")
+    o.add_comment("Info", trace)
+    if je:
+        je.add_comment("Info", trace)
+    return {"ordre": o.name, "journal_entry": je.name if je else None, "numero": numero,
+            "fournisseur": o.beneficiaire or "", "montant": flt(o.montant, 3),
+            "ecriture_annulee": etat == TRAITE_A_ANNULER, "factures": factures}
+
+
+def je_annuler_ordre_traite(doc, method=None):
+    """Journal Entry · on_cancel — l'écriture d'une traite de « Factures à payer » annulée depuis sa
+    fiche emporte son ordre de paiement en attente : sinon l'ordre attendrait pour toujours le débit
+    d'une traite qui n'existe plus (OP-2026-02535, 18/12/2026).
+
+    Seules ces écritures-là : une dépense réglée par traite est annulée puis RECRÉÉE par d'autres
+    circuits (facture saisie, débit bancaire), et son ordre doit lui survivre.
+    """
+    if not est_traite_fournisseur(doc.get("user_remark")) or not frappe.db.table_exists(DOCTYPE_ORDRE):
+        return
+    for nom in frappe.get_all(DOCTYPE_ORDRE,
+                              filters={"journal_entry": doc.name, "source_regle": SOURCE_ORDRE_TRAITE,
+                                       "statut": STATUT_ORDRE_ATTENTE}, pluck="name"):
+        frappe.db.set_value(DOCTYPE_ORDRE, nom, "statut", STATUT_ORDRE_ANNULE)
+        frappe.get_doc(DOCTYPE_ORDRE, nom).add_comment(
+            "Info", _("↩ Écriture {0} annulée par {1} : ordre de paiement annulé avec elle.").format(
+                doc.name, frappe.utils.get_fullname(frappe.session.user)))
 
 
 @frappe.whitelist()

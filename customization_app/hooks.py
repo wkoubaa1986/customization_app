@@ -533,6 +533,9 @@ doc_events = {
     # une banque est refusée (25/11/2026 : deux « Achat divers » saisis à l'envers gonflaient la caisse de 313 DT).
     "Journal Entry": {
         "validate": "customization_app.caisse_regularisations.controler_ecriture_especes",
+        # L'écriture d'une traite de « Factures à payer » annulée depuis sa fiche annule son ordre de
+        # paiement en attente (19/12/2026, OP-2026-02535 resté orphelin).
+        "on_cancel": "customization_app.caisse_depenses.je_annuler_ordre_traite",
     },
     "Payment Entry": {
         # Conserver la réception initiale du chèque/de la traite avant sa copie bancaire.

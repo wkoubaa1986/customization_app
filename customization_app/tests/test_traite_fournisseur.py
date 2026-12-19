@@ -75,6 +75,8 @@ class TestTraite(unittest.TestCase):
         self.photo = self.enterContext(patch.object(C, "_attacher"))
         self.ordre = self.enterContext(patch("bank_retenue_sync.expenses.ordres.creer_ordre",
                                              return_value=frappe._dict(name="OP-1")))
+        # Base simulée : aucune traite déjà enregistrée sous ce numéro (cf. TestAnnulationTraite).
+        self.deja = self.enterContext(patch.object(C, "traite_deja_emise", return_value=None))
 
     def _payer(self, lignes, code=None):
         return unwrap(C.payer_factures)("Test", '["B","C","A"]', json.dumps(lignes), code)
@@ -179,3 +181,129 @@ class TestTraite(unittest.TestCase):
         periode = dict(comptage=None, remise=None, debut=je.posting_date, en_main=[], ecarts=[])
         solde = ma_caisse._especes("Test", periode, {"depenses": {"lignes": lignes}}, [], je.posting_date)
         self.assertEqual((solde["depenses"], solde["especes"]), (0, 0))
+
+
+class TestAnnulationTraite(unittest.TestCase):
+    """Liste des traites en attente, « ↩ Annuler », numéro déjà enregistré (19/12/2026)."""
+
+    REMARQUE = C.PREFIXE_TRAITE_FOURNISSEUR + "0123456) — A, B\nTraite N° 0123456 - Bq Zitouna"
+
+    def setUp(self):
+        def refus(message, *args, **kwargs):
+            raise frappe.ValidationError(message)
+
+        self.enterContext(patch.object(frappe, "throw", side_effect=refus))
+        self.enterContext(patch.object(C, "_", lambda texte: texte))
+        self.enterContext(patch.object(frappe, "only_for"))
+        self.enterContext(patch.object(frappe, "session", frappe._dict(user="Test")))
+        self.enterContext(patch.object(frappe.utils, "get_fullname", return_value="Test"))
+        self.db = self.enterContext(patch.object(frappe, "db", Mock()))
+        self.enterContext(patch.object(C, "_factures_de_l_ecriture",
+                                       return_value=[dict(facture="A", bill_no="1", montant=30.0)]))
+
+    def test_fonctions_pures(self):
+        self.assertTrue(C.est_traite_fournisseur(self.REMARQUE))
+        self.assertFalse(C.est_traite_fournisseur("Dépense caisse — achat\nTraite N° 0123456"))
+        self.assertFalse(C.est_traite_fournisseur(None))
+        self.assertEqual(C.numero_de_l_ordre("ACC-JV-1|0123456"), "0123456")
+        self.assertEqual(C.numero_de_l_ordre("", " 0999 "), "0999")
+        self.assertEqual(C.numero_de_l_ordre(None), "")
+        self.assertEqual(C.etat_traite(1, self.REMARQUE), C.TRAITE_A_ANNULER)
+        self.assertEqual(C.etat_traite(1, "Dépense caisse — achat"), C.TRAITE_DEPENSE)
+        for docstatus in (None, 0, 2):
+            self.assertEqual(C.etat_traite(docstatus, self.REMARQUE), C.TRAITE_A_RETIRER)
+
+    def test_messages_du_numero_deja_enregistre(self):
+        vivant = C.message_traite_deja_emise("0123456", dict(ordre="OP-1", journal_entry="JV-1", statut="En attente"))
+        self.assertIn("↩ Annuler", vivant)
+        self.assertIn("OP-1", vivant)
+        debitee = C.message_traite_deja_emise("0123456", dict(ordre="OP-1", journal_entry="JV-2", statut="Vire"))
+        self.assertIn("déjà débitée", debitee)
+        main = C.message_traite_deja_emise("0123456", dict(ordre=None, journal_entry="JV-3", statut=None))
+        self.assertIn("saisie à la main", main)
+        self.assertIn("JV-3", main)
+
+    def test_numero_deja_enregistre_refuse_avant_toute_ecriture(self):
+        self.enterContext(patch.object(C, "_controler_champ_reglement"))
+        self.enterContext(patch.object(pieces, "_code_attendu", return_value="test"))
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
+        self.enterContext(patch.object(pieces, "_", lambda texte: texte))
+        nouveau = self.enterContext(patch.object(frappe, "new_doc"))
+        self.enterContext(patch.object(C, "traite_deja_emise",
+                                       return_value=dict(ordre="OP-1", journal_entry="JV-1", statut="En attente")))
+        with self.assertRaisesRegex(frappe.ValidationError, "déjà enregistrée"):
+            unwrap(C.payer_factures)("Test", '["A"]', json.dumps([traite()]), None)
+        nouveau.assert_not_called()
+        self.db.sql.assert_not_called()
+
+    def _ordre(self, **champs):
+        ordre = frappe._dict(name="OP-1", source_regle=C.SOURCE_ORDRE_TRAITE, type_depense=C.MODE_TRAITE,
+                             statut="En attente", journal_entry="JV-1", periode="JV-1|0123456",
+                             beneficiaire="Test", montant=30.0, date_prevue="2027-01-03", add_comment=Mock())
+        ordre.update(champs)
+        return ordre
+
+    def _ecriture(self, docstatus=1, remarque=None):
+        return frappe._dict(name="JV-1", docstatus=docstatus, cheque_no="0123456", flags=frappe._dict(),
+                            user_remark=self.REMARQUE if remarque is None else remarque,
+                            cancel=Mock(), add_comment=Mock())
+
+    def _annuler(self, ordre, ecriture):
+        self.db.exists.return_value = ecriture is not None
+        docs = {C.DOCTYPE_ORDRE: ordre, "Journal Entry": ecriture}
+        with patch.object(frappe, "get_doc", side_effect=lambda dt, *a, **k: docs[dt]):
+            return unwrap(C.annuler_traite)("OP-1")
+
+    def test_annuler_annule_l_ecriture_et_l_ordre(self):
+        ordre, ecriture = self._ordre(), self._ecriture()
+        resultat = self._annuler(ordre, ecriture)
+        ecriture.cancel.assert_called_once()
+        self.assertTrue(ecriture.flags.ignore_permissions)
+        self.db.set_value.assert_called_once_with(C.DOCTYPE_ORDRE, "OP-1", "statut", "Annule")
+        ordre.add_comment.assert_called_once()
+        ecriture.add_comment.assert_called_once()
+        self.assertEqual((resultat["numero"], resultat["ecriture_annulee"], resultat["factures"][0]["facture"]),
+                         ("0123456", True, "A"))
+
+    def test_ecriture_deja_annulee_seul_l_ordre_part(self):
+        for ecriture in (self._ecriture(docstatus=2), None):
+            with self.subTest(ecriture=bool(ecriture)):
+                self.db.set_value.reset_mock()
+                ordre = self._ordre()
+                resultat = self._annuler(ordre, ecriture)
+                if ecriture:
+                    ecriture.cancel.assert_not_called()
+                self.db.set_value.assert_called_once_with(C.DOCTYPE_ORDRE, "OP-1", "statut", "Annule")
+                self.assertFalse(resultat["ecriture_annulee"])
+                self.assertIn("déjà annulée", ordre.add_comment.call_args.args[1])
+
+    def test_refus(self):
+        cas = ((self._ordre(statut="Vire"), self._ecriture(), "débitée"),
+               (self._ordre(statut="Annule"), self._ecriture(), "déjà annulée"),
+               (self._ordre(source_regle="calendrier"), self._ecriture(), "pas une traite"),
+               (self._ordre(type_depense="Loyer"), self._ecriture(), "pas une traite"),
+               (self._ordre(), self._ecriture(remarque="Dépense caisse — achat"), "dépense de caisse"))
+        for ordre, ecriture, motif in cas:
+            with self.subTest(motif=motif), self.assertRaisesRegex(frappe.ValidationError, motif):
+                self._annuler(ordre, ecriture)
+            ecriture.cancel.assert_not_called()
+            self.db.set_value.assert_not_called()
+
+    def test_annulation_depuis_la_fiche_de_l_ecriture(self):
+        ordre = self._ordre()
+        with patch.object(frappe, "get_all", return_value=["OP-1"]) as lus, \
+                patch.object(frappe, "get_doc", return_value=ordre):
+            C.je_annuler_ordre_traite(frappe._dict(name="JV-1", user_remark=self.REMARQUE))
+            self.assertEqual(lus.call_args.kwargs["filters"],
+                             {"journal_entry": "JV-1", "source_regle": C.SOURCE_ORDRE_TRAITE, "statut": "En attente"})
+            self.db.set_value.assert_called_once_with(C.DOCTYPE_ORDRE, "OP-1", "statut", "Annule")
+            # Une dépense réglée par traite est recréée par d'autres circuits : son ordre lui survit.
+            self.db.set_value.reset_mock()
+            lus.reset_mock()
+            C.je_annuler_ordre_traite(frappe._dict(name="JV-9", user_remark="Dépense caisse — achat"))
+            lus.assert_not_called()
+            self.db.set_value.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

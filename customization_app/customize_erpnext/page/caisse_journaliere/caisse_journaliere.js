@@ -6177,7 +6177,9 @@ function rcj_factures_a_payer(rapport) {
     const m = r.message || {};
     const factures = m.factures || [];
     const fiches = m.fiches || [];
-    if (!factures.length && !fiches.length) {
+    // Traites émises depuis la caisse, pas encore débitées par la banque (19/12/2026).
+    const traites = m.traites || [];
+    if (!factures.length && !fiches.length && !traites.length) {
       frappe.msgprint(__("Rien à payer côté fournisseurs. ✅"));
       return;
     }
@@ -6221,6 +6223,10 @@ function rcj_factures_a_payer(rapport) {
       $btn.text(__("💸 Payer ({0}) — {1}", [sel.length, rcj_dt(total)]));
     };
     const total_encours = factures.reduce((s2, f) => s2 + flt(f.outstanding_amount), 0);
+    const total_traites = traites.reduce((s2, t) => s2 + flt(t.montant), 0);
+    const factures_traite = (t) => t.etat === "retirer"
+      ? `<span class="rcj-badge" style="background:#fff1f0;color:#a8071a;border:1px solid #ffa39e">${__("écriture déjà annulée")}</span>`
+      : (t.factures || []).map((f) => `${esc(f.bill_no || f.facture)} <span class="text-muted">(${rcj_dt(f.montant)})</span>`).join(", ");
     d.fields_dict.liste.$wrapper.html(`
       <div style="max-height:60vh;overflow-y:auto">
       ${factures.length ? `
@@ -6282,6 +6288,34 @@ function rcj_factures_a_payer(rapport) {
             </tr>`).join("")}
         </tbody>
       </table>` : ""}
+      ${traites.length ? `
+      <div style="font-weight:700;margin:8px 0 4px;color:#4a235a">
+        📄 ${__("Traites émises en attente de débit")} — ${rcj_dt(total_traites)}</div>
+      <table class="table table-bordered" style="font-size:12.5px">
+        <thead><tr>
+          <th>${__("Échéance")}</th><th>${__("Fournisseur")}</th><th>${__("N° traite")}</th>
+          <th>${__("Factures réglées")}</th>
+          <th style="text-align:right">${__("Montant")}</th><th></th>
+        </tr></thead>
+        <tbody>
+          ${traites.map((t, i) => `
+            <tr>
+              <td style="white-space:nowrap">${esc(t.echeance || "")}
+                <div class="text-muted" style="font-size:11px">${t.journal_entry
+                  ? `<a href="/app/journal-entry/${encodeURIComponent(t.journal_entry)}" target="_blank">${esc(t.journal_entry)}</a>` : ""}</div></td>
+              <td>${esc(t.fournisseur || "")}</td>
+              <td>${esc(t.numero || "")}</td>
+              <td>${factures_traite(t)}</td>
+              <td style="text-align:right;font-weight:700">${rcj_dt(t.montant)}</td>
+              <td style="text-align:center;white-space:nowrap">${t.etat === "depense"
+                ? `<span class="text-muted" style="font-size:11px">${__("dépense de caisse")}</span>`
+                : `<button class="btn btn-xs btn-default rcj-traite-annuler" data-i="${i}">↩ ${__("Annuler")}</button>`}</td>
+            </tr>`).join("")}
+        </tbody>
+      </table>
+      <div class="text-muted" style="font-size:11px">
+        ${__("« ↩ Annuler » annule la traite et son ordre de paiement : ses factures reviennent dans la liste, pour la refaire par « Payer ».")}
+      </div>` : ""}
       </div>
       ${factures.length ? `
       <div style="font-weight:700;margin-top:4px">${__("Total sélectionné")} :
@@ -6295,6 +6329,27 @@ function rcj_factures_a_payer(rapport) {
       rcj_apercu_url($(e.currentTarget).data("url"));
     });
     $w.find(".rcj-fp-choix").on("change", maj_selection);
+    $w.find(".rcj-traite-annuler").on("click", (e) => {
+      const t = traites[cint($(e.currentTarget).attr("data-i"))];
+      if (!t) return;
+      const question = t.etat === "retirer"
+        ? __("L’écriture de la traite n° {0} ({1}, {2}) est déjà annulée. La retirer des traites en attente ?",
+            [t.numero || "?", t.fournisseur || "?", rcj_dt(t.montant)])
+        : __("Annuler la traite n° {0} de {1} ({2}, échéance {3}) ? Son écriture et son ordre de paiement sont annulés ; ses factures redeviennent à payer et vous pourrez refaire la traite par « Payer ».",
+            [t.numero || "?", t.fournisseur || "?", rcj_dt(t.montant), t.echeance || "?"]);
+      frappe.confirm(question, () => {
+        frappe.call({
+          method: API + ".annuler_traite", args: { ordre: t.ordre },
+          freeze: true, freeze_message: __("Annulation de la traite…"),
+        }).then((r2) => {
+          const res = r2.message || {};
+          frappe.show_alert({ message: __("Traite n° {0} annulée.", [res.numero || t.numero || "?"]), indicator: "green" });
+          d.hide();
+          if (rapport && rapport._fetch) rapport._fetch();
+          rcj_factures_a_payer(rapport);     // la liste rechargée : les factures sont revenues
+        });
+      });
+    });
     d.show();
     maj_selection();          // rien de coché : le bouton « Payer » reste caché
   });
