@@ -6365,7 +6365,10 @@ function rcj_factures_a_payer(rapport) {
 // et on plafonne leur total au reste à payer de la sélection.
 function rcj_reglement_fournisseur(supplier, factures, rapport) {
   const API = "customization_app.caisse_depenses";
-  const MODES = ["Espèces", "Chèque", "Virement", "Traite bancaire"];
+  // « Remise obtenue » / « Retour de produit » (19/12/2026) : la facture baisse SANS sortie d’argent,
+  // le montant vient en moins des dépenses non déclarées. Ni pièce, ni banque, ni photo — une note.
+  const SANS_PAIEMENT = ["Remise obtenue", "Retour de produit"];
+  const MODES = ["Espèces", "Chèque", "Virement", "Traite bancaire"].concat(SANS_PAIEMENT);
   const esc = frappe.utils.escape_html;
   const total_sel = flt(factures.reduce((s, f) => s + flt(f.reste), 0), 3);
   const etat = {
@@ -6470,6 +6473,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
             mode: p.mode, montant: p.montant, n_piece: p.n_piece,
             banque: rcj_banque_de_ligne(p),
             echeance: p.mode === "Traite bancaire" ? p.echeance : undefined,
+            note: SANS_PAIEMENT.includes(p.mode) ? (p.note || "") : undefined,
             photo: p.photo, photo_nom: p.photo_nom }))),
           code_sans_photo: (v && v.code_sans_photo) || null,
         },
@@ -6502,7 +6506,8 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
     const opts_banque = (b) => [""].concat(etat.banques).map((x) =>
       `<option ${x === b ? "selected" : ""}>${esc(x)}</option>`).join("");
     const lignes = etat.paiements.map((p, i) => {
-      const piece = p.mode !== "Espèces";
+      const sans = SANS_PAIEMENT.includes(p.mode);
+      const piece = p.mode !== "Espèces" && !sans;
       const traite = p.mode === "Traite bancaire";
       return `
       <tr data-i="${i}">
@@ -6510,7 +6515,9 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
           `<option ${m === p.mode ? "selected" : ""}>${m}</option>`).join("")}</select></td>
         <td><input type="number" step="0.001" min="0" class="form-control input-sm rcj-r-montant"
                    value="${p.montant || ""}"></td>
-        <td>${piece ? `<input type="text" autocomplete="off" class="form-control input-sm rcj-r-numero"
+        <td>${sans ? `<input type="text" autocomplete="off" maxlength="140" class="form-control input-sm rcj-r-note"
+                   placeholder="${__("Note (facultative)")}" value="${esc(p.note || "")}">`
+          : piece ? `<input type="text" autocomplete="off" class="form-control input-sm rcj-r-numero"
                    placeholder="${traite ? __("N° de traite") : p.mode === "Chèque" ? __("7 chiffres") : __("Référence")}"
                    ${traite ? 'inputmode="numeric" maxlength="20"' : ""}
                    value="${esc(p.n_piece || "")}">` : "—"}</td>
@@ -6519,7 +6526,8 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
           : p.mode === "Virement" ? rcj_html_choix_banque(p.banque_paiement, true)
           : traite ? `Zitouna · ${__("Échéance")}
             <input type="date" class="form-control input-sm rcj-r-echeance" required
-                   aria-label="${__("Échéance de la traite")}" value="${esc(p.echeance || "")}">` : "—"}</td>
+                   aria-label="${__("Échéance de la traite")}" value="${esc(p.echeance || "")}">`
+          : sans ? `<span class="text-muted" style="font-size:11px">${__("sans sortie d’argent")}</span>` : "—"}</td>
         <td style="white-space:nowrap">${piece ? `
           <button type="button" class="btn btn-default btn-xs rcj-r-photo">📷</button>
           <span class="text-muted" style="font-size:11px">${p.photo
@@ -6541,7 +6549,11 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       </table></div>
       <button type="button" class="btn btn-default btn-sm rcj-r-ajouter">＋ ${
         __("Ajouter un paiement")}</button>
-      <span class="rcj-r-total text-muted" style="margin-left:12px"></span>`);
+      <span class="rcj-r-total text-muted" style="margin-left:12px"></span>
+      ${etat.paiements.some((p) => SANS_PAIEMENT.includes(p.mode)) ? `
+      <div class="text-muted" style="font-size:11px;margin-top:6px">
+        ${__("« Remise obtenue » / « Retour de produit » : aucune sortie d’argent. La facture est diminuée de ce montant, qui vient en moins des dépenses non déclarées. Un retour de produit ne sort pas le stock : faites la sortie à part.")}
+      </div>` : ""}`);
 
     const ligne_de = (el) => etat.paiements[parseInt($(el).closest("tr").attr("data-i"), 10)];
     $z.find(".rcj-r-mode").on("change", function () {
@@ -6550,6 +6562,9 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       if (p.mode === "Traite bancaire" || mode === "Traite bancaire") {
         Object.assign(p, { n_piece: "", banque: mode === "Traite bancaire" ? "Zitouna" : "",
                            echeance: "", photo: null, photo_nom: null });
+      }
+      if (SANS_PAIEMENT.includes(mode)) {
+        Object.assign(p, { n_piece: "", banque: "", banque_paiement: "", echeance: "", photo: null, photo_nom: null });
       }
       p.mode = mode;
       render_paiements();          // les colonnes n°/banque/photo suivent le mode
@@ -6561,6 +6576,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       maj_total();
     });
     $z.find(".rcj-r-numero").on("input", function () { ligne_de(this).n_piece = $(this).val(); });
+    $z.find(".rcj-r-note").on("input", function () { ligne_de(this).note = $(this).val(); });
     $z.find(".rcj-r-echeance").on("change", function () { ligne_de(this).echeance = $(this).val(); });
     $z.find(".rcj-r-banque").on("change", function () { ligne_de(this).banque = $(this).val(); if (guide) guide(); });
     // Virement : « Payé depuis » de CETTE ligne (16/12/2026), obligatoire, rien de choisi d'avance.
@@ -6630,6 +6646,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
     const pieces = (res.pieces || []).map((p) => `
       <tr><td>${esc(p.payment_entry || p.journal_entry)}</td>
           <td>${esc(p.mode || "")}${p.piece ? " n° " + esc(p.piece) : ""}${
+            p.sans_paiement ? " · " + __("sans sortie d’argent") + (p.note ? " — " + esc(p.note) : "") : ""}${
             p.banque ? " (" + esc(p.banque) + ")" : ""}${
             p.echeance ? " · " + __("Échéance") + " " + esc(frappe.datetime.str_to_user(p.echeance)) : ""}</td>
           <td>${(p.references || []).map((x) =>

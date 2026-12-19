@@ -2308,7 +2308,16 @@ def factures_a_payer():
 # Le règlement est TOUJOURS daté d'aujourd'hui (décision utilisateur 24/08 : pas
 # de rétroactivité en caisse).
 
-MODES_REGLEMENT = ("Espèces", "Chèque", "Virement", MODE_TRAITE)
+#: Réductions convenues avec le fournisseur SANS changer sa facture (décision utilisateur 19/12/2026) :
+#: aucune sortie d'argent. La facture est diminuée (Dr Créditeurs) et le montant vient EN MOINS des
+#: « Dépenses non déclarées » (Cr) — compte de gestion, hors dossier du comptable. Le type choisi
+#: est écrit en tête de la remarque de l'écriture. Un retour de produit ne sort PAS le stock.
+MODE_REMISE = "Remise obtenue"
+MODE_RETOUR = "Retour de produit"
+MODES_SANS_PAIEMENT = (MODE_REMISE, MODE_RETOUR)
+PREFIXE_REDUCTION_FOURNISSEUR = "Réduction fournisseur depuis la caisse ("
+
+MODES_REGLEMENT = ("Espèces", "Chèque", "Virement", MODE_TRAITE) + MODES_SANS_PAIEMENT
 
 # Le numéro de référence doit rester celui de la traite. Le rapport reconnaît
 # donc ces écritures à la première ligne de leur remarque.
@@ -2397,9 +2406,15 @@ def _valider_reglements(paiements, dispense=False):
             if motif_banque(mode, banque):
                 frappe.throw(_("Ligne {0} : {1}").format(i, _(motif_banque(mode, banque))))
             banque = banque_societe(banque)
+        elif mode in MODES_SANS_PAIEMENT:
+            # Pas une sortie d'argent : ni pièce, ni banque, ni photo — une note libre, facultative.
+            numero, banque = "", ""
         lignes.append({"mode": mode, "montant": montant, "numero": numero,
-                       "banque": banque, "echeance": echeance, "photo": p.get("photo"),
-                       "photo_nom": p.get("photo_nom")})
+                       "banque": banque, "echeance": echeance,
+                       "photo": None if mode in MODES_SANS_PAIEMENT else p.get("photo"),
+                       "photo_nom": None if mode in MODES_SANS_PAIEMENT else p.get("photo_nom"),
+                       "note": " ".join(str(p.get("note") or "").split())[:140]
+                       if mode in MODES_SANS_PAIEMENT else ""})
     if not lignes:
         frappe.throw(_("Ajoutez au moins un règlement."))
     return lignes
@@ -2540,6 +2555,44 @@ def _traite_fournisseur(supplier, company, date, repartition, dispense):
             "montant": repartition["alloue"], "references": refs}
 
 
+def _reduction_fournisseur(supplier, company, date, repartition):
+    """« Remise obtenue » / « Retour de produit » : la facture baisse sans sortie d'argent.
+
+    Dr Créditeurs (fournisseur, facture par facture) / Cr « Dépenses non déclarées ». Le type est la
+    première ligne de la remarque. Ni caisse, ni banque, ni ordre de paiement, ni stock.
+    """
+    p = repartition["paiement"]
+    refs = repartition["references"]
+    description = PREFIXE_REDUCTION_FOURNISSEUR + p["mode"] + ") — " + ", ".join(
+        ref["facture"] for ref in refs)
+    je = frappe.new_doc("Journal Entry")
+    je.voucher_type = "Journal Entry"
+    je.company = company
+    je.posting_date = date
+    je.cheque_no = ("%s — %s" % (p["mode"], supplier))[:140]
+    je.cheque_date = date
+    je.user_remark = "\n".join(l for l in [
+        description, "Type : " + p["mode"], "Fournisseur : " + supplier,
+        ("Note : " + p["note"]) if p.get("note") else "",
+        "Sans sortie d'argent — saisie caisse par " + frappe.session.user] if l)
+    for ref in refs:
+        je.append("accounts", {
+            "account": COMPTE_CREDITEURS, "party_type": "Supplier", "party": supplier,
+            "reference_type": "Purchase Invoice", "reference_name": ref["facture"],
+            "debit_in_account_currency": ref["montant"],
+        })
+    je.append("accounts", {"account": COMPTE_DEPENSE_DEFAUT, "cost_center": CC,
+                           "credit_in_account_currency": repartition["alloue"]})
+    je.insert(ignore_permissions=True)
+    if len(je.accounts) > 100:
+        je._submit()
+    else:
+        je.submit()
+    return {"journal_entry": je.name, "mode": p["mode"], "piece": "", "banque": "",
+            "note": p.get("note") or "", "sans_paiement": True,
+            "montant": repartition["alloue"], "references": refs}
+
+
 @frappe.whitelist()
 def payer_factures(supplier, factures, paiements, code_sans_photo=None):
     """Règle en caisse les factures d'achat cochées d'UN fournisseur.
@@ -2605,6 +2658,9 @@ def payer_factures(supplier, factures, paiements, code_sans_photo=None):
         p = r["paiement"]
         if p["mode"] == MODE_TRAITE:
             pieces.append(_traite_fournisseur(supplier, company, date, r, dispense))
+            continue
+        if p["mode"] in MODES_SANS_PAIEMENT:
+            pieces.append(_reduction_fournisseur(supplier, company, date, r))
             continue
         pe = frappe.new_doc("Payment Entry")
         pe.payment_type = "Pay"

@@ -427,9 +427,11 @@ class TestDialogueDeReglement(unittest.TestCase):
         for argument in ("supplier:", "factures:", "paiements:"):
             self.assertIn(argument, appel)
 
-    def test_les_quatre_modes_de_reglement_sont_proposes(self):
-        bloc = self.js[self.js.index("function rcj_reglement_fournisseur"):][:400]
-        self.assertIn('["Espèces", "Chèque", "Virement", "Traite bancaire"]', bloc)
+    def test_les_modes_de_reglement_sont_proposes(self):
+        """Quatre paiements, puis les deux réductions sans sortie d'argent (19/12/2026)."""
+        bloc = self.js[self.js.index("function rcj_reglement_fournisseur"):][:800]
+        self.assertIn('const SANS_PAIEMENT = ["Remise obtenue", "Retour de produit"];', bloc)
+        self.assertIn('["Espèces", "Chèque", "Virement", "Traite bancaire"].concat(SANS_PAIEMENT)', bloc)
 
     def test_seules_les_factures_ont_une_case_a_cocher(self):
         """Les captures caisse (fiches FAS) ne se règlent pas ici : elles n'ont
