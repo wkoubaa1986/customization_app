@@ -27,7 +27,7 @@ class TestSite(unittest.TestCase):
 
     def verifier_pdf(self, source, donnees, pages):
         donnees["lieu"] = donnees["lieu"] or "Ville"
-        donnees["adresse"] = "Adresse de test"
+        donnees["adresse"] = ""
         donnees["rib"] = donnees["rib"] or RIB
         avant = temoins()
         rendu = unwrap(T.imprimer)(source, donnees)
@@ -37,10 +37,27 @@ class TestSite(unittest.TestCase):
         self.assertEqual(avant, temoins())
 
     def test_trois_fournisseur(self):
-        source = dict(type="fournisseur", nom=frappe.db.get_value("Supplier", {"disabled": 0}))
-        donnees = unwrap(T.preparer)(source)
-        donnees["lignes"] = [dict(montant=100 + i, echeance=f"2027-0{i}-05") for i in [1, 2, 3]]
-        self.verifier_pdf(source, donnees, 3)
+        for banque in T.depenses.BANQUES_SOCIETE:
+            source = dict(type="fournisseur", nom=frappe.db.get_value("Supplier", {"disabled": 0}), banque=banque)
+            donnees = unwrap(T.preparer)(source)
+            self.assertEqual(donnees["adresse"], "")
+            self.assertEqual(donnees["banque"], banque)
+            donnees["lignes"] = [dict(montant=100 + i, echeance=f"2027-0{i}-05") for i in [1, 2, 3]]
+            self.verifier_pdf(source, donnees, 3)
+
+    def test_memoire_societe_sans_effet_sur_autre_compte(self):
+        source = dict(type="fournisseur", nom="", banque="Zitouna")
+        autre = dict(source, banque="BIAT")
+        avant = unwrap(T.preparer)(source)
+        biat = unwrap(T.preparer)(autre)
+        self.assertTrue(avant["peut_retenir"] and not avant["rib"])
+        unwrap(T.retenir_compte)(source, "Zitouna", RIB, "Agence fictive")
+        apres = unwrap(T.preparer)(source)
+        self.assertTrue(apres["rib"] == RIB and apres["agence"] == "Agence fictive")
+        self.assertFalse(apres["peut_retenir"])
+        self.assertTrue(unwrap(T.preparer)(autre) == biat)
+        frappe.db.rollback()
+        self.assertTrue(unwrap(T.preparer)(source) == avant)
 
     def test_commande_et_memoire_chiffree(self):
         vente = frappe.db.get_value(

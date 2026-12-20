@@ -1,6 +1,6 @@
 // node customization_app/tests/check_caisse_banque.js — sans site, sans DOM.
 // La banque d'un règlement de dépense (16/12/2026) : virement / carte → « Payé depuis : Zitouna / BIAT » obligatoire,
-// sans défaut ; chèque → Zitouna ou BIAT ; traite et espèces : aucune question.
+// sans défaut, y compris pour les traites émises depuis le 20/12.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -40,7 +40,7 @@ ok(() => {
   assert.match(page.rcj_motif_banque("Chèque", "Attijari Bank"), /tiré sur Zitouna ou sur la BIAT/);
   assert.equal(page.rcj_motif_banque("Chèque", "Banque Zitouna"), "");
   assert.equal(page.rcj_motif_banque("Chèque", ""), "");             // banque vide : refusée à part
-  assert.equal(page.rcj_motif_banque("Traite bancaire", "Amen Bank"), "");
+  assert.match(page.rcj_motif_banque("Traite bancaire", "Amen Bank"), /inconnue/);
   assert.equal(page.rcj_motif_banque("Espèces", ""), "");
   assert.equal(page.rcj_motif_banque("Pas payé", ""), "");
 });
@@ -59,7 +59,8 @@ ok(() => {
     { raison: "Choisissez la banque d’où part le virement : Zitouna ou BIAT.", cible: '[data-fieldname="zone_banque_paiement"]' });
   assert.equal(page.rcj_obstacle_banque({ mode: "Virement", banque_paiement: "BIAT" }), null);
   assert.equal(page.rcj_obstacle_banque({ mode: "Espèces" }), null);
-  assert.equal(page.rcj_obstacle_banque({ mode: "Traite bancaire", banque: "Amen Bank" }), null);
+  assert.match(page.rcj_obstacle_banque({ mode: "Traite bancaire", banque: "BIAT" }).raison, /la traite/);
+  assert.equal(page.rcj_obstacle_banque({ mode: "Traite bancaire", banque_paiement: "BIAT" }), null);
   assert.equal(page.rcj_obstacle_banque({ mode: "Chèque", banque: "Amen Bank" }).cible, '[data-fieldname="banque"]');
   const lignes = [{ mode: "Espèces", montant: 100 }, { mode: "Virement", montant: 0 },
                   { mode: "Chèque", montant: 50, banque: "Banque Zitouna" }, { mode: "Carte de crédit", montant: 20 }];

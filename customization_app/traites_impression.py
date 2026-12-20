@@ -72,7 +72,7 @@ def _case(page, origine, boite, texte, gras=False):
     dx, dy = origine
     cadre = pdf.Rect(gauche * X + dx, haut * Y + dy, droite * X + dx, bas * Y + dy)
     if not texte or len(texte) > 250 or not texte.isprintable():
-        raise ValueError("Vérifiez le lieu, les parties, l’adresse et la domiciliation (1 à 250 caractères).")
+        raise ValueError("Vérifiez le lieu, les noms et la domiciliation. Chaque champ renseigné accepte 250 caractères.")
     police = "hebo" if gras else "helv"
     largeur = pdf.get_text_length(texte, fontname=police, fontsize=1)
     taille = min(corps, cadre.width / largeur)
@@ -126,7 +126,8 @@ def _remplir(page, origine, donnees, ligne, rib):
     poser((307, 422, 453, 455, 10), creation)
     poser((463, 424, 616, 457, 10), echeance)
     poser((575, 526, 793, 569, 9.5), champ("tire"), True)
-    poser((575, 570, 793, 628, 8.5), champ("adresse"))
+    if champ("adresse"):
+        poser((575, 570, 793, 628, 8.5), champ("adresse"))
     poser((815, 495, 1127, 553, 10), champ("banque"))
 
 

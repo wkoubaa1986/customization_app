@@ -40,7 +40,7 @@ class TestReglesDeSaisie(unittest.TestCase):
         self.assertIn("4 à 20", CD.motif_refus_reglement("Traite bancaire", "12", "", None,
                                                           "2026-10-30"))
         self.assertIn("échéance", CD.motif_refus_reglement("Traite bancaire", "4521", "", None))
-        self.assertEqual(CD.motif_refus_reglement("Traite bancaire", "4521", "", None,
+        self.assertEqual(CD.motif_refus_reglement("Traite bancaire", "4521", "Zitouna", None,
                                                   "2026-10-30"), "")
 
     def test_especes_et_carte_sans_contrainte(self):
@@ -100,6 +100,10 @@ class TestMentionTraite(unittest.TestCase):
         texte = CD.libelle_traite(self.REG) + "\n" + CD.libelle_traite(
             dict(self.REG, n_cheque="4522", montant=300, echeance="2026-12-15"))
         self.assertEqual([t["numero"] for t in CD.parser_traites(texte)], ["4521", "4522"])
+
+    def test_ancienne_traite_et_virement_biat_sur_la_meme_depense(self):
+        texte = CD.libelle_traite(dict(self.REG, banque="BIAT")) + "\nRéglé par virement\nPayé depuis : BIAT"
+        self.assertEqual(CD.parser_traites(texte, banque_emission=True)[0]["banque"], "Zitouna")
 
     def test_les_remarques_de_paiement(self):
         remarques = CD._remarques_paiements([], [

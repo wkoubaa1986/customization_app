@@ -17,13 +17,18 @@
 
   function fournisseur(nom, paiements, creation) {
     // Une copie minimale. Ni la photo de la pièce, ni le code de dispense, ni les autres modes.
-    const lignes = paiements.filter(p => p.mode === "Traite bancaire").map(p => ({
+    const traites = paiements.filter(p => p.mode === "Traite bancaire");
+    const lignes = traites.map(p => ({
       montant: p.montant, echeance: p.echeance, numero: p.n_piece || p.n_cheque || "",
     }));
     if (!lignes.length || lignes.some(l => !(l.montant > 0) || !l.echeance)) {
       return frappe.msgprint(__("Renseignez le montant et l’échéance de chaque traite avant l’impression."));
     }
-    ouvrir({type: "fournisseur", nom: nom || ""}, {lignes, creation});
+    const banque = traites[0].banque_paiement;
+    if (!banque || traites.some(t => t.banque_paiement !== banque)) {
+      return frappe.msgprint(__("Choisissez la banque de chaque traite. Imprimez une seule banque par série."));
+    }
+    ouvrir({type: "fournisseur", nom: nom || "", banque}, {lignes, creation});
   }
 
   function afficher(source, infos, saisie) {
@@ -95,14 +100,29 @@
 
     champ("tire", "Tiré · qui paie", infos.tire);
     champ("beneficiaire", "À l’ordre de", infos.beneficiaire, "text", client || (emises && !!infos.beneficiaire));
-    champ("adresse", "Adresse du tiré", infos.adresse);
+    champ("adresse", "Adresse du tiré (facultative)", infos.adresse);
     champ("lieu", "Lieu de création", infos.lieu);
     if (!emises) champ("creation", "Date de création", saisie?.creation || infos.creation, "date");
-    champ("banque", "Banque et agence du tiré", infos.banque);
+    champ("banque", client ? "Banque et agence du tiré" : "Payé depuis", infos.banque, "text", !client);
+    if (!client) champ("agence", "Agence", infos.agence, "text", !!infos.rib && !!infos.agence);
     champ("rib", "RIB du tiré · 20 chiffres", infos.rib, "text", !client && !!infos.rib)
       .attr({inputmode: "numeric", maxlength: 30, dir: "ltr"});
     if (!client && !infos.rib) {
-      trouver("memoire").addClass("text-warning").text("RIB absent ou invalide sur le compte Zitouna. Saisissez-le pour ce tirage uniquement.");
+      const zoneCompte = trouver("memoire");
+      $("<p>").addClass("text-warning").text(`RIB absent ou invalide sur le compte ${infos.banque}. Saisissez-le pour ce tirage.`).appendTo(zoneCompte);
+      if (infos.peut_retenir) {
+        bouton("Retenir sur le compte bancaire", "aw-retenir-compte").appendTo(zoneCompte)
+          .on("click", () => frappe.call({
+            method: API + "retenir_compte", freeze: true,
+            args: {...args, banque: infos.banque, rib: champs.rib.val(), agence: champs.agence.val()},
+            callback({message}) {
+              if (!message) return;
+              champs.rib.val(champs.rib.val().replace(/[\s-]/g, "")).prop("readOnly", true);
+              champs.agence.prop("readOnly", true);
+              zoneCompte.empty().text("Coordonnées retenues sur le compte bancaire.");
+            },
+          }));
+      }
     }
     if (client && infos.peut_retenir) {
       bouton("Retenir le RIB et la banque sur la fiche client", "aw-retenir").appendTo(trouver("memoire"))
@@ -126,7 +146,8 @@
       lignes.forEach((l, i) => {
         const ligne = $('<div class="aw-ligne">').appendTo(liste);
         if (l.numero) $("<b>").text("N° " + l.numero).appendTo(ligne);
-        if (emises) champ(null, "Création", l.creation, "date", true, ligne);
+        if (emises) champ(null, "Création", l.creation, "date", false, ligne)
+          .on("input change", e => { l.creation = e.target.value; });
         champ(null, "Montant (DT)", l.montant, "number", !client, ligne)
           .attr({min: "0.001", step: "0.001"}).on("input", e => { l.montant = e.target.value; bilan(); });
         champ(null, "Échéance", l.echeance, "date", !client, ligne)

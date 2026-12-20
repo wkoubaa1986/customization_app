@@ -1,4 +1,4 @@
-"""Préparation des traites de caisse. Seul « Retenir » écrit, sur la fiche client."""
+"""Préparation des traites de caisse. Seul « Retenir » écrit sur la fiche concernée."""
 
 import base64
 import json
@@ -87,14 +87,20 @@ def _rib_compte(compte):
     return ""
 
 
-def _compte_emission():
-    # Même compte que caisse_depenses._ordres_traites, jamais le RIB d’un autre compte.
-    compte = frappe.db.get_value(
-        "Bank Account", {"company": depenses.COMPANY, "account": depenses.COMPTE_ZITOUNA,
-                         "is_company_account": 1, "disabled": 0},
-        ["bank", "branch_code", "bank_account_no", "iban"], as_dict=True) or {}
-    banque = compte.get("bank") or depenses.BANQUE_ZITOUNA
-    return {"rib": _rib_compte(compte), "banque": " ".join(filter(None, [banque, compte.get("branch_code")]))}
+def _compte_emission(banque, verrouiller=False):
+    """La caisse désigne la banque. Le serveur seul résout la fiche de la société."""
+    if banque not in depenses.BANQUES_SOCIETE:
+        frappe.throw("Choisissez la banque de chaque traite, Zitouna ou BIAT.")
+    filtres = {"company": depenses.COMPANY, "account": depenses.compte_banque(banque),
+               "is_company_account": 1, "disabled": 0}
+    nom = frappe.db.get_value("Bank Account", filtres, "name", for_update=verrouiller)
+    if not nom:
+        return None
+    fiche = frappe.get_doc("Bank Account", nom, for_update=verrouiller)
+    if (any(fiche.get(k) != v for k, v in filtres.items())
+            or depenses.banque_societe(fiche.bank) != banque):
+        frappe.throw("La fiche du compte ne correspond pas à la banque choisie.")
+    return fiche
 
 
 def _ordres(noms):
@@ -107,9 +113,12 @@ def _ordres(noms):
     fournisseur = actifs[noms[0]]["fournisseur"]
     if any(actifs[n]["fournisseur"] != fournisseur for n in noms) or (not fournisseur and len(noms) > 1):
         frappe.throw("Choisissez les traites d’un seul fournisseur.")
+    banque = actifs[noms[0]]["banque"]
+    if any(actifs[n]["banque"] != banque for n in noms):
+        frappe.throw("Choisissez les traites d’une seule banque.")
     lignes = [{"creation": str(t["emise_le"]), "montant": t["montant"],
                "echeance": str(t["echeance"]), "numero": t["numero"]} for t in (actifs[n] for n in noms)]
-    return fournisseur, lignes
+    return fournisseur, lignes, banque
 
 
 def _emission(source):
@@ -118,7 +127,7 @@ def _emission(source):
         return _ordres(source.get("ordres"))
     if source.get("type") != "fournisseur" or not isinstance(source.get("nom"), str):
         frappe.throw("Ouvrez le règlement d’un fournisseur.")
-    return source["nom"], []
+    return source["nom"], [], source.get("banque")
 
 
 @frappe.whitelist(methods=["POST"])
@@ -136,11 +145,14 @@ def preparer(source):
         infos = dict(tire=client.customer_name, beneficiaire=vente.company, adresse=adresse,
                      client=client.name, peut_retenir=client.has_permission("write"), **compte)
     else:
-        fournisseur, lignes = _emission(source)
+        fournisseur, lignes, banque = _emission(source)
         nom = frappe.db.get_value("Supplier", fournisseur, "supplier_name") if fournisseur else ""
-        infos = dict(tire=depenses.COMPANY, beneficiaire=nom or fournisseur, **_compte_emission())
-    adresse_societe, ville = _adresse("Company", depenses.COMPANY)
-    infos.setdefault("adresse", adresse_societe)
+        fiche = _compte_emission(banque)
+        rib = _rib_compte(fiche or {})
+        infos = dict(tire=depenses.COMPANY, beneficiaire=nom or fournisseur, adresse="", rib=rib,
+                     banque=banque, agence=(fiche.branch_code or "") if fiche else "",
+                     peut_retenir=bool(fiche and not rib and fiche.has_permission("write")))
+    _, ville = _adresse("Company", depenses.COMPANY)
     return dict(infos, lieu=ville, creation=nowdate(), lignes=lignes, max_pages=impression.MAX_PAGES)
 
 
@@ -168,30 +180,62 @@ def retenir(source, client, rib, banque):
 
 
 @frappe.whitelist(methods=["POST"])
+def retenir_compte(source, banque, rib, agence):
+    """Complète une fiche sans RIB valide. Un autre tirage a pu la renseigner depuis."""
+    _, _, choisie = _emission(_objet(source))
+    if banque != choisie:
+        frappe.throw("La banque d’émission a changé. Rouvrez la fenêtre.")
+    fiche = _compte_emission(choisie, verrouiller=True)
+    if not fiche:
+        frappe.throw("Aucun compte bancaire actif pour cette banque.")
+    fiche.check_permission("write")
+    if _rib_compte(fiche):
+        frappe.throw("Le compte possède déjà un RIB valide. Rouvrez la fenêtre.")
+    if not isinstance(agence, str) or not 1 <= len(agence.strip()) <= 140 or not agence.strip().isprintable():
+        frappe.throw("Précisez l’agence du compte bancaire.")
+    try:
+        fiche.bank_account_no = "".join(impression.decouper_rib(rib))
+    except ValueError as exc:
+        frappe.throw(str(exc))
+    fiche.branch_code = agence.strip()
+    fiche.save()
+    return True
+
+
+@frappe.whitelist(methods=["POST"])
 def imprimer(source, donnees):
     """L’aperçu et le tirage sont issus du même PDF. Ni fichier joint ni mouvement de caisse."""
-    source, donnees = _objet(source), _objet(donnees)
+    source, donnees = _objet(source), dict(_objet(donnees))
     lignes = donnees.get("lignes")
     if source.get("type") in VENTES:
         _verifier_client(source, donnees.get("client"))
         donnees["beneficiaire"] = depenses.COMPANY
     else:
-        fournisseur, en_attente = _emission(source)
+        fournisseur, en_attente, banque = _emission(source)
+        if donnees.get("banque") != banque:
+            frappe.throw("La banque d’émission a changé. Rouvrez la fenêtre.")
         if en_attente:
-            if lignes != en_attente:
+            # La date de création est imprimée sur le papier seulement.
+            if not isinstance(lignes, list) or len(lignes) != len(en_attente) or any(
+                    not isinstance(l, dict) or dict(l, creation=attendue["creation"]) != attendue
+                    for l, attendue in zip(lignes, en_attente)):
                 frappe.throw("La série ne correspond plus aux ordres en attente. Actualisez la liste.")
+            donnees.pop("creation", None)
             if fournisseur:
                 nom = frappe.db.get_value("Supplier", fournisseur, "supplier_name") or fournisseur
                 if donnees.get("beneficiaire") != nom:
                     frappe.throw("Le bénéficiaire a changé. Actualisez la liste.")
-        compte = _compte_emission()
-        if compte["rib"]:
-            if donnees.get("rib") != compte["rib"]:
-                frappe.throw("Le RIB du compte d’émission a changé. Rouvrez la fenêtre.")
-            donnees["rib"] = compte["rib"]
-    if not isinstance(lignes, list) or not all(isinstance(l, dict) for l in lignes):
-        frappe.throw("Vérifiez les lignes de la série.")
+        fiche = _compte_emission(banque)
+        rib = _rib_compte(fiche or {})
+        if rib and donnees.get("rib") != rib:
+            frappe.throw("Le RIB du compte d’émission a changé. Rouvrez la fenêtre.")
+        agence = str(donnees.get("agence") or "").strip()
+        if rib and fiche.branch_code and agence != fiche.branch_code.strip():
+            frappe.throw("L’agence du compte d’émission a changé. Rouvrez la fenêtre.")
+        donnees["banque"] = f"{banque} {agence}".strip()
     if source["type"] != "ordres":
+        if not isinstance(lignes, list) or not all(isinstance(l, dict) for l in lignes):
+            frappe.throw("Vérifiez les lignes de la série.")
         lignes = [{"montant": l.get("montant"), "echeance": l.get("echeance")} for l in lignes]
     try:
         pdf, apercus = impression.generer(donnees, lignes)

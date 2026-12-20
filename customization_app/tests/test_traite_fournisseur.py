@@ -13,7 +13,7 @@ from customization_app import ma_caisse, rapport_caisse_journaliere as rapport
 
 def traite(**champs):
     return {"mode": C.MODE_TRAITE, "n_piece": "0123456", "echeance": "2027-01-03",
-            "photo": "photo-test", "montant": 90.123, **champs}
+            "photo": "photo-test", "banque": "Zitouna", "montant": 90.123, **champs}
 
 
 class TestTraite(unittest.TestCase):
@@ -35,13 +35,18 @@ class TestTraite(unittest.TestCase):
                 C._valider_reglements([traite(echeance=jour)])
         for numero in ("0001", "9" * 20):
             ligne, = C._valider_reglements([traite(n_piece=numero, banque="BIAT")])
-            self.assertEqual((ligne["numero"], ligne["banque"]), (numero, "Zitouna"))
+            self.assertEqual((ligne["numero"], ligne["banque"]), (numero, "BIAT"))
+
+    def test_banque_obligatoire_pour_chaque_traite(self):
+        for banque in ("", None, "Autre", "BIAT ou Zitouna"):
+            with self.subTest(banque=banque), self.assertRaisesRegex(frappe.ValidationError, "Zitouna ou BIAT"):
+                C._valider_reglements([traite(), traite(n_piece="1234", banque=banque)])
 
     def test_photo_ou_dispense_seulement_pour_les_factures(self):
         with self.assertRaisesRegex(frappe.ValidationError, "photo"):
             C._valider_reglements([traite(photo=None)])
         self.assertTrue(C._valider_reglements([traite(photo=None)], dispense=True))
-        self.assertEqual(C.motif_refus_reglement(C.MODE_TRAITE, "0123456", "", None, "2027-01-03"), "")
+        self.assertEqual(C.motif_refus_reglement(C.MODE_TRAITE, "0123456", "BIAT", None, "2027-01-03"), "")
 
     def test_doublon_meme_si_la_banque_change(self):
         with self.assertRaisesRegex(frappe.ValidationError, "deux fois"):
@@ -146,10 +151,33 @@ class TestTraite(unittest.TestCase):
             self._payer([traite()])
         self.db.commit.assert_not_called()
 
+    def test_fractionnement_des_traites_de_depense_par_banque(self):
+        self._preparer()
+        regs = C._paiements_normalises(60, None, paiements=[
+            traite(montant=30, n_cheque="00101", banque="biat"),
+            traite(montant=30, n_cheque="00102", banque="Banque Zitouna")])
+        self.assertEqual([r["banque"] for r in regs], ["BIAT", "Zitouna"])
+        self.assertEqual([l["account"] for l in C._lignes_credit(regs)], [C.COMPTE_DECOUVERT] * 2)
+        mentions = C._remarques_paiements([], regs)
+        self.assertEqual(mentions[1::2], ["Payé depuis : BIAT", "Payé depuis : Zitouna"])
+        C._ordres_traites(regs, frappe._dict(name="JE"), "Test")
+        self.assertEqual([a.kwargs["compte_banque"] for a in self.ordre.call_args_list],
+                         [C.COMPTE_BIAT, C.COMPTE_ZITOUNA])
+        credits = [frappe._dict(
+            name="JE", compte_credit=C.COMPTE_DECOUVERT, user_remark="\n".join(mentions),
+            credit=30, cheque_no="Dépense caisse — Test")] * 3
+        self.db.sql.side_effect = lambda sql, *a, **k: credits if "tabJournal Entry" in sql else []
+        with patch.object(frappe, "get_all", return_value=[]):
+            lignes = rapport._depenses_caisse("2026-12-01", "2026-12-01", {})
+        self.assertEqual([l["banque"] for l in lignes], ["BIAT", "Zitouna"])
+
     def test_rapport_traite_emise_hors_especes(self):
         self._preparer()
-        self._payer([traite()])
+        self._payer([traite(banque="BIAT")])
         je, = self.documents
+        self.assertIn("Payé depuis : BIAT", je.user_remark)
+        self.assertEqual(self.ordre.call_args.kwargs["compte_banque"], C.COMPTE_BIAT)
+        self.assertIn("Bq BIAT", self.ordre.call_args.kwargs["libelle"])
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.row_factory = sqlite3.Row
@@ -178,6 +206,7 @@ class TestTraite(unittest.TestCase):
         self.assertEqual([(l["type"], l["mode"], l["montant"]) for l in lignes],
                          [(C.TYPE_REGLEMENT, C.MODE_TRAITE, 90.123)])
         self.assertIn("Fournisseur test", lignes[0]["description"])
+        self.assertIn("BIAT", lignes[0]["description"])
         periode = dict(comptage=None, remise=None, debut=je.posting_date, en_main=[], ecarts=[])
         solde = ma_caisse._especes("Test", periode, {"depenses": {"lignes": lignes}}, [], je.posting_date)
         self.assertEqual((solde["depenses"], solde["especes"]), (0, 0))
@@ -212,6 +241,16 @@ class TestAnnulationTraite(unittest.TestCase):
         self.assertEqual(C.etat_traite(1, "Dépense caisse — achat"), C.TRAITE_DEPENSE)
         for docstatus in (None, 0, 2):
             self.assertEqual(C.etat_traite(docstatus, self.REMARQUE), C.TRAITE_A_RETIRER)
+
+    def test_attente_lit_la_banque_de_l_ordre_meme_si_la_photo_dit_autre_chose(self):
+        lignes = [self._ordre(compte_banque=C.COMPTE_BIAT), self._ordre(name="OP-2", compte_banque=C.COMPTE_ZITOUNA),
+                  self._ordre(name="OP-3", compte_banque=None)]
+        self.db.get_value.return_value = self._ecriture()
+        with patch.object(frappe, "get_all", return_value=lignes) as lecture, \
+                patch.object(C, "comptes_banque_societe", return_value=C.choisir_comptes_banque([])):
+            self.assertEqual([t["banque"] for t in C.traites_en_attente()], ["BIAT", "Zitouna", "Zitouna"])
+        self.assertIn("compte_banque", lecture.call_args.kwargs["fields"])
+        self.db.set_value.assert_not_called()
 
     def test_messages_du_numero_deja_enregistre(self):
         vivant = C.message_traite_deja_emise("0123456", dict(ordre="OP-1", journal_entry="JV-1", statut="En attente"))

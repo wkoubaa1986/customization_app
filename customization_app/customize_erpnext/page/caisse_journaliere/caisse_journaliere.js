@@ -2992,7 +2992,7 @@ function rcj_confirmer_autre_facture(alerte, continuer) {
 // question sur la banque »). Le chèque, lui, porte sa banque : c'est NOTRE chèque, tiré sur Zitouna ou sur la BIAT.
 // Miroir de caisse_depenses.banque_societe / motif_banque — le serveur fait foi.
 const RCJ_BANQUES_SOCIETE = ["Zitouna", "BIAT"];
-const RCJ_MODES_BANQUE_A_CHOISIR = ["Virement", "Carte de crédit"];
+const RCJ_MODES_BANQUE_A_CHOISIR = ["Virement", "Carte de crédit", "Traite bancaire"];
 
 // « Zitouna », « BIAT » ou "" : laquelle des deux banques de la société ce texte désigne (« Banque Zitouna »,
 // « BIAT - Agence Soukra »…). « BIAT » en mot entier ; un texte qui nomme les deux, ou aucune, rend "".
@@ -3007,17 +3007,26 @@ function rcj_banque_societe(texte) {
   return biat ? "BIAT" : "Zitouna";
 }
 
-// La banque que porte une ligne de règlement : la réponse « Payé depuis » (virement, carte), sinon le champ
-// banque (chèque, traite). Deux champs distincts : passer d'un chèque BIAT à un virement ne répond pas à sa place.
+// La banque que porte une ligne de règlement : la réponse « Payé depuis » (virement, carte, traite), sinon le champ
+// banque du chèque. Deux champs distincts : passer d'un chèque BIAT à un virement ne répond pas à sa place.
 function rcj_banque_de_ligne(p) {
   return RCJ_MODES_BANQUE_A_CHOISIR.includes(p.mode) ? (p.banque_paiement || "") : (p.banque || "");
+}
+
+// Une réponse donnée pour un autre mode ne préremplit jamais une traite, et inversement.
+function rcj_changement_mode(d, etat) {
+  const mode = d.get_value("mode");
+  if (mode !== etat.mode_precedent && [mode, etat.mode_precedent].includes("Traite bancaire")) {
+    etat.banque_paiement = null;
+  }
+  etat.mode_precedent = mode;
 }
 
 // Pourquoi la banque de ce règlement est refusée — "" si elle va.
 function rcj_motif_banque(mode, banque) {
   const b = String(banque || "").trim();
   if (RCJ_MODES_BANQUE_A_CHOISIR.includes(mode) && !rcj_banque_societe(b)) {
-    const quoi = mode === "Virement" ? __("le virement") : __("le paiement par carte");
+    const quoi = mode === "Traite bancaire" ? __("la traite") : mode === "Virement" ? __("le virement") : __("le paiement par carte");
     return b ? __("Banque « {0} » inconnue : {1} part de Zitouna ou de la BIAT.", [b, quoi])
       : __("Choisissez la banque d’où part {0} : Zitouna ou BIAT.", [quoi]);
   }
@@ -3275,10 +3284,10 @@ function rcj_depense(rapport, initial, refaire) {
         // Aussi quand le mode est posé par programme (photo lue, correction) : la question de la banque suit.
         onchange: () => { if (etat.apres_mode) etat.apres_mode(); },
       },
-      // Virement ou carte : « Payé depuis : Zitouna / BIAT », obligatoire, rien de choisi d'avance (16/12/2026).
+      // Virement, carte ou traite : « Payé depuis : Zitouna / BIAT », obligatoire, rien de choisi d'avance (16/12/2026).
       {
         fieldtype: "HTML", fieldname: "zone_banque_paiement",
-        depends_on: 'eval:["Virement","Carte de crédit"].includes(doc.mode) && !doc.fractionne',
+        depends_on: 'eval:["Virement","Carte de crédit","Traite bancaire"].includes(doc.mode) && !doc.fractionne',
       },
       // L'un paie, l'autre saisit (24/11/2026) : la dépense compte dans la caisse de celui qui a PAYÉ, qui la
       // confirme à son comptage. Par défaut : sa propre caisse.
@@ -3299,7 +3308,7 @@ function rcj_depense(rapport, initial, refaire) {
       {
         // Chèque : la banque sur laquelle NOTRE chèque est tiré — Zitouna ou BIAT — et donc le compte débité.
         fieldtype: "Select", fieldname: "banque", label: __("Banque"),
-        depends_on: 'eval:["Chèque","Traite bancaire"].includes(doc.mode) && !doc.fractionne',
+        depends_on: 'eval:doc.mode=="Chèque" && !doc.fractionne',
         mandatory_depends_on: 'eval:doc.mode=="Chèque" && !doc.fractionne',
         onchange: () => { if (etat.apres_banque) etat.apres_banque(); },
       },
@@ -3310,7 +3319,7 @@ function rcj_depense(rapport, initial, refaire) {
         mandatory_depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne',
         description: __("La traite reste sur le compte de découvert jusqu'à cette date ; le débit bancaire la soldera."),
       },
-      rcj_bouton_traite_depense(() => d),
+      rcj_bouton_traite_depense(() => d, etat),
       { fieldtype: "HTML", fieldname: "zone_cheque" },
       { fieldtype: "HTML", fieldname: "zone_paiements" },
       rcj_champ_code_sans_photo('eval:doc.fractionne || ["Chèque","Traite bancaire"].includes(doc.mode)'),
@@ -3375,7 +3384,7 @@ function rcj_depense(rapport, initial, refaire) {
       // porte une échéance (traite) : l'ancien chemin mono-mode ne la transporte pas.
       if (!paiements && v.mode === "Traite bancaire") {
         paiements = [{ mode: v.mode, montant: a_regler, n_cheque: (v.n_cheque || "").trim(),
-                       banque: v.banque || null, echeance: v.echeance,
+                       banque: etat.banque_paiement || null, echeance: v.echeance,
                        photo_cheque: etat.cheque || null, photo_cheque_nom: etat.cheque_nom || null }];
       }
       // Le montant payé ne voyage qu'en mono-mode chèque / virement sur un type facturé, et
@@ -3401,7 +3410,7 @@ function rcj_depense(rapport, initial, refaire) {
           compte: v.compte, description: v.description, fournisseur: v.fournisseur,
           tva: v.tva || 0, taux_tva: v.taux_tva || 0,
           numero_facture: etat.numero, date_facture: etat.date_facture,
-          // Virement / carte : la réponse « Payé depuis » ; chèque / traite : leur banque.
+          // Virement, carte ou traite : la réponse « Payé depuis ». Le chèque porte sa banque.
           n_cheque: v.n_cheque, banque: RCJ_MODES_BANQUE_A_CHOISIR.includes(v.mode) ? (etat.banque_paiement || null) : v.banque,
           photo_facture: etat.facture, photo_facture_nom: etat.facture_nom,
           coins_facture: etat.facture_coins ? JSON.stringify(etat.facture_coins) : null,
@@ -4060,7 +4069,7 @@ function rcj_depense(rapport, initial, refaire) {
       maj_bouton();
     });
   };
-  etat.apres_mode = () => { rendre_banque_paiement(); maj_bouton(); };
+  etat.apres_mode = () => { rcj_changement_mode(d, etat); rendre_banque_paiement(); maj_bouton(); };
   etat.apres_banque = () => maj_bouton();
   rendre_banque_paiement();
 
@@ -5609,10 +5618,6 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes, fiche) {
         ${p.mode === "Traite bancaire" ? `
           <input type="text" autocomplete="off" maxlength="20" class="form-control input-sm rcj-pay-cheque"
                  style="width:120px" value="${esc(p.n_cheque || "")}" placeholder="${__("N° traite")}">
-          <select class="form-control input-sm rcj-pay-banque" style="width:130px">
-            <option value=""></option>
-            ${banques.map((b) => `<option ${p.banque === b ? "selected" : ""}>${esc(b)}</option>`).join("")}
-          </select>
           <input type="date" class="form-control input-sm rcj-pay-echeance" style="width:150px"
                  value="${esc(p.echeance || "")}" title="${__("Échéance de la traite")}">
           <button type="button" class="btn btn-default btn-xs rcj-pay-photo">📷</button>
@@ -5634,7 +5639,11 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes, fiche) {
 
     const ligne_de = (e) => cint($(e.currentTarget).closest(".rcj-pay-l").data("i"));
     $w().find(".rcj-pay-mode").on("change", (e) => {
-      etat.paiements[ligne_de(e)].mode = $(e.currentTarget).val(); rendre();
+      const p = etat.paiements[ligne_de(e)];
+      const mode = $(e.currentTarget).val();
+      if ([p.mode, mode].includes("Traite bancaire")) p.banque_paiement = null;
+      p.mode = mode;
+      rendre();
     });
     $w().find(".rcj-pay-montant").on("change", (e) => {
       const p = etat.paiements[ligne_de(e)];
@@ -5684,7 +5693,10 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes, fiche) {
           p.photo_nom = f.name;
           rendre();
           rcj_photo_piece_ajoutee(p.photo, p.photo_nom, p.mode, (lu) => {
-            if (lu.mode_propose && !(p.n_cheque || "").trim()) p.mode = lu.mode_propose;
+            if (lu.mode_propose && !(p.n_cheque || "").trim() && lu.mode_propose !== p.mode) {
+              p.banque_paiement = null;
+              p.mode = lu.mode_propose;
+            }
             if (lu.numero) p.n_cheque = lu.numero;
             if (lu.banque) p.banque = lu.banque;
             if (lu.echeance && p.mode === "Traite bancaire" && !p.echeance) p.echeance = lu.echeance;
@@ -5704,7 +5716,8 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes, fiche) {
     $w().find(".rcj-pay-suppr").on("click", (e) => {
       etat.paiements.splice(ligne_de(e), 1); rendre();
     });
-    $w().find(".rcj-imprimer-traites").on("click", () => rcj_imprimer_depense(d, etat.paiements, fiche));
+    $w().find(".rcj-imprimer-traites").on("click", e =>
+      rcj_imprimer_depense(d, rcj_serie_traites(etat.paiements, e.currentTarget), fiche));
     $w().find(".rcj-pay-ajout").on("click", () => {
       etat.paiements.push({ mode: "Chèque", montant: 0 });
       rendre();
@@ -5835,7 +5848,7 @@ function rcj_imprimer_depense(d, paiements, fiche) {
   window.aw_traites.fournisseur(nom, paiements, fiche && d.get_value("date_reglement"));
 }
 
-function rcj_bouton_traite_depense(dialogue, fiche) {
+function rcj_bouton_traite_depense(dialogue, etat, fiche) {
   return {
     fieldtype: "Button", fieldname: "imprimer_traite", label: __("🖨 Imprimer la traite"),
     depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne',
@@ -5843,15 +5856,26 @@ function rcj_bouton_traite_depense(dialogue, fiche) {
       const d = dialogue();
       const net = fiche ? flt(fiche.montant) : flt(d.get_value("montant")) - flt(d.get_value("retenue"));
       rcj_imprimer_depense(d, [{mode: d.get_value("mode"), montant: flt(net, 3),
-        n_cheque: d.get_value("n_cheque"), echeance: d.get_value("echeance")}], fiche);
+        banque_paiement: etat.banque_paiement, n_cheque: d.get_value("n_cheque"), echeance: d.get_value("echeance")}], fiche);
     },
   };
 }
 
 function rcj_bouton_serie_traites(paiements) {
-  const nombre = paiements.filter(p => p.mode === "Traite bancaire").length;
-  return nombre ? `<button type="button" class="btn btn-default btn-sm rcj-imprimer-traites">
-    🖨 ${__("Imprimer les traites ({0})", [nombre])}</button>` : "";
+  const lignes = paiements.filter(p => p.mode === "Traite bancaire");
+  if (!lignes.length) return "";
+  const banques = lignes.every(p => p.banque_paiement)
+    ? RCJ_BANQUES_SOCIETE.filter(b => lignes.some(p => p.banque_paiement === b)) : [""];
+  return banques.map(b => {
+    const nombre = b ? lignes.filter(p => p.banque_paiement === b).length : lignes.length;
+    return `<button type="button" class="btn btn-default btn-sm rcj-imprimer-traites" data-banque="${b}">
+      🖨 ${__("Imprimer les traites ({0})", [nombre])} ${b}</button>`;
+  }).join(" ");
+}
+
+function rcj_serie_traites(paiements, bouton) {
+  const banque = bouton.getAttribute("data-banque");
+  return paiements.filter(p => p.mode === "Traite bancaire" && (!banque || p.banque_paiement === banque));
 }
 
 function rcj_payer_depense(fiche, rapport) {
@@ -5874,19 +5898,19 @@ function rcj_payer_depense(fiche, rapport) {
         options: "Espèces\nChèque\nCarte de crédit\nVirement\nTraite bancaire", default: "Espèces", reqd: 1,
         depends_on: "eval:!doc.fractionne",
         onchange: () => { if (etat.apres_mode) etat.apres_mode(); } },
-      // Virement ou carte : « Payé depuis : Zitouna / BIAT », obligatoire, rien de choisi d'avance (16/12/2026).
+      // Virement, carte ou traite : « Payé depuis : Zitouna / BIAT », obligatoire, rien de choisi d'avance (16/12/2026).
       { fieldtype: "HTML", fieldname: "zone_banque_paiement",
-        depends_on: 'eval:["Virement","Carte de crédit"].includes(doc.mode) && !doc.fractionne' },
+        depends_on: 'eval:["Virement","Carte de crédit","Traite bancaire"].includes(doc.mode) && !doc.fractionne' },
       { fieldtype: "Column Break" },
       { fieldtype: "Data", fieldname: "n_cheque", label: __("N° de chèque (7 chiffres)"),
         depends_on: 'eval:["Chèque","Traite bancaire","Virement"].includes(doc.mode) && !doc.fractionne' },
       { fieldtype: "Select", fieldname: "banque", label: __("Banque"),
-        depends_on: 'eval:["Chèque","Traite bancaire"].includes(doc.mode) && !doc.fractionne',
+        depends_on: 'eval:doc.mode=="Chèque" && !doc.fractionne',
         onchange: () => { if (etat.apres_mode) etat.apres_mode(); } },
       { fieldtype: "Date", fieldname: "echeance", label: __("Échéance de la traite"),
         depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne',
         mandatory_depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne' },
-      rcj_bouton_traite_depense(() => d, fiche),
+      rcj_bouton_traite_depense(() => d, etat, fiche),
       { fieldtype: "HTML", fieldname: "zone_cheque" },
       { fieldtype: "HTML", fieldname: "zone_paiements" },
       rcj_champ_code_sans_photo('eval:doc.fractionne || ["Chèque","Traite bancaire"].includes(doc.mode)'),
@@ -5924,14 +5948,14 @@ function rcj_payer_depense(fiche, rapport) {
         }
         // L'échéance ne voyage que dans `paiements` : ligne unique.
         paiements = [{ mode: v.mode, montant: flt(fiche.montant), n_cheque: (v.n_cheque || "").trim(),
-                       banque: v.banque || null, echeance: v.echeance,
+                       banque: etat.banque_paiement || null, echeance: v.echeance,
                        photo_cheque: etat.cheque || null, photo_cheque_nom: etat.cheque_nom || null }];
       }
       frappe.call({
         method: API + ".solder_depense",
         args: {
           fiche: fiche.name, date_reglement: v.date_reglement,
-          // Virement / carte : la réponse « Payé depuis » ; chèque / traite : leur banque.
+          // Virement, carte ou traite : la réponse « Payé depuis ». Le chèque porte sa banque.
           mode: v.mode, n_cheque: v.n_cheque,
           banque: RCJ_MODES_BANQUE_A_CHOISIR.includes(v.mode) ? (etat.banque_paiement || null) : v.banque,
           photo_cheque: !paiements && v.mode === "Chèque" ? etat.cheque : null,
@@ -6005,7 +6029,7 @@ function rcj_payer_depense(fiche, rapport) {
       d.rcj_maj_bouton();
     });
   };
-  etat.apres_mode = () => { rendre_banque_paiement(); d.rcj_maj_bouton(); };
+  etat.apres_mode = () => { rcj_changement_mode(d, etat); rendre_banque_paiement(); d.rcj_maj_bouton(); };
 
   const rendre_paiements = rcj_zone_paiements(d, etat, () => flt(fiche.montant), null, fiche);
   d.fields_dict.mode.$input.on("change", () => { basculer_cheque(); maj_libelles_mode(); d.rcj_maj_bouton(); });
@@ -6322,7 +6346,7 @@ function rcj_factures_a_payer(rapport) {
         <button type="button" class="btn btn-xs btn-default rcj-serie-imprimer" disabled>🖨 ${__("Imprimer la sélection")}</button></div>
       <table class="table table-bordered" style="font-size:12.5px">
         <thead><tr>
-          <th>${__("Échéance")}</th><th>${__("Fournisseur")}</th><th>${__("N° traite")}</th>
+          <th>${__("Échéance")}</th><th>${__("Fournisseur")}</th><th>${__("Banque")}</th><th>${__("N° traite")}</th>
           <th>${__("Factures réglées")}</th>
           <th style="text-align:right">${__("Montant")}</th><th></th>
         </tr></thead>
@@ -6333,6 +6357,7 @@ function rcj_factures_a_payer(rapport) {
                 <div class="text-muted" style="font-size:11px">${t.journal_entry
                   ? `<a href="/app/journal-entry/${encodeURIComponent(t.journal_entry)}" target="_blank">${esc(t.journal_entry)}</a>` : ""}</div></td>
               <td>${esc(t.fournisseur || "")}</td>
+              <td>${esc(t.banque || "")}</td>
               <td>${t.etat === "retirer" ? "" : `<input type="checkbox" class="rcj-serie-choix"
                 aria-label="${__("Inclure dans la série")}" data-i="${i}">`} ${esc(t.numero || "")}</td>
               <td>${factures_traite(t)}</td>
@@ -6367,7 +6392,7 @@ function rcj_factures_a_payer(rapport) {
       $w.find(".rcj-serie-imprimer").prop("disabled", !premiere);
       $w.find(".rcj-serie-choix").each(function () {
         const t = traites[this.dataset.i];
-        this.disabled = !!premiere && t !== premiere && (!t.fournisseur || t.fournisseur !== premiere.fournisseur);
+        this.disabled = !!premiere && t !== premiere && (!t.fournisseur || t.fournisseur !== premiere.fournisseur || t.banque !== premiere.banque);
       });
     });
     $w.find(".rcj-serie-imprimer").on("click", () => window.aw_traites.ordres(serie().map(t => t.ordre)));
@@ -6567,7 +6592,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
         <td>${p.mode === "Chèque" ? `<select class="form-control input-sm rcj-r-banque">${
                    opts_banque(p.banque)}</select>`
           : p.mode === "Virement" ? rcj_html_choix_banque(p.banque_paiement, true)
-          : traite ? `Zitouna · ${__("Échéance")}
+          : traite ? `${__("Payé depuis :")}${rcj_html_choix_banque(p.banque_paiement, true)}${__("Échéance")}
             <input type="date" class="form-control input-sm rcj-r-echeance" required
                    aria-label="${__("Échéance de la traite")}" value="${esc(p.echeance || "")}">`
           : sans ? `<span class="text-muted" style="font-size:11px">${__("sans sortie d’argent")}</span>` : "—"}</td>
@@ -6604,7 +6629,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       const p = ligne_de(this);
       const mode = $(this).val();
       if (p.mode === "Traite bancaire" || mode === "Traite bancaire") {
-        Object.assign(p, { n_piece: "", banque: mode === "Traite bancaire" ? "Zitouna" : "",
+        Object.assign(p, { n_piece: "", banque: "", banque_paiement: "",
                            echeance: "", photo: null, photo_nom: null });
       }
       if (SANS_PAIEMENT.includes(mode)) {
@@ -6645,12 +6670,12 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
         p.photo = lecteur.result; p.photo_nom = f.name; render_paiements();
         rcj_photo_piece_ajoutee(p.photo, p.photo_nom, p.mode, (lu) => {
           if (MODES.includes(lu.mode_propose) && !(p.n_piece || "").trim()) {
-            if (p.mode === "Traite bancaire") p.banque = "";
+            if (p.mode !== lu.mode_propose) p.banque_paiement = "";
             p.mode = lu.mode_propose;
           }
           if (lu.numero) p.n_piece = lu.numero;
           if (p.mode === "Traite bancaire") {
-            p.banque = "Zitouna";
+            p.banque = "";
             if (lu.echeance && !p.echeance) p.echeance = lu.echeance;
           } else if (lu.banque) p.banque = lu.banque;
           if (lu.montant && (!(p.montant > 0) || (p.mode === "Traite bancaire" && !p.montant_saisi))) {
@@ -6665,7 +6690,8 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       etat.paiements.splice(parseInt($(this).closest("tr").attr("data-i"), 10), 1);
       render_paiements();
     });
-    $z.find(".rcj-imprimer-traites").on("click", () => window.aw_traites.fournisseur(supplier, etat.paiements));
+    $z.find(".rcj-imprimer-traites").on("click", e =>
+      window.aw_traites.fournisseur(supplier, rcj_serie_traites(etat.paiements, e.currentTarget)));
     $z.find(".rcj-r-ajouter").on("click", () => {
       // Une pièce supplémentaire est presque toujours un chèque.
       etat.paiements.push({ mode: "Chèque", montant: 0, n_piece: "", banque: "",

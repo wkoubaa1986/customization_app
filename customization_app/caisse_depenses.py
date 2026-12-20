@@ -34,7 +34,7 @@ MODES DE PAIEMENT ET COMPTES (deux banques : Zitouna et BIAT — 16/12/2026) :
   - Traite bancaire -> Cr « Compte de découvert bancaire » et NON la banque : la
                        traite n'est débitée qu'à son ÉCHÉANCE. Un ordre de paiement
                        (bank_retenue_sync) porte cette attente ; l'identification
-                       bancaire, quand le débit paraît, recrée l'écriture sur Zitouna
+                       bancaire, quand le débit paraît, recrée l'écriture sur la banque choisie
                        pour une dépense. Pour une facture déjà saisie, un transfert
                        séparé préserve son règlement. Remarque « Traite N° … —
                        échéance … » = la mémoire de la traite, lue par le rapport ;
@@ -63,7 +63,7 @@ from frappe.utils import cint, flt, getdate, nowdate
 COMPTE_ESPECES = "Espèces - A&S"
 # LES DEUX BANQUES DE LA SOCIÉTÉ (décision utilisateur 16/12/2026 : « si c'est virement ou carte, demande autre
 # question sur la banque »). Un règlement bancaire part de Zitouna OU de la BIAT : le compte crédité vient de la
-# réponse de l'employé (virement, carte) ou de la banque du chèque — JAMAIS d'un défaut. C'est le défaut silencieux
+# réponse de l'employé (virement, carte, traite) ou de la banque du chèque — JAMAIS d'un défaut. C'est le défaut silencieux
 # sur Zitouna qui a passé ACC-JV-2026-01202 (virement de 1 667 payé par la BIAT) sur le mauvais compte.
 # Les comptes se lisent sur les fiches Bank Account de la société (`comptes_banque_societe`) ; ces deux-là sont le repli.
 COMPTE_ZITOUNA = "STE430127B - Zitouna - A&S"
@@ -72,8 +72,7 @@ BANQUE_ZITOUNA, BANQUE_BIAT = "Zitouna", "BIAT"
 BANQUES_SOCIETE = (BANQUE_ZITOUNA, BANQUE_BIAT)
 #: Les comptes bancaires qu'une relecture d'écriture de caisse doit reconnaître (cf. `est_compte_banque`).
 COMPTES_BANQUE = (COMPTE_ZITOUNA, COMPTE_BIAT)
-#: Nom historique du compte Zitouna : la traite y est débitée à son échéance (ordre de paiement bank_retenue_sync),
-#: d'anciens patchs l'importent. Plus aucun règlement ne s'y pose par défaut.
+#: Nom historique du compte Zitouna, importé par d'anciens patchs.
 COMPTE_BANQUE = COMPTE_ZITOUNA
 COMPTE_CREDITEURS = "Créditeurs - A&S"
 COMPTE_DEPENSE_DEFAUT = "Dépenses non déclarées - A&S"
@@ -136,14 +135,14 @@ MODE_PAS_PAYE = "Pas payé"
 
 #: Les modes qui vont DIRECTEMENT à la banque (Zitouna ou BIAT) au jour de la saisie.
 MODES_BANQUE = ("Chèque", "Carte de crédit", "Virement")
+#: La traite ne sort de la banque qu'à son échéance : elle attend sur le découvert.
+MODE_TRAITE = "Traite bancaire"
 #: Les modes où la fenêtre pose la question « Payé depuis : Zitouna / BIAT » — obligatoire, sans défaut. Le chèque,
 #: lui, porte déjà sa banque (le champ « Banque » du chèque) : elle dit le compte.
-MODES_BANQUE_A_CHOISIR = ("Carte de crédit", "Virement")
+MODES_BANQUE_A_CHOISIR = ("Carte de crédit", "Virement", MODE_TRAITE)
 #: La mention de remarque qui garde la réponse (« Payé depuis : BIAT ») : `lire_saisie` la relit pour reproposer la
 #: banque à la correction. Une ligne À PART : les mentions « Réglé par … » que lit bank_retenue_sync restent intactes.
 MENTION_BANQUE = "Payé depuis : "
-#: La traite ne sort de la banque qu'à son échéance : elle attend sur le découvert.
-MODE_TRAITE = "Traite bancaire"
 #: Le marqueur de la remarque qui porte la traite (n°, banque, montant, échéance) — lu par
 #: `parser_traites`, donc par le rapport de caisse et par bank_retenue_sync.
 MARQUEUR_TRAITE = "Traite N°"
@@ -832,8 +831,8 @@ def motif_refus_reglement(mode, numero, banque, photo, echeance=None, dispense=F
         OBLIGATOIRE, Zitouna ou BIAT (16/12/2026) ; la référence du virement est FACULTATIVE
         (le relevé l'apporte plus tard), mais si elle est donnée elle a une forme (3 à 30
         lettres/chiffres) ;
-      - Traite : n° de 4 à 20 chiffres + ÉCHÉANCE obligatoire (c'est elle qu'on suit) ;
-        banque et photo facultatives, comme pour la traite reçue des dettes.
+      - Traite émise : n° de 4 à 20 chiffres, échéance et banque obligatoires.
+        La dépense accepte une traite sans photo.
     """
     numero = (numero or "").strip()
     if mode == "Chèque":
@@ -845,11 +844,6 @@ def motif_refus_reglement(mode, numero, banque, photo, echeance=None, dispense=F
             return motif_banque(mode, banque)
         if not photo and not dispense:
             return "Pour un chèque, la photo du chèque est obligatoire (ou le code de dispense)."
-    elif mode in MODES_BANQUE_A_CHOISIR:
-        if motif_banque(mode, banque):
-            return motif_banque(mode, banque)
-        if mode == "Virement" and numero and not re.fullmatch(r"[A-Za-z0-9/\-]{3,30}", numero):
-            return "La référence du virement doit comporter de 3 à 30 lettres ou chiffres."
     elif mode == MODE_TRAITE:
         if not re.fullmatch(r"\d{4,20}", numero):
             return "Le numéro de traite doit comporter de 4 à 20 chiffres."
@@ -859,6 +853,11 @@ def motif_refus_reglement(mode, numero, banque, photo, echeance=None, dispense=F
             getdate(echeance)
         except Exception:
             return "Date d'échéance de la traite invalide."
+    if mode in MODES_BANQUE_A_CHOISIR:
+        if motif_banque(mode, banque):
+            return motif_banque(mode, banque)
+        if mode == "Virement" and numero and not re.fullmatch(r"[A-Za-z0-9/\-]{3,30}", numero):
+            return "La référence du virement doit comporter de 3 à 30 lettres ou chiffres."
     return ""
 
 
@@ -949,15 +948,15 @@ def banque_du_compte(compte) -> str:
 def motif_banque(mode, banque) -> str:
     """Pourquoi la banque de ce règlement est refusée — "" si elle va. FONCTION PURE.
 
-      - Virement, Carte de crédit : « Payé depuis » est OBLIGATOIRE et vaut Zitouna ou BIAT — aucune
+      - Virement, carte de crédit, traite : « Payé depuis » est OBLIGATOIRE et vaut Zitouna ou BIAT — aucune
         valeur par défaut (c'est le défaut silencieux qui a produit l'erreur du 16/12/2026) ;
       - Chèque : c'est NOTRE chèque, tiré sur Zitouna ou sur la BIAT ; sa banque dit le compte
         (banque vide : refusée à part, cf. `motif_refus_reglement`) ;
-      - Espèces, Traite : rien (la traite attend sur le découvert, débitée à Zitouna à l'échéance).
+      - Espèces : rien.
     """
     banque = (banque or "").strip()
     if mode in MODES_BANQUE_A_CHOISIR and not banque_societe(banque):
-        quoi = "le virement" if mode == "Virement" else "le paiement par carte"
+        quoi = {"Virement": "le virement", MODE_TRAITE: "la traite", "Carte de crédit": "le paiement par carte"}[mode]
         if not banque:
             return "Choisissez la banque d'où part %s : Zitouna ou BIAT." % quoi
         return "Banque « %s » inconnue : %s part de Zitouna ou de la BIAT." % (banque, quoi)
@@ -1005,12 +1004,19 @@ _RX_TRAITE = re.compile(
     r"\s*-\s*(?P<montant>[0-9]+(?:[.,][0-9]+)?)\s*DT\s*-\s*échéance\s*(?P<echeance>\d{4}-\d{2}-\d{2})")
 
 
-def parser_traites(remarque):
+def parser_traites(remarque, banque_emission=False):
     """Les traites que porte une remarque d'écriture -> [{numero, banque, montant, echeance}].
-    Fonction pure, inverse de `libelle_traite`."""
+    Par défaut, relit la mention brute. Pour le rapport, seule une réponse
+    « Payé depuis » sur la ligne suivante change la banque historique Zitouna.
+    L'ancienne banque facultative pouvait venir de la photo de la traite.
+    """
     out = []
     for m in _RX_TRAITE.finditer(remarque or ""):
-        out.append({"numero": m.group("numero"), "banque": (m.group("banque") or "").strip(),
+        banque = (m.group("banque") or "").strip()
+        if banque_emission and (banque not in BANQUES_SOCIETE or not remarque.startswith(
+                "\n" + MENTION_BANQUE + banque, m.end())):
+            banque = BANQUE_ZITOUNA
+        out.append({"numero": m.group("numero"), "banque": banque,
                     "montant": round(float(m.group("montant").replace(",", ".")), 3),
                     "echeance": m.group("echeance")})
     return out
@@ -1035,24 +1041,22 @@ def _remarques_paiements(remarques, regs):
     """Complète les remarques avec chaque chèque (convention « Chq N° » lue par
     l'identification bancaire) et la mention carte.
 
-    Virement et carte : la banque répondue suit, sur sa PROPRE ligne (« Payé depuis : BIAT ») —
+    Virement, carte et traite : la banque répondue suit, sur sa PROPRE ligne (« Payé depuis : BIAT ») —
     les lignes « Réglé par … » que lit bank_retenue_sync ne changent pas d'un caractère."""
     for p in regs:
         if p["mode"] == "Chèque":
             remarques.append("Chq N° %s - Bq %s" % (p["n_cheque"], p["banque"]))
         elif p["mode"] == "Carte de crédit":
             remarques.append(_("Réglé par carte bancaire"))
-            if p.get("banque"):
-                remarques.append(MENTION_BANQUE + p["banque"])
         elif p["mode"] == "Virement":
             # « Réf de paiement : » est la forme que bank_retenue_sync lit pour marquer une
             # référence bancaire déjà consommée par une écriture.
             remarques.append(_("Réglé par virement") + (
                 " | Réf de paiement : %s" % p["n_cheque"] if p.get("n_cheque") else ""))
-            if p.get("banque"):
-                remarques.append(MENTION_BANQUE + p["banque"])
         elif p["mode"] == MODE_TRAITE:
             remarques.append(libelle_traite(p))
+        if p["mode"] in MODES_BANQUE_A_CHOISIR and p.get("banque"):
+            remarques.append(MENTION_BANQUE + p["banque"])
     return remarques
 
 
@@ -1117,10 +1121,7 @@ def _avertissements_pieces(regs):
 
 def _ordres_traites(regs, je, description, fournisseur=None):
     """Un ordre de paiement bank_retenue_sync PAR TRAITE émise : c'est lui qui porte
-    l'attente jusqu'à l'échéance. L'identification bancaire, quand le débit du bon montant
-    paraît dans la fenêtre de l'échéance, passe l'ordre à « Viré » et constate la sortie sur
-    Zitouna (cf. bank_retenue_sync.expenses.ordres.confirmer_par_banque). La traite ne change pas
-    avec l'arrivée de la BIAT (décision utilisateur 16/12/2026) : l'ordre reste sur Zitouna.
+    l'attente jusqu'à l'échéance sur la banque choisie pour cette ligne.
 
     Ne lève JAMAIS : sans bank_retenue_sync (ou si l'ordre échoue), l'écriture et sa remarque
     restent la mémoire de la traite. Pour une facture déjà saisie, l'appelant exige l'ordre.
@@ -1136,7 +1137,7 @@ def _ordres_traites(regs, je, description, fournisseur=None):
                 libelle=("%s — %s" % (libelle_traite(p), description))[:140],
                 montant=p["montant"], date_prevue=p["echeance"], journal_entry=je.name,
                 type_depense=MODE_TRAITE, beneficiaire=(fournisseur or "").strip() or None,
-                compte_banque=COMPTE_ZITOUNA, source_regle=SOURCE_ORDRE_TRAITE,
+                compte_banque=compte_banque(p["banque"]), source_regle=SOURCE_ORDRE_TRAITE,
                 periode="%s|%s" % (je.name, p["n_cheque"]))
             if o:
                 faits.append(o.name)
@@ -2351,7 +2352,7 @@ def _valider_reglements(paiements, dispense=False):
     Virement : la RÉFÉRENCE est obligatoire — le paiement sort d'un compte
     bancaire et ERPNext exige `reference_no` ; la photo, elle, est facultative ;
     la banque d'où il part (« Payé depuis ») est obligatoire, Zitouna ou BIAT.
-    Traite : numéro unique, échéance, photo ou dispense. Domiciliation sur Zitouna.
+    Traite : numéro unique, échéance, banque de la société, photo ou dispense.
     """
     if isinstance(paiements, str):
         paiements = json.loads(paiements or "[]")
@@ -2386,7 +2387,7 @@ def _valider_reglements(paiements, dispense=False):
                              .format(i, numero, banque))
             vus.add((numero, banque))
         elif mode == MODE_TRAITE:
-            banque = BANQUE_ZITOUNA
+            banque = banque_societe(banque)
             echeance = str(p.get("echeance") or "").strip()
             motif = motif_refus_reglement(mode, numero, banque, p.get("photo"), echeance, dispense)
             if motif:
@@ -2530,7 +2531,8 @@ def _traite_fournisseur(supplier, company, date, repartition, dispense):
     je.mode_of_payment = MODE_PAIEMENT_TRAITE
     je.cheque_no = p["numero"]
     je.cheque_date = p["echeance"]
-    je.user_remark = "\n".join([description, libelle_traite(reg), "Fournisseur : " + supplier,
+    je.user_remark = "\n".join([description, libelle_traite(reg), MENTION_BANQUE + p["banque"],
+                                "Fournisseur : " + supplier,
                                 "Saisie caisse par " + frappe.session.user])
     for ref in refs:
         je.append("accounts", {
@@ -2790,7 +2792,7 @@ def traites_en_attente() -> list:
         DOCTYPE_ORDRE,
         filters={"source_regle": SOURCE_ORDRE_TRAITE, "type_depense": MODE_TRAITE,
                  "statut": STATUT_ORDRE_ATTENTE},
-        fields=["name", "montant", "date_prevue", "beneficiaire", "journal_entry", "periode"],
+        fields=["name", "montant", "date_prevue", "beneficiaire", "journal_entry", "periode", "compte_banque"],
         order_by="date_prevue asc, creation asc")
     out = []
     for o in ordres:
@@ -2800,6 +2802,7 @@ def traites_en_attente() -> list:
         etat = etat_traite(je.docstatus if je else None, je.user_remark if je else None)
         out.append({
             "ordre": o.name, "journal_entry": o.journal_entry, "etat": etat,
+            "banque": banque_du_compte(o.compte_banque or COMPTE_ZITOUNA),
             "fournisseur": o.beneficiaire or "", "numero": numero_de_l_ordre(o.periode, je and je.cheque_no),
             "echeance": o.date_prevue, "montant": flt(o.montant, 3),
             "emise_le": je.posting_date if je else None,

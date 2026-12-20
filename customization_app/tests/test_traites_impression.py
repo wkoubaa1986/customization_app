@@ -102,9 +102,17 @@ class TestImpression(unittest.TestCase):
                        [dict(EFFET, echeance="2027-02-29")], [None]):
             with self.assertRaises(ValueError):
                 impr.generer(CHAMPS, lignes)
-        for modif in (dict(x="nan"), dict(y=21), dict(adresse=""), dict(lieu="X" * 130), dict(rib="")):
+        for modif in (dict(x="nan"), dict(y=21), dict(tire=""), dict(lieu="X" * 130), dict(rib="")):
             with self.assertRaises(ValueError):
                 impr.generer(dict(CHAMPS, **modif), [EFFET])
+
+    def test_adresse_facultative_sans_deplacer_le_nom(self):
+        rendu, _ = impr.generer(dict(CHAMPS, adresse="  "), [EFFET])
+        with pymupdf.open(stream=rendu, filetype="pdf") as doc:
+            page = doc[0]
+            self.assertIn("Tiré fictif", page.get_text())
+            cadre = pymupdf.Rect(575 * impr.X, 570 * impr.Y, 793 * impr.X, 628 * impr.Y)
+            self.assertFalse(page.get_text(clip=cadre).strip())
 
     def test_texte_sur_plusieurs_lignes_et_ponctuation(self):
         rendu, _ = impr.generer(dict(CHAMPS, tire="Société d’essai & Fils",

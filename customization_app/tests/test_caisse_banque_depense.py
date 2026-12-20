@@ -3,7 +3,7 @@
 Cas d'origine : ACC-JV-2026-01202, virement de 1 667 payé par la BIAT, passé sur Zitouna — la
 fenêtre de dépense mettait TOUJOURS Zitouna au crédit des modes bancaires. Décision du
 propriétaire : « si c'est virement ou carte, demande autre question sur la banque » ; le chèque
-prend la banque sur laquelle il est tiré ; traite et espèces ne changent pas.
+prend la banque sur laquelle il est tiré. Depuis le 20/12 la traite exige aussi une réponse.
 
 Convention : `unittest.TestCase` pur, aucune base (jamais `bench run-tests`). `_()`, `flt()` et
 `frappe.throw` ont besoin d'un site : ils sont neutralisés, seule la LOGIQUE se teste. Hors site,
@@ -115,13 +115,9 @@ class TestCompteCredite(_SansSite):
             CD.compte_credit("Chèque", "Amen Bank")
         self.assertIn("tiré sur Zitouna ou sur la BIAT", str(levee.exception))
 
-    def test_traite_inchangee(self):
-        """Découvert, puis Zitouna à l'échéance — quelle que soit la banque écrite sur la traite."""
-        self.assertEqual(CD.compte_credit("Traite bancaire"), CD.COMPTE_DECOUVERT)
-        self.assertEqual(CD.compte_credit("Traite bancaire", "BIAT"), CD.COMPTE_DECOUVERT)
-        self.assertEqual(CD.compte_credit("Traite bancaire", "Amen Bank"), CD.COMPTE_DECOUVERT)
-        src = inspect.getsource(CD._ordres_traites)
-        self.assertIn("compte_banque=COMPTE_ZITOUNA", src)
+    def test_traite_attend_sur_le_decouvert(self):
+        for banque in CD.BANQUES_SOCIETE:
+            self.assertEqual(CD.compte_credit("Traite bancaire", banque), CD.COMPTE_DECOUVERT)
 
     def test_especes_inchangees(self):
         self.assertEqual(CD.compte_credit("Espèces"), CD.COMPTE_ESPECES)
@@ -141,9 +137,10 @@ class TestRegleDeSaisie(unittest.TestCase):
                       CD.motif_refus_reglement("Chèque", "1234567", "Attijari Bank", "p"))
         self.assertEqual(CD.motif_refus_reglement("Chèque", "1234567", "Banque Zitouna", "p"), "")
 
-    def test_traite_et_especes_sans_question(self):
-        self.assertEqual(CD.motif_refus_reglement("Traite bancaire", "4521", "Amen Bank", None, "2026-12-30"), "")
-        self.assertEqual(CD.motif_refus_reglement("Traite bancaire", "4521", "", None, "2026-12-30"), "")
+    def test_banque_de_la_traite_obligatoire(self):
+        for banque in ("Amen Bank", "", "BIAT Zitouna"):
+            self.assertIn("la traite", CD.motif_refus_reglement(
+                "Traite bancaire", "4521", banque, None, "2026-12-30"))
         self.assertEqual(CD.motif_refus_reglement("Espèces", "", "", None), "")
 
 
@@ -182,10 +179,10 @@ class TestFractionneMixte(_SansSite):
         with self.assertRaises(Refus):
             CD._paiements_normalises(1667, "Virement", n_cheque="FT1")
 
-    def test_especes_et_traite_ne_demandent_rien(self):
+    def test_especes_et_traite_sur_le_decouvert(self):
         regs = CD._paiements_normalises(300, None, paiements=[
             {"mode": "Espèces", "montant": 100},
-            {"mode": "Traite bancaire", "montant": 200, "n_cheque": "4521", "banque": "Amen Bank",
+            {"mode": "Traite bancaire", "montant": 200, "n_cheque": "4521", "banque": "BIAT",
              "echeance": "2026-12-30"}])
         self.assertEqual([l["account"] for l in CD._lignes_credit(regs)], [CD.COMPTE_ESPECES, CD.COMPTE_DECOUVERT])
 

@@ -12,14 +12,14 @@ from customization_app import traites as T
 from customization_app.tests.test_traites_impression import CHAMPS, EFFET, RIB
 
 
-FOURNISSEUR = dict(type="fournisseur", nom="F-ESSAI")
+FOURNISSEUR = dict(type="fournisseur", nom="F-ESSAI", banque="Zitouna")
 CLIENT = dict(type="Sales Order", nom="SO-ESSAI")
 ORDRES = dict(type="ordres", ordres=["B", "A"])
 
 
 def ordre(nom, montant, **autres):
     return dict({"ordre": nom, "etat": "annuler", "numero": "000100" + nom, "fournisseur": "F-ESSAI",
-                 "montant": montant, "emise_le": "2026-12-01", "echeance": "2027-01-05"}, **autres)
+                 "montant": montant, "banque": "Zitouna", "emise_le": "2026-12-01", "echeance": "2027-01-05"}, **autres)
 
 
 def lire(resultat):
@@ -40,11 +40,14 @@ class TestTraites(unittest.TestCase):
         self.client = frappe._dict(name="C-ESSAI", customer_name="Client test", check_permission=Mock(),
                                    has_permission=Mock(return_value=True))
         self.documents = self.enterContext(patch.object(frappe, "get_doc",
-            side_effect=lambda dt, nom: {"Sales Order": self.vente, "Sales Invoice": self.vente,
-                                         "Customer": self.client}[dt]))
+            side_effect=lambda dt, nom, **kw: {"Sales Order": self.vente, "Sales Invoice": self.vente,
+                                               "Bank Account": self.compte, "Customer": self.client}[dt]))
         self.db = self.enterContext(patch.object(frappe, "db", Mock()))
-        self.compte = {"bank": "Zitouna", "branch_code": "Agence test", "bank_account_no": RIB}
-        self.db.get_value.side_effect = lambda dt, *a, **k: {"Bank Account": self.compte, "Supplier": "Magasin"}[dt]
+        self.compte = frappe._dict(bank="Zitouna", branch_code="Agence test", bank_account_no=RIB,
+                                   company=T.depenses.COMPANY, account=T.depenses.COMPTE_ZITOUNA,
+                                   is_company_account=1, disabled=0, save=Mock(), check_permission=Mock(),
+                                   has_permission=Mock(return_value=True))
+        self.db.get_value.side_effect = lambda dt, *a, **k: {"Bank Account": "Compte test", "Supplier": "Magasin"}[dt]
         self.enterContext(patch.object(T, "nowdate", return_value="2026-12-05"))
         self.enterContext(patch.object(T, "_adresse", return_value=("Rue exemple", "Ville")))
         self.memoire = self.enterContext(patch.object(T, "get_decrypted_password", return_value=None))
@@ -72,7 +75,9 @@ class TestTraites(unittest.TestCase):
         self.roles.assert_called_with(T.depenses.ROLES)
         self.assertEqual(donnees["tire"], T.depenses.COMPANY)
         self.assertEqual(donnees["beneficiaire"], "Magasin")
-        self.assertEqual(donnees["banque"], "Zitouna Agence test")
+        self.assertEqual((donnees["banque"], donnees["agence"]), ("Zitouna", "Agence test"))
+        self.assertEqual(donnees["adresse"], "")
+        self.assertFalse(donnees["peut_retenir"])
         self.assertEqual(donnees["rib"], RIB)
         self.assertEqual(self.db.get_value.call_args.args[1], {
             "company": T.depenses.COMPANY, "account": T.depenses.COMPTE_ZITOUNA, "disabled": 0, "is_company_account": 1})
@@ -84,10 +89,12 @@ class TestTraites(unittest.TestCase):
         for i, texte in enumerate(pages, 1):
             self.assertEqual(texte.count(f"05/0{i}/2027"), 2)
             self.assertIn("Magasin", texte)
+            self.assertIn("Zitouna Agence test", texte)
+        self.compte.save.assert_not_called()
         self.ecrire.assert_not_called()
 
     def test_rib_fiche_absent_ou_perime(self):
-        self.compte.clear()
+        self.compte.bank_account_no = ""
         donnees = self.preparer(FOURNISSEUR)
         self.assertEqual(donnees["rib"], "")
         donnees["lignes"] = [EFFET]
@@ -101,6 +108,67 @@ class TestTraites(unittest.TestCase):
         self.assertEqual(T._rib_compte({"iban": "TN59 " + RIB}), RIB)
         self.assertEqual(T._rib_compte({"iban": "XX59 " + RIB}), "")
         self.ecrire.assert_not_called()
+
+    def test_compte_biat_et_relecture_de_la_banque(self):
+        source = dict(FOURNISSEUR, banque="BIAT")
+        self.compte.update(bank="BIAT", account=T.depenses.COMPTE_BIAT)
+        donnees = self.preparer(source)
+        self.assertEqual(self.db.get_value.call_args.args[1]["account"], T.depenses.COMPTE_BIAT)
+        donnees["lignes"] = [EFFET]
+        self.assertIn("BIAT Agence test", lire(self.imprimer(source, donnees))[0])
+        for changement in (dict(banque="Zitouna"), dict(agence="Autre"), dict(rib="0" * 18 + "97")):
+            with self.assertRaises(frappe.ValidationError):
+                self.imprimer(source, dict(donnees, **changement))
+        for banque in ("", "Banque inconnue", "Zitouna"):
+            with self.assertRaises(frappe.ValidationError):
+                self.preparer(dict(source, banque=banque))
+        self.compte.save.assert_not_called()
+
+    def test_retenir_compte_sous_droits_et_sans_ecraser(self):
+        retenir = unwrap(T.retenir_compte)
+        self.compte.bank_account_no = "000"
+        self.compte.has_permission.return_value = False
+        self.assertFalse(self.preparer(FOURNISSEUR)["peut_retenir"])
+        self.compte.check_permission.side_effect = frappe.PermissionError
+        with self.assertRaises(frappe.PermissionError):
+            retenir(FOURNISSEUR, "Zitouna", RIB, "Agence")
+        self.compte.check_permission.assert_called_once_with("write")
+        self.compte.check_permission.side_effect = None
+        self.compte.has_permission.return_value = True
+        for banque, rib, agence in [("BIAT", RIB, "Agence"), ("Zitouna", RIB[:-1] + "7", "Agence"),
+                                    ("Zitouna", RIB, " ")]:
+            with self.assertRaises(frappe.ValidationError):
+                retenir(FOURNISSEUR, banque, rib, agence)
+        donnees = self.preparer(FOURNISSEUR)
+        self.assertTrue(donnees["peut_retenir"])
+        self.imprimer(FOURNISSEUR, dict(donnees, rib=RIB, lignes=[EFFET]))
+        self.compte.save.assert_not_called()
+        self.assertTrue(retenir(FOURNISSEUR, "Zitouna", "99 001-0000000000001 65", " Agence A "))
+        self.documents.assert_called_with("Bank Account", "Compte test", for_update=True)
+        self.assertEqual((self.compte.bank_account_no, self.compte.branch_code), (RIB, "Agence A"))
+        with self.assertRaisesRegex(frappe.ValidationError, "déjà"):
+            retenir(FOURNISSEUR, "Zitouna", RIB, "Agence B")
+        self.compte.save.assert_called_once_with()
+        self.assertEqual(self.preparer(FOURNISSEUR)["agence"], "Agence A")
+
+    def test_une_seule_banque_par_serie_et_creation_modifiable(self):
+        donnees = self.preparer(ORDRES)
+        donnees["lignes"][0]["creation"] = "2026-12-24"
+        b, a = lire(self.imprimer(ORDRES, donnees))
+        self.assertEqual(b.count("24/12/2026"), 2)
+        self.assertIn("01/12/2026", a)
+        self.assertEqual(self.ordres.return_value[1]["emise_le"], "2026-12-03")
+        with self.assertRaisesRegex(frappe.ValidationError, "date"):
+            donnees["lignes"][0]["creation"] = ""
+            self.imprimer(ORDRES, donnees)
+        self.ordres.return_value[0]["banque"] = "BIAT"
+        with self.assertRaisesRegex(frappe.ValidationError, "seule banque"):
+            self.preparer(ORDRES)
+        self.ordres.return_value[1]["banque"] = "BIAT"
+        with self.assertRaisesRegex(frappe.ValidationError, "banque"):
+            self.imprimer(ORDRES, donnees)
+        self.compte.update(bank="BIAT", account=T.depenses.COMPTE_BIAT)
+        self.assertEqual(self.preparer(ORDRES)["banque"], "BIAT")
 
     def test_relire_les_ordres_et_garder_leur_ordre(self):
         donnees = self.preparer(ORDRES)
@@ -135,6 +203,8 @@ class TestTraites(unittest.TestCase):
         self.assertEqual(donnees["lignes"], [{"montant": 85.001, "echeance": "2027-02-01"}])
         self.assertEqual(donnees["beneficiaire"], T.depenses.COMPANY)
         self.assertEqual(donnees["tire"], self.client.customer_name)
+        self.assertEqual(donnees["adresse"], "Rue exemple")
+        donnees["adresse"] = ""
         self.assertFalse(donnees["rib"])
         donnees.update(rib=RIB, banque="Banque du client", beneficiaire="Inconnu",
                        lignes=[dict(EFFET, montant=50), dict(EFFET, montant=35.001)])

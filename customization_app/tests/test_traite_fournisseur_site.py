@@ -14,6 +14,7 @@ import frappe
 from frappe.utils import flt, getdate, nowdate
 
 from bank_retenue_sync.bank import registry
+from bank_retenue_sync.bank_retenue_sync.report.paiements_a_venir import paiements_a_venir
 from bank_retenue_sync.expenses import journal, ordres
 from customization_app import caisse_depenses as C, caisse_pieces, ma_caisse, rapport_caisse_journaliere as rapport
 
@@ -62,11 +63,11 @@ def _factures(jour):
 
 
 def _confirmer(nom, mouvement):
-    # Même traitement que dans l'orchestrateur, limité à notre seul ordre.
+    # Le test fournit explicitement l'association. Aucune règle de libellé présumée.
     lire = ordres.ordres_en_attente
     with patch.object(ordres, "ordres_en_attente", side_effect=lambda: [o for o in lire() if o.name == nom]), \
             patch.object(journal, "_auto_submit_enabled", return_value=True):
-        return ordres.confirmer_par_banque([mouvement])
+        return ordres.confirmer_par_banque([dict(mouvement, ordre_traite=nom)])
 
 
 class TestTraiteSite(unittest.TestCase):
@@ -106,7 +107,16 @@ class TestTraiteSite(unittest.TestCase):
         solde = ma_caisse._especes(frappe.session.user, periode, {"depenses": {"lignes": lignes}}, [], self.jour)
         self.assertEqual(solde["depenses"], especes)
 
-    def test_fifo_confirmation_et_deuxieme_passage(self):
+    def test_fifo_confirmation_et_deuxieme_passage_zitouna(self):
+        self.traite["banque"] = "Zitouna"
+        self._confirmation(C.COMPTE_ZITOUNA)
+
+    def test_fifo_confirmation_et_deuxieme_passage_biat(self):
+        self._confirmation(C.COMPTE_BIAT)
+
+    def _confirmation(self, compte):
+        banque = self.traite["banque"]
+        autres = {t["ordre"]: t["banque"] for t in C.traites_en_attente()}
         piece, = self._payer([self.traite])["pieces"]
         je = frappe.get_doc("Journal Entry", piece["journal_entry"])
         self.assertEqual((je.docstatus, je.mode_of_payment, je.cheque_no, getdate(je.cheque_date)),
@@ -126,11 +136,23 @@ class TestTraiteSite(unittest.TestCase):
         ordre = frappe.get_doc(ordres.DOCTYPE, nom)
         self.assertEqual((ordre.statut, ordre.type_depense, ordre.journal_entry, ordre.compte_banque,
                           getdate(ordre.date_prevue), flt(ordre.montant, 3)),
-                         (ordres.STATUT_ATTENTE, C.MODE_TRAITE, je.name, C.COMPTE_ZITOUNA, self.echeance, self.total))
+                         (ordres.STATUT_ATTENTE, C.MODE_TRAITE, je.name, compte, self.echeance, self.total))
+        self.assertIn(C.MENTION_BANQUE + banque, je.user_remark)
+        self.assertEqual({t["ordre"]: t["banque"] for t in C.traites_en_attente()}, {**autres, nom: banque})
+        a_venir = paiements_a_venir._traites_a_echoir(frappe._dict())
+        self.assertEqual([t["compte_banque"] for t in a_venir if t["ordre"] == nom], [compte])
+        self.assertEqual([l["banque"] for l in rapport._depenses_caisse(self.jour, self.jour, {})
+                          if l["name"] == je.name], [banque])
         debit = self.echeance + timedelta(days=1)
-        m = dict(date=debit, debit=self.total, reference="TEST103" + uuid4().hex[:10], operation="TRAITE")
-        cle, = registry.upsert_movements([m])["cles"]
+        reference = "TEST105" + uuid4().hex[:10].upper()
+        simule = dict(date=debit, debit=self.total, reference=reference, operation="TEST105")
+        cle, = registry.upsert_movements([simule], banque=banque)["cles"]
+        m, = [l for l in registry.registry_as_movements(debit, debit, banque=banque) if l["reference"] == reference]
+        self.assertEqual(m["banque"], banque)
         avant = frappe.db.count("Journal Entry")
+        autre = "BIAT" if banque == "Zitouna" else "Zitouna"
+        self.assertEqual(_confirmer(nom, dict(m, banque=autre))["en_attente"], 1)
+        self.assertEqual(ordre.reload().statut, ordres.STATUT_ATTENTE)
         with patch.object(journal, "build_journal_entry", side_effect=ValueError("Échec simulé")):
             self.assertEqual(_confirmer(nom, m)["en_attente"], 1)
         self.assertEqual(ordre.reload().statut, ordres.STATUT_ATTENTE)
@@ -144,7 +166,8 @@ class TestTraiteSite(unittest.TestCase):
         self.assertIn(je.name, transfert.user_remark)
         self.assertIn(nom, transfert.user_remark)
         self.assertEqual([(a.account, flt(a.debit, 3), flt(a.credit, 3)) for a in transfert.accounts],
-                         [(C.COMPTE_DECOUVERT, self.total, 0), (C.COMPTE_ZITOUNA, 0, self.total)])
+                         [(C.COMPTE_DECOUVERT, self.total, 0), (compte, 0, self.total)])
+        self.assertEqual({t["ordre"]: t["banque"] for t in C.traites_en_attente()}, autres)
         self.assertEqual(_confirmer(nom, m)["vires"], 0)
         self.assertEqual(frappe.db.count("Journal Entry"), avant + 1)
         self.assertEqual(je.reload().docstatus, 1)
@@ -177,7 +200,8 @@ class TestTraiteSite(unittest.TestCase):
 
     def test_refus_et_ordre_indisponible(self):
         avant = frappe.db.count("Journal Entry")
-        for champs in (dict(n_piece="123"), dict(echeance=None), dict(echeance="2026-02-31")):
+        for champs in (dict(n_piece="123"), dict(echeance=None), dict(echeance="2026-02-31"),
+                       dict(banque=""), dict(banque="Autre")):
             with self.assertRaises(frappe.ValidationError):
                 self._payer([dict(self.traite, **champs)])
         with self.assertRaisesRegex(frappe.ValidationError, "photo"):
