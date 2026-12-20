@@ -1,0 +1,29 @@
+/* Barre de boutons d'un formulaire : TOUS les boutons restent visibles (demande de Wassim, 20/12/2026).
+ *
+ * Frappe garde la barre sur une seule ligne, alignée à droite : dès qu'il y a trop de boutons pour la
+ * largeur de l'écran, les premiers sortent par la gauche (sur une commande : « Créer une traite »,
+ * « Avoir », « Consulter »…) sans aucun moyen de les atteindre. Ici la barre passe à la ligne.
+ * Rien ne change quand tout tient sur une ligne. */
+.page-head .page-head-content {
+  height: auto;
+  min-height: var(--page-head-height, 60px);
+  row-gap: 6px;
+}
+/* Peu de boutons : la barre reste à côté du titre, comme avant. Trop de boutons : elle prend toute la ligne
+ * du dessous (base « auto » = sa largeur sur une ligne, plafonnée à 100 %), et c'est là, sur toute la
+ * largeur, qu'elle passe à la ligne. « width: auto » annule le « width: 100 % » de la classe .col. */
+.page-head .page-actions {
+  flex: 1 1 auto;
+  width: auto;
+  max-width: 100%;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
+}
+.page-head .page-actions .custom-actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  row-gap: 6px;
+}

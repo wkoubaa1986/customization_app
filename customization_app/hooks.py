@@ -810,7 +810,9 @@ app_include_js = [_js("stock_achats_assistant.js"),
 # Hide filter message shown in the awesomplete dropdown
 app_include_css = ["/assets/customization_app/css/hide_filter_message.css",
                    "/assets/customization_app/css/sales_order_payment_terms.css",
-                   "/assets/customization_app/css/stock_achats_assistant.css?v=8"]
+                   "/assets/customization_app/css/stock_achats_assistant.css?v=8",
+                   # Barre de boutons des formulaires : passe à la ligne au lieu de sortir de l'écran.
+                   "/assets/customization_app/css/barre_boutons.css?v=1"]
 # doctype_calendar_js = {
 #     "Tache de travail": "/assets/customization_app/js/custom_calendar.js"
 # }
