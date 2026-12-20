@@ -77,6 +77,32 @@ class TestSite(unittest.TestCase):
         self.assertTrue(avant == T.get_decrypted_password("Customer", vente.customer, T.CHAMP_CLIENT,
                                                           raise_exception=False))
 
+    def test_caisse_client_sans_encaissement(self):
+        client = frappe.db.sql("""
+            SELECT pe.party FROM `tabPayment Entry` pe
+            JOIN `tabCustomer` c ON c.name = pe.party
+            WHERE pe.docstatus = 1 AND pe.party_type = 'Customer' AND pe.paid_to = %s
+              AND pe.company = %s AND c.disabled = 0 AND IFNULL(c.default_currency, '') IN ('', 'TND')
+            ORDER BY pe.creation DESC LIMIT 1
+        """, (T.encaissements.COMPTE_DETTES, T.depenses.COMPANY), pluck=True)[0]
+        source = dict(type="client", nom=client)
+        dettes = unwrap(T.encaissements.dettes_client)(client)
+        self.assertGreater(dettes["total"], 0)
+        avant = temoins()
+        fiche = unwrap(T.preparer)(source)
+        self.assertTrue(fiche["client"] == client and fiche["beneficiaire"] == T.depenses.COMPANY)
+        donnees = dict(fiche, rib=RIB, banque="Banque fictive", lignes=[
+            dict(montant="10.125", echeance="2027-02-01"), dict(montant="15", echeance="2027-03-01")])
+        self.verifier_pdf(source, donnees, 2)
+        self.assertTrue(unwrap(T.preparer)(source) == fiche)
+        self.assertTrue(unwrap(T.encaissements.dettes_client)(client) == dettes)
+        self.assertEqual(temoins(), avant)
+        unwrap(T.retenir)(source, client, RIB, donnees["banque"])
+        self.assertTrue(unwrap(T.preparer)(source)["rib"] == RIB)
+        frappe.db.rollback()
+        self.assertTrue(unwrap(T.preparer)(source) == fiche)
+        self.assertEqual(temoins(), avant)
+
 
 def main():
     frappe.init(site="mysite.localhost", sites_path=".")

@@ -4,6 +4,7 @@
   const ROLES = ["System Manager", "Accounts Manager", "Accounts User", "Sales Manager", "Sales User"];
   const CLE = "aw.traites.decalage.mm";
   const dt = montant => Number(montant).toLocaleString("fr-FR", {minimumFractionDigits: 3, maximumFractionDigits: 3}) + " DT";
+  const millimes = lignes => lignes.reduce((s, l) => s + Math.round(1000 * Number(l.montant || 0)), 0);
   const bouton = (texte, classe) => $('<button type="button" class="btn btn-sm btn-default">').addClass(classe).text(texte);
 
   function ouvrir(source, saisie) {
@@ -31,11 +32,23 @@
     ouvrir({type: "fournisseur", nom: nom || "", banque}, {lignes, creation});
   }
 
+  function client(nom, paiements, selection, total) {
+    // Jamais de référence aux lignes de caisse dans l’éditeur du PDF.
+    const traites = paiements.filter(p => p.mode === "Traite bancaire");
+    const lignes = traites.filter(p => p.saisi && p.montant > 0)
+      .map(p => ({montant: p.montant, echeance: p.echeance || ""}));
+    if (!lignes.length) {
+      const montant = selection.length ? millimes(selection) / 1000 : total;
+      lignes.push({montant: montant > 0 ? montant : "", echeance: traites.find(p => p.echeance)?.echeance || ""});
+    }
+    ouvrir({type: "client", nom}, {lignes});
+  }
+
   function afficher(source, infos, saisie) {
     const client = !!infos.client;
     const emises = source.type === "ordres";
     const lignes = saisie ? saisie.lignes : infos.lignes;
-    const proposition = client && lignes[0].montant;
+    const proposition = client && millimes(lignes) / 1000;
     const args = {source: JSON.stringify(source)};
     let lien, fond, version = 0;
     const d = new frappe.ui.Dialog({
@@ -134,7 +147,7 @@
     }
 
     function bilan() {
-      const total = lignes.reduce((s, l) => s + Math.round(1000 * Number(l.montant || 0)), 0) / 1000;
+      const total = millimes(lignes) / 1000;
       const depassement = proposition && total > proposition;
       trouver("total").text(`${lignes.length} traite(s) · ${dt(total)}` +
         (proposition ? " / reste proposé " + dt(proposition) : client ? " · vérifiez le reste dû" : "") +
@@ -164,7 +177,7 @@
     if (client) {
       bouton("+ Échéance", "aw-ajout").prependTo(trouver("actions")).on("click", () => {
         const debut = lignes[0].echeance;
-        const reste = Math.round(1000 * proposition) - lignes.reduce((s, l) => s + Math.round(1000 * l.montant), 0);
+        const reste = Math.round(1000 * proposition) - millimes(lignes);
         lignes.push({montant: reste > 0 ? reste / 1000 : "",
           echeance: debut ? frappe.datetime.add_months(debut, lignes.length).slice(0, 10) : ""});
         rendre();
@@ -220,7 +233,7 @@
     d.show();
   }
 
-  window.aw_traites = {fournisseur, ordres: ordres => ouvrir({type: "ordres", ordres})};
+  window.aw_traites = {client, fournisseur, ordres: ordres => ouvrir({type: "ordres", ordres})};
   for (const type of ["Sales Order", "Sales Invoice"]) {
     frappe.ui.form.on(type, {refresh(frm) {
       const titre = __("Créer une traite");

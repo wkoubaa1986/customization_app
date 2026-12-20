@@ -14,7 +14,7 @@ $.valHooks.select = {
 window.HTMLElement.prototype.scrollIntoView = () => {};
 Object.defineProperty(window.HTMLElement.prototype, "dataset", {get() { return {i: this.getAttribute("data-i")}; }});
 
-let dialogue, dernier, alerte, attente;
+let dialogue, dernier, alerte, attente, ancienClient, dialogueCaisse, encaissement;
 const formulaires = {}, stockage = new Map(), appels = [];
 class Dialog {
   constructor(options) {
@@ -38,7 +38,29 @@ function call({method, args, callback}) {
   appels.push(action);
   if (action === "banques") return callback({message: []});
   if (action === "factures_a_payer") return Promise.resolve({message: {traites}});
+  if (action === "encaisser") {
+    encaissement = args;
+    return;
+  }
+  if (action === "dettes_client") {
+    if (args.client === "Ancien") {
+      ancienClient = () => callback({message: {dettes: [], total: 0}});
+      return;
+    }
+    const dettes = args.client === "C" ? [10.1, 25.002, 0.2].map((montant, i) => ({
+      paiement: "P" + i, montant, date: "2026-12-01",
+    })) : [];
+    return callback({message: {dettes, total: dettes.length ? 35.302 : 0, banques: ["Banque test"]}});
+  }
   const source = JSON.parse(args.source);
+  if (source.type === "client") {
+    assert.deepEqual(source, {type: "client", nom: dialogueCaisse.get_value("client")});
+    if (action === "preparer") return callback({message: {
+      client: source.nom, tire: "Client " + source.nom, beneficiaire: "Société", peut_retenir: source.nom === "C",
+      banque: "Agence retenue", rib: "99001000000000000165", creation: "2026-12-05", max_pages: 24,
+      lignes: [{montant: "", echeance: ""}],
+    }});
+  }
   if (action === "preparer") {
     const client = source.type.startsWith("Sales");
     return callback({message: {
@@ -66,7 +88,7 @@ function call({method, args, callback}) {
 }
 const frappe = {
   user_roles: ["Sales User"], pages: {"caisse-journaliere": {}}, call,
-  utils: {escape_html: String}, datetime: {add_months: () => "2027-02-01T00:00:00Z"},
+  utils: {escape_html: String}, datetime: {add_months: () => "2027-02-01T00:00:00Z", str_to_user: String},
   ui: {Dialog, form: {on(type, fonctions) { formulaires[type] = fonctions; }}},
   show_alert() {}, msgprint(t) { alerte = t; },
 };
@@ -84,6 +106,92 @@ function client(type) {
   formulaires[type].refresh({doc: {name: "TEST", currency: "TND", customer: "C"}, is_new: () => false,
     is_dirty: () => false, remove_custom_button() {}, add_custom_button(titre, action) { bouton = action; }});
   return bouton;
+}
+
+function verifierDettes() {
+  env.rcj_encaissement_dettes();
+  dialogueCaisse = dialogue;
+  const caisse = selecteur => dialogueCaisse.$wrapper.find(selecteur);
+  const choisir = nom => {
+    dialogueCaisse.get_value = () => nom;
+    dialogueCaisse.fields.find(f => f.fieldname === "client").onchange();
+  };
+  function ouvrir(montant, echeance = "") {
+    caisse(".rcj-creer-traite").trigger("click");
+    assert.equal(appels.at(-1), "preparer");
+    assert.equal(trouver(".aw-echeances input[type=number]").first().val(), montant);
+    assert.equal(trouver(".aw-echeances input[type=date]").first().val(), echeance);
+    assert.equal(trouver('[data-champ="tire"]').val(), "Client " + dialogueCaisse.get_value("client"));
+    assert.equal(trouver('[data-champ="banque"]').val(), "Agence retenue");
+    assert.equal(trouver('[data-champ="beneficiaire"]').prop("readOnly"), true);
+  }
+  assert.equal(caisse(".rcj-creer-traite").length, 0);
+  choisir("Ancien");
+  choisir("C");
+  ancienClient();
+  assert.equal(caisse(".rcj-creer-traite").length, 1);
+  assert.equal(caisse(".rcj-dette").length, 3);
+  caisse(".rcj-dette").eq(1).prop("checked", false).trigger("change");
+  ouvrir("10.3");
+  dialogue.hide();
+  caisse(".rcj-dette").prop("checked", false).trigger("change");
+  ouvrir("35.302");
+  dialogue.hide();
+
+  caisse(".rcj-dette").eq(1).prop("checked", true).trigger("change");
+  caisse(".rcj-p-mode").val("Traite bancaire").trigger("change");
+  caisse(".rcj-p-echeance").val("2027-01-05").trigger("change");
+  ouvrir("25.002", "2027-01-05"); // Le total prérempli en espèces n’est pas une saisie.
+  dialogue.hide();
+  caisse(".rcj-p-montant").val("15.123").trigger("input");
+  caisse(".rcj-p-numero").val("000123").trigger("input");
+  caisse(".rcj-p-banque").val("Banque test").trigger("change");
+  ouvrir("15.123", "2027-01-05");
+  trouver(".aw-echeances input[type=number]").val("10").trigger("input");
+  trouver(".aw-ajout").trigger("click");
+  dialogue.primary_action();
+  assert.equal(dernier.client, "C");
+  assert.deepEqual(dernier.lignes, [
+    {montant: "10", echeance: "2027-01-05"}, {montant: 5.123, echeance: "2027-02-01"},
+  ]);
+  assert.match(trouver(".aw-pdf").attr("href"), /^blob:/);
+  trouver(".aw-retenir").trigger("click");
+  assert.deepEqual(appels.slice(-3), ["preparer", "imprimer", "retenir"]);
+  dialogue.hide();
+  assert.equal(caisse(".rcj-dette:checked").attr("data-pe"), "P1");
+  assert.equal(caisse(".rcj-p-numero").val(), "000123");
+  assert.equal(caisse(".rcj-p-banque").val(), "Banque test");
+  assert.equal(caisse(".rcj-p-montant").val(), "15.123");
+  assert.equal(caisse(".rcj-p-echeance").val(), "2027-01-05");
+
+  // Seul le clic explicite sur Encaisser appelle la caisse, avec les contrôles d’origine.
+  assert(!appels.includes("encaisser"));
+  dialogueCaisse.primary_action({client: "C"});
+  assert.match(alerte, /photo/);
+  assert.equal(encaissement, undefined);
+  dialogueCaisse.primary_action({client: "C", code_sans_photo: "essai"});
+  assert.deepEqual(JSON.parse(encaissement.dettes), ["P1"]);
+  assert.deepEqual(JSON.parse(encaissement.paiements), [{mode: "Traite bancaire", montant: 15.123,
+    n_piece: "000123", banque: "Banque test", photo: null, photo_nom: null}]);
+
+  caisse(".rcj-p-ajouter").trigger("click");
+  caisse(".rcj-p-mode").last().val("Traite bancaire").trigger("change");
+  caisse(".rcj-p-montant").last().val("9.879").trigger("input");
+  caisse(".rcj-p-echeance").last().val("2027-02-05").trigger("change");
+  ouvrir("15.123", "2027-01-05");
+  dialogue.primary_action();
+  assert.deepEqual(dernier.lignes, [
+    {montant: 15.123, echeance: "2027-01-05"}, {montant: 9.879, echeance: "2027-02-05"},
+  ]);
+  dialogue.hide();
+  choisir("Sans dette");
+  ouvrir("");
+  assert.equal(trouver(".aw-retenir").length, 0);
+  dialogue.hide();
+  choisir("");
+  assert.equal(caisse(".rcj-creer-traite").length, 0);
+  assert.equal(appels.filter(a => a === "encaisser").length, 1);
+  dialogueCaisse.hide();
 }
 
 async function verifier() {
@@ -209,6 +317,7 @@ async function verifier() {
   assert.equal(dernier.banque, "BIAT");
   dialogue.hide();
   assert.equal(appels.filter(a => a === "retenir").length, 2);
-  console.log("Traites OK · commande, facture, dépense, règlement mixte, ordres, exclusion, aperçu périmé et mémorisation explicite");
+  verifierDettes();
+  console.log("Traites OK · commande, facture, dettes, dépense, règlement mixte, ordres, exclusion, aperçu périmé et mémorisation explicite");
 }
 verifier().catch(e => { console.error(e); process.exitCode = 1; });

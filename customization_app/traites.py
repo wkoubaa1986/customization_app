@@ -15,6 +15,7 @@ from customization_app import traites_impression as impression
 
 
 VENTES = ("Sales Order", "Sales Invoice")
+SOURCES_CLIENT = (*VENTES, "client")
 CHAMP_CLIENT = "aw_domiciliation_traites"
 
 
@@ -29,18 +30,29 @@ def _objet(valeur):
     return valeur
 
 
-def _vente(source):
+def _source_client(source):
+    """Vente enregistrée ou client choisi en caisse, y compris sans dette."""
     frappe.only_for(encaissements.ROLES)
-    if source.get("type") not in VENTES or not isinstance(source.get("nom"), str) or not source["nom"]:
-        frappe.throw("Ouvrez une commande ou une facture de vente enregistrée.")
-    vente = frappe.get_doc(source["type"], source["nom"])
-    vente.check_permission("read")
-    if vente.docstatus == 2 or vente.get("is_return") or not vente.customer:
-        frappe.throw("Choisissez une vente active hors avoir.")
-    if vente.currency != "TND" or vente.company != depenses.COMPANY:
-        frappe.throw("Vérifiez la société et la devise de la vente (TND).")
-    client = frappe.get_doc("Customer", vente.customer)
+    nom = source.get("nom")
+    if source.get("type") not in SOURCES_CLIENT or not isinstance(nom, str) or not nom.strip():
+        frappe.throw("Choisissez un client, une commande ou une facture de vente enregistrée.")
+    vente = None
+    if source["type"] in VENTES:
+        vente = frappe.get_doc(source["type"], nom)
+        vente.check_permission("read")
+        if vente.docstatus == 2 or vente.get("is_return") or not vente.customer:
+            frappe.throw("Choisissez une vente active hors avoir.")
+        if vente.currency != "TND" or vente.company != depenses.COMPANY:
+            frappe.throw("Vérifiez la société et la devise de la vente (TND).")
+        nom = vente.customer
+    client = frappe.get_doc("Customer", nom)
     client.check_permission("read")
+    if vente is None:
+        if client.disabled:
+            frappe.throw("Choisissez un client actif.")
+        devise = frappe.db.get_value("Company", depenses.COMPANY, "default_currency")
+        if devise != "TND" or (client.default_currency or devise) != "TND":
+            frappe.throw("Vérifiez la devise de la société et du client (TND).")
     return vente, client
 
 
@@ -133,16 +145,17 @@ def _emission(source):
 @frappe.whitelist(methods=["POST"])
 def preparer(source):
     source = _objet(source)
-    if source.get("type") in VENTES:
-        vente, client = _vente(source)
-        adresse, _ = _adresse("Customer", client.name, vente.customer_address)
+    if source.get("type") in SOURCES_CLIENT:
+        vente, client = _source_client(source)
+        adresse, _ = _adresse("Customer", client.name, vente.customer_address if vente else None)
         memoire = get_decrypted_password("Customer", client.name, CHAMP_CLIENT, raise_exception=False)
         compte = json.loads(memoire) if memoire else {"rib": "", "banque": ""}
-        reste = _reste(vente)
-        echeance = str(vente.get("due_date") or vente.get("delivery_date") or "")
+        # La caisse a déjà chargé les dettes. Sa proposition reste locale jusqu’au PDF.
+        reste = _reste(vente) if vente else None
+        echeance = str(vente.get("due_date") or vente.get("delivery_date") or "") if vente else ""
         lignes = [{"montant": round(reste, 3) if reste and reste > 0 else "",
                    "echeance": echeance if echeance >= nowdate() else ""}]
-        infos = dict(tire=client.customer_name, beneficiaire=vente.company, adresse=adresse,
+        infos = dict(tire=client.customer_name, beneficiaire=depenses.COMPANY, adresse=adresse,
                      client=client.name, peut_retenir=client.has_permission("write"), **compte)
     else:
         fournisseur, lignes, banque = _emission(source)
@@ -157,9 +170,9 @@ def preparer(source):
 
 
 def _verifier_client(source, identifiant):
-    _, client = _vente(source)
+    _, client = _source_client(source)
     if identifiant != client.name:
-        frappe.throw("Le client de la vente a changé. Rouvrez la fenêtre.")
+        frappe.throw("Le client a changé. Rouvrez la fenêtre.")
     return client
 
 
@@ -207,7 +220,7 @@ def imprimer(source, donnees):
     """L’aperçu et le tirage sont issus du même PDF. Ni fichier joint ni mouvement de caisse."""
     source, donnees = _objet(source), dict(_objet(donnees))
     lignes = donnees.get("lignes")
-    if source.get("type") in VENTES:
+    if source.get("type") in SOURCES_CLIENT:
         _verifier_client(source, donnees.get("client"))
         donnees["beneficiaire"] = depenses.COMPANY
     else:

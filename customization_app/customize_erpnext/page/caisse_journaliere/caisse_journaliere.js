@@ -1263,6 +1263,7 @@ function rcj_encaissement_dettes(rapport) {
     frappe.call({
       method: API + ".dettes_client", args: { client },
       callback: (r) => {
+        if (d.get_value("client") !== client) return;
         const m = r.message || { dettes: [], total: 0, banques: [] };
         etat.dettes = m.dettes || []; etat.total = m.total || 0;
         // Les banques alimentent les selects des lignes de paiement (plus de champ
@@ -1319,6 +1320,9 @@ function rcj_encaissement_dettes(rapport) {
             __("Les dettes grisées ne sont pas encaissables : leur document est annulé et ne peut plus recevoir de paiement.")}</div>` : ""}`
           : `<div class="text-muted" style="margin-top:8px">${
             __("Aucune dette encaissable pour ce client.")}</div>`);
+        $('<button type="button" class="btn btn-default btn-sm rcj-creer-traite">')
+          .text(__("🖨 Créer une traite")).prependTo(d.fields_dict.liste.$wrapper)
+          .on("click", () => window.aw_traites.client(client, etat.paiements, selection(), etat.total));
         d.fields_dict.liste.$wrapper.find("input.rcj-dette")
           .on("change", () => { maj_total_selection(); maj_total_paiements(); });
         // Une seule ligne Espèces préremplie au total ENCAISSABLE (les dettes grisées
@@ -1342,7 +1346,10 @@ function rcj_encaissement_dettes(rapport) {
       return `
       <tr data-i="${i}">
         <td><select class="form-control input-sm rcj-p-mode">${MODES.map((m) =>
-          `<option ${m === p.mode ? "selected" : ""}>${m}</option>`).join("")}</select></td>
+          `<option ${m === p.mode ? "selected" : ""}>${m}</option>`).join("")}</select>
+          ${p.mode === "Traite bancaire" ? `<label class="small">${__("Échéance pour l’impression")}
+            <input type="date" class="form-control input-sm rcj-p-echeance"
+                   value="${frappe.utils.escape_html(p.echeance || "")}"></label>` : ""}</td>
         <td><input type="number" step="0.001" min="0" class="form-control input-sm rcj-p-montant"
                    value="${p.montant || ""}"></td>
         <td>${piece ? `<input type="text" autocomplete="off" class="form-control input-sm rcj-p-numero"
@@ -1380,9 +1387,12 @@ function rcj_encaissement_dettes(rapport) {
       render_paiements();          // les colonnes n°/banque/photo suivent le mode
     });
     $z.find(".rcj-p-montant").on("input", function () {
-      ligne_de(this).montant = parseFloat($(this).val()) || 0;
+      const p = ligne_de(this);
+      p.montant = parseFloat($(this).val()) || 0;
+      p.saisi = true; // distinguer la saisie du total prérempli avant le choix des dettes
       maj_total_paiements();
     });
+    $z.find(".rcj-p-echeance").on("change", function () { ligne_de(this).echeance = $(this).val(); });
     $z.find(".rcj-p-numero").on("input", function () { ligne_de(this).n_piece = $(this).val(); });
     $z.find(".rcj-p-banque").on("change", function () { ligne_de(this).banque = $(this).val(); });
     $z.find(".rcj-p-photo").on("click", function () {
@@ -1404,7 +1414,8 @@ function rcj_encaissement_dettes(rapport) {
           if (lu.mode_propose && !(p.n_piece || "").trim()) p.mode = lu.mode_propose;
           if (lu.numero) p.n_piece = lu.numero;
           if (lu.banque) p.banque = lu.banque;
-          if (lu.montant && !(p.montant > 0)) p.montant = lu.montant;
+          if (lu.montant && !(p.montant > 0)) { p.montant = lu.montant; p.saisi = true; }
+          if (lu.echeance && p.mode === "Traite bancaire" && !p.echeance) p.echeance = lu.echeance;
           render_paiements();
         }, () => flt(p.montant));
       };

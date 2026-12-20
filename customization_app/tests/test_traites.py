@@ -14,6 +14,7 @@ from customization_app.tests.test_traites_impression import CHAMPS, EFFET, RIB
 
 FOURNISSEUR = dict(type="fournisseur", nom="F-ESSAI", banque="Zitouna")
 CLIENT = dict(type="Sales Order", nom="SO-ESSAI")
+CAISSE = dict(type="client", nom="C-ESSAI")
 ORDRES = dict(type="ordres", ordres=["B", "A"])
 
 
@@ -47,7 +48,9 @@ class TestTraites(unittest.TestCase):
                                    company=T.depenses.COMPANY, account=T.depenses.COMPTE_ZITOUNA,
                                    is_company_account=1, disabled=0, save=Mock(), check_permission=Mock(),
                                    has_permission=Mock(return_value=True))
-        self.db.get_value.side_effect = lambda dt, *a, **k: {"Bank Account": "Compte test", "Supplier": "Magasin"}[dt]
+        self.devise = "TND"
+        self.db.get_value.side_effect = lambda dt, *a, **k: {
+            "Bank Account": "Compte test", "Supplier": "Magasin", "Company": self.devise}[dt]
         self.enterContext(patch.object(T, "nowdate", return_value="2026-12-05"))
         self.enterContext(patch.object(T, "_adresse", return_value=("Rue exemple", "Ville")))
         self.memoire = self.enterContext(patch.object(T, "get_decrypted_password", return_value=None))
@@ -240,13 +243,90 @@ class TestTraites(unittest.TestCase):
         self.assertEqual((donnees["rib"], donnees["banque"]), (RIB, "Banque fictive"))
         self.memoire.assert_called_once_with("Customer", nom, champ, raise_exception=False)
 
+    def test_caisse_sans_dette_montant_libre_uniquement_sur_le_papier(self):
+        source = dict(CAISSE, montant=999, beneficiaire="Autre", dettes=["Inconnue"])
+        self.client.has_permission.return_value = False
+        donnees = self.preparer(source)
+        self.roles.assert_called_once_with(T.encaissements.ROLES)
+        self.documents.assert_called_once_with("Customer", CAISSE["nom"])
+        self.client.check_permission.assert_called_once_with("read")
+        self.db.get_value.assert_called_once_with("Company", T.depenses.COMPANY, "default_currency")
+        self.assertFalse(donnees["peut_retenir"])
+        self.assertEqual(donnees["tire"], self.client.customer_name)
+        self.assertEqual(donnees["beneficiaire"], T.depenses.COMPANY)
+        self.assertEqual(donnees["lignes"], [dict(montant="", echeance="")])
+        donnees.update(rib=RIB, banque="Banque test", beneficiaire="Autre",
+                       lignes=[dict(EFFET, montant=23.456), dict(EFFET, montant=50, echeance="2027-03-05")])
+        a, b = lire(self.imprimer(source, donnees))
+        self.assertIn(T.depenses.COMPANY, a)
+        self.assertIn("Client test", a)
+        self.assertIn("#23,456#", a)
+        self.assertIn("#50,000#", b)
+        self.assertIn("05/03/2027", b)
+        self.assertEqual(self.roles.call_count, 2)
+        self.assertEqual(self.client.check_permission.call_count, 2)
+        self.ecrire.assert_not_called()
+
+    def test_caisse_retenir_partage_la_fiche_avec_la_commande(self):
+        self.assertTrue(self.preparer(CAISSE)["peut_retenir"])
+        self.assertTrue(unwrap(T.retenir)(CAISSE, self.client.name, RIB, "Banque fictive"))
+        self.client.check_permission.assert_called_with("write")
+        dt, nom, contenu, champ = self.ecrire.call_args.args
+        self.assertEqual((dt, nom, champ), ("Customer", CAISSE["nom"], T.CHAMP_CLIENT))
+        self.memoire.return_value = contenu
+        for source in (CAISSE, CLIENT):
+            donnees = self.preparer(source)
+            self.assertEqual((donnees["rib"], donnees["banque"]), (RIB, "Banque fictive"))
+        self.ecrire.assert_called_once()
+
+    def test_caisse_droits_et_identite_a_chaque_action(self):
+        retenir = unwrap(T.retenir)
+        self.client.check_permission.side_effect = frappe.PermissionError
+        with self.assertRaises(frappe.PermissionError):
+            self.preparer(CAISSE)
+        with self.assertRaises(frappe.PermissionError):
+            self.imprimer(CAISSE, dict(CHAMPS, client=self.client.name))
+        with self.assertRaises(frappe.PermissionError):
+            retenir(CAISSE, self.client.name, RIB, "Banque")
+        self.memoire.assert_not_called()
+        self.client.check_permission.side_effect = None
+        with self.assertRaisesRegex(frappe.ValidationError, "changé"):
+            self.imprimer(CAISSE, dict(CHAMPS, client="Autre"))
+        with self.assertRaisesRegex(frappe.ValidationError, "changé"):
+            retenir(CAISSE, "Autre", RIB, "Banque")
+        self.client.check_permission.side_effect = [None, frappe.PermissionError]
+        with self.assertRaises(frappe.PermissionError):
+            retenir(CAISSE, self.client.name, RIB, "Banque")
+        self.client.check_permission.assert_called_with("write")
+        self.ecrire.assert_not_called()
+
+    def test_caisse_client_invalide_ou_devise_etrangere(self):
+        for nom in ("", " ", None, ["!=", ""]):
+            with self.assertRaises(frappe.ValidationError):
+                self.preparer(dict(CAISSE, nom=nom))
+        self.documents.assert_not_called()
+        with patch.dict(self.client, disabled=1), self.assertRaisesRegex(frappe.ValidationError, "actif"):
+            self.preparer(CAISSE)
+        for self.devise, devise_client in (("TND", "EUR"), ("EUR", "TND"), (None, None)):
+            self.client.default_currency = devise_client
+            with self.assertRaisesRegex(frappe.ValidationError, "TND"):
+                self.preparer(CAISSE)
+            with self.assertRaisesRegex(frappe.ValidationError, "TND"):
+                self.imprimer(CAISSE, dict(CHAMPS, client=self.client.name))
+            with self.assertRaisesRegex(frappe.ValidationError, "TND"):
+                unwrap(T.retenir)(CAISSE, self.client.name, RIB, "Banque")
+        self.memoire.assert_not_called()
+        self.ecrire.assert_not_called()
+
     def test_autorisation_refusee_avant_lecture(self):
         self.roles.side_effect = frappe.PermissionError
-        for source in (CLIENT, FOURNISSEUR, ORDRES):
+        for source in (CLIENT, CAISSE, FOURNISSEUR, ORDRES):
             with self.assertRaises(frappe.PermissionError):
                 self.preparer(source)
             with self.assertRaises(frappe.PermissionError):
                 self.imprimer(source, CHAMPS)
+        with self.assertRaises(frappe.PermissionError):
+            unwrap(T.retenir)(CAISSE, self.client.name, RIB, "Banque")
         self.documents.assert_not_called()
         self.db.get_value.assert_not_called()
         self.ordres.assert_not_called()
