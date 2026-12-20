@@ -1,0 +1,202 @@
+"""Préparation des traites de caisse. Seul « Retenir » écrit, sur la fiche client."""
+
+import base64
+import json
+import re
+
+import frappe
+from frappe.contacts.doctype.address.address import get_default_address
+from frappe.utils import nowdate
+from frappe.utils.password import get_decrypted_password, set_encrypted_password
+
+from customization_app import caisse_depenses as depenses
+from customization_app import caisse_encaissement_dettes as encaissements
+from customization_app import traites_impression as impression
+
+
+VENTES = ("Sales Order", "Sales Invoice")
+CHAMP_CLIENT = "aw_domiciliation_traites"
+
+
+def _objet(valeur):
+    if isinstance(valeur, str):
+        try:
+            valeur = json.loads(valeur)
+        except ValueError:
+            frappe.throw("Données de traite illisibles.")
+    if not isinstance(valeur, dict):
+        frappe.throw("Données de traite manquantes.")
+    return valeur
+
+
+def _vente(source):
+    frappe.only_for(encaissements.ROLES)
+    if source.get("type") not in VENTES or not isinstance(source.get("nom"), str) or not source["nom"]:
+        frappe.throw("Ouvrez une commande ou une facture de vente enregistrée.")
+    vente = frappe.get_doc(source["type"], source["nom"])
+    vente.check_permission("read")
+    if vente.docstatus == 2 or vente.get("is_return") or not vente.customer:
+        frappe.throw("Choisissez une vente active hors avoir.")
+    if vente.currency != "TND" or vente.company != depenses.COMPANY:
+        frappe.throw("Vérifiez la société et la devise de la vente (TND).")
+    client = frappe.get_doc("Customer", vente.customer)
+    client.check_permission("read")
+    return vente, client
+
+
+def _reste(vente):
+    """La caisse connaît les dettes que les avances ERPNext ont déjà couvertes."""
+    if vente.doctype == "Sales Invoice":
+        if vente.docstatus == 1:
+            return vente.outstanding_amount
+        avance = (vente.total_advance or 0) + (vente.paid_amount or 0)
+    else:
+        if vente.docstatus == 1:
+            from customization_app.facture_demandee import reste_du
+
+            dette = reste_du(vente.name)
+            if dette > 0:
+                return dette
+            if vente.per_billed:
+                # Ne pas proposer à nouveau un montant transféré sur facture.
+                return None
+        avance = vente.advance_paid or 0
+    return (vente.rounded_total or vente.grand_total or 0) - avance
+
+
+def _adresse(doctype, nom, adresse=None):
+    adresse = adresse or get_default_address(doctype, nom)
+    if not adresse:
+        return "", ""
+    champs = ["address_line1", "address_line2", "pincode", "city"]
+    lieu = frappe.db.get_value("Address", adresse, champs, as_dict=True) or {}
+    return " ".join(lieu.get(c) for c in champs if lieu.get(c)), lieu.get("city") or ""
+
+
+def _rib_compte(compte):
+    """Un IBAN tunisien peut aussi porter le RIB si le n° de compte est abrégé."""
+    iban = re.sub(r"\s", "", compte.get("iban") or "").upper()
+    candidats = [compte.get("bank_account_no")]
+    if re.fullmatch("TN[0-9]{22}", iban):
+        candidats.append(iban[4:])
+    for candidat in candidats:
+        try:
+            return "".join(impression.decouper_rib(candidat))
+        except ValueError:
+            continue
+    return ""
+
+
+def _compte_emission():
+    # Même compte que caisse_depenses._ordres_traites, jamais le RIB d’un autre compte.
+    compte = frappe.db.get_value(
+        "Bank Account", {"company": depenses.COMPANY, "account": depenses.COMPTE_ZITOUNA,
+                         "is_company_account": 1, "disabled": 0},
+        ["bank", "branch_code", "bank_account_no", "iban"], as_dict=True) or {}
+    banque = compte.get("bank") or depenses.BANQUE_ZITOUNA
+    return {"rib": _rib_compte(compte), "banque": " ".join(filter(None, [banque, compte.get("branch_code")]))}
+
+
+def _ordres(noms):
+    if (not isinstance(noms, list) or not 1 <= len(noms) <= impression.MAX_PAGES
+            or not all(isinstance(n, str) and n for n in noms) or len(set(noms)) != len(noms)):
+        frappe.throw("Vérifiez la sélection de traites, sans doublon.")
+    actifs = {t["ordre"]: t for t in depenses.traites_en_attente() if t["etat"] != depenses.TRAITE_A_RETIRER}
+    if any(n not in actifs for n in noms):
+        frappe.throw("Une traite a été retirée, annulée ou débitée. Actualisez la liste.")
+    fournisseur = actifs[noms[0]]["fournisseur"]
+    if any(actifs[n]["fournisseur"] != fournisseur for n in noms) or (not fournisseur and len(noms) > 1):
+        frappe.throw("Choisissez les traites d’un seul fournisseur.")
+    lignes = [{"creation": str(t["emise_le"]), "montant": t["montant"],
+               "echeance": str(t["echeance"]), "numero": t["numero"]} for t in (actifs[n] for n in noms)]
+    return fournisseur, lignes
+
+
+def _emission(source):
+    frappe.only_for(depenses.ROLES)
+    if source.get("type") == "ordres":
+        return _ordres(source.get("ordres"))
+    if source.get("type") != "fournisseur" or not isinstance(source.get("nom"), str):
+        frappe.throw("Ouvrez le règlement d’un fournisseur.")
+    return source["nom"], []
+
+
+@frappe.whitelist(methods=["POST"])
+def preparer(source):
+    source = _objet(source)
+    if source.get("type") in VENTES:
+        vente, client = _vente(source)
+        adresse, _ = _adresse("Customer", client.name, vente.customer_address)
+        memoire = get_decrypted_password("Customer", client.name, CHAMP_CLIENT, raise_exception=False)
+        compte = json.loads(memoire) if memoire else {"rib": "", "banque": ""}
+        reste = _reste(vente)
+        echeance = str(vente.get("due_date") or vente.get("delivery_date") or "")
+        lignes = [{"montant": round(reste, 3) if reste and reste > 0 else "",
+                   "echeance": echeance if echeance >= nowdate() else ""}]
+        infos = dict(tire=client.customer_name, beneficiaire=vente.company, adresse=adresse,
+                     client=client.name, peut_retenir=client.has_permission("write"), **compte)
+    else:
+        fournisseur, lignes = _emission(source)
+        nom = frappe.db.get_value("Supplier", fournisseur, "supplier_name") if fournisseur else ""
+        infos = dict(tire=depenses.COMPANY, beneficiaire=nom or fournisseur, **_compte_emission())
+    adresse_societe, ville = _adresse("Company", depenses.COMPANY)
+    infos.setdefault("adresse", adresse_societe)
+    return dict(infos, lieu=ville, creation=nowdate(), lignes=lignes, max_pages=impression.MAX_PAGES)
+
+
+def _verifier_client(source, identifiant):
+    _, client = _vente(source)
+    if identifiant != client.name:
+        frappe.throw("Le client de la vente a changé. Rouvrez la fenêtre.")
+    return client
+
+
+@frappe.whitelist(methods=["POST"])
+def retenir(source, client, rib, banque):
+    """Action volontaire séparée du PDF. Aucune modification du compte comptable par défaut."""
+    fiche = _verifier_client(_objet(source), client)
+    fiche.check_permission("write")
+    try:
+        rib = "".join(impression.decouper_rib(rib))
+    except ValueError as exc:
+        frappe.throw(str(exc))
+    if not isinstance(banque, str) or not 1 <= len(banque.strip()) <= 140:
+        frappe.throw("Précisez la banque et l’agence du client.")
+    contenu = json.dumps({"rib": rib, "banque": banque.strip()}, ensure_ascii=False)
+    set_encrypted_password("Customer", fiche.name, contenu, CHAMP_CLIENT)
+    return True
+
+
+@frappe.whitelist(methods=["POST"])
+def imprimer(source, donnees):
+    """L’aperçu et le tirage sont issus du même PDF. Ni fichier joint ni mouvement de caisse."""
+    source, donnees = _objet(source), _objet(donnees)
+    lignes = donnees.get("lignes")
+    if source.get("type") in VENTES:
+        _verifier_client(source, donnees.get("client"))
+        donnees["beneficiaire"] = depenses.COMPANY
+    else:
+        fournisseur, en_attente = _emission(source)
+        if en_attente:
+            if lignes != en_attente:
+                frappe.throw("La série ne correspond plus aux ordres en attente. Actualisez la liste.")
+            if fournisseur:
+                nom = frappe.db.get_value("Supplier", fournisseur, "supplier_name") or fournisseur
+                if donnees.get("beneficiaire") != nom:
+                    frappe.throw("Le bénéficiaire a changé. Actualisez la liste.")
+        compte = _compte_emission()
+        if compte["rib"]:
+            if donnees.get("rib") != compte["rib"]:
+                frappe.throw("Le RIB du compte d’émission a changé. Rouvrez la fenêtre.")
+            donnees["rib"] = compte["rib"]
+    if not isinstance(lignes, list) or not all(isinstance(l, dict) for l in lignes):
+        frappe.throw("Vérifiez les lignes de la série.")
+    if source["type"] != "ordres":
+        lignes = [{"montant": l.get("montant"), "echeance": l.get("echeance")} for l in lignes]
+    try:
+        pdf, apercus = impression.generer(donnees, lignes)
+    except ValueError as exc:
+        frappe.throw(str(exc))
+    return {"pdf": base64.b64encode(pdf).decode("ascii"),
+            "apercus": [base64.b64encode(image).decode("ascii") for image in apercus],
+            "hauteur_mm": impression.HAUTEUR_APERCU}

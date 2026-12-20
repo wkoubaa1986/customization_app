@@ -1,0 +1,215 @@
+// Le PDF ne contient que les valeurs. Le scan local ne quitte jamais cette fenêtre.
+(() => {
+  const API = "customization_app.traites.";
+  const ROLES = ["System Manager", "Accounts Manager", "Accounts User", "Sales Manager", "Sales User"];
+  const CLE = "aw.traites.decalage.mm";
+  const dt = montant => Number(montant).toLocaleString("fr-FR", {minimumFractionDigits: 3, maximumFractionDigits: 3}) + " DT";
+  const bouton = (texte, classe) => $('<button type="button" class="btn btn-sm btn-default">').addClass(classe).text(texte);
+
+  function ouvrir(source, saisie) {
+    frappe.call({
+      method: API + "preparer", args: {source: JSON.stringify(source)}, freeze: true,
+      callback({message}) {
+        if (message) afficher(source, message, saisie);
+      },
+    });
+  }
+
+  function fournisseur(nom, paiements, creation) {
+    // Une copie minimale. Ni la photo de la pièce, ni le code de dispense, ni les autres modes.
+    const lignes = paiements.filter(p => p.mode === "Traite bancaire").map(p => ({
+      montant: p.montant, echeance: p.echeance, numero: p.n_piece || p.n_cheque || "",
+    }));
+    if (!lignes.length || lignes.some(l => !(l.montant > 0) || !l.echeance)) {
+      return frappe.msgprint(__("Renseignez le montant et l’échéance de chaque traite avant l’impression."));
+    }
+    ouvrir({type: "fournisseur", nom: nom || ""}, {lignes, creation});
+  }
+
+  function afficher(source, infos, saisie) {
+    const client = !!infos.client;
+    const emises = source.type === "ordres";
+    const lignes = saisie ? saisie.lignes : infos.lignes;
+    const proposition = client && lignes[0].montant;
+    const args = {source: JSON.stringify(source)};
+    let lien, fond, version = 0;
+    const d = new frappe.ui.Dialog({
+      title: client ? __("Créer une traite client") : __("Imprimer les traites émises"),
+      size: "large",
+      fields: [{fieldtype: "HTML", fieldname: "papier"}],
+      primary_action_label: __("Préparer le PDF"),
+      primary_action: produire,
+      onhide() {
+        invalider();
+        if (fond) URL.revokeObjectURL(fond);
+        zone.empty();
+      },
+    });
+    const zone = d.fields_dict.papier.$wrapper;
+    zone.html(`<section class="aw-traites">
+      <style>
+        .aw-traites .aw-grille {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:7px 12px}
+        .aw-traites label {display:block;margin:0;font-size:12px}
+        .aw-traites input {margin-top:3px;min-width:0}
+        .aw-traites .aw-ligne {display:flex;align-items:end;gap:6px;flex-wrap:wrap;margin:6px 0}
+        .aw-traites .aw-ligne label {flex:1 1 105px;min-width:0}
+        .aw-traites summary {cursor:pointer;font-weight:600;margin:12px 0 6px}
+        .aw-traites .aw-apercu {position:relative;overflow:hidden;background:white;margin-top:8px}
+        .aw-traites .aw-apercu img {position:absolute;top:0;left:0;width:100%;max-height:none}
+        .aw-traites .aw-fond {opacity:.48}
+        .aw-traites .aw-page {height:100%}
+        @media print {.aw-traites {display:none!important}}
+      </style>
+        <p class="text-muted">${client ? "À faire signer par le client. Encaissez la traite à son retour en caisse."
+          : emises ? "Vérifiez les numéros préimprimés et l’ordre des feuilles avant de lancer la série."
+            : "Après impression, revenez en caisse pour saisir chaque numéro préimprimé et sa photo."}</p>
+        <div class="aw-grille aw-parties"></div>
+        <div class="aw-memoire"></div>
+        <div class="aw-echeances"></div>
+        <div class="aw-ligne aw-actions"><strong class="aw-total" aria-live="polite"></strong></div>
+        <details><summary>Alignement et fond d’essai</summary>
+          <div class="aw-grille aw-reglages"></div>
+          <p class="text-muted">Décalages conservés sur ce poste. Une valeur négative déplace vers la gauche ou le haut.</p>
+          <label>Scan A4 en fond de l’aperçu (PNG ou JPEG, local uniquement)
+            <input type="file" class="aw-scan" accept="image/png,image/jpeg">
+          </label>
+        </details>
+        <div class="aw-resultat" hidden>
+          <div class="aw-ligne">
+            <a class="btn btn-primary aw-pdf" target="_blank" rel="noopener">Ouvrir le PDF pour imprimer</a>
+            <select class="form-control aw-select" aria-label="Page de l’aperçu" style="width:auto;max-width:100%"></select>
+          </div>
+          <div>Choisissez A4 et taille réelle (100 %), sans ajustement. Essayez la première page sur papier blanc et superposez-la au formulaire.</div>
+          <div class="aw-apercu"><img class="aw-fond" alt="" hidden><img class="aw-page" alt="Aperçu de la traite"></div>
+        </div>
+      </section>`);
+    const trouver = nom => zone.find(".aw-" + nom);
+    const champs = {};
+    function champ(nom, titre, valeur, type = "text", fixe = false, parent = trouver("parties")) {
+      const label = $("<label>").text(titre).appendTo(parent);
+      const input = $('<input class="form-control" autocomplete="off">').attr({type, maxlength: 140})
+        .val(valeur ?? "").prop("readOnly", fixe).appendTo(label);
+      if (nom) champs[nom] = input.attr("data-champ", nom);
+      return input;
+    }
+
+    champ("tire", "Tiré · qui paie", infos.tire);
+    champ("beneficiaire", "À l’ordre de", infos.beneficiaire, "text", client || (emises && !!infos.beneficiaire));
+    champ("adresse", "Adresse du tiré", infos.adresse);
+    champ("lieu", "Lieu de création", infos.lieu);
+    if (!emises) champ("creation", "Date de création", saisie?.creation || infos.creation, "date");
+    champ("banque", "Banque et agence du tiré", infos.banque);
+    champ("rib", "RIB du tiré · 20 chiffres", infos.rib, "text", !client && !!infos.rib)
+      .attr({inputmode: "numeric", maxlength: 30, dir: "ltr"});
+    if (!client && !infos.rib) {
+      trouver("memoire").addClass("text-warning").text("RIB absent ou invalide sur le compte Zitouna. Saisissez-le pour ce tirage uniquement.");
+    }
+    if (client && infos.peut_retenir) {
+      bouton("Retenir le RIB et la banque sur la fiche client", "aw-retenir").appendTo(trouver("memoire"))
+        .on("click", () => frappe.call({
+          method: API + "retenir", freeze: true,
+          args: {...args, client: infos.client, rib: champs.rib.val(), banque: champs.banque.val()},
+          callback: r => { if (r.message) frappe.show_alert({message: __("Coordonnées bancaires retenues."), indicator: "green"}); },
+        }));
+    }
+
+    function bilan() {
+      const total = lignes.reduce((s, l) => s + Math.round(1000 * Number(l.montant || 0)), 0) / 1000;
+      const depassement = proposition && total > proposition;
+      trouver("total").text(`${lignes.length} traite(s) · ${dt(total)}` +
+        (proposition ? " / reste proposé " + dt(proposition) : client ? " · vérifiez le reste dû" : "") +
+        (depassement ? " · dépassement de " + dt(total - proposition) : ""))
+        .toggleClass("text-warning", !!depassement);
+    }
+    function rendre() {
+      const liste = trouver("echeances").empty();
+      lignes.forEach((l, i) => {
+        const ligne = $('<div class="aw-ligne">').appendTo(liste);
+        if (l.numero) $("<b>").text("N° " + l.numero).appendTo(ligne);
+        if (emises) champ(null, "Création", l.creation, "date", true, ligne);
+        champ(null, "Montant (DT)", l.montant, "number", !client, ligne)
+          .attr({min: "0.001", step: "0.001"}).on("input", e => { l.montant = e.target.value; bilan(); });
+        champ(null, "Échéance", l.echeance, "date", !client, ligne)
+          .on("input change", e => { l.echeance = e.target.value; });
+        if (client && lignes.length > 1) {
+          bouton("×", "aw-retirer").attr("aria-label", "Retirer la traite " + (i + 1)).appendTo(ligne)
+            .on("click", () => { lignes.splice(i, 1); rendre(); });
+        }
+      });
+      trouver("ajout").prop("disabled", lignes.length >= infos.max_pages);
+      bilan();
+      invalider();
+    }
+    if (client) {
+      bouton("+ Échéance", "aw-ajout").prependTo(trouver("actions")).on("click", () => {
+        const debut = lignes[0].echeance;
+        const reste = Math.round(1000 * proposition) - lignes.reduce((s, l) => s + Math.round(1000 * l.montant), 0);
+        lignes.push({montant: reste > 0 ? reste / 1000 : "",
+          echeance: debut ? frappe.datetime.add_months(debut, lignes.length).slice(0, 10) : ""});
+        rendre();
+      });
+    }
+    let reglage;
+    try { reglage = JSON.parse(localStorage.getItem(CLE)); } catch (_) { /* navigateur privé */ }
+    for (const [axe, label] of [["x", "Droite (mm)"], ["y", "Bas (mm)"]]) {
+      champ(axe, label, Number(reglage?.[axe]) || 0, "number", false, trouver("reglages"))
+        .attr({min: -20, max: 20, step: 0.1});
+    }
+    trouver("scan").on("change", e => {
+      if (fond) URL.revokeObjectURL(fond);
+      const fichier = e.target.files[0];
+      fond = fichier && ["image/jpeg", "image/png"].includes(fichier.type) ? URL.createObjectURL(fichier) : null;
+      trouver("fond").attr("src", fond).prop("hidden", !fond);
+    });
+    zone.on("input change", "input:not([type=file])", invalider);
+    function invalider() {
+      version++;
+      if (lien) URL.revokeObjectURL(lien);
+      lien = null;
+      trouver("pdf").removeAttr("href");
+      trouver("page").removeAttr("src");
+      trouver("select").off("change").empty();
+      trouver("resultat").prop("hidden", true);
+    }
+    function produire() {
+      invalider();
+      const demande = version;
+      const donnees = {client: infos.client, lignes};
+      for (const [nom, input] of Object.entries(champs)) donnees[nom] = input.val().trim();
+      frappe.call({
+        method: API + "imprimer", freeze: true, args: {...args, donnees: JSON.stringify(donnees)},
+        callback({message}) {
+          if (!message || demande !== version) return;
+          const {x, y} = donnees;
+          try { localStorage.setItem(CLE, JSON.stringify({x, y})); } catch (_) { /* facultatif */ }
+          const pdf = Uint8Array.from(atob(message.pdf), c => c.charCodeAt(0));
+          lien = URL.createObjectURL(new Blob([pdf], {type: "application/pdf"}));
+          trouver("pdf").attr("href", lien);
+          trouver("apercu").css("aspect-ratio", "210/" + message.hauteur_mm);
+          trouver("fond").css("height", (29700 / message.hauteur_mm) + "%");
+          const choix = trouver("select");
+          lignes.forEach((l, i) => $("<option>").val(i).text(`Page ${i + 1} · ${l.numero ? "n° " + l.numero + " · " : ""}${dt(l.montant)}`).appendTo(choix));
+          choix.on("change", () => trouver("page").attr("src", "data:image/png;base64," + message.apercus[choix.val()]));
+          choix.trigger("change");
+          trouver("resultat").prop("hidden", false)[0].scrollIntoView({block: "nearest"});
+        },
+      });
+    }
+    rendre();
+    d.show();
+  }
+
+  window.aw_traites = {fournisseur, ordres: ordres => ouvrir({type: "ordres", ordres})};
+  for (const type of ["Sales Order", "Sales Invoice"]) {
+    frappe.ui.form.on(type, {refresh(frm) {
+      const titre = __("Créer une traite");
+      frm.remove_custom_button(titre);
+      if (!ROLES.some(role => frappe.user_roles.includes(role)) || frm.is_new() || !frm.doc.customer ||
+          frm.doc.docstatus === 2 || frm.doc.is_return || frm.doc.currency !== "TND") return;
+      frm.add_custom_button(titre, () => {
+        if (frm.is_dirty()) return frappe.msgprint(__("Enregistrez la vente avant de préparer la traite."));
+        ouvrir({type, nom: frm.doc.name});
+      });
+    }});
+  }
+})();

@@ -3310,6 +3310,7 @@ function rcj_depense(rapport, initial, refaire) {
         mandatory_depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne',
         description: __("La traite reste sur le compte de découvert jusqu'à cette date ; le débit bancaire la soldera."),
       },
+      rcj_bouton_traite_depense(() => d),
       { fieldtype: "HTML", fieldname: "zone_cheque" },
       { fieldtype: "HTML", fieldname: "zone_paiements" },
       rcj_champ_code_sans_photo('eval:doc.fractionne || ["Chèque","Traite bancaire"].includes(doc.mode)'),
@@ -5529,7 +5530,7 @@ function rcj_html_rapprochement(rap, fmt) {
 // d'elle-même ce qui reste à régler — la première ligne non tapée prend tout le reste, les
 // suivantes 0. Taper un montant le fixe ; vider la case rend la ligne au calcul. La case
 // accepte une formule : « 1700+58,136 », « 50% » (la moitié de la cible), « 4891-1% ».
-function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
+function rcj_zone_paiements(d, etat, get_cible, modes_lignes, fiche) {
   const esc = frappe.utils.escape_html;
   const $w = () => d.fields_dict.zone_paiements.$wrapper;
   // « Pas payé » comme LIGNE = paiement partiel (la part payée sort de la
@@ -5625,6 +5626,7 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
       <div style="margin:4px 0">
         ${lignes}
         <button type="button" class="btn btn-default btn-xs rcj-pay-ajout">➕ ${__("Ajouter un règlement")}</button>
+        ${rcj_bouton_serie_traites(etat.paiements)}
         ${bilan()}
         <div class="text-muted" style="font-size:11px;margin-top:4px">${
           __("Le reste se reporte tout seul sur la ligne suivante. Formules acceptées : « 1700+58,136 », « 50% » (la moitié du total à régler).")}</div>
@@ -5702,6 +5704,7 @@ function rcj_zone_paiements(d, etat, get_cible, modes_lignes) {
     $w().find(".rcj-pay-suppr").on("click", (e) => {
       etat.paiements.splice(ligne_de(e), 1); rendre();
     });
+    $w().find(".rcj-imprimer-traites").on("click", () => rcj_imprimer_depense(d, etat.paiements, fiche));
     $w().find(".rcj-pay-ajout").on("click", () => {
       etat.paiements.push({ mode: "Chèque", montant: 0 });
       rendre();
@@ -5827,6 +5830,30 @@ function rcj_depenses_a_payer(rapport) {
   });
 }
 
+function rcj_imprimer_depense(d, paiements, fiche) {
+  const nom = fiche ? fiche.fournisseur : d.get_value("fournisseur");
+  window.aw_traites.fournisseur(nom, paiements, fiche && d.get_value("date_reglement"));
+}
+
+function rcj_bouton_traite_depense(dialogue, fiche) {
+  return {
+    fieldtype: "Button", fieldname: "imprimer_traite", label: __("🖨 Imprimer la traite"),
+    depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne',
+    click() {
+      const d = dialogue();
+      const net = fiche ? flt(fiche.montant) : flt(d.get_value("montant")) - flt(d.get_value("retenue"));
+      rcj_imprimer_depense(d, [{mode: d.get_value("mode"), montant: flt(net, 3),
+        n_cheque: d.get_value("n_cheque"), echeance: d.get_value("echeance")}], fiche);
+    },
+  };
+}
+
+function rcj_bouton_serie_traites(paiements) {
+  const nombre = paiements.filter(p => p.mode === "Traite bancaire").length;
+  return nombre ? `<button type="button" class="btn btn-default btn-sm rcj-imprimer-traites">
+    🖨 ${__("Imprimer les traites ({0})", [nombre])}</button>` : "";
+}
+
 function rcj_payer_depense(fiche, rapport) {
   const API = "customization_app.caisse_depenses";
   // `banque_paiement` : « Payé depuis » d'un virement / d'une carte (16/12/2026), null tant que pas répondu.
@@ -5859,6 +5886,7 @@ function rcj_payer_depense(fiche, rapport) {
       { fieldtype: "Date", fieldname: "echeance", label: __("Échéance de la traite"),
         depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne',
         mandatory_depends_on: 'eval:doc.mode=="Traite bancaire" && !doc.fractionne' },
+      rcj_bouton_traite_depense(() => d, fiche),
       { fieldtype: "HTML", fieldname: "zone_cheque" },
       { fieldtype: "HTML", fieldname: "zone_paiements" },
       rcj_champ_code_sans_photo('eval:doc.fractionne || ["Chèque","Traite bancaire"].includes(doc.mode)'),
@@ -5979,7 +6007,7 @@ function rcj_payer_depense(fiche, rapport) {
   };
   etat.apres_mode = () => { rendre_banque_paiement(); d.rcj_maj_bouton(); };
 
-  const rendre_paiements = rcj_zone_paiements(d, etat, () => flt(fiche.montant));
+  const rendre_paiements = rcj_zone_paiements(d, etat, () => flt(fiche.montant), null, fiche);
   d.fields_dict.mode.$input.on("change", () => { basculer_cheque(); maj_libelles_mode(); d.rcj_maj_bouton(); });
   d.fields_dict.fractionne.$input.on("change", () => { basculer_cheque(); rendre_paiements(); d.rcj_maj_bouton(); });
 
@@ -6290,7 +6318,8 @@ function rcj_factures_a_payer(rapport) {
       </table>` : ""}
       ${traites.length ? `
       <div style="font-weight:700;margin:8px 0 4px;color:#4a235a">
-        📄 ${__("Traites émises en attente de débit")} — ${rcj_dt(total_traites)}</div>
+        📄 ${__("Traites émises en attente de débit")} — ${rcj_dt(total_traites)}
+        <button type="button" class="btn btn-xs btn-default rcj-serie-imprimer" disabled>🖨 ${__("Imprimer la sélection")}</button></div>
       <table class="table table-bordered" style="font-size:12.5px">
         <thead><tr>
           <th>${__("Échéance")}</th><th>${__("Fournisseur")}</th><th>${__("N° traite")}</th>
@@ -6304,10 +6333,13 @@ function rcj_factures_a_payer(rapport) {
                 <div class="text-muted" style="font-size:11px">${t.journal_entry
                   ? `<a href="/app/journal-entry/${encodeURIComponent(t.journal_entry)}" target="_blank">${esc(t.journal_entry)}</a>` : ""}</div></td>
               <td>${esc(t.fournisseur || "")}</td>
-              <td>${esc(t.numero || "")}</td>
+              <td>${t.etat === "retirer" ? "" : `<input type="checkbox" class="rcj-serie-choix"
+                aria-label="${__("Inclure dans la série")}" data-i="${i}">`} ${esc(t.numero || "")}</td>
               <td>${factures_traite(t)}</td>
               <td style="text-align:right;font-weight:700">${rcj_dt(t.montant)}</td>
-              <td style="text-align:center;white-space:nowrap">${t.etat === "depense"
+              <td style="text-align:center;white-space:nowrap">
+                ${t.etat === "retirer" ? "" : `<button type="button" class="btn btn-xs btn-default rcj-traite-imprimer" data-i="${i}">🖨 ${__("Imprimer")}</button>`}
+                ${t.etat === "depense"
                 ? `<span class="text-muted" style="font-size:11px">${__("dépense de caisse")}</span>`
                 : `<button class="btn btn-xs btn-default rcj-traite-annuler" data-i="${i}">↩ ${__("Annuler")}</button>`}</td>
             </tr>`).join("")}
@@ -6329,6 +6361,17 @@ function rcj_factures_a_payer(rapport) {
       rcj_apercu_url($(e.currentTarget).data("url"));
     });
     $w.find(".rcj-fp-choix").on("change", maj_selection);
+    const serie = () => $w.find(".rcj-serie-choix:checked").map((_, el) => traites[el.dataset.i]).get();
+    $w.find(".rcj-serie-choix").on("change", () => {
+      const [premiere] = serie();
+      $w.find(".rcj-serie-imprimer").prop("disabled", !premiere);
+      $w.find(".rcj-serie-choix").each(function () {
+        const t = traites[this.dataset.i];
+        this.disabled = !!premiere && t !== premiere && (!t.fournisseur || t.fournisseur !== premiere.fournisseur);
+      });
+    });
+    $w.find(".rcj-serie-imprimer").on("click", () => window.aw_traites.ordres(serie().map(t => t.ordre)));
+    $w.find(".rcj-traite-imprimer").on("click", e => window.aw_traites.ordres([traites[e.currentTarget.dataset.i].ordre]));
     $w.find(".rcj-traite-annuler").on("click", (e) => {
       const t = traites[cint($(e.currentTarget).attr("data-i"))];
       if (!t) return;
@@ -6549,6 +6592,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       </table></div>
       <button type="button" class="btn btn-default btn-sm rcj-r-ajouter">＋ ${
         __("Ajouter un paiement")}</button>
+      ${rcj_bouton_serie_traites(etat.paiements)}
       <span class="rcj-r-total text-muted" style="margin-left:12px"></span>
       ${etat.paiements.some((p) => SANS_PAIEMENT.includes(p.mode)) ? `
       <div class="text-muted" style="font-size:11px;margin-top:6px">
@@ -6621,6 +6665,7 @@ function rcj_reglement_fournisseur(supplier, factures, rapport) {
       etat.paiements.splice(parseInt($(this).closest("tr").attr("data-i"), 10), 1);
       render_paiements();
     });
+    $z.find(".rcj-imprimer-traites").on("click", () => window.aw_traites.fournisseur(supplier, etat.paiements));
     $z.find(".rcj-r-ajouter").on("click", () => {
       // Une pièce supplémentaire est presque toujours un chèque.
       etat.paiements.push({ mode: "Chèque", montant: 0, n_piece: "", banque: "",

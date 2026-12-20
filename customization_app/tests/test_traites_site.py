@@ -1,0 +1,88 @@
+"""Depuis frappe-bench/sites, ../env/bin/python -B -m customization_app.tests.test_traites_site"""
+
+from base64 import b64decode
+from contextlib import ExitStack
+from inspect import unwrap
+import unittest
+from unittest.mock import patch
+
+import frappe
+import pymupdf
+
+from customization_app import traites as T
+from customization_app.tests.test_traites_impression import RIB
+
+
+def temoins():
+    return tuple(frappe.db.count(dt) for dt in (
+        "Journal Entry", "GL Entry", "Payment Entry", "Encaissement Paiement", "BRS Ordre de Paiement", "File"))
+
+
+class TestSite(unittest.TestCase):
+    def setUp(self):
+        if (getattr(frappe.local, "site", None) != "mysite.localhost" or not frappe.conf.developer_mode
+                or not frappe.flags.recette_traites_104):
+            self.skipTest("Réservé à la recette locale du n° 104")
+        self.addCleanup(frappe.db.rollback)
+
+    def verifier_pdf(self, source, donnees, pages):
+        donnees["lieu"] = donnees["lieu"] or "Ville"
+        donnees["adresse"] = "Adresse de test"
+        donnees["rib"] = donnees["rib"] or RIB
+        avant = temoins()
+        rendu = unwrap(T.imprimer)(source, donnees)
+        with pymupdf.open(stream=b64decode(rendu["pdf"]), filetype="pdf") as doc:
+            self.assertEqual(len(doc), pages)
+            self.assertTrue(all(not page.get_images() for page in doc))
+        self.assertEqual(avant, temoins())
+
+    def test_trois_fournisseur(self):
+        source = dict(type="fournisseur", nom=frappe.db.get_value("Supplier", {"disabled": 0}))
+        donnees = unwrap(T.preparer)(source)
+        donnees["lignes"] = [dict(montant=100 + i, echeance=f"2027-0{i}-05") for i in [1, 2, 3]]
+        self.verifier_pdf(source, donnees, 3)
+
+    def test_commande_et_memoire_chiffree(self):
+        vente = frappe.db.get_value(
+            "Sales Order", {"company": T.depenses.COMPANY, "currency": "TND", "docstatus": 1},
+            ["name", "customer"], as_dict=True, order_by="creation desc")
+        source = dict(type="Sales Order", nom=vente.name)
+        avant = T.get_decrypted_password("Customer", vente.customer, T.CHAMP_CLIENT, raise_exception=False)
+        donnees = unwrap(T.preparer)(source)
+        self.assertTrue(donnees["client"] == vente.customer)
+        donnees.update(rib=RIB, banque="Banque fictive", lignes=[dict(montant="0.500", echeance="2027-03-01")])
+        self.verifier_pdf(source, donnees, 1)
+        self.assertTrue(avant == T.get_decrypted_password("Customer", vente.customer, T.CHAMP_CLIENT,
+                                                          raise_exception=False))
+        unwrap(T.retenir)(source, vente.customer, RIB, donnees["banque"])
+        self.assertTrue(unwrap(T.preparer)(source)["rib"] == RIB)
+        frappe.db.rollback()
+        self.assertTrue(avant == T.get_decrypted_password("Customer", vente.customer, T.CHAMP_CLIENT,
+                                                          raise_exception=False))
+
+
+def main():
+    frappe.init(site="mysite.localhost", sites_path=".")
+    try:
+        if frappe.local.site != "mysite.localhost" or not frappe.conf.developer_mode or not frappe.conf.encryption_key:
+            raise RuntimeError("Réservé au DEV local déjà configuré.")
+        frappe.connect()
+        with ExitStack() as controles:
+            for cible in ("frappe.db.commit", "frappe.sendmail", "frappe.enqueue", "requests.sessions.Session.request",
+                          "urllib.request.urlopen"):
+                controles.enter_context(patch(cible, side_effect=AssertionError(cible)))
+            try:
+                frappe.set_user("Administrator")
+                frappe.flags.recette_traites_104 = True
+                suite = unittest.defaultTestLoader.loadTestsFromTestCase(TestSite)
+                resultat = unittest.TextTestRunner(verbosity=2).run(suite)
+                if not resultat.wasSuccessful() or resultat.skipped:
+                    raise SystemExit(1)
+            finally:
+                frappe.db.rollback()
+    finally:
+        frappe.destroy()
+
+
+if __name__ == "__main__":
+    main()
