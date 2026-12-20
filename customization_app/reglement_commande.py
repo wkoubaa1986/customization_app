@@ -110,6 +110,32 @@ def ristourne_appliquee(choix, remise) -> float:
     return remise if oui and remise >= 0.001 else 0.0
 
 
+def remises_du_client(choix, remise, ristourne_suivie=0, projets=0) -> tuple:
+    """(ristourne, cagnotte Projets) que porte la remise de la commande. PURE.
+
+    Depuis le 20/12/2026 la remise supplémentaire peut porter, EN PLUS de la ristourne, la cagnotte « Projets » du
+    client pro (booking_ristourne.projets, champ `custom_projets_applied_amount`). La ristourne est alors le montant
+    suivi (`custom_ristourne_applied_amount`) ou, pour une ancienne commande sans suivi, la remise moins la cagnotte."""
+    projets = max(0.0, round(float(projets or 0), 3))
+    projets = min(projets, max(0.0, round(float(remise or 0), 3)))
+    suivie = round(float(ristourne_suivie or 0), 3)
+    reste = max(0.0, round(float(remise or 0) - projets, 3))
+    ristourne = min(suivie, reste) if suivie >= 0.001 else ristourne_appliquee(choix, reste)
+    return ristourne, (projets if projets >= 0.001 else 0.0)
+
+
+def phrase_remises(ristourne, projets, t: dict) -> tuple:
+    """(titre, montant en texte, note) de la ligne « Ristourne appliquée : … (déjà déduite du total) ». PURE.
+    Le modèle d'impression écrit « titre : montant (note) » : la cagnotte Projets s'y glisse sans le toucher."""
+    if ristourne and projets:
+        return (t["titre_ristourne"], "%s · Cagnotte Projets : %s" % (nombre(ristourne), nombre(projets)),
+                t["note_ristourne"].replace("déjà déduite", "déjà déduites"))
+    if projets:
+        return (t["titre_ristourne"].replace("Ristourne appliquée", "Cagnotte Projets appliquée"), nombre(projets),
+                t["note_ristourne"])
+    return t["titre_ristourne"], (nombre(ristourne) if ristourne else ""), t["note_ristourne"]
+
+
 def meme_valeur(total_document, total_commande) -> bool:
     """Le bon de livraison vaut-il toute sa commande ? (au centime près : les arrondis de taxes). PURE."""
     return abs(float(total_document or 0) - float(total_commande or 0)) < 0.005
@@ -156,16 +182,18 @@ def resume(doc) -> list:
                          for e in (commande.get("payment_schedule") or [])]
             lignes = lignes_de_reglement(echeances, flt(commande.get("custom_majoration_carte")),
                                          flt(commande.get("custom_majoration_carte_taux")))
-            if not lignes and not ristourne_appliquee(commande.get("custom_appliquer_ristourne"), commande.get("discount_amount")):
+            ristourne, projets = remises_du_client(
+                commande.get("custom_appliquer_ristourne"), commande.get("discount_amount"),
+                commande.get("custom_ristourne_applied_amount"), commande.get("custom_projets_applied_amount"))
+            if not lignes and not ristourne and not projets:
                 continue
             total = round(sum(l["montant"] for l in lignes), 3)
-            ristourne = ristourne_appliquee(commande.get("custom_appliquer_ristourne"), commande.get("discount_amount"))
             t = titres(commande.name, commande.get("grand_total"), entier)
-            ristourne_txt = nombre(ristourne) if ristourne else ""
-            phrase_ristourne = ("%s : %s (%s)" % (t["titre_ristourne"], ristourne_txt, t["note_ristourne"])) if ristourne else ""
+            t["titre_ristourne"], ristourne_txt, t["note_ristourne"] = phrase_remises(ristourne, projets, t)
+            phrase_ristourne = ("%s : %s (%s)" % (t["titre_ristourne"], ristourne_txt, t["note_ristourne"])) if ristourne_txt else ""
             out.append({"commande": commande.name, "entier": entier, "lignes": lignes, "total": total,
                         "total_txt": nombre(total), "ristourne": ristourne, "ristourne_txt": ristourne_txt,
-                        "hauteur": hauteur(t["titre"], lignes, phrase_ristourne), **t})
+                        "projets": projets, "hauteur": hauteur(t["titre"], lignes, phrase_ristourne), **t})
         return out
     except Exception:
         return []

@@ -70,6 +70,30 @@ class TestRistourne(unittest.TestCase):
         self.assertEqual(R.ristourne_appliquee(None, 37.9), 0.0)
         self.assertEqual(R.ristourne_appliquee("Oui", 0), 0.0)
 
+    def test_la_remise_porte_aussi_la_cagnotte_projets(self):
+        """20/12/2026 : la cagnotte « Projets » du client pro se pose EN PLUS de la ristourne, dans la même remise."""
+        # ristourne seule, ancienne commande sans suivi : rien ne change
+        self.assertEqual(R.remises_du_client("Oui", 37.917), (37.917, 0.0))
+        self.assertEqual(R.remises_du_client("Non", 37.917), (0.0, 0.0))
+        # les deux : chacune son montant, la somme est la remise
+        self.assertEqual(R.remises_du_client("Oui", 187.917, 37.917, 150), (37.917, 150.0))
+        # la cagnotte seule (« Appliquer Ristourne » à Non) : ce n'est pas une ristourne
+        self.assertEqual(R.remises_du_client("Non", 150, 0, 150), (0.0, 150.0))
+        # ancienne commande sans suivi de la ristourne mais avec la cagnotte : la ristourne est le reste
+        self.assertEqual(R.remises_du_client("Oui", 180, 0, 150), (30.0, 150.0))
+        # jamais plus que la remise réellement portée
+        self.assertEqual(R.remises_du_client("Non", 100, 0, 150), (0.0, 100.0))
+
+    def test_la_phrase_imprimee_dit_les_deux_remises(self):
+        t = R.titres("SAL-ORD-1", 264.083, True)
+        self.assertEqual(R.phrase_remises(37.917, 0, t), ("Ristourne appliquée", "37.917", "déjà déduite du total"))
+        self.assertEqual(R.phrase_remises(0, 150, t), ("Cagnotte Projets appliquée", "150.000", "déjà déduite du total"))
+        self.assertEqual(R.phrase_remises(37.917, 150, t),
+                         ("Ristourne appliquée", "37.917 · Cagnotte Projets : 150.000", "déjà déduites du total"))
+        self.assertEqual(R.phrase_remises(0, 0, t)[1], "")
+        partiel = R.titres("SAL-ORD-1", 264.083, False)
+        self.assertEqual(R.phrase_remises(0, 150, partiel)[0], "Cagnotte Projets appliquée sur la commande SAL-ORD-1")
+
 
 class TestBonDeLivraison(unittest.TestCase):
     """Demande du 18/11/2026 : un BL de même valeur que sa commande ne la cite pas ; un BL partiel la cite, avec son total."""

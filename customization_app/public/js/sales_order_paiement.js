@@ -57,6 +57,9 @@
     const PIECE = "custom__n_chèque__transaction", BANQUE = "custom_banque";
     const AVOIR = "Avoir client", CHOIX_AVOIR = "custom_paiement_avec_avoir";
     const CHOIX_RISTOURNE = "custom_appliquer_ristourne", NOTE_RISTOURNE = "custom_ristourne_disponible", ACTIF = "so-paiement-actif";
+    // Cagnotte « Projets » (booking_ristourne.projets, 20/12/2026) : une remise de plus, posée avec la ristourne.
+    const CHOIX_PROJETS = "custom_appliquer_projets", NOTE_PROJETS = "custom_projets_disponible";
+    const PROJETS_APPLIQUES = "custom_projets_applied_amount", RISTOURNE_APPLIQUEE = "custom_ristourne_applied_amount";
     // Vu par le Client Script « Verification Sales order » : c'est le bloc qui ajuste l'avoir, pas lui.
     window.__so_paiement_bloc = true;
     const TYPE = "custom_type_de_transaction", DIRECTE = "Vente directe sans BL et Facture";
@@ -486,6 +489,20 @@
             disponible: trouve ? trouve[1].trim() : "", detail: texte };
     }
 
+    /** La cagnotte « Projets » du client pro (les clients qu'il nous a apportés), telle que booking_ristourne la
+        présente en haut de la commande : {visible, valeur, disponible, detail} — un MIROIR de plus, rien n'est calculé ici. */
+    function projets(frm) {
+        const champ = frm.fields_dict[CHOIX_PROJETS], note = frm.fields_dict[NOTE_PROJETS];
+        if (!champ) return { visible: false };
+        const texte = $("<div>").html(note && note.df ? note.df.options || "" : "").text().replace(/\s+/g, " ").trim();
+        const trouve = texte.match(/Disponible\s*:\s*(\d[\d\s.,]*)/);
+        // « 922,500 DT » dans la note : relu en nombre, pour l'écrire comme les autres montants du bloc.
+        const disponible = trouve ? flt(trouve[1].replace(/\s/g, "").replace(",", "."), 3) : 0;
+        return { visible: !champ.df.hidden, valeur: ouiNon(frm.doc[CHOIX_PROJETS]), disponible, detail: texte };
+    }
+    /** La part de la remise qui est de la ristourne (la remise porte aussi la cagnotte « Projets »). */
+    const remiseRistourne = (frm) => flt(frm.doc[RISTOURNE_APPLIQUEE]) || Math.max(0, flt(frm.doc.discount_amount) - flt(frm.doc[PROJETS_APPLIQUES]));
+
     /** L'avoir : la ligne existe si le client a un avoir utilisable (ou si la case est déjà à « Oui »). */
     function avoirVisible(frm) {
         return !!frm.fields_dict[CHOIX_AVOIR] && (flt(etat(frm).avoir) > 0 || frm.doc[CHOIX_AVOIR] === "Oui");
@@ -504,7 +521,14 @@
             out.push(`<div class="sp-type sp-choix" title="${esc(r.detail)}"><label>Appliquer la ristourne</label>
                 ${select("sp-in-ristourne", r.valeur, r.lecture)}
                 ${r.disponible ? `<span class="sp-note">disponible à ce jour : <b dir="ltr">${esc(r.disponible)}</b></span>` : ""}
-                ${flt(frm.doc.discount_amount) > 0 && r.valeur === "Oui" ? `<span class="sp-note">remise appliquée : <b>${nombre(frm.doc.discount_amount)}</b></span>` : ""}</div>`);
+                ${remiseRistourne(frm) > 0 && r.valeur === "Oui" ? `<span class="sp-note">remise appliquée : <b>${nombre(remiseRistourne(frm))}</b></span>` : ""}</div>`);
+        }
+        const p = projets(frm);
+        if (p.visible) {
+            out.push(`<div class="sp-type sp-choix" title="${esc(p.detail)}"><label>Utiliser la cagnotte Projets</label>
+                ${select("sp-in-projets", p.valeur, false)}
+                ${p.disponible ? `<span class="sp-note">disponible : <b>${nombre(p.disponible)}</b></span>` : ""}
+                ${flt(frm.doc[PROJETS_APPLIQUES]) > 0 && p.valeur === "Oui" ? `<span class="sp-note">remise appliquée, en plus de la ristourne : <b>${nombre(frm.doc[PROJETS_APPLIQUES])}</b></span>` : ""}</div>`);
         }
         return out.join("");
     }
@@ -528,12 +552,21 @@
                 if (!r.lecture && flt(r.disponible) > 0 && r.valeur !== "Oui") frm.set_value(CHOIX_RISTOURNE, "Oui");
             }
         }
+        // La cagnotte « Projets » suit la même règle : disponible sur une commande neuve → « Oui » d'emblée, une fois.
+        if (st.defautProjets !== client && Date.now() - (st.clientDepuis || 0) > 2500) {
+            const p = projets(frm);
+            if (p.visible && p.detail) {
+                st.defautProjets = client;
+                if (p.valeur !== "Oui") frm.set_value(CHOIX_PROJETS, "Oui");
+            }
+        }
     }
 
     /** Ce dont dépendent les deux lignes : si ça change (le script de la ristourne répond après coup), on redessine. */
     function signatureChoix(frm) {
-        const r = ristourne(frm);
-        return [avoirVisible(frm), frm.doc[CHOIX_AVOIR], flt(etat(frm).avoir), r.visible, r.valeur, r.lecture, r.disponible, flt(frm.doc.discount_amount, 3)].join("|");
+        const r = ristourne(frm), p = projets(frm);
+        return [avoirVisible(frm), frm.doc[CHOIX_AVOIR], flt(etat(frm).avoir), r.visible, r.valeur, r.lecture, r.disponible, flt(frm.doc.discount_amount, 3),
+            p.visible, p.valeur, p.disponible, flt(frm.doc[PROJETS_APPLIQUES], 3)].join("|");
     }
 
     // ------------------------------------------------------------------ affichage
@@ -603,6 +636,9 @@
         });
         $b.on("change", "select.sp-in-ristourne", function () {
             if (ouiNon(frm.doc[CHOIX_RISTOURNE]) !== $(this).val()) frm.set_value(CHOIX_RISTOURNE, $(this).val());
+        });
+        $b.on("change", "select.sp-in-projets", function () {
+            if (ouiNon(frm.doc[CHOIX_PROJETS]) !== $(this).val()) frm.set_value(CHOIX_PROJETS, $(this).val());
         });
         $b.on("click", ".sp-suppr", function () { retirer(frm, $(this).closest("[data-ligne]").attr("data-ligne")); });
         $b.on("click", ".sp-ajout", function () { ajouter(frm, $(this).attr("data-mode")); });
