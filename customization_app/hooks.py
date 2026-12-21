@@ -1156,6 +1156,8 @@ after_migrate = [
     "customization_app.patches.ensure_raccourcis_livraison.execute",
     # Section « Fidélisation » de cet onglet : bons de réduction offerts + leur réglage (04/12/2026).
     "customization_app.patches.ensure_raccourcis_bons_reduction.execute",
+    # Section « Cagnotte Projets » de cet onglet : taux, groupes et « qui peut accorder » (21/12/2026).
+    "customization_app.patches.ensure_raccourci_cagnotte_projets.execute",
     # Onglet « Appels » (poste de Salma) : réservé au rôle « Appels » (attribué par patch attribuer_onglet_appels).
     "customization_app.patches.ensure_onglet_appels.execute",
     # « Tableau des appels » (appels et rendez-vous par utilisateur et par jour) dans l'onglet Appels.
