@@ -15,6 +15,7 @@ window.HTMLElement.prototype.scrollIntoView = () => {};
 Object.defineProperty(window.HTMLElement.prototype, "dataset", {get() { return {i: this.getAttribute("data-i")}; }});
 
 let dialogue, dernier, alerte, attente, ancienClient, dialogueCaisse, encaissement, retenu;
+let repondreLecture;
 const formulaires = {}, stockage = new Map(), appels = [];
 class Dialog {
   constructor(options) {
@@ -53,6 +54,13 @@ function call({method, args, callback}) {
     return callback({message: {dettes, total: dettes.length ? 35.302 : 0, banques: ["Banque test"]}});
   }
   const source = JSON.parse(args.source);
+  if (action === "lire_rib") {
+    assert.equal(args.client, "C");
+    assert.deepEqual(Object.keys(args).sort(), ["client", "photo", "source"]);
+    assert.equal(args.photo, "data:image/jpeg;base64,ESSAI");
+    repondreLecture = message => callback({message});
+    return;
+  }
   if (source.type === "client") {
     assert.deepEqual(source, {type: "client", nom: dialogueCaisse.get_value("client")});
     if (action === "preparer") return callback({message: {
@@ -97,6 +105,7 @@ const frappe = {
   show_alert() {}, msgprint(t) { alerte = t; },
 };
 const env = vm.createContext({window, $, frappe, atob, URL, Blob, format_currency: String, flt: Number, cint: Number,
+  FileReader: class { readAsDataURL(photo) { this.result = photo.url; this.onload(); } },
   localStorage: {getItem: k => stockage.get(k), setItem: (k, v) => stockage.set(k, v)},
   __: (t, a) => t.replace(/\{(\d+)\}/g, (_, i) => a[i]),
 });
@@ -111,6 +120,56 @@ function client(type) {
   formulaires[type].refresh({doc: {name: "TEST", currency: "TND", customer: "C"}, is_new: () => false,
     is_dirty: () => false, remove_custom_button() {}, add_custom_button(titre, action) { bouton = action; }});
   return bouton;
+}
+
+function photographier() {
+  const photo = trouver(".aw-lecture-rib input");
+  Object.defineProperty(photo[0], "files", {configurable: true, value: [
+    {type: "image/jpeg", size: 1024, url: "data:image/jpeg;base64,ESSAI"}]});
+  photo.trigger("change");
+  assert.equal(appels.at(-1), "lire_rib");
+  return repondreLecture;
+}
+
+function verifierLecture() {
+  client("Sales Order")();
+  const banque = trouver('select[data-champ="banque"]');
+  const agence = trouver('[data-champ="agence"]');
+  const rib = trouver('[data-champ="rib"]');
+  const libre = trouver(".aw-banque-libre");
+  const lecture = {banque: "BIAT", agence: "Agence test", rib: "99001000000000000165"};
+  const premiere = photographier();
+  photographier()(lecture);
+  premiere({erreur: "réponse trop tardive"});
+  assert.equal(banque.val(), "BIAT");
+  assert.equal(agence.val(), lecture.agence);
+  assert.equal(rib.val(), lecture.rib);
+  assert.match(trouver(".aw-lecture-rib [role=status]").text(), /Vérifiez/);
+  dialogue.primary_action();
+  assert.equal(dernier.photo, undefined);
+  assert.equal(dernier.banque, "BIAT");
+  assert.match(trouver(".aw-pdf").attr("href"), /^blob:/);
+  photographier()({...lecture, banque: "Banque hors liste", agence: ""});
+  assert.equal(banque.val(), "BIAT");
+  trouver(".aw-utiliser-rib").trigger("click");
+  assert.equal(trouver(".aw-pdf").attr("href"), undefined);
+  assert.equal(libre.parent().prop("hidden"), false);
+  assert.equal(libre.val(), "Banque hors liste");
+  assert.equal(agence.val(), "");
+  const retard = photographier();
+  libre.val("Manuelle").trigger("input");
+  retard(lecture);
+  assert.equal(trouver(".aw-utiliser-rib").length, 0);
+  photographier()({erreur: "Vérifiez la clé du RIB"});
+  assert.equal(libre.val(), "Manuelle");
+  assert.match(trouver(".aw-lecture-rib [role=status]").text(), /clé/);
+  dialogue.primary_action();
+  assert.equal(dernier.banque, "Manuelle");
+  assert(!appels.includes("retenir"));
+  const apres = photographier();
+  dialogue.hide();
+  apres(lecture);
+  assert.equal(trouver(".aw-utiliser-rib").length, 0);
 }
 
 function verifierDettes() {
@@ -140,6 +199,12 @@ function verifierDettes() {
   assert.equal(caisse(".rcj-dette").length, 3);
   caisse(".rcj-dette").eq(1).prop("checked", false).trigger("change");
   ouvrir("10.3");
+  photographier()({banque: "BIAT", rib: "99001000000000000262", agence: "Agence X"});
+  assert.equal(trouver('[data-champ="rib"]').val(), "99001000000000000165");
+  trouver(".aw-utiliser-rib").trigger("click");
+  assert.equal(trouver('[data-champ="rib"]').val(), "99001000000000000262");
+  assert.equal(trouver('[data-champ="banque"]').val(), "BIAT");
+  assert.equal(caisse(".rcj-p-banque").length, 0);
   dialogue.hide();
   caisse(".rcj-dette").prop("checked", false).trigger("change");
   ouvrir("35.302");
@@ -223,6 +288,7 @@ async function verifier() {
   frappe.user_roles = [];
   assert.equal(client("Sales Order"), undefined);
   frappe.user_roles = ["Sales User"];
+  verifierLecture();
   for (const type of ["Sales Order", "Sales Invoice"]) {
     frappe.user_roles = type === "Sales Order" ? ["Sales User"] : ["System Manager"];
     client(type)();
@@ -232,7 +298,7 @@ async function verifier() {
     const banque = trouver('select[data-champ="banque"]');
     assert.equal(banque.val(), "");
     assert.deepEqual(banque.find("option").map((_, o) => o.textContent).get(),
-      ["Choisir une banque", "BIAT", "Banque <b>test</b>"]);
+      ["Choisir une banque", "Autre banque · saisie manuelle", "BIAT", "Banque <b>test</b>"]);
     trouver('[data-champ="rib"]').val("99001000000000000165").trigger("input");
     banque.val("BIAT").trigger("change");
     trouver('[data-champ="agence"]').val("Agence B").trigger("input");
@@ -260,13 +326,15 @@ async function verifier() {
     assert.equal(trouver(".aw-pdf").attr("href"), undefined);
     attente = true;
     dialogue.primary_action();
-    trouver('[data-champ="banque"]').val("Autre").trigger("input");
+    banque.val(banque.find("option").eq(1).val()).trigger("change");
+    trouver(".aw-banque-libre").val("Autre").trigger("input");
     attente();
     attente = false;
     assert.equal(trouver(".aw-pdf").attr("href"), undefined);
     assert.equal(appels.at(-1), "imprimer");
     trouver(".aw-retenir").trigger("click");
     assert.equal(appels.at(-1), "retenir");
+    assert.equal(retenu.banque, "Autre");
     dialogue.hide();
   }
 
@@ -288,6 +356,7 @@ async function verifier() {
   trouver('.rcj-banque-btn[data-banque="Zitouna"]').last().trigger("click");
   assert.equal(trouver(".rcj-imprimer-traites").length, 2);
   trouver('.rcj-imprimer-traites[data-banque="BIAT"]').trigger("click");
+  assert.equal(trouver(".aw-lecture-rib").length, 0);
   assert.equal(trouver('[data-champ="banque"]').val(), "BIAT");
   assert.equal(trouver('[data-champ="adresse"]').val(), "");
   trouver('[data-champ="agence"]').val("Agence A");
@@ -297,6 +366,20 @@ async function verifier() {
   assert.equal(appels.at(-1), "retenir_compte");
   dialogue.primary_action();
   assert.equal(dernier.rib, "99001000000000000165");
+  trouver(".aw-saisie-compte").trigger("click");
+  assert.equal(trouver('[data-champ="rib"]').prop("readOnly"), false);
+  assert.equal(trouver('[data-champ="banque"]').prop("readOnly"), false);
+  trouver('[data-champ="banque"]').val("Banque BIAT").trigger("input");
+  trouver('[data-champ="rib"]').val("99001000000000000262").trigger("input");
+  dialogue.primary_action();
+  assert.equal(dernier.saisie_manuelle, true);
+  assert.equal(dernier.banque, "BIAT");
+  assert.equal(dernier.nom_banque_imprime, "Banque BIAT");
+  assert.equal(dernier.rib, "99001000000000000262");
+  trouver(".aw-saisie-compte").trigger("click");
+  assert.equal(trouver('[data-champ="banque"]').val(), "BIAT");
+  assert.equal(trouver('[data-champ="rib"]').val(), "99001000000000000165");
+  assert.equal(trouver('[data-champ="rib"]').prop("readOnly"), true);
   assert.deepEqual(dernier.lignes, [{montant: 120, echeance: "2027-01-15", numero: ""}]);
   assert.equal(dernier.x, "-1.5");
   dialogue.hide();

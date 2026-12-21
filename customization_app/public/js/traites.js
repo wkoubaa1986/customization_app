@@ -1,4 +1,4 @@
-// Le PDF ne contient que les valeurs. Le scan local ne quitte jamais cette fenêtre.
+// Le fond d'essai reste local. Seule la photo choisie pour la lecture du RIB est envoyée à l'IA.
 (() => {
   const API = "customization_app.traites.";
   const ROLES = ["System Manager", "Accounts Manager", "Accounts User", "Sales Manager", "Sales User"];
@@ -44,13 +44,63 @@
     ouvrir({type: "client", nom}, {lignes});
   }
 
+  function lectureRib(zone, args, champs, remplir) {
+    const bloc = zone.find(".aw-lecture-rib");
+    const fichier = bloc.find("input");
+    const etat = bloc.find('[role="status"]');
+    let demande = 0;
+    function annuler() {
+      demande++;
+      etat.empty();
+    }
+    // Toute saisie pendant la lecture prime sur une réponse tardive.
+    zone.on("input change", ".aw-parties input, .aw-parties select", annuler);
+    bloc.find("button").on("click", () => fichier.trigger("click"));
+    fichier.on("change", e => {
+      const photo = e.target.files[0];
+      if (!photo) return;
+      fichier.val("");
+      annuler();
+      const numero = demande;
+      if (!["image/jpeg", "image/png", "image/webp"].includes(photo.type) || photo.size > 10 * 1024 * 1024) {
+        return etat.text("Choisissez une photo JPEG, PNG ou WebP de 10 Mo maximum.");
+      }
+      etat.text("Lecture du RIB en cours…");
+      const erreur = () => {
+        if (numero === demande) etat.text("Lecture indisponible. Vous pouvez saisir les coordonnées à la main.");
+      };
+      const lecteur = new FileReader();
+      lecteur.onerror = erreur;
+      lecteur.onload = () => {
+        if (numero !== demande) return;
+        frappe.call({
+          method: API + "lire_rib", args: {...args, photo: lecteur.result}, error: erreur,
+          callback: ({message: lu}) => {
+            if (numero !== demande) return;
+            if (!lu?.rib) return etat.text(lu?.erreur || "RIB illisible. Saisissez-le à la main.");
+            const appliquer = () => {
+              if (numero !== demande) return;
+              remplir(lu);
+              etat.text("Vérifiez la banque, l’agence et les 20 chiffres sur le document avant d’imprimer.");
+            };
+            if (!champs.rib.val() && !champs.agence.val() && !champs.banque.val()) return appliquer();
+            etat.text([lu.banque, lu.agence, "RIB finissant par " + lu.rib.slice(-4)].filter(Boolean).join(" · ") + " ");
+            bouton("Remplacer les coordonnées affichées", "aw-utiliser-rib").appendTo(etat).on("click", appliquer);
+          },
+        });
+      };
+      lecteur.readAsDataURL(photo);
+    });
+    return annuler;
+  }
+
   function afficher(source, infos, saisie) {
     const client = !!infos.client;
     const emises = source.type === "ordres";
     const lignes = saisie ? saisie.lignes : infos.lignes;
     const proposition = client && millimes(lignes) / 1000;
     const args = {source: JSON.stringify(source)};
-    let lien, fond, version = 0;
+    let lien, fond, annulerLecture, version = 0;
     const d = new frappe.ui.Dialog({
       title: client ? __("Créer une traite client") : __("Imprimer les traites émises"),
       size: "large",
@@ -58,6 +108,7 @@
       primary_action_label: __("Préparer le PDF"),
       primary_action: produire,
       onhide() {
+        annulerLecture?.();
         invalider();
         if (fond) URL.revokeObjectURL(fond);
         zone.empty();
@@ -72,6 +123,8 @@
         .aw-traites .aw-grille select {appearance:auto;cursor:pointer}
         .aw-traites .aw-memoire:not(:empty) {display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
         .aw-traites .aw-memoire a {text-decoration:underline}
+        .aw-traites .aw-lecture-rib {margin:8px 0}
+        .aw-traites .aw-lecture-rib [role=status]:not(:empty) {margin-top:5px}
         .aw-traites .aw-ligne {display:flex;align-items:end;gap:6px;flex-wrap:wrap;margin:6px 0}
         .aw-traites .aw-ligne label {flex:1 1 105px;min-width:0}
         .aw-traites summary {cursor:pointer;font-weight:600;margin:12px 0 6px}
@@ -84,6 +137,12 @@
         <p class="text-muted">${client ? "À faire signer par le client. Encaissez la traite à son retour en caisse."
           : emises ? "Vérifiez les numéros préimprimés et l’ordre des feuilles avant de lancer la série."
             : "Après impression, revenez en caisse pour saisir chaque numéro préimprimé et sa photo."}</p>
+        ${client ? `<div class="aw-lecture-rib">
+          <button type="button" class="btn btn-default btn-sm">Lire la photo du RIB par IA</button>
+          <input type="file" accept="image/jpeg,image/png,image/webp" hidden>
+          <span class="text-muted small">La photo choisie sera envoyée à OpenAI pour lecture.</span>
+          <div role="status" class="small"></div>
+        </div>` : ""}
         <div class="aw-grille aw-parties"></div>
         <div class="aw-memoire"></div>
         <div class="aw-echeances"></div>
@@ -120,33 +179,80 @@
     champ("lieu", "Lieu de création", infos.lieu);
     if (!emises) champ("creation", "Date de création", saisie?.creation || infos.creation, "date");
     let domiciliation = infos;
+    let choisirBanque = banque => champs.banque.val(banque);
     if (client && infos.banques?.length) {
       const label = $("<label>").text("Banque du tiré").appendTo(trouver("parties"));
       const choix = $('<select class="form-control" data-champ="banque">').appendTo(label);
       $("<option>").val("").text("Choisir une banque").appendTo(choix);
+      const manuel = "__saisie_manuelle__";
+      $("<option>").val(manuel).text("Autre banque · saisie manuelle").appendTo(choix);
       for (const nom of infos.banques) $("<option>").val(nom).text(nom).appendTo(choix);
       // Une ancienne domiciliation peut déjà contenir l’agence. La garder intacte pour ce client seul.
       if (infos.banque && !infos.banques.includes(infos.banque)) {
         $("<option>").val(infos.banque).text(infos.banque + " (fiche client)").appendTo(choix);
       }
       champs.banque = choix.val(infos.banque || "");
+      const libre = champ(null, "Nom de la banque", "").addClass("aw-banque-libre");
+      libre.parent().prop("hidden", true);
       let precedente = choix.val();
+      function montrerSaisie() {
+        const autre = choix.val() === manuel;
+        libre.parent().prop("hidden", !autre);
+        champs.banque = autre ? libre : choix;
+        precedente = choix.val();
+      }
+      choisirBanque = banque => {
+        const autre = banque && !infos.banques.includes(banque) && banque !== infos.banque;
+        choix.val(autre ? manuel : banque);
+        libre.val(autre ? banque : "");
+        montrerSaisie();
+      };
       choix.on("change", () => {
+        if (choix.val() === manuel) libre.val(precedente);
         // Ne pas associer les coordonnées d’une banque à une autre sur le papier.
         const retour = choix.val() && choix.val() === domiciliation.banque;
-        if (precedente !== choix.val() && (precedente || retour)) {
+        if (choix.val() !== manuel && precedente !== choix.val() && (precedente || retour)) {
           champs.agence.val(retour ? domiciliation.agence || "" : "");
           champs.rib.val(retour ? domiciliation.rib || "" : "");
         }
-        precedente = choix.val();
+        montrerSaisie();
       });
     } else {
-      champ("banque", client ? "Banque du tiré" : "Payé depuis", infos.banque, "text", !client);
+      champ("banque", client ? "Banque du tiré" : "Payé depuis " + infos.banque + " · nom à imprimer",
+        infos.banque, "text", !client && !!infos.rib);
     }
     champ("agence", client ? "Agence du tiré (facultative)" : "Agence", infos.agence,
       "text", !client && !!infos.rib && !!infos.agence);
     champ("rib", "RIB du tiré · 20 chiffres", infos.rib, "text", !client && !!infos.rib)
       .attr({inputmode: "numeric", maxlength: 30, dir: "ltr"});
+    let saisieManuelle = false;
+    function proposerSaisieManuelle() {
+      const rib = champs.rib.val(), agence = champs.agence.val();
+      bouton("Saisie manuelle pour cette impression", "aw-saisie-compte").appendTo(trouver("memoire"))
+        .on("click", function () {
+          saisieManuelle = !saisieManuelle;
+          if (!saisieManuelle) {
+            champs.banque.val(infos.banque);
+            champs.rib.val(rib);
+            champs.agence.val(agence);
+          }
+          champs.banque.prop("readOnly", !saisieManuelle);
+          champs.rib.prop("readOnly", !saisieManuelle);
+          champs.agence.prop("readOnly", !saisieManuelle && !!agence);
+          $(this).text(saisieManuelle ? "Reprendre les coordonnées du compte" : "Saisie manuelle pour cette impression");
+          invalider();
+        });
+    }
+    if (client) {
+      annulerLecture = lectureRib(zone, {...args, client: infos.client}, champs, lu => {
+        choisirBanque(lu.banque || "");
+        champs.agence.val(lu.agence || "");
+        champs.rib.val(lu.rib);
+        invalider();
+      });
+    } else if (infos.rib) {
+      proposerSaisieManuelle();
+    }
     if (!client && !infos.rib) {
       const zoneCompte = trouver("memoire");
       $("<p>").addClass("text-warning").text(`RIB absent ou invalide sur le compte ${infos.banque}. Saisissez-le pour ce tirage.`).appendTo(zoneCompte);
@@ -154,12 +260,14 @@
         bouton("Retenir sur le compte bancaire", "aw-retenir-compte").appendTo(zoneCompte)
           .on("click", () => frappe.call({
             method: API + "retenir_compte", freeze: true,
-            args: {...args, banque: infos.banque, rib: champs.rib.val(), agence: champs.agence.val()},
+            args: {...args, banque: champs.banque.val(), rib: champs.rib.val(), agence: champs.agence.val()},
             callback({message}) {
               if (!message) return;
+              champs.banque.prop("readOnly", true);
               champs.rib.val(champs.rib.val().replace(/[\s-]/g, "")).prop("readOnly", true);
               champs.agence.prop("readOnly", true);
               zoneCompte.empty().text("Coordonnées retenues sur le compte bancaire.");
+              proposerSaisieManuelle();
             },
           }));
       }
@@ -244,10 +352,16 @@
       trouver("resultat").prop("hidden", true);
     }
     function produire() {
+      annulerLecture?.();
       invalider();
       const demande = version;
       const donnees = {client: infos.client, lignes};
+      if (saisieManuelle) donnees.saisie_manuelle = true;
       for (const [nom, input] of Object.entries(champs)) donnees[nom] = input.val().trim();
+      if (!client && donnees.banque !== infos.banque) {
+        donnees.nom_banque_imprime = donnees.banque;
+        donnees.banque = infos.banque;
+      }
       frappe.call({
         method: API + "imprimer", freeze: true, args: {...args, donnees: JSON.stringify(donnees)},
         callback({message}) {

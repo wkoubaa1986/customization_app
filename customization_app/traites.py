@@ -6,12 +6,14 @@ import re
 
 import frappe
 from frappe.contacts.doctype.address.address import get_default_address
+from frappe.rate_limiter import rate_limit
 from frappe.utils import nowdate
 from frappe.utils.password import get_decrypted_password, set_encrypted_password
 
 from customization_app import caisse_depenses as depenses
 from customization_app import caisse_encaissement_dettes as encaissements
 from customization_app import traites_impression as impression
+from customization_app import traites_rib
 
 
 VENTES = ("Sales Order", "Sales Invoice")
@@ -142,6 +144,11 @@ def _emission(source):
     return source["nom"], [], source.get("banque")
 
 
+def _banques_clients():
+    reglage = frappe.get_cached_doc("Config Caisse").get("banques_traites_clients")
+    return (reglage or "").splitlines() or encaissements.banques()
+
+
 @frappe.whitelist(methods=["POST"])
 def preparer(source):
     source = _objet(source)
@@ -150,16 +157,13 @@ def preparer(source):
         adresse, _ = _adresse("Customer", client.name, vente.customer_address if vente else None)
         memoire = get_decrypted_password("Customer", client.name, CHAMP_CLIENT, raise_exception=False)
         compte = json.loads(memoire) if memoire else {"rib": "", "banque": ""}
-        # La liste de la caisse reste la référence tant qu'aucune liste d'impression n'est définie.
-        reglage = frappe.get_cached_doc("Config Caisse").get("banques_traites_clients")
-        banques = (reglage or "").splitlines() or encaissements.banques()
         # La caisse a déjà chargé les dettes. Sa proposition reste locale jusqu’au PDF.
         reste = _reste(vente) if vente else None
         echeance = str(vente.get("due_date") or vente.get("delivery_date") or "") if vente else ""
         lignes = [{"montant": round(reste, 3) if reste and reste > 0 else "",
                    "echeance": echeance if echeance >= nowdate() else ""}]
         infos = dict(tire=client.customer_name, beneficiaire=depenses.COMPANY, adresse=adresse,
-                     client=client.name, peut_retenir=client.has_permission("write"), banques=banques,
+                     client=client.name, peut_retenir=client.has_permission("write"), banques=_banques_clients(),
                      rib=compte["rib"], banque=compte["banque"], agence=compte.get("agence", ""))
     else:
         fournisseur, lignes, banque = _emission(source)
@@ -178,6 +182,14 @@ def _verifier_client(source, identifiant):
     if identifiant != client.name:
         frappe.throw("Le client a changé. Rouvrez la fenêtre.")
     return client
+
+
+@frappe.whitelist(methods=["POST"])
+@rate_limit(limit=30, seconds=60)
+def lire_rib(source, client, photo):
+    """La lecture propose des champs à vérifier. Seule l'action Retenir enregistre le RIB."""
+    _verifier_client(_objet(source), client)
+    return traites_rib.lire(photo, _banques_clients())
 
 
 def _domiciliation_client(banque, agence):
@@ -212,7 +224,7 @@ def retenir(source, client, rib, banque, agence=""):
 def retenir_compte(source, banque, rib, agence):
     """Complète une fiche sans RIB valide. Un autre tirage a pu la renseigner depuis."""
     _, _, choisie = _emission(_objet(source))
-    if banque != choisie:
+    if not isinstance(banque, str) or depenses.banque_societe(banque) != choisie:
         frappe.throw("La banque d’émission a changé. Rouvrez la fenêtre.")
     fiche = _compte_emission(choisie, verrouiller=True)
     if not fiche:
@@ -258,12 +270,26 @@ def imprimer(source, donnees):
                     frappe.throw("Le bénéficiaire a changé. Actualisez la liste.")
         fiche = _compte_emission(banque)
         rib = _rib_compte(fiche or {})
-        if rib and donnees.get("rib") != rib:
-            frappe.throw("Le RIB du compte d’émission a changé. Rouvrez la fenêtre.")
         agence = str(donnees.get("agence") or "").strip()
-        if rib and fiche.branch_code and agence != fiche.branch_code.strip():
-            frappe.throw("L’agence du compte d’émission a changé. Rouvrez la fenêtre.")
-        donnees["banque"] = f"{banque} {agence}".strip()
+        if donnees.get("saisie_manuelle") is True:
+            # La correction ne concerne que le papier. L'ordre conserve sa banque et son compte.
+            if rib:
+                try:
+                    code_banque = impression.decouper_rib(donnees.get("rib"))[0]
+                except ValueError as exc:
+                    frappe.throw(str(exc))
+                if code_banque != rib[:2]:
+                    frappe.throw("Le RIB saisi ne correspond pas à la banque choisie pour le règlement.")
+        else:
+            if rib and donnees.get("rib") != rib:
+                frappe.throw("Le RIB du compte d’émission a changé. Rouvrez la fenêtre.")
+            if rib and fiche.branch_code and agence != fiche.branch_code.strip():
+                frappe.throw("L’agence du compte d’émission a changé. Rouvrez la fenêtre.")
+        libelle = donnees.get("nom_banque_imprime", banque)
+        if (not isinstance(libelle, str) or len(libelle) > 140 or not libelle.isprintable()
+                or depenses.banque_societe(libelle) != banque):
+            frappe.throw("Le nom imprimé doit correspondre à la banque choisie pour le règlement.")
+        donnees["banque"] = f"{libelle} {agence}".strip()
     if source["type"] != "ordres":
         if not isinstance(lignes, list) or not all(isinstance(l, dict) for l in lignes):
             frappe.throw("Vérifiez les lignes de la série.")

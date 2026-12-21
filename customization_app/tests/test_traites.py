@@ -133,6 +133,24 @@ class TestTraites(unittest.TestCase):
                 self.preparer(dict(source, banque=banque))
         self.compte.save.assert_not_called()
 
+    def test_saisie_manuelle_papier_sans_changer_le_compte_ni_les_ordres(self):
+        for source in (FOURNISSEUR, ORDRES):
+            initial = self.preparer(source)
+            papier = dict(initial, saisie_manuelle=True, rib="99001000000000000262",
+                          nom_banque_imprime="Banque Zitouna", agence="Agence B")
+            if source == FOURNISSEUR:
+                papier["lignes"] = [EFFET]
+            for page in lire(self.imprimer(source, papier)):
+                self.assertIn("Banque Zitouna Agence B", page)
+                self.assertIn("0000000000002", page)
+            for changement in (dict(banque="BIAT"), dict(nom_banque_imprime="BIAT"), dict(rib="98001000000000000157"),
+                               dict(rib="99001000000000000263"), dict(saisie_manuelle="false")):
+                with self.assertRaises(frappe.ValidationError):
+                    self.imprimer(source, dict(papier, **changement))
+            self.assertEqual(self.preparer(source), initial)
+        self.compte.save.assert_not_called()
+        self.ecrire.assert_not_called()
+
     def test_retenir_compte_sous_droits_et_sans_ecraser(self):
         retenir = unwrap(T.retenir_compte)
         self.compte.bank_account_no = "000"
@@ -238,6 +256,27 @@ class TestTraites(unittest.TestCase):
         self.vente.outstanding_amount = 0
         self.vente.due_date = "2026-10-12"
         self.assertEqual(self.preparer(source)["lignes"], [dict(montant="", echeance="")])
+
+    def test_lecture_photo_seulement_pour_le_client_accessible(self):
+        lire = unwrap(T.lire_rib)
+        with patch.object(T.traites_rib, "lire", return_value={"rib": RIB}) as ia:
+            for source, client in [(CAISSE, "Autre"), (FOURNISSEUR, self.client.name), (ORDRES, "")]:
+                with self.assertRaises(frappe.ValidationError):
+                    lire(source, client, "test")
+            self.client.check_permission.side_effect = frappe.PermissionError
+            with self.assertRaises(frappe.PermissionError):
+                lire(CAISSE, self.client.name, "test")
+            self.client.check_permission.side_effect = None
+            self.roles.side_effect = frappe.PermissionError
+            with self.assertRaises(frappe.PermissionError):
+                lire(CLIENT, self.client.name, "test")
+            ia.assert_not_called()
+            self.roles.side_effect = None
+            for source in [CAISSE, CLIENT, dict(CLIENT, type="Sales Invoice")]:
+                self.assertEqual(lire(source, self.client.name, "test"), {"rib": RIB})
+                ia.assert_called_with("test", self.banques.return_value)
+        self.memoire.assert_not_called()
+        self.ecrire.assert_not_called()
 
     def test_banques_par_defaut_et_liste_personnalisee(self):
         self.assertEqual(self.preparer(CAISSE)["banques"], ["ATB", "BIAT"])

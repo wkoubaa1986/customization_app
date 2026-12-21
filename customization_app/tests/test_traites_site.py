@@ -11,6 +11,7 @@ import pymupdf
 
 from customization_app import traites as T
 from customization_app.tests.test_traites_impression import RIB
+from customization_app.tests.test_traites_rib import photo
 
 
 def temoins():
@@ -132,6 +133,30 @@ class TestSite(unittest.TestCase):
         self.assertTrue(unwrap(T.preparer)(source)["rib"] == RIB)
         frappe.db.rollback()
         self.assertTrue(unwrap(T.preparer)(source) == fiche)
+        self.assertEqual(temoins(), avant)
+
+    def test_lecture_simulee_et_correction_du_tirage_sans_ecriture(self):
+        source = dict(type="client", nom=self.client_avec_dette())
+        initial = unwrap(T.preparer)(source)
+        avant = temoins()
+        avec_ia = dict(lisible=True, rib=RIB, banque="BIAT", agence="Agence test")
+        with patch.object(T.traites_rib, "_extraire", return_value=avec_ia) as ia:
+            proposition = unwrap(T.lire_rib)(source, initial["client"], photo())
+        ia.assert_called_once()
+        self.assertEqual(proposition, dict(rib=RIB, banque="BIAT", agence="Agence test"))
+        tirage = dict(initial, **proposition, lieu="Tunis", adresse="", tire="Client test",
+                      lignes=[dict(montant="3329.664", echeance="2027-01-21")])
+        rendu = unwrap(T.imprimer)(source, tirage)
+        with pymupdf.open(stream=b64decode(rendu["pdf"]), filetype="pdf") as doc:
+            self.assertIn("BIAT Agence test", doc[0].get_text())
+        self.assertTrue(unwrap(T.preparer)(source) == initial)
+
+        source = dict(type="fournisseur", nom="", banque="BIAT")
+        compte = unwrap(T.preparer)(source)
+        donnees = dict(compte, saisie_manuelle=True, agence="Agence test", beneficiaire="Fournisseur test",
+                       lignes=tirage["lignes"])
+        self.verifier_pdf(source, donnees, 1)
+        self.assertTrue(unwrap(T.preparer)(source) == compte)
         self.assertEqual(temoins(), avant)
 
 
