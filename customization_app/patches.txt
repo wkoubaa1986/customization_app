@@ -300,3 +300,5 @@ customization_app.patches.familles_machines_entretien
 customization_app.patches.rattraper_reponses_entretien
 # « Relances faites par » ne cache plus le client à ceux qui ne « voient » pas cet employé.
 customization_app.patches.client_relance_par_visible
+# Caisse de Jamel Aloui du 18/12/2026 (CLO-2570) : remise de 41 DT saisie sur le mauvais jour, défaite ; le comptage se collecte à 0.
+customization_app.patches.caisse_jamel_remise_18_12_corrigee
