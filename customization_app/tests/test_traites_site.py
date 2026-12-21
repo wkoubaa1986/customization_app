@@ -31,7 +31,7 @@ class TestSite(unittest.TestCase):
         donnees["adresse"] = ""
         donnees["rib"] = donnees["rib"] or RIB
         avant = temoins()
-        for papier, dimensions in (("traite", (175, 115)), ("a4", (297, 210))):
+        for papier, dimensions in (("traite", (175, 115)), ("a4", (297, 210)), ("vertical", (210, 297))):
             rendu = unwrap(T.imprimer)(source, dict(donnees, format_papier=papier))
             self.assertEqual((rendu["largeur_mm"], rendu["hauteur_mm"]), dimensions)
             with pymupdf.open(stream=b64decode(rendu["pdf"]), filetype="pdf") as doc:

@@ -107,6 +107,8 @@ class TestTraites(unittest.TestCase):
         donnees = dict(CHAMPS, client=self.client.name, lignes=[EFFET])
         res = self.imprimer(CAISSE, dict(donnees, format_papier="a4"))
         self.assertEqual((res["largeur_mm"], res["hauteur_mm"]), (297, 210))
+        res = self.imprimer(CAISSE, dict(donnees, format_papier="vertical"))
+        self.assertEqual((res["largeur_mm"], res["hauteur_mm"]), (210, 297))
         for faux in ("a5", None, ["a4"]):
             with self.subTest(papier=faux), self.assertRaisesRegex(frappe.ValidationError, "format A4"):
                 self.imprimer(CAISSE, dict(donnees, format_papier=faux))

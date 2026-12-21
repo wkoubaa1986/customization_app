@@ -3,7 +3,23 @@
   const API = "customization_app.traites.";
   const ROLES = ["System Manager", "Accounts Manager", "Accounts User", "Sales Manager", "Sales User"];
   const CLE_PAPIER = "aw.traites.format_papier";
-  const CLES_CALAGE = {a4: "aw.traites.decalage.mm.a4-paysage", traite: "aw.traites.decalage.mm.175x115"};
+  const PAPIERS = {
+    vertical: {
+      largeur: 210, hauteur: 297, calage: "aw.traites.decalage.mm.a4-portrait",
+      titre: "A4 portrait · insertion verticale",
+      conseil: "Glissez la traite à droite du bac, face à imprimer vers le haut, côté des deux montants en premier.",
+    },
+    a4: {
+      largeur: 297, hauteur: 210, calage: "aw.traites.decalage.mm.a4-paysage",
+      titre: "A4 paysage · traite en haut à droite",
+      conseil: "Sur un essai A4 blanc, superposez la traite en alignant les bords supérieur et droit.",
+    },
+    traite: {
+      largeur: 175, hauteur: 115, calage: "aw.traites.decalage.mm.175x115",
+      titre: "Format personnalisé · 175 × 115 mm paysage",
+      conseil: "Faites un essai sur papier blanc au format de la traite.",
+    },
+  };
   const dt = montant => Number(montant).toLocaleString("fr-FR", {minimumFractionDigits: 3, maximumFractionDigits: 3}) + " DT";
   const millimes = lignes => lignes.reduce((s, l) => s + Math.round(1000 * Number(l.montant || 0)), 0);
   const bouton = (texte, classe) => $('<button type="button" class="btn btn-sm btn-default">').addClass(classe).text(texte);
@@ -130,10 +146,15 @@
         .aw-traites .aw-ligne label {flex:1 1 105px;min-width:0}
         .aw-traites summary {cursor:pointer;font-weight:600;margin:12px 0 6px}
         .aw-traites .aw-papier {appearance:auto;cursor:pointer;margin-top:3px}
+        .aw-traites .aw-pdf {scroll-margin-top:84px}
         .aw-traites .aw-position {display:flex;align-items:center;gap:12px;margin:12px 0}
         .aw-traites .aw-feuille {flex:none;width:84px;aspect-ratio:297 / 210;border:1px solid #8794a0;background:#fff}
         .aw-traites .aw-feuille::after {content:"";display:block;width:58.92%;height:54.76%;margin-left:auto;
           background:#d5eeff;border:1px solid #2079ad}
+        .aw-traites .aw-feuille.aw-vertical {width:44px;aspect-ratio:210 / 297;position:relative}
+        .aw-traites .aw-feuille.aw-vertical::before {content:"PDF";position:absolute;bottom:2px;right:5px;
+          color:#465767;font-size:10px;font-weight:600}
+        .aw-traites .aw-feuille.aw-vertical::after {width:54.76%;height:58.92%;margin-left:0;border-top-width:3px}
         .aw-traites .aw-apercu {position:relative;aspect-ratio:175 / 115;overflow:hidden;background:white;
           margin-top:5px;outline:1px solid var(--border-color)}
         .aw-traites .aw-apercu img {position:absolute;top:0;left:0;width:100%;height:100%;max-height:none}
@@ -153,15 +174,13 @@
         <div class="aw-memoire"></div>
         <div class="aw-echeances"></div>
         <div class="aw-ligne aw-actions"><strong class="aw-total" aria-live="polite"></strong></div>
-        <label>Papier réglé sur l’imprimante
-          <select class="form-control aw-papier" data-champ="format_papier">
-            <option value="a4">A4 paysage · traite en haut à droite</option>
-            <option value="traite">Format personnalisé · 175 × 115 mm</option>
-          </select>
-        </label>
-        <details><summary>Alignement et fond d’essai</summary>
+        <details><summary>Impression · <span class="aw-mode"></span></summary>
+          <label>Papier réglé sur l’imprimante
+            <select class="form-control aw-papier" data-champ="format_papier"></select>
+          </label>
           <div class="aw-grille aw-reglages"></div>
-          <p class="text-muted">Décalages conservés par format sur ce poste. Une valeur négative déplace vers la gauche ou le haut.</p>
+          <p class="text-muted">Corrigez dans le sens de lecture de la traite. Une valeur négative déplace vers la gauche ou le haut.
+            Les réglages sont conservés par format sur ce poste.</p>
           <label>Scan de la traite recadré aux quatre bords (PNG ou JPEG, local uniquement)
             <input type="file" class="aw-scan" accept="image/png,image/jpeg">
           </label>
@@ -174,7 +193,7 @@
           </div>
           <div class="aw-position">
             <div class="aw-feuille" aria-hidden="true"></div>
-            <div><strong class="aw-format"></strong> en paysage, à taille réelle (100 %), sans ajustement.
+            <div><strong class="aw-format"></strong> · Taille réelle (100 %), sans ajustement.
               <span class="aw-essai"></span></div>
           </div>
           <div class="small text-muted">Aperçu de la traite · 175 × 115 mm · Le fond ne s’imprime pas.</div>
@@ -347,12 +366,16 @@
         rendre();
       });
     }
-    let papier = "a4";
+    let papier = "vertical";
     const calages = {};
-    try {
-      if (localStorage.getItem(CLE_PAPIER) === "traite") papier = "traite";
-      for (const [format, cle] of Object.entries(CLES_CALAGE)) calages[format] = JSON.parse(localStorage.getItem(cle) || "null");
-    } catch (_) { /* navigateur privé */ }
+    for (const [format, reglage] of Object.entries(PAPIERS)) {
+      $("<option>").val(format).text(reglage.titre).appendTo(trouver("papier"));
+      try {
+        if (localStorage.getItem(CLE_PAPIER) === format) papier = format;
+        calages[format] = JSON.parse(localStorage.getItem(reglage.calage) || "null");
+      } catch (_) { /* stockage indisponible ou réglage illisible */ }
+    }
+    trouver("mode").text(PAPIERS[papier].titre);
     for (const [axe, label] of [["x", "Droite (mm)"], ["y", "Bas (mm)"]]) {
       champ(axe, label, Number(calages[papier]?.[axe]) || 0, "number", false, trouver("reglages"))
         .attr({min: -20, max: 20, step: 0.1});
@@ -360,6 +383,7 @@
     champs.format_papier = trouver("papier").val(papier).on("change", function () {
       calages[papier] = {x: champs.x.val(), y: champs.y.val()};
       papier = $(this).val();
+      trouver("mode").text(PAPIERS[papier].titre);
       for (const axe of ["x", "y"]) champs[axe].val(Number(calages[papier]?.[axe]) || 0);
     });
     trouver("fond").on("load", function () {
@@ -401,27 +425,26 @@
         callback({message}) {
           if (!message || demande !== version) return;
           const {x, y, format_papier} = donnees;
-          const a4 = format_papier === "a4";
-          if (message.largeur_mm !== (a4 ? 297 : 175) || message.hauteur_mm !== (a4 ? 210 : 115)) {
+          const reglage = PAPIERS[format_papier];
+          if (message.largeur_mm !== reglage.largeur || message.hauteur_mm !== reglage.hauteur) {
             return frappe.msgprint(__("Le format du PDF ne correspond pas au papier choisi. Actualisez la page."));
           }
           try {
             localStorage.setItem(CLE_PAPIER, format_papier);
-            localStorage.setItem(CLES_CALAGE[format_papier], JSON.stringify({x, y}));
+            localStorage.setItem(reglage.calage, JSON.stringify({x, y}));
           } catch (_) { /* navigateur privé */ }
           const pdf = Uint8Array.from(atob(message.pdf), c => c.charCodeAt(0));
           lien = URL.createObjectURL(new Blob([pdf], {type: "application/pdf"}));
           trouver("pdf").attr("href", lien);
-          trouver("format").text(a4 ? "A4 (297 × 210 mm)" : "175 × 115 mm");
-          trouver("feuille").prop("hidden", !a4);
-          trouver("essai").text(a4
-            ? "Sur un essai A4 blanc, superposez la traite en alignant les bords supérieur et droit."
-            : "Faites un essai sur papier blanc au format de la traite.");
+          trouver("format").text(reglage.titre);
+          trouver("feuille").prop("hidden", format_papier === "traite").toggleClass("aw-vertical", format_papier === "vertical");
+          trouver("essai").text(reglage.conseil);
           const choix = trouver("select");
           lignes.forEach((l, i) => $("<option>").val(i).text(`Page ${i + 1} · ${l.numero ? "n° " + l.numero + " · " : ""}${dt(l.montant)}`).appendTo(choix));
           choix.on("change", () => trouver("page").attr("src", "data:image/png;base64," + message.apercus[choix.val()]));
           choix.trigger("change");
-          trouver("resultat").prop("hidden", false)[0].scrollIntoView({block: "nearest"});
+          trouver("resultat").prop("hidden", false);
+          trouver("pdf")[0].scrollIntoView({block: "start"});
         },
       });
     }

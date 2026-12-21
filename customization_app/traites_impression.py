@@ -1,4 +1,4 @@
-"""Une traite de 175 × 115 mm par page, sur mesure ou en haut à droite d’un A4 paysage."""
+"""Une traite de 175 × 115 mm par page, sur mesure ou sur A4 à taille réelle."""
 
 from datetime import date
 from decimal import Decimal
@@ -69,7 +69,9 @@ def dimensions_papier(donnees):
         return LARGEUR_MM, HAUTEUR_MM
     if papier == "a4":
         return 297, 210
-    raise ValueError("Choisissez le format A4 paysage ou le format de la traite.")
+    if papier == "vertical":
+        return 210, 297
+    raise ValueError("Choisissez le format A4 portrait, A4 paysage ou le format de la traite.")
 
 
 def _case(page, zone, origine, boite, texte, gras=False):
@@ -140,6 +142,13 @@ def _remplir(page, zone, origine, donnees, ligne, rib):
     poser((118.3, 69, 170.9, 78.8, 10), champ("banque"))
 
 
+def _exporter(document):
+    document.xref_set_key(document.pdf_catalog(), "ViewerPreferences",
+                          "<< /PrintScaling /None /PickTrayByPDFSize true >>")
+    document.subset_fonts()
+    return document.tobytes(garbage=4, deflate=True)
+
+
 def generer(donnees, lignes):
     """PDF à taille réelle et aperçus transparents limités au préimprimé."""
     if not isinstance(lignes, list) or not 1 <= len(lignes) <= MAX_PAGES:
@@ -147,18 +156,26 @@ def generer(donnees, lignes):
     origine = (_decalage(donnees.get("x", 0)), _decalage(donnees.get("y", 0)))
     rib = decouper_rib(donnees.get("rib"))
     largeur, hauteur = dimensions_papier(donnees)
-    # En A4, le bord droit et le haut de la traite coïncident avec ceux de la page.
-    # La zone borne aussi les corrections d’alignement, même si la page est plus grande.
-    zone = pdf.Rect(largeur - LARGEUR_MM, 0, largeur, HAUTEUR_MM) * MM
+    vertical = donnees.get("format_papier") == "vertical"
+    # Les corrections et l’aperçu restent dans le sens de lecture de la traite.
+    # En paysage A4 uniquement, la traite est calée sur le bord droit du PDF.
+    fond_x, fond_y = (LARGEUR_MM, HAUTEUR_MM) if vertical else (largeur, hauteur)
+    zone = pdf.Rect(fond_x - LARGEUR_MM, 0, fond_x, HAUTEUR_MM) * MM
     apercus = []
     with pdf.open() as document:
-        document.xref_set_key(document.pdf_catalog(), "ViewerPreferences",
-                              "<< /PrintScaling /None /PickTrayByPDFSize true >>")
         for ligne in lignes:
             if not isinstance(ligne, dict):
                 raise ValueError("Chaque traite doit avoir un montant et une échéance.")
-            page = document.new_page(width=largeur * MM, height=hauteur * MM)
+            page = document.new_page(width=fond_x * MM, height=fond_y * MM)
             _remplir(page, zone, origine, donnees, ligne, rib)
             apercus.append(page.get_pixmap(clip=zone, dpi=150, alpha=True).tobytes("png"))
-        document.subset_fonts()
-        return document.tobytes(garbage=4, deflate=True), apercus
+        if not vertical:
+            return _exporter(document), apercus
+        # Le bord des montants entre en premier. Le coin supérieur droit du
+        # formulaire devient le coin supérieur gauche de l’A4 portrait.
+        cible = pdf.Rect(0, 0, HAUTEUR_MM, LARGEUR_MM) * MM
+        with pdf.open() as portrait:
+            for i in range(len(document)):
+                page = portrait.new_page(width=largeur * MM, height=hauteur * MM)
+                page.show_pdf_page(cible, document, i, rotate=90)
+            return _exporter(portrait), apercus

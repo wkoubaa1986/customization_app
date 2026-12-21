@@ -93,8 +93,8 @@ function call({method, args, callback}) {
   }
   assert.equal(action, "imprimer");
   dernier = JSON.parse(args.donnees);
-  const a4 = dernier.format_papier === "a4";
-  const message = {pdf: btoa("%PDF-test"), largeur_mm: a4 ? 297 : 175, hauteur_mm: a4 ? 210 : 115,
+  const [largeur_mm, hauteur_mm] = {a4: [297, 210], traite: [175, 115], vertical: [210, 297]}[dernier.format_papier];
+  const message = {pdf: btoa("%PDF-test"), largeur_mm, hauteur_mm,
     apercus: dernier.lignes.map((_, i) => btoa("page" + i))};
   if (attente) attente = modif => callback({message: {...message, ...modif}});
   else callback({message});
@@ -310,11 +310,23 @@ function verifierPapier() {
   const choisir = papier => trouver(".aw-papier").val(papier).trigger("change");
   stockage.set("aw.traites.decalage.mm.175x115", '{"x":"2","y":"0"}');
   client("Sales Order")();
-  assert.equal(trouver(".aw-papier").val(), "a4");
+  assert.equal(trouver(".aw-papier").val(), "vertical");
+  assert.match(trouver(".aw-mode").text(), /A4 portrait/);
+  x().val("0.5").trigger("input");
+  dialogue.primary_action();
+  assert.equal(dernier.format_papier, "vertical");
+  assert.match(trouver(".aw-essai").text(), /montants en premier/);
+  assert(trouver(".aw-feuille").hasClass("aw-vertical"));
+  dialogue.hide();
+  client("Sales Order")();
+  assert.equal(trouver(".aw-papier").val(), "vertical");
+  assert.equal(x().val(), "0.5");
+  choisir("a4");
   assert.equal(x().val(), "0");
   x().val("-1").trigger("input");
   dialogue.primary_action();
   assert.equal(dernier.format_papier, "a4");
+  assert(!trouver(".aw-feuille").hasClass("aw-vertical"));
   assert.equal(trouver(".aw-feuille").prop("hidden"), false);
   assert.match(trouver(".aw-essai").text(), /supérieur et droit/);
   choisir("traite");
@@ -323,7 +335,7 @@ function verifierPapier() {
   x().val("3").trigger("input");
   dialogue.primary_action();
   assert.equal(dernier.format_papier, "traite");
-  assert.equal(trouver(".aw-format").text(), "175 × 115 mm");
+  assert.match(trouver(".aw-format").text(), /175 × 115 mm/);
   assert.equal(trouver(".aw-feuille").prop("hidden"), true);
   dialogue.hide();
 
@@ -387,9 +399,9 @@ async function verifier() {
     assert.equal(fond.prop("hidden"), false);
     assert.equal(trouver(".aw-avis-scan").text(), "");
     dialogue.primary_action();
-    assert.equal(trouver(".aw-format").text(), "A4 (297 × 210 mm)");
+    assert.match(trouver(".aw-format").text(), /A4 paysage/);
     assert.equal(dernier.format_papier, "a4");
-    assert.match(trouver(".aw-resultat").text(), /paysage, à taille réelle \(100 %\)/);
+    assert.match(trouver(".aw-resultat").text(), /Taille réelle \(100 %\)/);
     assert.equal(dernier.banque, "BIAT");
     assert.equal(dernier.agence, "Agence B");
     assert.equal(dernier.rib, "99001000000000000165");
@@ -402,6 +414,7 @@ async function verifier() {
     assert.match(trouver(".aw-pdf").attr("href"), /^blob:/);
     assert.equal(stockage.get("aw.traites.format_papier"), "a4");
     assert.equal(stockage.get("aw.traites.decalage.mm.a4-paysage"), '{"x":"-1.5","y":"0"}');
+    assert.equal(stockage.get("aw.traites.decalage.mm.a4-portrait"), '{"x":"0.5","y":"0"}');
     assert.equal(stockage.get("aw.traites.decalage.mm.175x115"), '{"x":"3","y":"0"}');
     assert.equal(dernier.fond, undefined);
     trouver(".aw-retirer").last().trigger("click");

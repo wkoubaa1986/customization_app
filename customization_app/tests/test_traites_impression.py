@@ -111,6 +111,30 @@ class TestImpression(unittest.TestCase):
                 self.assertEqual((image.width, image.height), (1034, 680))
                 self.assertEqual(image.samples, page.get_pixmap(clip=zone, dpi=150, alpha=True).samples)
 
+    def test_insertion_verticale_bord_des_montants_en_premier(self):
+        donnees = dict(CHAMPS, x=-1.5, y=2, tire="Société d’essai & Fils")
+        lignes = [EFFET, dict(EFFET, montant="1.001")]
+        natif, images = impr.generer(donnees, lignes)
+        portrait, apercus = impr.generer(dict(donnees, format_papier="vertical"), lignes)
+        self.assertEqual(apercus, images)
+        zone = pymupdf.Rect(0, 0, 115, 175) * impr.MM
+        with pymupdf.open(stream=natif, filetype="pdf") as modele, pymupdf.open(stream=portrait, filetype="pdf") as doc:
+            self.assertEqual(len(doc), len(lignes))
+            self.assertEqual(doc.xref_get_key(doc.pdf_catalog(), "ViewerPreferences/PrintScaling"), ("name", "/None"))
+            for i, page in enumerate(doc):
+                self.assertAlmostEqual(page.rect.width / impr.MM, 210, places=3)
+                self.assertAlmostEqual(page.rect.height / impr.MM, 297, places=3)
+                self.assertEqual(page.rotation, 0)
+                self.assertFalse(page.get_images())
+                self.assertFalse(page.get_drawings())
+                avant, apres = modele[i].get_text("words"), page.get_text("words")
+                self.assertEqual([m[4] for m in avant], [m[4] for m in apres])
+                for a, b in zip(avant, apres):
+                    self.assertTrue(zone.contains(pymupdf.Rect(b[:4])))
+                    attendu = (a[1], 175 * impr.MM - a[2], a[3], 175 * impr.MM - a[0])
+                    for mesure, cible in zip(b[:4], attendu):
+                        self.assertAlmostEqual(mesure / impr.MM, cible / impr.MM, places=3)
+
     def test_fleches_preimprimees_libres(self):
         _, images = impr.generer(dict(CHAMPS, beneficiaire="FOURNISSEUR FICTIF"), [EFFET])
         image = pymupdf.Pixmap(images[0])
@@ -143,7 +167,7 @@ class TestImpression(unittest.TestCase):
                 impr.generer(dict(CHAMPS, **modif), [EFFET])
 
     def test_decalage_hors_du_carnet_refuse(self):
-        for papier in ("traite", "a4"):
+        for papier in ("traite", "a4", "vertical"):
             for modif in (dict(x=-10), dict(x=10), dict(y=-15)):
                 with self.subTest(papier=papier, modif=modif), self.assertRaisesRegex(ValueError, "sortirait"):
                     impr.generer(dict(CHAMPS, format_papier=papier, **modif), [EFFET])
