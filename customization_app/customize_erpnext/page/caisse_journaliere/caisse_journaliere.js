@@ -1231,6 +1231,12 @@ function rcj_encaissement_dettes(rapport) {
     },
   });
 
+  // Le Link du dialogue n'a pas de document. Comparer à l'identifiant déjà
+  // validé pour que le change natif puis le blur suivant l'autocomplétion
+  // ne relancent pas charger() au premier clic sur le mode de paiement.
+  const champClient = d.fields_dict.client;
+  champClient.get_model_value = () => champClient.value;
+
   function selection() {
     const cochees = [];
     d.fields_dict.liste.$wrapper.find("input.rcj-dette:checked").each(function () {
