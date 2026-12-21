@@ -48,6 +48,31 @@ def clients_geres() -> set:
     return set(frappe.get_all("Customer", filters={CHAMP: 1}, pluck="name"))
 
 
+def permission_query_conditions_client(user=None):
+    """Hook : le compte partenaire ne LISTE que ses clients (décision du 21/12/2026 : « tous les clients
+    doivent être vus par mes employés, à l'exception d'Economiq, un partenaire »).
+
+    Sa fiche client ne s'ouvre déjà que pour les siens (rôle « Partenaire » en « si propriétaire », plus les
+    partages posés par la tâche). Mais le rôle « Employé » lui donnait la liste entière — noms et téléphones —
+    dans /app/customer et dans le choix du client d'une commande. Il liste désormais : les clients qu'il a
+    créés, ceux marqués « Partenaire », ceux qu'on lui a partagés (une tâche qui lui est affectée partage le
+    client) et ceux pour lesquels il a déjà saisi une commande. Personne d'autre n'est concerné."""
+    user = user or frappe.session.user
+    if user != PARTNER_USER:
+        return ""
+    u = frappe.db.escape(user)
+    conditions = [
+        f"`tabCustomer`.`owner` = {u}",
+        "`tabCustomer`.`name` in (select `share_name` from `tabDocShare`"
+        f" where `share_doctype` = 'Customer' and `user` = {u} and `read` = 1)",
+        f"`tabCustomer`.`name` in (select `customer` from `tabSales Order` where `owner` = {u} and `docstatus` < 2)",
+    ]
+    employe = employe_partenaire(user)
+    if employe and champs_presents():
+        conditions.append(f"`tabCustomer`.`{CHAMP_PARTENAIRE}` = {frappe.db.escape(employe)}")
+    return "(" + " or ".join(conditions) + ")"
+
+
 def customer_before_insert(doc, method=None):
     """Hook : une fiche créée par le compte partenaire est à lui dès la naissance."""
     if frappe.session.user == PARTNER_USER and champs_presents():

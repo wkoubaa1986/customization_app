@@ -160,6 +160,8 @@ permission_query_conditions = {
     "Tache de travail": "customization_app.sous_traitant.permission_query_conditions_tache",
     "Verification Stock": "customization_app.sous_traitant.permission_query_conditions_verification",
     "Cloture Caisse": "customization_app.sous_traitant.permission_query_conditions_cloture_caisse",
+    # Le compte partenaire (Economiq) ne liste que ses clients ; les employés les voient tous (21/12/2026).
+    "Customer": "customization_app.partenaire_clients.permission_query_conditions_client",
     # Paie (24/11/2026) : chacun ne lit QUE sa fiche validée ; « Responsable paie » voit tout (paie.py). Les
     # User Permission sur Employee (posées pour les tâches) n'ouvrent plus la paie d'un collègue.
     "Salary Slip": "customization_app.paie.pqc_fiche",
