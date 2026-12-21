@@ -8,7 +8,7 @@ const window = domino.createWindow("<!doctype html><body></body>", "http://local
 const $ = require("../../../frappe/node_modules/jquery")(window);
 // Domino ne simule ni la sélection native du navigateur ni le défilement.
 $.valHooks.select = {
-  get: el => el.choix ?? el.querySelector("option")?.value,
+  get: el => el.choix ?? el.querySelector("option[selected]")?.value ?? el.querySelector("option")?.value,
   set: (el, valeur) => (el.choix = valeur),
 };
 window.HTMLElement.prototype.scrollIntoView = () => {};
@@ -211,13 +211,32 @@ function verifierDettes() {
   dialogue.hide();
 
   caisse(".rcj-dette").eq(1).prop("checked", true).trigger("change");
-  caisse(".rcj-p-mode").val("Traite bancaire").trigger("change");
+  const mode = caisse(".rcj-p-mode"), montant = caisse(".rcj-p-montant");
+  const nbAppels = appels.length;
+  mode.val("Carte de crédit").trigger("change");
+  assert(caisse(".rcj-p-mode")[0] === mode[0], "Le menu actif doit rester en place");
+  assert(caisse(".rcj-p-montant")[0] === montant[0]);
+  assert.equal(caisse(".rcj-p-numero").attr("placeholder"), "N° ticket TPE");
+  assert.equal(caisse(".rcj-p-banque").length, 0);
+  assert.match(caisse(".rcj-p-photo").parent().text(), /facultative/);
+  mode.val("Virement").trigger("change");
+  assert.equal(caisse(".rcj-p-numero").attr("placeholder"), "Réf. virement");
+  assert.equal(caisse(".rcj-p-banque").length, 1);
+  mode.val("Espèces").trigger("change");
+  assert.equal(caisse(".rcj-p-numero, .rcj-p-banque, .rcj-p-photo, .rcj-p-echeance").length, 0);
+  mode.val("Traite bancaire").trigger("change");
+  assert.equal(appels.length, nbAppels);
+  assert.match(caisse(".rcj-p-photo").parent().text(), /requise/);
   caisse(".rcj-p-echeance").val("2027-01-05").trigger("change");
   ouvrir("25.002", "2027-01-05"); // Le total prérempli en espèces n’est pas une saisie.
   dialogue.hide();
   caisse(".rcj-p-montant").val("15.123").trigger("input");
   caisse(".rcj-p-numero").val("000123").trigger("input");
   caisse(".rcj-p-banque").val("Banque test").trigger("change");
+  mode.val("Espèces").trigger("change");
+  assert.equal(caisse(".rcj-p-echeance").length, 0);
+  mode.val("Traite bancaire").trigger("change");
+  assert.equal(montant.val(), "15.123");
   ouvrir("15.123", "2027-01-05");
   trouver(".aw-echeances input[type=number]").val("10").trigger("input");
   trouver(".aw-ajout").trigger("click");
@@ -259,7 +278,13 @@ function verifierDettes() {
     n_piece: "000123", banque: "Banque test", photo: null, photo_nom: null}]);
 
   caisse(".rcj-p-ajouter").trigger("click");
-  caisse(".rcj-p-mode").last().val("Traite bancaire").trigger("change");
+  const premierePiece = caisse(".rcj-p-numero").first();
+  const secondMode = caisse(".rcj-p-mode").last();
+  assert.equal(caisse(".rcj-p-numero").last().attr("placeholder"), "7 chiffres");
+  secondMode.val("Traite bancaire").trigger("change");
+  assert(caisse(".rcj-p-numero")[0] === premierePiece[0]);
+  assert.equal(premierePiece.val(), "000123");
+  assert.equal(caisse(".rcj-dette:checked").attr("data-pe"), "P1");
   caisse(".rcj-p-montant").last().val("9.879").trigger("input");
   caisse(".rcj-p-echeance").last().val("2027-02-05").trigger("change");
   ouvrir("15.123", "2027-01-05");

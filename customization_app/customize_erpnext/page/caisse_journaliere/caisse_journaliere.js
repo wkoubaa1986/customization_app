@@ -1335,56 +1335,70 @@ function rcj_encaissement_dettes(rapport) {
     });
   }
 
-  // Les lignes de paiement : mode, montant, n° de pièce, banque, photo PAR PIÈCE
-  // (caméra du téléphone ou fichier — obligatoire pour chèque et traite).
+  function ligne_de(el) {
+    return etat.paiements[parseInt($(el).closest("tr").attr("data-i"), 10)];
+  }
+
+  function options_banque(banque) {
+    return ["", ...etat.banques].map((x) =>
+      `<option ${x === banque ? "selected" : ""}>${frappe.utils.escape_html(x)}</option>`).join("");
+  }
+
+  // Garder le sélecteur actif, le montant et les autres lignes en place pendant le choix.
+  function maj_champs_mode($ligne, p) {
+    const piece = p.mode !== "Espèces";
+    const esc = frappe.utils.escape_html;
+    $ligne.find(".rcj-p-date").html(p.mode === "Traite bancaire" ? `
+      <label class="small" style="display:block;margin:4px 0 0">${__("Échéance pour l’impression")}
+        <input type="date" class="form-control input-sm rcj-p-echeance" value="${esc(p.echeance || "")}">
+      </label>` : "");
+    $ligne.find(".rcj-p-piece").html(piece ? `
+      <input type="text" autocomplete="off" class="form-control input-sm rcj-p-numero"
+             placeholder="${esc(PLACEHOLDER[p.mode] || "")}" value="${esc(p.n_piece || "")}">` : "—");
+    $ligne.find(".rcj-p-etablissement").html(piece && p.mode !== "Carte de crédit" ? `
+      <select class="form-control input-sm rcj-p-banque">${options_banque(p.banque)}</select>` : "—");
+    $ligne.find(".rcj-p-justificatif").html(piece ? `
+      <button type="button" class="btn btn-default btn-xs rcj-p-photo">📷</button>
+      <span class="text-muted" style="font-size:11px">${p.photo
+        ? `<a href="#" class="rcj-p-voir">✓ ${esc(p.photo_nom || "photo")}</a>`
+        : (PAPIER.includes(p.mode) ? __("requise") : __("facultative"))}</span>
+      <input type="file" accept="image/*,application/pdf" style="display:none">` : "—");
+  }
+
   function render_paiements() {
     const $z = d.fields_dict.paiements_zone.$wrapper;
-    const opts_banque = (b) => [""].concat(etat.banques).map((x) =>
-      `<option ${x === b ? "selected" : ""}>${frappe.utils.escape_html(x)}</option>`).join("");
-    const lignes = etat.paiements.map((p, i) => {
-      const piece = p.mode !== "Espèces";
-      return `
+    const lignes = etat.paiements.map((p, i) => `
       <tr data-i="${i}">
         <td><select class="form-control input-sm rcj-p-mode">${MODES.map((m) =>
           `<option ${m === p.mode ? "selected" : ""}>${m}</option>`).join("")}</select>
-          ${p.mode === "Traite bancaire" ? `<label class="small">${__("Échéance pour l’impression")}
-            <input type="date" class="form-control input-sm rcj-p-echeance"
-                   value="${frappe.utils.escape_html(p.echeance || "")}"></label>` : ""}</td>
+          <div class="rcj-p-date"></div></td>
         <td><input type="number" step="0.001" min="0" class="form-control input-sm rcj-p-montant"
                    value="${p.montant || ""}"></td>
-        <td>${piece ? `<input type="text" autocomplete="off" class="form-control input-sm rcj-p-numero"
-                   placeholder="${PLACEHOLDER[p.mode] || ""}"
-                   value="${frappe.utils.escape_html(p.n_piece || "")}">` : "—"}</td>
-        <td>${piece && p.mode !== "Carte de crédit" ? `<select class="form-control input-sm rcj-p-banque">${
-                   opts_banque(p.banque)}</select>` : "—"}</td>
-        <td style="white-space:nowrap">${piece ? `
-          <button type="button" class="btn btn-default btn-xs rcj-p-photo">📷</button>
-          <span class="text-muted" style="font-size:11px">${p.photo
-            ? `<a href="#" class="rcj-p-voir">✓ ${
-                frappe.utils.escape_html(p.photo_nom || "photo")}</a>`
-            : (PAPIER.includes(p.mode) ? __("requise") : __("facultative"))}</span>
-          <input type="file" accept="image/*,application/pdf" style="display:none">` : "—"}</td>
+        <td class="rcj-p-piece"></td>
+        <td class="rcj-p-etablissement"></td>
+        <td class="rcj-p-justificatif" style="overflow-wrap:anywhere"></td>
         <td><button type="button" class="btn btn-default btn-xs rcj-p-suppr">✕</button></td>
-      </tr>`;
-    }).join("");
+      </tr>`).join("");
     $z.html(`
       <div style="overflow-x:auto">
-      <table class="table table-bordered" style="font-size:12px;margin:4px 0 6px">
-        <thead><tr><th style="min-width:130px">${__("Mode")}</th>
-                   <th style="min-width:110px;text-align:right">${__("Montant")}</th>
-                   <th style="min-width:120px">${__("N° pièce")}</th>
-                   <th style="min-width:130px">${__("Banque")}</th>
-                   <th>${__("Photo")}</th><th></th></tr></thead>
+      <table class="table table-bordered" style="table-layout:fixed;min-width:710px;font-size:12px;margin:4px 0 6px">
+        <thead><tr><th style="width:160px">${__("Mode")}</th>
+                   <th style="width:17%;text-align:right">${__("Montant")}</th>
+                   <th style="width:18%">${__("N° pièce")}</th>
+                   <th>${__("Banque")}</th>
+                   <th style="width:124px">${__("Photo")}</th><th style="width:48px"></th></tr></thead>
         <tbody>${lignes}</tbody>
       </table></div>
       <button type="button" class="btn btn-default btn-sm rcj-p-ajouter">＋ ${
         __("Ajouter un paiement")}</button>
       <span class="rcj-p-total text-muted" style="margin-left:12px"></span>`);
 
-    const ligne_de = (el) => etat.paiements[parseInt($(el).closest("tr").attr("data-i"), 10)];
+    const $corps = $z.find("tbody");
+    $corps.find("tr").each((i, tr) => maj_champs_mode($(tr), etat.paiements[i]));
     $z.find(".rcj-p-mode").on("change", function () {
-      ligne_de(this).mode = $(this).val();
-      render_paiements();          // les colonnes n°/banque/photo suivent le mode
+      const p = ligne_de(this);
+      p.mode = $(this).val();
+      maj_champs_mode($(this).closest("tr"), p);
     });
     $z.find(".rcj-p-montant").on("input", function () {
       const p = ligne_de(this);
@@ -1392,18 +1406,18 @@ function rcj_encaissement_dettes(rapport) {
       p.saisi = true; // distinguer la saisie du total prérempli avant le choix des dettes
       maj_total_paiements();
     });
-    $z.find(".rcj-p-echeance").on("change", function () { ligne_de(this).echeance = $(this).val(); });
-    $z.find(".rcj-p-numero").on("input", function () { ligne_de(this).n_piece = $(this).val(); });
-    $z.find(".rcj-p-banque").on("change", function () { ligne_de(this).banque = $(this).val(); });
-    $z.find(".rcj-p-photo").on("click", function () {
+    $corps.on("change", ".rcj-p-echeance", function () { ligne_de(this).echeance = $(this).val(); });
+    $corps.on("input", ".rcj-p-numero", function () { ligne_de(this).n_piece = $(this).val(); });
+    $corps.on("change", ".rcj-p-banque", function () { ligne_de(this).banque = $(this).val(); });
+    $corps.on("click", ".rcj-p-photo", function () {
       $(this).closest("td").find("input[type=file]").trigger("click");
     });
-    $z.find(".rcj-p-voir").on("click", function (e) {
+    $corps.on("click", ".rcj-p-voir", function (e) {
       e.preventDefault();
       const p = ligne_de(this);
       rcj_apercu_fichier(p.photo, p.photo_nom);
     });
-    $z.find("input[type=file]").on("change", function () {
+    $corps.on("change", "input[type=file]", function () {
       const f = this.files && this.files[0];
       if (!f) return;
       const p = ligne_de(this);
@@ -1446,8 +1460,12 @@ function rcj_encaissement_dettes(rapport) {
   frappe.call({
     method: API + ".banques",
     callback: (r) => {
+      // La liste peut déjà être arrivée avec les dettes du client.
+      if (etat.banques.length) return;
       etat.banques = r.message || [];
-      render_paiements();   // les selects Banque des lignes reçoivent les options
+      d.fields_dict.paiements_zone.$wrapper.find(".rcj-p-banque").each(function () {
+        $(this).html(options_banque(ligne_de(this).banque));
+      });
     },
   });
 
