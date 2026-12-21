@@ -13,9 +13,11 @@
 // paiement_aramex / poser_paiement / adresse_de_facturation / garde_fou_dev ; la méthode
 // `creer` reçoit en plus destinataire, colis et poser_paiement.
 //
-// ⚠️ Le contre-remboursement est en ESPÈCES chez Aramex : la case « Chèque autorisé » est
-// décochée par défaut et se coche en connaissance de cause.
+// Le contre-remboursement se paie au livreur en espèces (par défaut), par chèque ou par traite :
+// le choix part dans « Remarks » sur l'étiquette — Aramex n'a pas de champ pour le mode.
 (function () {
+    // Les mêmes libellés que aramex_expedition.MODES_ENCAISSEMENT ; le premier est le choix par défaut.
+    const MODES_ENCAISSEMENT = ["Espèces", "Chèque", "Traite"];
     // Aramex n'accepte que SES villes (308 pour la Tunisie, à sa graphie). La ville de la
     // commande est rapprochée automatiquement ; la note dit comment, pour que l'employé
     // confirme en connaissance de cause quand le rapprochement n'est pas certain.
@@ -91,9 +93,12 @@
                         { fieldtype: "Data", fieldname: "code_postal", label: __("Code postal"), default: dst.code_postal },
                         { fieldtype: "Section Break", label: __("Contre-remboursement") },
                         { fieldtype: "Currency", fieldname: "cod", label: __("Montant à encaisser (TND)"), default: colis.cod,
-                          description: __("Reste à payer de la commande : total {0} − déjà payé {1}. Aramex encaisse en espèces.",
+                          description: __("Reste à payer de la commande : total {0} − déjà payé {1}.",
                               [format_currency(p.total || 0, "TND"), format_currency(p.avances || 0, "TND")]) },
-                        { fieldtype: "Check", fieldname: "cheque_autorise", label: __("Chèque autorisé pour ce contre-remboursement"), default: colis.cheque_autorise ? 1 : 0 },
+                        // Aramex n'a pas de champ « mode de paiement » : le choix s'imprime sous « Remarks » sur l'étiquette (21/12/2026).
+                        { fieldtype: "Select", fieldname: "mode_encaissement", label: __("Le client paie le livreur"),
+                          options: MODES_ENCAISSEMENT.join("\n"), default: MODES_ENCAISSEMENT.includes(colis.mode_encaissement) ? colis.mode_encaissement : MODES_ENCAISSEMENT[0],
+                          reqd: 1, description: __("Imprimé sur l'étiquette, dans « Remarks ».") },
                         { fieldtype: "Column Break" },
                         { fieldtype: "Check", fieldname: "poser_paiement", label: __("Poser le paiement d'attente Aramex (Dette non payée, « Aramex N: … »)"),
                           default: p.poser_paiement ? 1 : 0,
@@ -122,7 +127,7 @@
                         frappe.confirm(
                             __("Créer un vrai colis chez Aramex pour <b>{0}</b>, contre-remboursement <b>{1}</b> ({2}) ?",
                                 [esc(v.nom), format_currency(cod, "TND"),
-                                 cod > 0 ? (v.cheque_autorise ? __("chèque autorisé") : __("espèces")) : __("rien à encaisser, commande déjà réglée")])
+                                 cod > 0 ? __(v.mode_encaissement || MODES_ENCAISSEMENT[0]).toLowerCase() : __("rien à encaisser, commande déjà réglée")])
                             // Le nombre de pièces est ce qu'on oublie le plus en enchaînant les colis :
                             // il est répété ici, avec le nombre d'étiquettes qu'il produira.
                             + `<br>${pieces > 1
@@ -135,7 +140,7 @@
                                     args: Object.assign({}, opts.creer.args, {
                                         destinataire: { nom: v.nom, telephone: v.telephone, telephone2: v.telephone2, email: v.email, adresse: v.adresse,
                                                         ville: v.ville, gouvernorat: v.gouvernorat, code_postal: v.code_postal },
-                                        colis: { cod: v.cod, cheque_autorise: v.cheque_autorise ? 1 : 0, poids: v.poids,
+                                        colis: { cod: v.cod, mode_encaissement: v.mode_encaissement || MODES_ENCAISSEMENT[0], poids: v.poids,
                                                  pieces: v.pieces, description: v.description },
                                         poser_paiement: v.poser_paiement ? 1 : 0,
                                     }),

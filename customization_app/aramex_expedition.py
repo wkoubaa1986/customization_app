@@ -18,12 +18,15 @@ Aramex s'il existe, trace en commentaire. A quoi s'ajoutent l'etiquette attachee
 « Cree » range tout de suite (la pastille de la liste n'attend pas 16h) et, sur demande, le
 paiement d'attente pose avec le BON numero.
 
-LE CONTRE-REMBOURSEMENT EST EN ESPECES, SAUF MENTION EXPLICITE
---------------------------------------------------------------
-Aramex encaisse en especes. La case « Cheque autorise » du dialogue, decochee par defaut,
-transmet l'autorisation en instruction au transporteur et la garde sur la commande. Le
-paiement d'attente, lui, reste en « Dette non payee » dans les deux cas : c'est la TRACE de
-l'argent chez Aramex, pas le mode par lequel le client a paye.
+LE CONTRE-REMBOURSEMENT : ESPECES, CHEQUE OU TRAITE, ECRIT DANS « REMARKS »
+--------------------------------------------------------------------------
+L'API Aramex n'a qu'un montant a encaisser, pas de mode de paiement. Le dialogue demande donc
+comment le client paie le livreur — Especes (par defaut), Cheque ou Traite (demande du
+21/12/2026) — et l'ecrit dans `Comments`, que l'etiquette imprime sous « Remarks » (40
+caracteres au plus, le reste est coupe : constate sur le bordereau 55087169690). Le choix
+reste sur la commande (`custom_aramex_mode_encaissement`). Le paiement d'attente, lui, reste
+en « Dette non payee » dans tous les cas : c'est la TRACE de l'argent chez Aramex, pas le mode
+par lequel le client a paye.
 
 ⚠️ CREER UN BORDEREAU, C'EST CREER UN VRAI COLIS CHEZ ARAMEX. En `developer_mode`, l'appel
 est refuse sauf cle `aramex_creation_reelle_en_dev` dans site_config.json ou URL de bac a
@@ -48,6 +51,13 @@ MODE_PAIEMENT_ATTENTE = "Dette non payée"
 ORIGINE_API = "créé par l'API Aramex"
 ROLES_ATTENTE = ("System Manager", "Sales Manager")
 LONGUEUR_DESCRIPTION = 60
+#: comment le client paie le livreur ; le premier est le choix par defaut
+MODES_ENCAISSEMENT = ("Espèces", "Chèque", "Traite")
+#: ce que l'etiquette imprime sous « Remarks » — court : Aramex coupe a LONGUEUR_REMARQUE
+REMARQUES_ENCAISSEMENT = {"Espèces": "Paiement en espèces", "Chèque": "Paiement par chèque",
+                          "Traite": "Paiement par traite"}
+LONGUEUR_REMARQUE = 40
+CHAMP_MODE_ENCAISSEMENT = "custom_aramex_mode_encaissement"
 
 
 class CreationRefusee(frappe.ValidationError):
@@ -348,6 +358,22 @@ def description_marchandise(items, defaut, longueur=LONGUEUR_DESCRIPTION) -> str
 # ------------------------------------------------------------------ construction (pure)
 
 
+def mode_encaissement(colis) -> str:
+    """Especes, Cheque ou Traite. Fonction pure. Sans choix : l'ancienne case « cheque
+    autorise » vaut Cheque, sinon Especes. Un mode inconnu rend "" (a refuser)."""
+    mode = ((colis or {}).get("mode_encaissement") or "").strip()
+    if not mode:
+        return "Chèque" if cint((colis or {}).get("cheque_autorise")) else MODES_ENCAISSEMENT[0]
+    return mode if mode in MODES_ENCAISSEMENT else ""
+
+
+def remarque_encaissement(colis) -> str:
+    """La ligne « Remarks » de l'etiquette. Vide sans contre-remboursement. Fonction pure."""
+    if flt((colis or {}).get("cod"), PRECISION) <= 0:
+        return ""
+    return REMARQUES_ENCAISSEMENT.get(mode_encaissement(colis), "")
+
+
 def construire_expedition(commande, expediteur, destinataire, colis, maintenant) -> dict:
     """Le corps d'UNE expedition `CreateShipments`, SANS ClientInfo ni LabelInfo. Fonction
     pure : `aramex_api.create_shipment` complete et envoie.
@@ -357,14 +383,17 @@ def construire_expedition(commande, expediteur, destinataire, colis, maintenant)
                      code_postal} — `telephone2` (facultatif) part en PhoneNumber2, le repli
                      du livreur quand le premier ne repond pas.
     `colis`       : {cod, poids, pieces, description, product_group, product_type,
-                     cheque_autorise, entite}
+                     mode_encaissement, entite}
     `maintenant`  : datetime naif, heure locale.
     """
     cod = flt(colis.get("cod"), PRECISION)
-    instructions = ""
-    if colis.get("cheque_autorise") and cod > 0:
-        instructions = "Chèque accepté pour le contre-remboursement (au nom de %s)" % (
-            expediteur.get("societe") or expediteur.get("nom") or "")
+    # `Comments` s'imprime sous « Remarks » : le mode d'encaissement, en clair et en court.
+    # Les instructions au transporteur (non imprimees) precisent a quel nom va le papier.
+    remarque = remarque_encaissement(colis)
+    instructions = remarque
+    if remarque and mode_encaissement(colis) != MODES_ENCAISSEMENT[0]:
+        instructions = "%s au nom de %s" % (
+            remarque, expediteur.get("societe") or expediteur.get("nom") or "")
 
     def _partie(p, compte=""):
         return {
@@ -397,7 +426,7 @@ def construire_expedition(commande, expediteur, destinataire, colis, maintenant)
         "Consignee": _partie(destinataire),
         "ThirdParty": _partie({}),
         "ShippingDateTime": date, "DueDate": date,
-        "Comments": instructions, "PickupLocation": "",
+        "Comments": remarque, "PickupLocation": "",
         "OperationsInstructions": instructions, "AccountingInstrcutions": "",
         "Details": {
             "Dimensions": None,
@@ -501,7 +530,9 @@ def _preparer(so, cfg):
         "pieces": cint(so.get("custom_nombre_colis")) or cint(cfg.get("pieces_defaut")) or 1,
         "description": description_marchandise(
             [i.as_dict() for i in so.items], cfg.get("description_defaut")),
-        "cheque_autorise": cint(so.get("custom_aramex_cheque_autorise")),
+        "mode_encaissement": mode_encaissement({
+            "mode_encaissement": so.get(CHAMP_MODE_ENCAISSEMENT),
+            "cheque_autorise": so.get("custom_aramex_cheque_autorise")}) or MODES_ENCAISSEMENT[0],
     }
     info = aramex_des_commandes([commande]).get(commande) or {}
     pe = _paiement_aramex(so)
@@ -629,7 +660,11 @@ def _creer(commande, destinataire=None, colis=None, poser_paiement=1, origine=No
         frappe.throw(_("Le contre-remboursement ({0}) dépasse le reste à payer de la commande "
                        "({1}).").format(cod, cod_max), CreationRefusee)
     colis["cod"] = cod
-    colis["cheque_autorise"] = cint(colis.get("cheque_autorise"))
+    mode = mode_encaissement(colis)
+    if not mode:
+        frappe.throw(_("Mode d'encaissement inconnu : {0}. Choisir {1}.").format(
+            colis.get("mode_encaissement"), ", ".join(MODES_ENCAISSEMENT)), CreationRefusee)
+    colis["mode_encaissement"] = mode
     colis["product_group"] = cfg.get("product_group") or "DOM"
     colis["product_type"] = cfg.get("product_type") or "ONP"
     # Ce qui se corrige dans le dialogue est revalide ICI, sur la saisie ; ce qui bloque
@@ -674,10 +709,14 @@ def _creer(commande, destinataire=None, colis=None, poser_paiement=1, origine=No
     # Le meme chemin que la saisie manuelle : champ, alignement du paiement, trace.
     _definir_bordereau(commande, numero,
                        origine=(ORIGINE_API + (" (%s)" % origine if origine else "")))
-    frappe.db.set_value("Sales Order", commande, {
-        "custom_aramex_cheque_autorise": colis["cheque_autorise"],
+    valeurs = {
+        # l'ancienne case suit le choix : elle ne contredit jamais le mode enregistre
+        "custom_aramex_cheque_autorise": 1 if (cod > 0 and mode == "Chèque") else 0,
         "custom_statut_aramex": "Créé",
-    }, update_modified=False)
+    }
+    if frappe.db.has_column("Sales Order", CHAMP_MODE_ENCAISSEMENT):
+        valeurs[CHAMP_MODE_ENCAISSEMENT] = mode if cod > 0 else None
+    frappe.db.set_value("Sales Order", commande, valeurs, update_modified=False)
 
     etiquette = _attacher_etiquette(commande, numero, res.get("etiquette_url"))
     _ranger_creation(numero, res.get("etiquette_url"), colis, commande, destinataire)
@@ -694,7 +733,7 @@ def _creer(commande, destinataire=None, colis=None, poser_paiement=1, origine=No
         "content": _("📦 Colis Aramex {0} : contre-remboursement {1} TND ({2}), {3} kg, "
                      "{4} pièce(s), vers {5} — {6}{7}").format(
             numero, colis["cod"],
-            _("chèque autorisé") if colis["cheque_autorise"] else _("espèces"),
+            _(mode).lower(),
             colis["poids"], colis["pieces"], destinataire.get("ville") or "",
             _("étiquette attachée") if etiquette else _("étiquette non récupérée"),
             (" · " + _("paiement d'attente {0}").format(pe)) if pe

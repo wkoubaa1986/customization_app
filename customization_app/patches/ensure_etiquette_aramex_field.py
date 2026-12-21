@@ -37,6 +37,8 @@ def execute():
                     "read_only": 1,
                     "allow_on_submit": 1,
                     "depends_on": "eval:doc.custom_aramex_cheque_autorise",
+                    # remplacée par le mode d'encaissement (patch aramex_mode_encaissement, 21/12/2026)
+                    "hidden": 1,
                     "insert_after": "custom_etiquette_aramex",
                     "module": "Customize erpnext",
                     "description": "Par défaut Aramex n'encaisse qu'en espèces. Coché depuis le dialogue de création du bordereau.",

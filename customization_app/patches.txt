@@ -302,3 +302,5 @@ customization_app.patches.rattraper_reponses_entretien
 customization_app.patches.client_relance_par_visible
 # Caisse de Jamel Aloui du 18/12/2026 (CLO-2570) : remise de 41 DT saisie sur le mauvais jour, défaite ; le comptage se collecte à 0.
 customization_app.patches.caisse_jamel_remise_18_12_corrigee
+# Bordereau Aramex : espèces, chèque ou traite, imprimé sous « Remarks ».
+customization_app.patches.aramex_mode_encaissement

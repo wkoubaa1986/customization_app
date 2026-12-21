@@ -30,21 +30,38 @@ class TestConstruireExpedition(unittest.TestCase):
         c = self.corps()
         self.assertEqual(c["Details"]["CashOnDeliveryAmount"], {"CurrencyCode": "TND", "Value": 51.0})
         self.assertEqual(c["Details"]["Services"], "CODS")
-        self.assertEqual(c["OperationsInstructions"], "")
-        self.assertEqual(c["Comments"], "")
+        # « Remarks » de l'étiquette = Comments : le mode, même en espèces (21/12/2026)
+        self.assertEqual(c["Comments"], "Paiement en espèces")
+        self.assertEqual(c["OperationsInstructions"], "Paiement en espèces")
 
-    def test_cheque_autorise_transmis_en_instruction(self):
-        c = self.corps(cheque_autorise=1)
-        self.assertIn("Chèque accepté", c["OperationsInstructions"])
-        self.assertIn("Aquaworld & Servicing", c["OperationsInstructions"])
-        self.assertEqual(c["Details"]["Services"], "CODS")
+    def test_cheque_et_traite_dans_remarks(self):
+        for mode, remarque in (("Chèque", "Paiement par chèque"), ("Traite", "Paiement par traite")):
+            c = self.corps(mode_encaissement=mode)
+            self.assertEqual(c["Comments"], remarque)
+            self.assertEqual(c["OperationsInstructions"], remarque + " au nom de Aquaworld & Servicing")
+            self.assertEqual(c["Details"]["Services"], "CODS")
+
+    def test_remarque_tient_sur_l_etiquette(self):
+        # Aramex coupe « Remarks » à 40 caractères (bordereau 55087169690)
+        self.assertEqual(set(E.REMARQUES_ENCAISSEMENT), set(E.MODES_ENCAISSEMENT))
+        for remarque in E.REMARQUES_ENCAISSEMENT.values():
+            self.assertLessEqual(len(remarque), E.LONGUEUR_REMARQUE)
+
+    def test_ancienne_case_cheque_et_mode_inconnu(self):
+        self.assertEqual(self.corps(cheque_autorise=1)["Comments"], "Paiement par chèque")
+        self.assertEqual(E.mode_encaissement({}), "Espèces")
+        self.assertEqual(E.mode_encaissement({"mode_encaissement": "Traite", "cheque_autorise": 1}), "Traite")
+        self.assertEqual(E.mode_encaissement({"mode_encaissement": "Virement"}), "")
 
     def test_sans_reste_a_payer_pas_de_cod(self):
         c = self.corps(cod=0)
         self.assertIsNone(c["Details"]["CashOnDeliveryAmount"])
         self.assertEqual(c["Details"]["Services"], "")
-        # Cheque autorise sans montant : rien a transmettre.
-        self.assertEqual(self.corps(cod=0, cheque_autorise=1)["OperationsInstructions"], "")
+        # Rien à encaisser : rien à écrire, quel que soit le mode.
+        for mode in E.MODES_ENCAISSEMENT:
+            c = self.corps(cod=0, mode_encaissement=mode)
+            self.assertEqual(c["Comments"], "")
+            self.assertEqual(c["OperationsInstructions"], "")
 
     def test_parties(self):
         c = self.corps()
