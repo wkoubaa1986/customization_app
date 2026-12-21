@@ -2,8 +2,8 @@
 (() => {
   const API = "customization_app.traites.";
   const ROLES = ["System Manager", "Accounts Manager", "Accounts User", "Sales Manager", "Sales User"];
-  // Le calage de l’ancienne feuille A4 ne s’applique pas au carnet.
-  const CLE = "aw.traites.decalage.mm.175x115";
+  const CLE_PAPIER = "aw.traites.format_papier";
+  const CLES_CALAGE = {a4: "aw.traites.decalage.mm.a4-paysage", traite: "aw.traites.decalage.mm.175x115"};
   const dt = montant => Number(montant).toLocaleString("fr-FR", {minimumFractionDigits: 3, maximumFractionDigits: 3}) + " DT";
   const millimes = lignes => lignes.reduce((s, l) => s + Math.round(1000 * Number(l.montant || 0)), 0);
   const bouton = (texte, classe) => $('<button type="button" class="btn btn-sm btn-default">').addClass(classe).text(texte);
@@ -129,7 +129,13 @@
         .aw-traites .aw-ligne {display:flex;align-items:end;gap:6px;flex-wrap:wrap;margin:6px 0}
         .aw-traites .aw-ligne label {flex:1 1 105px;min-width:0}
         .aw-traites summary {cursor:pointer;font-weight:600;margin:12px 0 6px}
-        .aw-traites .aw-apercu {position:relative;overflow:hidden;background:white;margin-top:8px}
+        .aw-traites .aw-papier {appearance:auto;cursor:pointer;margin-top:3px}
+        .aw-traites .aw-position {display:flex;align-items:center;gap:12px;margin:12px 0}
+        .aw-traites .aw-feuille {flex:none;width:84px;aspect-ratio:297 / 210;border:1px solid #8794a0;background:#fff}
+        .aw-traites .aw-feuille::after {content:"";display:block;width:58.92%;height:54.76%;margin-left:auto;
+          background:#d5eeff;border:1px solid #2079ad}
+        .aw-traites .aw-apercu {position:relative;aspect-ratio:175 / 115;overflow:hidden;background:white;
+          margin-top:5px;outline:1px solid var(--border-color)}
         .aw-traites .aw-apercu img {position:absolute;top:0;left:0;width:100%;height:100%;max-height:none}
         .aw-traites .aw-fond {opacity:.48}
         @media print {.aw-traites {display:none!important}}
@@ -147,9 +153,15 @@
         <div class="aw-memoire"></div>
         <div class="aw-echeances"></div>
         <div class="aw-ligne aw-actions"><strong class="aw-total" aria-live="polite"></strong></div>
+        <label>Papier réglé sur l’imprimante
+          <select class="form-control aw-papier" data-champ="format_papier">
+            <option value="a4">A4 paysage · traite en haut à droite</option>
+            <option value="traite">Format personnalisé · 175 × 115 mm</option>
+          </select>
+        </label>
         <details><summary>Alignement et fond d’essai</summary>
           <div class="aw-grille aw-reglages"></div>
-          <p class="text-muted">Décalages conservés sur ce poste. Une valeur négative déplace vers la gauche ou le haut.</p>
+          <p class="text-muted">Décalages conservés par format sur ce poste. Une valeur négative déplace vers la gauche ou le haut.</p>
           <label>Scan de la traite recadré aux quatre bords (PNG ou JPEG, local uniquement)
             <input type="file" class="aw-scan" accept="image/png,image/jpeg">
           </label>
@@ -160,8 +172,12 @@
             <a class="btn btn-primary aw-pdf" target="_blank" rel="noopener">Ouvrir le PDF pour imprimer</a>
             <select class="form-control aw-select" aria-label="Page de l’aperçu" style="width:auto;max-width:100%"></select>
           </div>
-          <div>Choisissez le format personnalisé <strong class="aw-format"></strong> en paysage, à taille réelle (100 %), sans ajustement.
-            Faites un essai sur papier blanc au même format et superposez-le à la traite. Le fond ne s’imprime pas.</div>
+          <div class="aw-position">
+            <div class="aw-feuille" aria-hidden="true"></div>
+            <div><strong class="aw-format"></strong> en paysage, à taille réelle (100 %), sans ajustement.
+              <span class="aw-essai"></span></div>
+          </div>
+          <div class="small text-muted">Aperçu de la traite · 175 × 115 mm · Le fond ne s’imprime pas.</div>
           <div class="aw-apercu"><img class="aw-fond" alt="" hidden><img class="aw-page" alt="Aperçu de la traite"></div>
         </div>
       </section>`);
@@ -331,12 +347,21 @@
         rendre();
       });
     }
-    let reglage;
-    try { reglage = JSON.parse(localStorage.getItem(CLE)); } catch (_) { /* navigateur privé */ }
+    let papier = "a4";
+    const calages = {};
+    try {
+      if (localStorage.getItem(CLE_PAPIER) === "traite") papier = "traite";
+      for (const [format, cle] of Object.entries(CLES_CALAGE)) calages[format] = JSON.parse(localStorage.getItem(cle) || "null");
+    } catch (_) { /* navigateur privé */ }
     for (const [axe, label] of [["x", "Droite (mm)"], ["y", "Bas (mm)"]]) {
-      champ(axe, label, Number(reglage?.[axe]) || 0, "number", false, trouver("reglages"))
+      champ(axe, label, Number(calages[papier]?.[axe]) || 0, "number", false, trouver("reglages"))
         .attr({min: -20, max: 20, step: 0.1});
     }
+    champs.format_papier = trouver("papier").val(papier).on("change", function () {
+      calages[papier] = {x: champs.x.val(), y: champs.y.val()};
+      papier = $(this).val();
+      for (const axe of ["x", "y"]) champs[axe].val(Number(calages[papier]?.[axe]) || 0);
+    });
     trouver("fond").on("load", function () {
       // Ne pas étirer un scan de la feuille entière sur les cases du carnet.
       const conforme = Math.abs(this.naturalWidth / this.naturalHeight / (175 / 115) - 1) < 0.02;
@@ -375,13 +400,23 @@
         method: API + "imprimer", freeze: true, args: {...args, donnees: JSON.stringify(donnees)},
         callback({message}) {
           if (!message || demande !== version) return;
-          const {x, y} = donnees;
-          try { localStorage.setItem(CLE, JSON.stringify({x, y})); } catch (_) { /* facultatif */ }
+          const {x, y, format_papier} = donnees;
+          const a4 = format_papier === "a4";
+          if (message.largeur_mm !== (a4 ? 297 : 175) || message.hauteur_mm !== (a4 ? 210 : 115)) {
+            return frappe.msgprint(__("Le format du PDF ne correspond pas au papier choisi. Actualisez la page."));
+          }
+          try {
+            localStorage.setItem(CLE_PAPIER, format_papier);
+            localStorage.setItem(CLES_CALAGE[format_papier], JSON.stringify({x, y}));
+          } catch (_) { /* navigateur privé */ }
           const pdf = Uint8Array.from(atob(message.pdf), c => c.charCodeAt(0));
           lien = URL.createObjectURL(new Blob([pdf], {type: "application/pdf"}));
           trouver("pdf").attr("href", lien);
-          trouver("format").text(`${message.largeur_mm} × ${message.hauteur_mm} mm`);
-          trouver("apercu").css("aspect-ratio", `${message.largeur_mm} / ${message.hauteur_mm}`);
+          trouver("format").text(a4 ? "A4 (297 × 210 mm)" : "175 × 115 mm");
+          trouver("feuille").prop("hidden", !a4);
+          trouver("essai").text(a4
+            ? "Sur un essai A4 blanc, superposez la traite en alignant les bords supérieur et droit."
+            : "Faites un essai sur papier blanc au format de la traite.");
           const choix = trouver("select");
           lignes.forEach((l, i) => $("<option>").val(i).text(`Page ${i + 1} · ${l.numero ? "n° " + l.numero + " · " : ""}${dt(l.montant)}`).appendTo(choix));
           choix.on("change", () => trouver("page").attr("src", "data:image/png;base64," + message.apercus[choix.val()]));

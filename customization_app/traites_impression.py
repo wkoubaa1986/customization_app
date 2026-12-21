@@ -1,4 +1,4 @@
-"""Lettres de change sur préimprimé. Une page de 175 × 115 mm par effet, sans fond."""
+"""Une traite de 175 × 115 mm par page, sur mesure ou en haut à droite d’un A4 paysage."""
 
 from datetime import date
 from decimal import Decimal
@@ -62,12 +62,22 @@ LARGEUR_MM, HAUTEUR_MM = 175, 115
 MAX_PAGES = 24
 
 
-def _case(page, origine, boite, texte, gras=False):
+def dimensions_papier(donnees):
+    # Les fenêtres ouvertes avant le choix du papier attendent le PDF du carnet seul.
+    papier = donnees.get("format_papier", "traite")
+    if papier == "traite":
+        return LARGEUR_MM, HAUTEUR_MM
+    if papier == "a4":
+        return 297, 210
+    raise ValueError("Choisissez le format A4 paysage ou le format de la traite.")
+
+
+def _case(page, zone, origine, boite, texte, gras=False):
     """Centrage dans la case, réduction si besoin, jamais de troncature."""
     gauche, haut, droite, bas, corps = boite
-    dx, dy = origine
+    dx, dy = zone.x0 + origine[0], zone.y0 + origine[1]
     cadre = pdf.Rect(gauche * MM + dx, haut * MM + dy, droite * MM + dx, bas * MM + dy)
-    if not page.rect.contains(cadre):
+    if not zone.contains(cadre):
         raise ValueError("Réduisez le décalage. Une case sortirait de la traite.")
     if not texte or len(texte) > 250 or not texte.isprintable():
         raise ValueError("Vérifiez le lieu, les noms et la domiciliation. Chaque champ renseigné accepte 250 caractères.")
@@ -88,7 +98,7 @@ def _case(page, origine, boite, texte, gras=False):
         raise ValueError("Un texte dépasse sa case. Abrégez le nom, l’adresse ou la domiciliation.")
 
 
-def _remplir(page, origine, donnees, ligne, rib):
+def _remplir(page, zone, origine, donnees, ligne, rib):
     montant = montant_tnd(ligne.get("montant"))
     chiffres = f"#{montant:.3f}#".replace(".", ",")
     creation = _jour(ligne.get("creation") or donnees.get("creation"))
@@ -98,7 +108,7 @@ def _remplir(page, origine, donnees, ligne, rib):
         return " ".join(str(donnees.get(nom) or "").split())
 
     def poser(boite, texte, gras=False):
-        _case(page, origine, boite, texte, gras)
+        _case(page, zone, origine, boite, texte, gras)
 
     # Cases en mm depuis le coin supérieur gauche de la traite, corps en points.
     # Mesures du carnet redressées sur ses bords, hors marges du scan.
@@ -131,11 +141,15 @@ def _remplir(page, origine, donnees, ligne, rib):
 
 
 def generer(donnees, lignes):
-    """Renvoie le PDF et les aperçus transparents rasterisés depuis ses propres pages."""
+    """PDF à taille réelle et aperçus transparents limités au préimprimé."""
     if not isinstance(lignes, list) or not 1 <= len(lignes) <= MAX_PAGES:
         raise ValueError(f"Préparez entre 1 et {MAX_PAGES} traites par série.")
     origine = (_decalage(donnees.get("x", 0)), _decalage(donnees.get("y", 0)))
     rib = decouper_rib(donnees.get("rib"))
+    largeur, hauteur = dimensions_papier(donnees)
+    # En A4, le bord droit et le haut de la traite coïncident avec ceux de la page.
+    # La zone borne aussi les corrections d’alignement, même si la page est plus grande.
+    zone = pdf.Rect(largeur - LARGEUR_MM, 0, largeur, HAUTEUR_MM) * MM
     apercus = []
     with pdf.open() as document:
         document.xref_set_key(document.pdf_catalog(), "ViewerPreferences",
@@ -143,8 +157,8 @@ def generer(donnees, lignes):
         for ligne in lignes:
             if not isinstance(ligne, dict):
                 raise ValueError("Chaque traite doit avoir un montant et une échéance.")
-            page = document.new_page(width=LARGEUR_MM * MM, height=HAUTEUR_MM * MM)
-            _remplir(page, origine, donnees, ligne, rib)
-            apercus.append(page.get_pixmap(dpi=150, alpha=True).tobytes("png"))
+            page = document.new_page(width=largeur * MM, height=hauteur * MM)
+            _remplir(page, zone, origine, donnees, ligne, rib)
+            apercus.append(page.get_pixmap(clip=zone, dpi=150, alpha=True).tobytes("png"))
         document.subset_fonts()
         return document.tobytes(garbage=4, deflate=True), apercus

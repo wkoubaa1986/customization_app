@@ -31,14 +31,15 @@ class TestSite(unittest.TestCase):
         donnees["adresse"] = ""
         donnees["rib"] = donnees["rib"] or RIB
         avant = temoins()
-        rendu = unwrap(T.imprimer)(source, donnees)
-        self.assertEqual((rendu["largeur_mm"], rendu["hauteur_mm"]), (175, 115))
-        with pymupdf.open(stream=b64decode(rendu["pdf"]), filetype="pdf") as doc:
-            self.assertEqual(len(doc), pages)
-            for page in doc:
-                self.assertFalse(page.get_images())
-                self.assertAlmostEqual(page.rect.width * 25.4 / 72, 175, places=3)
-                self.assertAlmostEqual(page.rect.height * 25.4 / 72, 115, places=3)
+        for papier, dimensions in (("traite", (175, 115)), ("a4", (297, 210))):
+            rendu = unwrap(T.imprimer)(source, dict(donnees, format_papier=papier))
+            self.assertEqual((rendu["largeur_mm"], rendu["hauteur_mm"]), dimensions)
+            with pymupdf.open(stream=b64decode(rendu["pdf"]), filetype="pdf") as doc:
+                self.assertEqual(len(doc), pages)
+                for page in doc:
+                    self.assertFalse(page.get_images())
+                    self.assertAlmostEqual(page.rect.width * 25.4 / 72, dimensions[0], places=3)
+                    self.assertAlmostEqual(page.rect.height * 25.4 / 72, dimensions[1], places=3)
         self.assertEqual(avant, temoins())
 
     def test_trois_fournisseur(self):

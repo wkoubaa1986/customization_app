@@ -296,8 +296,9 @@ def imprimer(source, donnees):
         lignes = [{"montant": l.get("montant"), "echeance": l.get("echeance")} for l in lignes]
     try:
         pdf, apercus = impression.generer(donnees, lignes)
+        largeur, hauteur = impression.dimensions_papier(donnees)
     except ValueError as exc:
         frappe.throw(str(exc))
     return {"pdf": base64.b64encode(pdf).decode("ascii"),
             "apercus": [base64.b64encode(image).decode("ascii") for image in apercus],
-            "largeur_mm": impression.LARGEUR_MM, "hauteur_mm": impression.HAUTEUR_MM}
+            "largeur_mm": largeur, "hauteur_mm": hauteur}

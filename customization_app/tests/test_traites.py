@@ -103,6 +103,15 @@ class TestTraites(unittest.TestCase):
         self.compte.save.assert_not_called()
         self.ecrire.assert_not_called()
 
+    def test_papier_demande_pour_la_caisse(self):
+        donnees = dict(CHAMPS, client=self.client.name, lignes=[EFFET])
+        res = self.imprimer(CAISSE, dict(donnees, format_papier="a4"))
+        self.assertEqual((res["largeur_mm"], res["hauteur_mm"]), (297, 210))
+        for faux in ("a5", None, ["a4"]):
+            with self.subTest(papier=faux), self.assertRaisesRegex(frappe.ValidationError, "format A4"):
+                self.imprimer(CAISSE, dict(donnees, format_papier=faux))
+        self.ecrire.assert_not_called()
+
     def test_rib_fiche_absent_ou_perime(self):
         self.compte.bank_account_no = ""
         donnees = self.preparer(FOURNISSEUR)

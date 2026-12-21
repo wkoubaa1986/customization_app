@@ -93,9 +93,10 @@ function call({method, args, callback}) {
   }
   assert.equal(action, "imprimer");
   dernier = JSON.parse(args.donnees);
-  const message = {pdf: btoa("%PDF-test"), largeur_mm: 175, hauteur_mm: 115,
+  const a4 = dernier.format_papier === "a4";
+  const message = {pdf: btoa("%PDF-test"), largeur_mm: a4 ? 297 : 175, hauteur_mm: a4 ? 210 : 115,
     apercus: dernier.lignes.map((_, i) => btoa("page" + i))};
-  if (attente) attente = () => callback({message});
+  if (attente) attente = modif => callback({message: {...message, ...modif}});
   else callback({message});
 }
 const frappe = {
@@ -304,6 +305,44 @@ function verifierDettes() {
   dialogueCaisse.hide();
 }
 
+function verifierPapier() {
+  const x = () => trouver('[data-champ="x"]');
+  const choisir = papier => trouver(".aw-papier").val(papier).trigger("change");
+  stockage.set("aw.traites.decalage.mm.175x115", '{"x":"2","y":"0"}');
+  client("Sales Order")();
+  assert.equal(trouver(".aw-papier").val(), "a4");
+  assert.equal(x().val(), "0");
+  x().val("-1").trigger("input");
+  dialogue.primary_action();
+  assert.equal(dernier.format_papier, "a4");
+  assert.equal(trouver(".aw-feuille").prop("hidden"), false);
+  assert.match(trouver(".aw-essai").text(), /supérieur et droit/);
+  choisir("traite");
+  assert.equal(trouver(".aw-pdf").attr("href"), undefined);
+  assert.equal(x().val(), "2");
+  x().val("3").trigger("input");
+  dialogue.primary_action();
+  assert.equal(dernier.format_papier, "traite");
+  assert.equal(trouver(".aw-format").text(), "175 × 115 mm");
+  assert.equal(trouver(".aw-feuille").prop("hidden"), true);
+  dialogue.hide();
+
+  client("Sales Order")();
+  assert.equal(trouver(".aw-papier").val(), "traite");
+  assert.equal(x().val(), "3");
+  choisir("a4");
+  assert.equal(x().val(), "-1");
+  attente = true;
+  dialogue.primary_action();
+  attente({largeur_mm: 175, hauteur_mm: 115});
+  assert.match(alerte, /format du PDF/);
+  assert.equal(trouver(".aw-pdf").attr("href"), undefined);
+  assert.equal(stockage.get("aw.traites.format_papier"), "traite");
+  attente = false;
+  dialogue.primary_action();
+  dialogue.hide();
+}
+
 async function verifier() {
   const config = {doc: {}, set_value(k, v) { this.doc[k] = v; }};
   formulaires["Config Caisse"].copier_banques_caisse(config);
@@ -315,6 +354,7 @@ async function verifier() {
   assert.equal(client("Sales Order"), undefined);
   frappe.user_roles = ["Sales User"];
   verifierLecture();
+  verifierPapier();
   for (const type of ["Sales Order", "Sales Invoice"]) {
     frappe.user_roles = type === "Sales Order" ? ["Sales User"] : ["System Manager"];
     client(type)();
@@ -347,7 +387,8 @@ async function verifier() {
     assert.equal(fond.prop("hidden"), false);
     assert.equal(trouver(".aw-avis-scan").text(), "");
     dialogue.primary_action();
-    assert.equal(trouver(".aw-format").text(), "175 × 115 mm");
+    assert.equal(trouver(".aw-format").text(), "A4 (297 × 210 mm)");
+    assert.equal(dernier.format_papier, "a4");
     assert.match(trouver(".aw-resultat").text(), /paysage, à taille réelle \(100 %\)/);
     assert.equal(dernier.banque, "BIAT");
     assert.equal(dernier.agence, "Agence B");
@@ -359,8 +400,9 @@ async function verifier() {
     trouver(".aw-select").val("1").trigger("change");
     assert.equal(trouver(".aw-page").attr("src"), "data:image/png;base64," + btoa("page1"));
     assert.match(trouver(".aw-pdf").attr("href"), /^blob:/);
-    assert.deepEqual([...stockage.values()], ['{"x":"-1.5","y":"0"}']);
-    assert(stockage.has("aw.traites.decalage.mm.175x115"));
+    assert.equal(stockage.get("aw.traites.format_papier"), "a4");
+    assert.equal(stockage.get("aw.traites.decalage.mm.a4-paysage"), '{"x":"-1.5","y":"0"}');
+    assert.equal(stockage.get("aw.traites.decalage.mm.175x115"), '{"x":"3","y":"0"}');
     assert.equal(dernier.fond, undefined);
     trouver(".aw-retirer").last().trigger("click");
     assert.equal(trouver(".aw-pdf").attr("href"), undefined);
