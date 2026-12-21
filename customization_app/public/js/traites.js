@@ -2,7 +2,8 @@
 (() => {
   const API = "customization_app.traites.";
   const ROLES = ["System Manager", "Accounts Manager", "Accounts User", "Sales Manager", "Sales User"];
-  const CLE = "aw.traites.decalage.mm";
+  // Le calage de l’ancienne feuille A4 ne s’applique pas au carnet.
+  const CLE = "aw.traites.decalage.mm.175x115";
   const dt = montant => Number(montant).toLocaleString("fr-FR", {minimumFractionDigits: 3, maximumFractionDigits: 3}) + " DT";
   const millimes = lignes => lignes.reduce((s, l) => s + Math.round(1000 * Number(l.montant || 0)), 0);
   const bouton = (texte, classe) => $('<button type="button" class="btn btn-sm btn-default">').addClass(classe).text(texte);
@@ -129,9 +130,8 @@
         .aw-traites .aw-ligne label {flex:1 1 105px;min-width:0}
         .aw-traites summary {cursor:pointer;font-weight:600;margin:12px 0 6px}
         .aw-traites .aw-apercu {position:relative;overflow:hidden;background:white;margin-top:8px}
-        .aw-traites .aw-apercu img {position:absolute;top:0;left:0;width:100%;max-height:none}
+        .aw-traites .aw-apercu img {position:absolute;top:0;left:0;width:100%;height:100%;max-height:none}
         .aw-traites .aw-fond {opacity:.48}
-        .aw-traites .aw-page {height:100%}
         @media print {.aw-traites {display:none!important}}
       </style>
         <p class="text-muted">${client ? "À faire signer par le client. Encaissez la traite à son retour en caisse."
@@ -150,16 +150,18 @@
         <details><summary>Alignement et fond d’essai</summary>
           <div class="aw-grille aw-reglages"></div>
           <p class="text-muted">Décalages conservés sur ce poste. Une valeur négative déplace vers la gauche ou le haut.</p>
-          <label>Scan A4 en fond de l’aperçu (PNG ou JPEG, local uniquement)
+          <label>Scan de la traite recadré aux quatre bords (PNG ou JPEG, local uniquement)
             <input type="file" class="aw-scan" accept="image/png,image/jpeg">
           </label>
+          <div class="aw-avis-scan text-warning" role="status"></div>
         </details>
         <div class="aw-resultat" hidden>
           <div class="aw-ligne">
             <a class="btn btn-primary aw-pdf" target="_blank" rel="noopener">Ouvrir le PDF pour imprimer</a>
             <select class="form-control aw-select" aria-label="Page de l’aperçu" style="width:auto;max-width:100%"></select>
           </div>
-          <div>Choisissez A4 et taille réelle (100 %), sans ajustement. Essayez la première page sur papier blanc et superposez-la au formulaire.</div>
+          <div>Choisissez le format personnalisé <strong class="aw-format"></strong> en paysage, à taille réelle (100 %), sans ajustement.
+            Faites un essai sur papier blanc au même format et superposez-le à la traite. Le fond ne s’imprime pas.</div>
           <div class="aw-apercu"><img class="aw-fond" alt="" hidden><img class="aw-page" alt="Aperçu de la traite"></div>
         </div>
       </section>`);
@@ -335,11 +337,18 @@
       champ(axe, label, Number(reglage?.[axe]) || 0, "number", false, trouver("reglages"))
         .attr({min: -20, max: 20, step: 0.1});
     }
+    trouver("fond").on("load", function () {
+      // Ne pas étirer un scan de la feuille entière sur les cases du carnet.
+      const conforme = Math.abs(this.naturalWidth / this.naturalHeight / (175 / 115) - 1) < 0.02;
+      this.hidden = !conforme;
+      trouver("avis-scan").text(conforme ? "" : "Recadrez le scan sur la traite de 175 × 115 mm en paysage.");
+    }).on("error", () => trouver("avis-scan").text("Scan illisible. Choisissez une image PNG ou JPEG."));
     trouver("scan").on("change", e => {
       if (fond) URL.revokeObjectURL(fond);
       const fichier = e.target.files[0];
       fond = fichier && ["image/jpeg", "image/png"].includes(fichier.type) ? URL.createObjectURL(fichier) : null;
-      trouver("fond").attr("src", fond).prop("hidden", !fond);
+      trouver("avis-scan").text("");
+      trouver("fond").prop("hidden", true).attr("src", fond);
     });
     zone.on("input change", "input:not([type=file]), select[data-champ]", invalider);
     function invalider() {
@@ -371,8 +380,8 @@
           const pdf = Uint8Array.from(atob(message.pdf), c => c.charCodeAt(0));
           lien = URL.createObjectURL(new Blob([pdf], {type: "application/pdf"}));
           trouver("pdf").attr("href", lien);
-          trouver("apercu").css("aspect-ratio", "210/" + message.hauteur_mm);
-          trouver("fond").css("height", (29700 / message.hauteur_mm) + "%");
+          trouver("format").text(`${message.largeur_mm} × ${message.hauteur_mm} mm`);
+          trouver("apercu").css("aspect-ratio", `${message.largeur_mm} / ${message.hauteur_mm}`);
           const choix = trouver("select");
           lignes.forEach((l, i) => $("<option>").val(i).text(`Page ${i + 1} · ${l.numero ? "n° " + l.numero + " · " : ""}${dt(l.montant)}`).appendTo(choix));
           choix.on("change", () => trouver("page").attr("src", "data:image/png;base64," + message.apercus[choix.val()]));

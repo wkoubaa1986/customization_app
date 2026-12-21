@@ -93,7 +93,8 @@ function call({method, args, callback}) {
   }
   assert.equal(action, "imprimer");
   dernier = JSON.parse(args.donnees);
-  const message = {pdf: btoa("%PDF-test"), hauteur_mm: 155, apercus: dernier.lignes.map((_, i) => btoa("page" + i))};
+  const message = {pdf: btoa("%PDF-test"), largeur_mm: 175, hauteur_mm: 115,
+    apercus: dernier.lignes.map((_, i) => btoa("page" + i))};
   if (attente) attente = () => callback({message});
   else callback({message});
 }
@@ -334,7 +335,20 @@ async function verifier() {
     Object.defineProperty(scan[0], "files", {value: [new Blob(["local"], {type: "image/png"})]});
     scan.trigger("change");
     assert.match(trouver(".aw-fond").attr("src"), /^blob:/);
+    const fond = trouver(".aw-fond");
+    Object.defineProperty(fond[0], "naturalWidth", {value: 1240, configurable: true});
+    Object.defineProperty(fond[0], "naturalHeight", {value: 1753, configurable: true});
+    fond.trigger("load");
+    assert.equal(fond.prop("hidden"), true);
+    assert.match(trouver(".aw-avis-scan").text(), /Recadrez/);
+    Object.defineProperty(fond[0], "naturalWidth", {value: 2067});
+    Object.defineProperty(fond[0], "naturalHeight", {value: 1358});
+    fond.trigger("load");
+    assert.equal(fond.prop("hidden"), false);
+    assert.equal(trouver(".aw-avis-scan").text(), "");
     dialogue.primary_action();
+    assert.equal(trouver(".aw-format").text(), "175 × 115 mm");
+    assert.match(trouver(".aw-resultat").text(), /paysage, à taille réelle \(100 %\)/);
     assert.equal(dernier.banque, "BIAT");
     assert.equal(dernier.agence, "Agence B");
     assert.equal(dernier.rib, "99001000000000000165");
@@ -346,6 +360,7 @@ async function verifier() {
     assert.equal(trouver(".aw-page").attr("src"), "data:image/png;base64," + btoa("page1"));
     assert.match(trouver(".aw-pdf").attr("href"), /^blob:/);
     assert.deepEqual([...stockage.values()], ['{"x":"-1.5","y":"0"}']);
+    assert(stockage.has("aw.traites.decalage.mm.175x115"));
     assert.equal(dernier.fond, undefined);
     trouver(".aw-retirer").last().trigger("click");
     assert.equal(trouver(".aw-pdf").attr("href"), undefined);

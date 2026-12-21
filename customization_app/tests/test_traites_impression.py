@@ -43,15 +43,18 @@ class TestImpression(unittest.TestCase):
             with self.subTest(faux=faux), self.assertRaises(ValueError):
                 impr.decouper_rib(faux)
 
-    def test_serie_a4_champs_doubles_et_zones_vides(self):
+    def test_serie_paysage_champs_doubles_et_zones_vides(self):
         lignes = [dict(EFFET, montant=m, numero="123456789012") for m in (3200, "0.500", "3476.772")]
         rendu, apercus = impr.generer(CHAMPS, lignes)
         self.assertEqual(len(apercus), 3)
         with pymupdf.open(stream=rendu, filetype="pdf") as doc:
             self.assertEqual(len(doc), 3)
+            self.assertEqual(doc.xref_get_key(doc.pdf_catalog(), "ViewerPreferences/PrintScaling"), ("name", "/None"))
             for i, page in enumerate(doc):
-                self.assertAlmostEqual(page.rect.width / impr.MM, 210, places=3)
-                self.assertAlmostEqual(page.rect.height / impr.MM, 297, places=3)
+                self.assertAlmostEqual(page.mediabox.width * 25.4 / 72, 175, places=3)
+                self.assertAlmostEqual(page.mediabox.height * 25.4 / 72, 115, places=3)
+                self.assertEqual(page.rect, page.mediabox)
+                self.assertEqual(page.rotation, 0)
                 self.assertFalse(page.get_images())
                 self.assertFalse(page.get_drawings())
                 texte = page.get_text()
@@ -60,26 +63,33 @@ class TestImpression(unittest.TestCase):
                                ["#3200,000#", "#0,500#", "#3476,772#"][i]):
                     self.assertEqual(texte.splitlines().count(valeur), 2)
                 self.assertIn(impr.montant_en_lettres(lignes[i]["montant"]), texte)
-                # Coordonnées des cases contrôlées directement en pixels du scan A4.
                 def contenu(x, y, droite, bas):
-                    rect = pymupdf.Rect(x * impr.X, y * impr.Y, droite * impr.X, bas * impr.Y)
+                    rect = pymupdf.Rect(x, y, droite, bas) * impr.MM
                     return page.get_text(clip=rect).strip()
 
-                self.assertIn("31/01/2027", contenu(410, 158, 600, 215))
-                self.assertIn("01/12/2026", contenu(300, 410, 459, 461))
-                self.assertIn("Ordre fictif", contenu(390, 330, 890, 371))
-                self.assertIn("Tiré fictif", contenu(568, 510, 801, 641))
-                self.assertIn("Rue des essais", contenu(568, 510, 801, 641))
-                self.assertIn("Banque exemple", contenu(809, 484, 1135, 560))
-                for zone in [(862, 140, 1138, 220), (140, 155, 390, 280), (808, 562, 1136, 647),
-                             (140, 546, 562, 643), (120, 657, 1160, 758), (624, 422, 1133, 465)]:
+                # Zones physiques du carnet en mm, y compris les quatre cases de chaque RIB.
+                self.assertIn("31/01/2027", contenu(49, 14, 81, 23))
+                self.assertIn("01/12/2026", contenu(31, 56, 58, 65))
+                self.assertIn("Ordre fictif", contenu(46, 44, 129, 49.5))
+                self.assertIn("Tiré fictif", contenu(76, 73, 116, 94))
+                self.assertIn("Rue des essais", contenu(76, 73, 116, 94))
+                self.assertIn("Banque exemple", contenu(117, 68, 172, 80))
+                for bornes, y in [((49, 60, 72, 116, 125), 24), ((4, 12, 22, 68, 76), 68)]:
+                    for x, fin, partie in zip(bornes, bornes[1:], ("99", "001", "0000000000001", "65")):
+                        self.assertEqual(contenu(x, y, fin, y + 8), partie)
+                for zone in [(125, 9, 172, 22), (3, 13, 46, 34), (117, 80, 173, 95),
+                             (4, 79, 76, 95), (0, 97, 175, 115), (86, 56, 172, 65)]:
                     self.assertFalse(contenu(*zone))
-                self.assertTrue(pymupdf.Pixmap(apercus[i]).alpha)
+                image = pymupdf.Pixmap(apercus[i])
+                self.assertTrue(image.alpha)
+                self.assertEqual((image.width, image.height), (1034, 680))
+                self.assertEqual(image.samples, page.get_pixmap(dpi=150, alpha=True).samples)
 
     def test_fleches_preimprimees_libres(self):
         _, images = impr.generer(dict(CHAMPS, beneficiaire="FOURNISSEUR FICTIF"), [EFFET])
         image = pymupdf.Pixmap(images[0])
-        for gauche, haut, droite, bas in [(694, 338, 703, 349), (204, 366, 215, 378), (1079, 373, 1092, 389)]:
+        for zone in [(97.4, 43.1, 99, 44.9), (14.8, 48.9, 16.7, 51), (162.5, 48.1, 164.7, 50.8)]:
+            gauche, haut, droite, bas = (round(mm * 150 / 25.4) for mm in zone)
             for x in range(gauche, droite):
                 for y in range(haut, bas):
                     self.assertEqual(image.pixel(x, y)[-1], 0)
@@ -106,12 +116,17 @@ class TestImpression(unittest.TestCase):
             with self.assertRaises(ValueError):
                 impr.generer(dict(CHAMPS, **modif), [EFFET])
 
+    def test_decalage_hors_du_carnet_refuse(self):
+        for modif in (dict(x=-10), dict(x=10), dict(y=-15)):
+            with self.subTest(modif=modif), self.assertRaisesRegex(ValueError, "sortirait"):
+                impr.generer(dict(CHAMPS, **modif), [EFFET])
+
     def test_adresse_facultative_sans_deplacer_le_nom(self):
         rendu, _ = impr.generer(dict(CHAMPS, adresse="  "), [EFFET])
         with pymupdf.open(stream=rendu, filetype="pdf") as doc:
             page = doc[0]
             self.assertIn("Tiré fictif", page.get_text())
-            cadre = pymupdf.Rect(575 * impr.X, 570 * impr.Y, 793 * impr.X, 628 * impr.Y)
+            cadre = pymupdf.Rect(77, 82, 115, 93) * impr.MM
             self.assertFalse(page.get_text(clip=cadre).strip())
 
     def test_texte_sur_plusieurs_lignes_et_ponctuation(self):

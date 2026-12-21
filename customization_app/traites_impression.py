@@ -1,4 +1,4 @@
-"""Lettres de change sur préimprimé. Une page A4 par effet, en mémoire, sans fond."""
+"""Lettres de change sur préimprimé. Une page de 175 × 115 mm par effet, sans fond."""
 
 from datetime import date
 from decimal import Decimal
@@ -58,11 +58,7 @@ def _decalage(valeur):
 
 
 MM = 72 / 25.4
-A4 = (210 * MM, 297 * MM)
-# Cases mesurées sur le scan A4 à 150 ppp (1240 × 1753). Coordonnées en pixels
-# depuis l’angle haut gauche de la feuille. La dernière valeur est le corps en points.
-X, Y = A4[0] / 1240, A4[1] / 1753
-HAUTEUR_APERCU = 155  # mm, inclut le décalage maximal et le bas du formulaire
+LARGEUR_MM, HAUTEUR_MM = 175, 115
 MAX_PAGES = 24
 
 
@@ -70,7 +66,9 @@ def _case(page, origine, boite, texte, gras=False):
     """Centrage dans la case, réduction si besoin, jamais de troncature."""
     gauche, haut, droite, bas, corps = boite
     dx, dy = origine
-    cadre = pdf.Rect(gauche * X + dx, haut * Y + dy, droite * X + dx, bas * Y + dy)
+    cadre = pdf.Rect(gauche * MM + dx, haut * MM + dy, droite * MM + dx, bas * MM + dy)
+    if not page.rect.contains(cadre):
+        raise ValueError("Réduisez le décalage. Une case sortirait de la traite.")
     if not texte or len(texte) > 250 or not texte.isprintable():
         raise ValueError("Vérifiez le lieu, les noms et la domiciliation. Chaque champ renseigné accepte 250 caractères.")
     police = "hebo" if gras else "helv"
@@ -79,8 +77,6 @@ def _case(page, origine, boite, texte, gras=False):
     if taille >= 7 and all(ord(c) <= 255 for c in texte):
         x = cadre.x0 + (cadre.width - largeur * taille) / 2
         y = cadre.y0 + cadre.height / 2 + taille * 0.34
-        if x < 0 or x + largeur * taille > page.rect.width:
-            raise ValueError("Le décalage horizontal fait sortir le texte de la feuille.")
         page.insert_text((x, y), texte, fontname=police, fontsize=taille)
         return
     # Adresses sur plusieurs lignes, arabe et caractères hors de la police latine.
@@ -104,31 +100,34 @@ def _remplir(page, origine, donnees, ligne, rib):
     def poser(boite, texte, gras=False):
         _case(page, origine, boite, texte, gras)
 
-    # La souche. Le numéro, les signatures et le code-barres appartiennent au carnet.
-    poser((416, 175, 596, 207, 11), echeance)
-    poser((630, 151, 793, 176, 10), champ("lieu"))
-    poser((630, 179, 793, 205, 10), creation)
-    poser((900, 236, 1130, 269, 12), chiffres, True)
-    poser((900, 326, 1130, 355, 12), chiffres, True)
-    for valeurs, haut, bas in [((413, 476, 544, 803, 853), 233, 264),
-                               ((144, 184, 245, 519, 560), 489, 513)]:
-        for i, partie in enumerate(rib):
-            poser((valeurs[i] + 3, haut, valeurs[i + 1] - 3, bas, 10), partie)
+    # Cases en mm depuis le coin supérieur gauche de la traite, corps en points.
+    # Mesures du carnet redressées sur ses bords, hors marges du scan.
+    poser((50.2, 16, 80.6, 21.4, 11), echeance)
+    poser((86.3, 11.5, 113.8, 15.7, 10), champ("lieu"))
+    poser((86.3, 16.2, 113.8, 20.6, 10), creation)
+    poser((132, 25.1, 170.8, 30.7, 12), chiffres, True)
+    poser((132, 40.3, 170.8, 45.3, 12), chiffres, True)
+    # Deux RIB, avec un demi-millimètre de marge de chaque côté des séparateurs.
+    for bornes, haut, bas in [((49.8, 60.5, 71.9, 115.6, 124.1), 25.5, 30.7),
+                              ((5, 11.7, 22, 68.3, 75.2), 69.4, 73.5)]:
+        for gauche, droite, partie in zip(bornes, bornes[1:], rib):
+            poser((gauche + 0.5, haut, droite - 0.5, bas, 10), partie)
 
     # Laisser libres les trois flèches du préimprimé, même avec un bénéficiaire en capitales.
-    poser((396, 350, 880, 370, 9), champ("beneficiaire"), True)
+    poser((47.2, 45.3, 128.9, 48.6, 9), champ("beneficiaire"), True)
     lettres = montant_en_lettres(montant)
     # La ligne ne peut jamais déborder sur le lieu et la date de création.
-    if pdf.get_text_length(lettres, fontsize=7) > (1075 - 220) * X:
+    ligne_lettres = (17.5, 49.1, 161.8, 52.8, 10)
+    if pdf.get_text_length(lettres, fontsize=7) > (ligne_lettres[2] - ligne_lettres[0]) * MM:
         raise ValueError("Le montant en lettres dépasse la place disponible sur le formulaire.")
-    poser((220, 373, 1075, 395, 10), lettres)
-    poser((147, 422, 297, 455, 10), champ("lieu"))
-    poser((307, 422, 453, 455, 10), creation)
-    poser((463, 424, 616, 457, 10), echeance)
-    poser((575, 526, 793, 569, 9.5), champ("tire"), True)
+    poser(ligne_lettres, lettres)
+    poser((5.4, 58, 30.7, 63.6, 10), champ("lieu"))
+    poser((32.4, 58, 57, 63.6, 10), creation)
+    poser((58.7, 58, 84.5, 63.6, 10), echeance)
+    poser((77.8, 74.9, 114.6, 82.1, 9.5), champ("tire"), True)
     if champ("adresse"):
-        poser((575, 570, 793, 628, 8.5), champ("adresse"))
-    poser((815, 495, 1127, 553, 10), champ("banque"))
+        poser((77.8, 82.3, 114.6, 92.1, 8.5), champ("adresse"))
+    poser((118.3, 69, 170.9, 78.8, 10), champ("banque"))
 
 
 def generer(donnees, lignes):
@@ -139,12 +138,13 @@ def generer(donnees, lignes):
     rib = decouper_rib(donnees.get("rib"))
     apercus = []
     with pdf.open() as document:
+        document.xref_set_key(document.pdf_catalog(), "ViewerPreferences",
+                              "<< /PrintScaling /None /PickTrayByPDFSize true >>")
         for ligne in lignes:
             if not isinstance(ligne, dict):
                 raise ValueError("Chaque traite doit avoir un montant et une échéance.")
-            page = document.new_page(width=A4[0], height=A4[1])
+            page = document.new_page(width=LARGEUR_MM * MM, height=HAUTEUR_MM * MM)
             _remplir(page, origine, donnees, ligne, rib)
-            zone = pdf.Rect(0, 0, A4[0], HAUTEUR_APERCU * MM)
-            apercus.append(page.get_pixmap(clip=zone, dpi=150, alpha=True).tobytes("png"))
+            apercus.append(page.get_pixmap(dpi=150, alpha=True).tobytes("png"))
         document.subset_fonts()
         return document.tobytes(garbage=4, deflate=True), apercus

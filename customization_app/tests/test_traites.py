@@ -92,6 +92,7 @@ class TestTraites(unittest.TestCase):
             "company": T.depenses.COMPANY, "account": T.depenses.COMPTE_ZITOUNA, "disabled": 0, "is_company_account": 1})
         donnees["lignes"] = [dict(montant=123, echeance=f"2027-0{i}-05") for i in [1, 2, 3]]
         res = self.imprimer(FOURNISSEUR, donnees)
+        self.assertEqual((res["largeur_mm"], res["hauteur_mm"]), (175, 115))
         self.assertEqual(len(res["apercus"]), 3)
         pages = lire(res)
         self.assertEqual(len(pages), 3)

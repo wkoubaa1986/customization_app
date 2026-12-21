@@ -300,4 +300,4 @@ def imprimer(source, donnees):
         frappe.throw(str(exc))
     return {"pdf": base64.b64encode(pdf).decode("ascii"),
             "apercus": [base64.b64encode(image).decode("ascii") for image in apercus],
-            "hauteur_mm": impression.HAUTEUR_APERCU}
+            "largeur_mm": impression.LARGEUR_MM, "hauteur_mm": impression.HAUTEUR_MM}
