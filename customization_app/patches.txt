@@ -298,3 +298,5 @@ customization_app.patches.suivi_entretien
 customization_app.patches.familles_machines_entretien
 # Réponses non traitées des listes validées, pour les appels jusqu’au 26/11/2026 inclus.
 customization_app.patches.rattraper_reponses_entretien
+# « Relances faites par » ne cache plus le client à ceux qui ne « voient » pas cet employé.
+customization_app.patches.client_relance_par_visible

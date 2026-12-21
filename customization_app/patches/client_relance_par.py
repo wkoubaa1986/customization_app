@@ -21,6 +21,9 @@ def execute():
                     "insert_after": "sales_team",
                     "module": "Customize erpnext",
                     "no_copy": 1,
+                    # Sans cela, un client affecté devient invisible pour quiconque a des User Permission
+                    # sur Employé sans cette personne (Jamel et « aqua service », 21/12/2026).
+                    "ignore_user_permissions": 1,
                     "description": "Dette et retenue à la source de ce client : la personne qui le relance. "
                     "Vide = la règle de « Config Prime » (son vendeur, sinon la personne réglée).",
                 }
