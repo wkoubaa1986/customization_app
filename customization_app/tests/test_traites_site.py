@@ -77,14 +77,45 @@ class TestSite(unittest.TestCase):
         self.assertTrue(avant == T.get_decrypted_password("Customer", vente.customer, T.CHAMP_CLIENT,
                                                           raise_exception=False))
 
-    def test_caisse_client_sans_encaissement(self):
-        client = frappe.db.sql("""
+    def client_avec_dette(self):
+        return frappe.db.sql("""
             SELECT pe.party FROM `tabPayment Entry` pe
             JOIN `tabCustomer` c ON c.name = pe.party
             WHERE pe.docstatus = 1 AND pe.party_type = 'Customer' AND pe.paid_to = %s
               AND pe.company = %s AND c.disabled = 0 AND IFNULL(c.default_currency, '') IN ('', 'TND')
             ORDER BY pe.creation DESC LIMIT 1
         """, (T.encaissements.COMPTE_DETTES, T.depenses.COMPANY), pluck=True)[0]
+
+    def test_liste_de_banques_des_traites_clients(self):
+        config = frappe.get_doc("Config Caisse")
+        initial = config.banques_traites_clients
+        banques = unwrap(T.encaissements.banques)()
+        client = self.client_avec_dette()
+        source = dict(type="client", nom=client)
+        avant = temoins()
+        config.banques_traites_clients = " Banque B \n\nBanque A\nbanque b "
+        config.save()
+        fiche = unwrap(T.preparer)(source)
+        self.assertEqual(fiche["banques"], ["Banque B", "Banque A"])
+        self.assertEqual(unwrap(T.encaissements.banques)(), banques)
+        donnees = dict(fiche, banque=fiche["banques"][1], agence="Agence test", rib=RIB,
+                       lieu="Tunis", adresse="", tire="Client test",
+                       lignes=[dict(montant="3329.664", echeance="2027-01-21")])
+        rendu = unwrap(T.imprimer)(source, donnees)
+        with pymupdf.open(stream=b64decode(rendu["pdf"]), filetype="pdf") as doc:
+            self.assertIn("Banque A Agence test", doc[0].get_text())
+        unwrap(T.retenir)(source, client, RIB, "Banque A", "Agence test")
+        config.banques_traites_clients = ""
+        config.save()
+        relu = unwrap(T.preparer)(source)
+        self.assertEqual(relu["banques"], banques)
+        self.assertEqual((relu["banque"], relu["agence"]), ("Banque A", "Agence test"))
+        frappe.db.rollback()
+        self.assertTrue(frappe.get_doc("Config Caisse").banques_traites_clients == initial)
+        self.assertEqual(temoins(), avant)
+
+    def test_caisse_client_sans_encaissement(self):
+        client = self.client_avec_dette()
         source = dict(type="client", nom=client)
         dettes = unwrap(T.encaissements.dettes_client)(client)
         self.assertGreater(dettes["total"], 0)

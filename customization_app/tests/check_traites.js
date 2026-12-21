@@ -14,7 +14,7 @@ $.valHooks.select = {
 window.HTMLElement.prototype.scrollIntoView = () => {};
 Object.defineProperty(window.HTMLElement.prototype, "dataset", {get() { return {i: this.getAttribute("data-i")}; }});
 
-let dialogue, dernier, alerte, attente, ancienClient, dialogueCaisse, encaissement;
+let dialogue, dernier, alerte, attente, ancienClient, dialogueCaisse, encaissement, retenu;
 const formulaires = {}, stockage = new Map(), appels = [];
 class Dialog {
   constructor(options) {
@@ -36,7 +36,7 @@ const traites = ["A", "A", "A", "B", "A", "A"].map((fournisseur, i) => ({
 function call({method, args, callback}) {
   const action = method.split(".").pop();
   appels.push(action);
-  if (action === "banques") return callback({message: []});
+  if (action === "banques") return callback({message: ["ATB", "BIAT"]});
   if (action === "factures_a_payer") return Promise.resolve({message: {traites}});
   if (action === "encaisser") {
     encaissement = args;
@@ -57,14 +57,16 @@ function call({method, args, callback}) {
     assert.deepEqual(source, {type: "client", nom: dialogueCaisse.get_value("client")});
     if (action === "preparer") return callback({message: {
       client: source.nom, tire: "Client " + source.nom, beneficiaire: "Société", peut_retenir: source.nom === "C",
-      banque: "Agence retenue", rib: "99001000000000000165", creation: "2026-12-05", max_pages: 24,
+      banques: ["ATB", "BIAT"], banque: "Agence retenue", rib: "99001000000000000165",
+      creation: "2026-12-05", max_pages: 24,
       lignes: [{montant: "", echeance: ""}],
     }});
   }
   if (action === "preparer") {
     const client = source.type.startsWith("Sales");
     return callback({message: {
-      tire: "A & <b>Essai</b>", banque: client ? "Banque" : source.banque ||
+      tire: "A & <b>Essai</b>", banques: client ? ["BIAT", "Banque <b>test</b>"] : undefined,
+      banque: client ? "" : source.banque ||
         traites.find(t => t.ordre === source.ordres[0]).banque, creation: "2026-12-05", max_pages: 24,
       beneficiaire: "Ordre", client: client ? "C" : null, peut_retenir: true,
       lignes: client ? [{montant: 100.001, echeance: "2027-01-01"}]
@@ -73,6 +75,7 @@ function call({method, args, callback}) {
   }
   if (action === "retenir") {
     assert.equal(args.client, "C");
+    retenu = args;
     return callback({message: true});
   }
   if (action === "retenir_compte") {
@@ -88,6 +91,7 @@ function call({method, args, callback}) {
 }
 const frappe = {
   user_roles: ["Sales User"], pages: {"caisse-journaliere": {}}, call,
+  model: {can_write: dt => dt === "Config Caisse" && frappe.user_roles.includes("System Manager")},
   utils: {escape_html: String}, datetime: {add_months: () => "2027-02-01T00:00:00Z", str_to_user: String},
   ui: {Dialog, form: {on(type, fonctions) { formulaires[type] = fonctions; }}},
   show_alert() {}, msgprint(t) { alerte = t; },
@@ -96,7 +100,8 @@ const env = vm.createContext({window, $, frappe, atob, URL, Blob, format_currenc
   localStorage: {getItem: k => stockage.get(k), setItem: (k, v) => stockage.set(k, v)},
   __: (t, a) => t.replace(/\{(\d+)\}/g, (_, i) => a[i]),
 });
-for (const fichier of ["public/js/traites.js", "customize_erpnext/page/caisse_journaliere/caisse_journaliere.js"]) {
+for (const fichier of ["public/js/traites.js", "customize_erpnext/page/caisse_journaliere/caisse_journaliere.js",
+                       "customize_erpnext/doctype/config_caisse/config_caisse.js"]) {
   vm.runInContext(fs.readFileSync(path.join(__dirname, "..", fichier), "utf8"), env);
 }
 env.rcj_guider_bouton = () => () => {};
@@ -122,7 +127,9 @@ function verifierDettes() {
     assert.equal(trouver(".aw-echeances input[type=number]").first().val(), montant);
     assert.equal(trouver(".aw-echeances input[type=date]").first().val(), echeance);
     assert.equal(trouver('[data-champ="tire"]').val(), "Client " + dialogueCaisse.get_value("client"));
-    assert.equal(trouver('[data-champ="banque"]').val(), "Agence retenue");
+    assert.equal(trouver('select[data-champ="banque"]').val(), "Agence retenue");
+    assert.equal(trouver('select[data-champ="banque"] option').last().text(), "Agence retenue (fiche client)");
+    assert.equal(trouver('[data-champ="agence"]').val(), "");
     assert.equal(trouver('[data-champ="beneficiaire"]').prop("readOnly"), true);
   }
   assert.equal(caisse(".rcj-creer-traite").length, 0);
@@ -155,7 +162,19 @@ function verifierDettes() {
     {montant: "10", echeance: "2027-01-05"}, {montant: 5.123, echeance: "2027-02-01"},
   ]);
   assert.match(trouver(".aw-pdf").attr("href"), /^blob:/);
+  trouver('select[data-champ="banque"]').val("ATB").trigger("change");
+  assert.equal(trouver(".aw-pdf").attr("href"), undefined);
+  assert.equal(trouver('[data-champ="rib"]').val(), "");
+  trouver('[data-champ="rib"]').val("99001000000000000165").trigger("input");
+  trouver('[data-champ="agence"]').val("Agence A").trigger("input");
   trouver(".aw-retenir").trigger("click");
+  assert.equal(retenu.banque, "ATB");
+  assert.equal(retenu.agence, "Agence A");
+  trouver('select[data-champ="banque"]').val("BIAT").trigger("change");
+  assert.equal(trouver('[data-champ="agence"]').val(), "");
+  trouver('select[data-champ="banque"]').val("ATB").trigger("change");
+  assert.equal(trouver('[data-champ="agence"]').val(), "Agence A");
+  assert.equal(trouver('[data-champ="rib"]').val(), "99001000000000000165");
   assert.deepEqual(appels.slice(-3), ["preparer", "imprimer", "retenir"]);
   dialogue.hide();
   assert.equal(caisse(".rcj-dette:checked").attr("data-pe"), "P1");
@@ -195,14 +214,28 @@ function verifierDettes() {
 }
 
 async function verifier() {
+  const config = {doc: {}, set_value(k, v) { this.doc[k] = v; }};
+  formulaires["Config Caisse"].copier_banques_caisse(config);
+  assert.equal(config.doc.banques_traites_clients, "ATB\nBIAT");
+  config.doc.banques_traites_clients = "Ma banque";
+  formulaires["Config Caisse"].copier_banques_caisse(config);
+  assert.equal(config.doc.banques_traites_clients, "Ma banque");
   frappe.user_roles = [];
   assert.equal(client("Sales Order"), undefined);
   frappe.user_roles = ["Sales User"];
   for (const type of ["Sales Order", "Sales Invoice"]) {
+    frappe.user_roles = type === "Sales Order" ? ["Sales User"] : ["System Manager"];
     client(type)();
     assert.equal(trouver('[data-champ="tire"]').val(), "A & <b>Essai</b>");
     assert.equal(trouver(".aw-parties b").length, 0);
+    assert.equal(trouver('a[href="/app/config-caisse#banques_traites_clients"]').length, type === "Sales Order" ? 0 : 1);
+    const banque = trouver('select[data-champ="banque"]');
+    assert.equal(banque.val(), "");
+    assert.deepEqual(banque.find("option").map((_, o) => o.textContent).get(),
+      ["Choisir une banque", "BIAT", "Banque <b>test</b>"]);
     trouver('[data-champ="rib"]').val("99001000000000000165").trigger("input");
+    banque.val("BIAT").trigger("change");
+    trouver('[data-champ="agence"]').val("Agence B").trigger("input");
     trouver('.aw-echeances input[type=number]').val("60").trigger("input");
     trouver(".aw-ajout").trigger("click");
     trouver('[data-champ="x"]').val("-1.5").trigger("input");
@@ -211,6 +244,9 @@ async function verifier() {
     scan.trigger("change");
     assert.match(trouver(".aw-fond").attr("src"), /^blob:/);
     dialogue.primary_action();
+    assert.equal(dernier.banque, "BIAT");
+    assert.equal(dernier.agence, "Agence B");
+    assert.equal(dernier.rib, "99001000000000000165");
     assert.equal(dernier.lignes.length, 2);
     assert.equal(dernier.lignes[1].montant, 40.001);
     assert.equal(dernier.lignes[1].echeance, "2027-02-01");

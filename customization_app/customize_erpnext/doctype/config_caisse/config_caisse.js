@@ -11,4 +11,14 @@ frappe.ui.form.on("Config Caisse", {
             },
         });
     },
+    copier_banques_caisse(frm) {
+        return frappe.call({
+            method: "customization_app.caisse_encaissement_dettes.banques",
+            callback: ({message}) => {
+                if (!frm.doc.banques_traites_clients && message?.length) {
+                    frm.set_value("banques_traites_clients", message.join("\n"));
+                }
+            },
+        });
+    },
 });

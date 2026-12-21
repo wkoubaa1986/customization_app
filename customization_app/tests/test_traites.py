@@ -9,6 +9,7 @@ import frappe
 import pymupdf
 
 from customization_app import traites as T
+from customization_app.customize_erpnext.doctype.config_caisse.config_caisse import normaliser_banques
 from customization_app.tests.test_traites_impression import CHAMPS, EFFET, RIB
 
 
@@ -44,6 +45,8 @@ class TestTraites(unittest.TestCase):
             side_effect=lambda dt, nom, **kw: {"Sales Order": self.vente, "Sales Invoice": self.vente,
                                                "Bank Account": self.compte, "Customer": self.client}[dt]))
         self.db = self.enterContext(patch.object(frappe, "db", Mock()))
+        self.config = self.enterContext(patch.object(frappe, "get_cached_doc", return_value={}))
+        self.banques = self.enterContext(patch.object(T.encaissements, "banques", return_value=["ATB", "BIAT"]))
         self.compte = frappe._dict(bank="Zitouna", branch_code="Agence test", bank_account_no=RIB,
                                    company=T.depenses.COMPANY, account=T.depenses.COMPTE_ZITOUNA,
                                    is_company_account=1, disabled=0, save=Mock(), check_permission=Mock(),
@@ -75,6 +78,9 @@ class TestTraites(unittest.TestCase):
 
     def test_trois_fournisseur_avant_numero_et_photo(self):
         donnees = self.preparer(FOURNISSEUR)
+        self.config.assert_not_called()
+        self.banques.assert_not_called()
+        self.assertNotIn("banques", donnees)
         self.roles.assert_called_with(T.depenses.ROLES)
         self.assertEqual(donnees["tire"], T.depenses.COMPANY)
         self.assertEqual(donnees["beneficiaire"], "Magasin")
@@ -232,6 +238,49 @@ class TestTraites(unittest.TestCase):
         self.vente.outstanding_amount = 0
         self.vente.due_date = "2026-10-12"
         self.assertEqual(self.preparer(source)["lignes"], [dict(montant="", echeance="")])
+
+    def test_banques_par_defaut_et_liste_personnalisee(self):
+        self.assertEqual(self.preparer(CAISSE)["banques"], ["ATB", "BIAT"])
+        self.config.assert_called_once_with("Config Caisse")
+        saisie = "  BIAT \n\nBanque   Zitouna\r\n biat\nBanque Zitouna \n"
+        noms = normaliser_banques(saisie)
+        self.assertEqual(noms, ["BIAT", "Banque Zitouna"])
+        self.assertEqual(normaliser_banques(" \n\t"), [])
+        for invalide in ["X" * 141, "ABC\x00"]:
+            with self.assertRaises(frappe.ValidationError):
+                normaliser_banques(invalide)
+        self.config.return_value = {"banques_traites_clients": "\n".join(noms)}
+        for source in (CAISSE, CLIENT, dict(CLIENT, type="Sales Invoice")):
+            infos = self.preparer(source)
+            self.assertEqual(infos["banques"], noms)
+            self.assertEqual((infos["banque"], infos["agence"]), ("", ""))
+        self.banques.assert_called_once()
+        self.ecrire.assert_not_called()
+
+    def test_agence_facultative_memoire_et_ancienne_domiciliation(self):
+        self.memoire.return_value = json.dumps(dict(rib=RIB, banque="Ancienne banque Agence A"))
+        ancienne = self.preparer(CAISSE)
+        self.assertEqual(ancienne["agence"], "")
+        self.assertNotIn(ancienne["banque"], ancienne["banques"])
+        page = lire(self.imprimer(CAISSE, dict(ancienne, lignes=[EFFET])))[0]
+        self.assertIn("Ancienne banque Agence A", page)
+        self.ecrire.assert_not_called()
+        unwrap(T.retenir)(CAISSE, self.client.name, RIB, " BIAT ", " Agence B ")
+        self.memoire.return_value = self.ecrire.call_args.args[2]
+        infos = self.preparer(CLIENT)
+        self.assertEqual((infos["banque"], infos["agence"], infos["rib"]), ("BIAT", "Agence B", RIB))
+        page = lire(self.imprimer(CLIENT, infos))[0]
+        self.assertIn("BIAT Agence B", page)
+        self.ecrire.assert_called_once()
+
+    def test_banque_obligatoire_et_agence_valide(self):
+        for banque, agence in [("", "Agence A"), ("BIAT", {}), ("BIAT", "A\nB"), ("BIAT", "A" * 140)]:
+            with self.assertRaises(frappe.ValidationError):
+                unwrap(T.retenir)(CAISSE, self.client.name, RIB, banque, agence)
+            with self.assertRaises(frappe.ValidationError):
+                self.imprimer(CAISSE, dict(CHAMPS, client=self.client.name, banque=banque,
+                                          agence=agence, lignes=[EFFET]))
+        self.ecrire.assert_not_called()
 
     def test_retenir_seulement_sur_action_explicite(self):
         self.assertTrue(unwrap(T.retenir)(CLIENT, self.client.name, RIB, "Banque fictive"))

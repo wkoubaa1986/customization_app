@@ -150,13 +150,17 @@ def preparer(source):
         adresse, _ = _adresse("Customer", client.name, vente.customer_address if vente else None)
         memoire = get_decrypted_password("Customer", client.name, CHAMP_CLIENT, raise_exception=False)
         compte = json.loads(memoire) if memoire else {"rib": "", "banque": ""}
+        # La liste de la caisse reste la référence tant qu'aucune liste d'impression n'est définie.
+        reglage = frappe.get_cached_doc("Config Caisse").get("banques_traites_clients")
+        banques = (reglage or "").splitlines() or encaissements.banques()
         # La caisse a déjà chargé les dettes. Sa proposition reste locale jusqu’au PDF.
         reste = _reste(vente) if vente else None
         echeance = str(vente.get("due_date") or vente.get("delivery_date") or "") if vente else ""
         lignes = [{"montant": round(reste, 3) if reste and reste > 0 else "",
                    "echeance": echeance if echeance >= nowdate() else ""}]
         infos = dict(tire=client.customer_name, beneficiaire=depenses.COMPANY, adresse=adresse,
-                     client=client.name, peut_retenir=client.has_permission("write"), **compte)
+                     client=client.name, peut_retenir=client.has_permission("write"), banques=banques,
+                     rib=compte["rib"], banque=compte["banque"], agence=compte.get("agence", ""))
     else:
         fournisseur, lignes, banque = _emission(source)
         nom = frappe.db.get_value("Supplier", fournisseur, "supplier_name") if fournisseur else ""
@@ -176,8 +180,21 @@ def _verifier_client(source, identifiant):
     return client
 
 
+def _domiciliation_client(banque, agence):
+    """Les anciennes fiches portent la domiciliation entière dans « banque »."""
+    if not isinstance(banque, str) or not banque.strip():
+        frappe.throw("Choisissez la banque du client.")
+    if not isinstance(agence, str):
+        frappe.throw("Vérifiez l’agence du client.")
+    banque, agence = banque.strip(), agence.strip()
+    libelle = f"{banque} {agence}".strip()
+    if len(libelle) > 140 or not libelle.isprintable():
+        frappe.throw("Limitez la banque et l’agence du client à 140 caractères sur une ligne.")
+    return banque, agence
+
+
 @frappe.whitelist(methods=["POST"])
-def retenir(source, client, rib, banque):
+def retenir(source, client, rib, banque, agence=""):
     """Action volontaire séparée du PDF. Aucune modification du compte comptable par défaut."""
     fiche = _verifier_client(_objet(source), client)
     fiche.check_permission("write")
@@ -185,9 +202,8 @@ def retenir(source, client, rib, banque):
         rib = "".join(impression.decouper_rib(rib))
     except ValueError as exc:
         frappe.throw(str(exc))
-    if not isinstance(banque, str) or not 1 <= len(banque.strip()) <= 140:
-        frappe.throw("Précisez la banque et l’agence du client.")
-    contenu = json.dumps({"rib": rib, "banque": banque.strip()}, ensure_ascii=False)
+    banque, agence = _domiciliation_client(banque, agence)
+    contenu = json.dumps({"rib": rib, "banque": banque, "agence": agence}, ensure_ascii=False)
     set_encrypted_password("Customer", fiche.name, contenu, CHAMP_CLIENT)
     return True
 
@@ -223,6 +239,8 @@ def imprimer(source, donnees):
     if source.get("type") in SOURCES_CLIENT:
         _verifier_client(source, donnees.get("client"))
         donnees["beneficiaire"] = depenses.COMPANY
+        banque, agence = _domiciliation_client(donnees.get("banque"), donnees.get("agence", ""))
+        donnees["banque"] = f"{banque} {agence}".strip()
     else:
         fournisseur, en_attente, banque = _emission(source)
         if donnees.get("banque") != banque:

@@ -18,7 +18,10 @@
   "caisses_validees_depuis",
   "caisses_validees_base",
   "section_delegues",
-  "delegues"
+  "delegues",
+  "section_traites_clients",
+  "banques_traites_clients",
+  "copier_banques_caisse"
  ],
  "fields": [
   {
@@ -120,11 +123,28 @@
    "label": "Délégués",
    "options": "Config Caisse Delegue",
    "description": "Collectent en l'absence du titulaire, pendant leur PÉRIODE (Du / Au, vide = sans limite) : hors période, un délégué ne voit plus les autres caisses. Chaque caisse collectée par un délégué entre dans une Passation que le titulaire confirme à son retour."
+  },
+  {
+   "fieldname": "section_traites_clients",
+   "fieldtype": "Section Break",
+   "label": "Traites clients"
+  },
+  {
+   "fieldname": "banques_traites_clients",
+   "fieldtype": "Small Text",
+   "label": "Banques du tiré",
+   "description": "Une banque par ligne, dans l’ordre souhaité. Laissez vide pour utiliser la liste de la caisse. Ce réglage s’applique à l’impression des traites clients depuis la caisse, les commandes et les factures."
+  },
+  {
+   "fieldname": "copier_banques_caisse",
+   "fieldtype": "Button",
+   "label": "Copier les banques de la caisse pour personnaliser la liste",
+   "depends_on": "eval:!doc.banques_traites_clients"
   }
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-27 19:30:00.000000",
+ "modified": "2026-12-21 11:18:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Config Caisse",

@@ -68,7 +68,10 @@
       <style>
         .aw-traites .aw-grille {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,225px),1fr));gap:7px 12px}
         .aw-traites label {display:block;margin:0;font-size:12px}
-        .aw-traites input {margin-top:3px;min-width:0}
+        .aw-traites input, .aw-traites .aw-grille select {margin-top:3px;min-width:0}
+        .aw-traites .aw-grille select {appearance:auto;cursor:pointer}
+        .aw-traites .aw-memoire:not(:empty) {display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:8px}
+        .aw-traites .aw-memoire a {text-decoration:underline}
         .aw-traites .aw-ligne {display:flex;align-items:end;gap:6px;flex-wrap:wrap;margin:6px 0}
         .aw-traites .aw-ligne label {flex:1 1 105px;min-width:0}
         .aw-traites summary {cursor:pointer;font-weight:600;margin:12px 0 6px}
@@ -116,8 +119,32 @@
     champ("adresse", "Adresse du tiré (facultative)", infos.adresse);
     champ("lieu", "Lieu de création", infos.lieu);
     if (!emises) champ("creation", "Date de création", saisie?.creation || infos.creation, "date");
-    champ("banque", client ? "Banque et agence du tiré" : "Payé depuis", infos.banque, "text", !client);
-    if (!client) champ("agence", "Agence", infos.agence, "text", !!infos.rib && !!infos.agence);
+    let domiciliation = infos;
+    if (client && infos.banques?.length) {
+      const label = $("<label>").text("Banque du tiré").appendTo(trouver("parties"));
+      const choix = $('<select class="form-control" data-champ="banque">').appendTo(label);
+      $("<option>").val("").text("Choisir une banque").appendTo(choix);
+      for (const nom of infos.banques) $("<option>").val(nom).text(nom).appendTo(choix);
+      // Une ancienne domiciliation peut déjà contenir l’agence. La garder intacte pour ce client seul.
+      if (infos.banque && !infos.banques.includes(infos.banque)) {
+        $("<option>").val(infos.banque).text(infos.banque + " (fiche client)").appendTo(choix);
+      }
+      champs.banque = choix.val(infos.banque || "");
+      let precedente = choix.val();
+      choix.on("change", () => {
+        // Ne pas associer les coordonnées d’une banque à une autre sur le papier.
+        const retour = choix.val() && choix.val() === domiciliation.banque;
+        if (precedente !== choix.val() && (precedente || retour)) {
+          champs.agence.val(retour ? domiciliation.agence || "" : "");
+          champs.rib.val(retour ? domiciliation.rib || "" : "");
+        }
+        precedente = choix.val();
+      });
+    } else {
+      champ("banque", client ? "Banque du tiré" : "Payé depuis", infos.banque, "text", !client);
+    }
+    champ("agence", client ? "Agence du tiré (facultative)" : "Agence", infos.agence,
+      "text", !client && !!infos.rib && !!infos.agence);
     champ("rib", "RIB du tiré · 20 chiffres", infos.rib, "text", !client && !!infos.rib)
       .attr({inputmode: "numeric", maxlength: 30, dir: "ltr"});
     if (!client && !infos.rib) {
@@ -139,11 +166,22 @@
     }
     if (client && infos.peut_retenir) {
       bouton("Retenir le RIB et la banque sur la fiche client", "aw-retenir").appendTo(trouver("memoire"))
-        .on("click", () => frappe.call({
-          method: API + "retenir", freeze: true,
-          args: {...args, client: infos.client, rib: champs.rib.val(), banque: champs.banque.val()},
-          callback: r => { if (r.message) frappe.show_alert({message: __("Coordonnées bancaires retenues."), indicator: "green"}); },
-        }));
+        .on("click", () => {
+          const coordonnees = {rib: champs.rib.val(), banque: champs.banque.val(), agence: champs.agence.val()};
+          frappe.call({
+            method: API + "retenir", freeze: true, args: {...args, client: infos.client, ...coordonnees},
+            callback: r => {
+              if (!r.message) return;
+              domiciliation = coordonnees;
+              frappe.show_alert({message: __("Coordonnées bancaires retenues."), indicator: "green"});
+            },
+          });
+        });
+    }
+    if (client && frappe.model.can_write("Config Caisse")) {
+      $('<a class="btn btn-link btn-sm" href="/app/config-caisse#banques_traites_clients" target="_blank" rel="noopener">')
+        .text("Modifier la liste des banques").attr("title", "Config Caisse → Traites clients")
+        .appendTo(trouver("memoire"));
     }
 
     function bilan() {
@@ -195,7 +233,7 @@
       fond = fichier && ["image/jpeg", "image/png"].includes(fichier.type) ? URL.createObjectURL(fichier) : null;
       trouver("fond").attr("src", fond).prop("hidden", !fond);
     });
-    zone.on("input change", "input:not([type=file])", invalider);
+    zone.on("input change", "input:not([type=file]), select[data-champ]", invalider);
     function invalider() {
       version++;
       if (lien) URL.revokeObjectURL(lien);
