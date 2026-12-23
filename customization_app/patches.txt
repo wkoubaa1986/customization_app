@@ -306,3 +306,5 @@ customization_app.patches.caisse_jamel_remise_18_12_corrigee
 customization_app.patches.aramex_mode_encaissement
 # Revue des sessions Articles de tous les comptes, sans affectation ni DocPerm.
 customization_app.patches.validateur_sessions_articles
+# Validateurs des sessions Articles : Sadok, Jamel et Hedi (décision du 23/12/2026).
+customization_app.patches.validateurs_sessions_articles_23_12
