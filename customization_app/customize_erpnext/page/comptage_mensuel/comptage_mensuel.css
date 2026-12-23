@@ -36,6 +36,21 @@
 .cm-repartition-zones span {border:1px solid var(--border-color);border-radius:5px;padding:1px 5px;font-size:.81rem}
 .cm-total-article {display:block;font-size:.85rem;margin-top:3px}
 .cm-qty {text-align:right}
+.cm-qty,.cm-item,.cm-observation {min-width:0}
+.cm-etat {color:var(--green-700,#246355);font-size:.77rem;line-height:1.3}
+.cm-etat:empty,.cm-bilan:empty {display:none}
+.cm-erreur {color:var(--red-700,#a12923);font-weight:600}
+.cm-observation .btn,.cm-qty .btn,.cm-item > .btn {padding:4px 6px;white-space:normal;overflow-wrap:anywhere;height:auto}
+.cm-observation,.cm-mouvements {display:grid;gap:4px;margin-top:5px}
+.cm-historique,.cm-mouvements {font-size:.87rem}
+.cm-historique summary {cursor:pointer;font-weight:550}
+.cm-negative small {display:block}
+.cm-mouvements {padding:6px 9px;border-left:3px solid var(--border-color)}
+.cm-bouge {background:var(--control-bg);border-color:#287c77}
+.cm-attention {color:var(--orange-700,#965114);font-weight:600}
+.cm-piece {display:flex;flex-wrap:wrap;gap:3px 12px;align-items:baseline}
+.cm-piece a {text-decoration:underline}
+.cm-piece strong {margin-left:auto}
 .cm-qty input {text-align:right}
 .cm-negative summary {font-size:.85rem;color:var(--orange-700,#965114)}
 .cm-negative p {margin:5px 0}

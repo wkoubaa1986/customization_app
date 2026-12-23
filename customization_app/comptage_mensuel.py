@@ -6,7 +6,7 @@ import math
 import random
 
 import frappe
-from frappe.utils import flt, get_first_day, getdate, now_datetime, nowdate
+from frappe.utils import flt, get_datetime, get_first_day, getdate, now_datetime, nowdate
 
 from customization_app import pertes_stock_defectueux as defectueux
 from customization_app import inventaire_magasin as inventaire
@@ -119,12 +119,16 @@ def liste():
     return {"fiches": fiches, "beneficiaires": beneficiaires, "noms": noms, "publication_en_attente": en_attente}
 
 
-def _stock_par_case(entrepot, espace, integral=False):
+def _stock_par_case(entrepot, espace, integral=False, codes=None):
     zones = {r.name for r in inventaire.zones_de_l_espace(espace)}
     if not espace or not zones:
         frappe.throw("Configurez les zones de l’entrepôt avant le tirage.")
     lies = defaultdict(list)
-    for r in frappe.get_all(emplacements.DOCTYPE_LIEN, filters={"parenttype": "Item", "zone": ["in", list(zones)]},
+    filtres = {"parenttype": "Item", "zone": ["in", list(zones)]}
+    if codes:
+        # À la saisie, relire toutes les zones de l'article, sans recalculer le dépôt entier.
+        filtres["parent"] = ["in", list(codes)]
+    for r in frappe.get_all(emplacements.DOCTYPE_LIEN, filters=filtres,
                             fields=["parent", "zone"], order_by="parent, idx"):
         if r.zone not in lies[r.parent]:
             lies[r.parent].append(r.zone)
@@ -133,8 +137,9 @@ def _stock_par_case(entrepot, espace, integral=False):
                b.actual_qty qte, b.valuation_rate taux, b.stock_value valeur
         from tabItem i left join tabBin b on b.item_code=i.name and b.warehouse=%s
         where i.is_stock_item=1 and (%s or i.disabled=0 or b.actual_qty < 0)
-          and (b.actual_qty != 0 or i.name in %s)
-        order by i.name""", (entrepot, int(integral), tuple(lies) or ("",)), as_dict=True)
+          and (b.actual_qty != 0 or i.name in %s) and (%s or i.name in %s)
+        order by i.name""", (entrepot, int(integral), tuple(lies) or ("",), int(not codes),
+                             tuple(codes or ("",))), as_dict=True)
     historique = inventaire.derniers_comptages_par_zone([a.code for a in articles], [entrepot])
     cases = []
     for a in articles:
@@ -406,12 +411,82 @@ def detail(name):
     return _detail(doc, droits, json.loads(doc.feuille))
 
 
+def _suivi_articles(feuille):
+    """Un mouvement concerne l'article du dépôt. Ne jamais le répartir entre ses zones."""
+    groupes = defaultdict(list)
+    for ligne in feuille["lignes"]:
+        groupes[ligne["entrepot"], ligne["code"]].append(ligne)
+    suivi = {}
+    for cle, cases in groupes.items():
+        dates = [get_datetime(l["compte_le"]) for l in cases
+                 if l.get("compte") is not None and l.get("compte_le")]
+        if not dates:
+            continue
+        complet = len(dates) == len(cases) and (feuille.get("emplacements_complets") or cases[0].get("defectueux"))
+        suivi[cle] = dict(entrepot=cle[0], code=cle[1], debut=min(dates), depuis=max(dates),
+                          total=flt(sum(l["compte"] for l in cases), 6) if complet else None,
+                          pendant=[], mouvements=[])
+    if not suivi:
+        return []
+    # Une lecture pour toute la fiche, puis borne stricte propre à chaque article (microsecondes incluses).
+    ecritures = frappe.db.sql("""
+        select warehouse, item_code, creation, voucher_type, voucher_no, actual_qty
+        from `tabStock Ledger Entry`
+        where is_cancelled=0 and docstatus=1 and creation > %s
+          and warehouse in %s and item_code in %s
+        order by creation, name""", (min(s["debut"] for s in suivi.values()),
+                                    tuple({d for d, _ in suivi}), tuple({c for _, c in suivi})), as_dict=True)
+    for r in ecritures:
+        s = suivi.get((r.warehouse, r.item_code))
+        le = get_datetime(r.creation)
+        if not s or le <= s["debut"]:
+            continue
+        # Entre deux zones, la quantité peut déjà être comprise dans le comptage de la seconde.
+        liste = s["mouvements"] if le > s["depuis"] else s["pendant"]
+        liste.append(dict(le=str(le), type=r.voucher_type, numero=r.voucher_no, quantite=flt(r.actual_qty, 6)))
+    for s in suivi.values():
+        s.pop("debut")
+        s["depuis"] = str(s["depuis"])
+        s["variation"] = flt(sum(m["quantite"] for m in s["mouvements"]), 6)
+        s["a_trouver"] = flt(s["total"] + s["variation"], 6) if s["total"] is not None else None
+    return list(suivi.values())
+
+
+def _saisies(ligne):
+    """Ancienne fiche déjà commencée. Conserver la saisie connue sans inventer son auteur."""
+    if ligne.get("saisies"):
+        return ligne["saisies"]
+    if ligne.get("compte") is None:
+        return []
+    return [dict(compte=ligne["compte"], le=ligne.get("compte_le"), par=None, attendu=ligne["attendu"])]
+
+
 def _detail(doc, droits, feuille):
+    aveugle = droits["compteur"] and doc.statut != VALIDE
+    revue = not aveugle and (droits["validateur"] or droits["direction"])
+    feuille.pop("dernier_envoi", None)
+    if aveugle:
+        # Liste fermée avant validation, y compris si le compteur cumule plusieurs rôles.
+        feuille = {k: feuille[k] for k in ("type_comptage", "objectif", "magasin", "hall", "accessoires",
+                   "entrepot_hall", "entrepot_defectueux", "emplacements_complets", "lignes") if k in feuille}
+        champs = ("code", "libelle", "unite", "entrepot", "zone", "defectueux", "compte",
+                  "compte_le", "observation", "observation_le")
+        feuille["lignes"] = [dict({k: l[k] for k in champs if k in l}, negatif=bool(l.get("negatif")))
+                             for l in feuille["lignes"]]
+    elif revue:
+        feuille["suivi_articles"] = _suivi_articles(feuille)
     codes = {l["code"] for l in feuille["lignes"]}
     photos = dict(frappe.get_all("Item", filters={"name": ["in", list(codes)]},
                                  fields=["name", "image"], as_list=True)) if codes else {}
     for ligne in feuille["lignes"]:
         ligne["image"] = photos.get(ligne["code"])
+        if aveugle:
+            continue
+        if revue:
+            ligne["saisies"] = [dict(compte=s["compte"], le=s["le"], par=s["par"]) for s in _saisies(ligne)]
+        else:
+            ligne.pop("saisies", None)
+            ligne.pop("observations", None)
         ligne.pop("solde_depot", None)
         ligne.pop("attendu")
         ligne.pop("taux")
@@ -448,48 +523,84 @@ def designer(name, validateur):
             _alerter(doc, validateur, "valider")
 
 
+def _enregistrer_quantites(lignes, changements, integral, le):
+    par_depot = defaultdict(list)
+    for indice, valeur in changements.items():
+        try:
+            i = int(indice)
+            qte = None if valeur in ("", None) else float(valeur)
+        except (ValueError, TypeError, OverflowError):
+            frappe.throw("Quantité ou ligne invalide.")
+        if not 0 <= i < len(lignes) or isinstance(valeur, bool) or (
+            qte is not None and (not math.isfinite(qte) or abs(qte) > 1e12)
+        ):
+            frappe.throw("Quantité ou ligne invalide.")
+        l = lignes[i]
+        if l.get("defectueux") and qte is not None and qte < 0:
+            frappe.throw("Saisissez la quantité physique de pièces défectueuses, zéro ou plus.")
+        par_depot[l["entrepot"]].append((l, flt(qte, 6) if qte is not None else None))
+    for depot, cases in par_depot.items():
+        if cases[0][0].get("defectueux"):
+            actuelles = {(r.code, depot): r for r in defectueux.references(depot)}
+        else:
+            espace = "Hall" if depot != stock.magasin() else inventaire.espace()
+            codes = {l["code"] for l, _ in cases}
+            actuelles = {(r["code"], r["zone"]): r for r in _stock_par_case(depot, espace, integral, codes)}
+        for l, qte in cases:
+            ref = actuelles.get((l["code"], l["zone"]))
+            attendu = ref["attendu"] if ref else 0
+            l["saisies"] = _saisies(l)
+            l["saisies"].append(dict(compte=qte, le=le, par=frappe.session.user, attendu=attendu))
+            l.update(compte=qte, compte_le=le, attendu=attendu,
+                     taux=ref["taux"] if ref and ref["taux"] else l["taux"])
+
+
+def _confirmation(doc, lignes, changements, le):
+    return dict(statut=doc.statut, version=str(doc.modified), le=le,
+                quantites={i: lignes[int(i)]["compte"] for i in changements})
+
+
 @frappe.whitelist(methods=["POST"])
-def enregistrer(name, version, quantites, soumettre=0, observations=None, article_defectueux=None):
+def enregistrer(name, version, quantites, soumettre=0, observations=None, article_defectueux=None, id_envoi=None):
     doc, droits = _charger(name, True)
     if not droits["compteur"]:
         _interdit()
-    if doc.statut != OUVERT or str(doc.modified) != version:
+    if doc.statut != OUVERT:
         frappe.throw("Le contrôle a changé. Rechargez la fiche.")
     feuille = json.loads(doc.feuille)
+    lignes = feuille["lignes"]
     changements = frappe.parse_json(quantites)
     if not isinstance(changements, dict):
         frappe.throw("Quantités invalides.")
-    lignes = feuille["lignes"]
-    actuelles = {}
-    for indice, valeur in changements.items():
-        try:
-            i, qte = int(indice), float(valeur)
-        except (ValueError, TypeError, OverflowError):
-            frappe.throw("Quantité ou ligne invalide.")
-        if not 0 <= i < len(lignes) or not math.isfinite(qte) or abs(qte) > 1e12:
-            frappe.throw("Quantité ou ligne invalide.")
-        l = lignes[i]
-        depot = l["entrepot"]
-        if l.get("defectueux") and qte < 0:
-            frappe.throw("Saisissez la quantité physique de pièces défectueuses, zéro ou plus.")
-        if depot not in actuelles:
-            if l.get("defectueux"):
-                actuelles[depot] = {(r.code, depot): r for r in defectueux.references(depot)}
-            else:
-                espace = "Hall" if depot != stock.magasin() else inventaire.espace()
-                actuelles[depot] = {(r["code"], r["zone"]): r for r in _stock_par_case(depot, espace, type_comptage(doc.mois) == ANNUEL)}
-        ref = actuelles[depot].get((l["code"], l["zone"]))
-        l.update(compte=flt(qte, 6), compte_le=str(now_datetime()), attendu=ref["attendu"] if ref else 0,
-                 taux=ref["taux"] if ref and ref["taux"] else l["taux"])
     notes = frappe.parse_json(observations) if observations else {}
     if not isinstance(notes, dict):
         frappe.throw("Observations invalides.")
+    # La page sérialise ses envois. Si seule la réponse a été perdue, confirmer le dernier
+    # envoi à l'identique, sans ressaisir ni déplacer l'instant du comptage.
+    dernier = feuille.pop("dernier_envoi", None)
+    envoi = None
+    if id_envoi and not frappe.utils.cint(soumettre) and not article_defectueux:
+        if not isinstance(id_envoi, str) or len(id_envoi) > 80:
+            frappe.throw("Identifiant de saisie invalide.")
+        envoi = dict(id=id_envoi, version=version, par=frappe.session.user, quantites=changements, observations=notes)
+        if dernier and dernier["envoi"] == envoi:
+            return _confirmation(doc, lignes, changements, dernier["le"])
+    if str(doc.modified) != version:
+        frappe.throw("Le contrôle a changé. Rechargez la fiche.")
+    le = str(now_datetime())
+    if envoi:
+        feuille["dernier_envoi"] = dict(envoi=envoi, le=le)
+    _enregistrer_quantites(lignes, changements, type_comptage(doc.mois) == ANNUEL, le)
     for indice, note in notes.items():
         if not str(indice).isdigit() or not 0 <= int(indice) < len(lignes) or not lignes[int(indice)].get("negatif"):
             frappe.throw("Article négatif introuvable.")
         if not isinstance(note, str) or len(note) > 500:
             frappe.throw("Limitez l’observation à 500 caractères.")
-        lignes[int(indice)]["observation"] = note.strip()
+        l = lignes[int(indice)]
+        if "observations" not in l and l.get("observation"):
+            l["observations"] = [dict(observation=l["observation"], le=l.get("observation_le"), par=None)]
+        l.update(observation=note.strip(), observation_le=le)
+        l.setdefault("observations", []).append(dict(observation=l["observation"], le=le, par=frappe.session.user))
     if article_defectueux:
         defectueux.ajouter_article(feuille, article_defectueux)
     if frappe.utils.cint(soumettre):
@@ -503,7 +614,7 @@ def enregistrer(name, version, quantites, soumettre=0, observations=None, articl
     doc.save(ignore_permissions=True)
     if doc.statut == SOUMIS and doc.validateur:
         _alerter(doc, doc.validateur, "valider")
-    return {"statut": doc.statut}
+    return _confirmation(doc, lignes, changements, le)
 
 
 def _tout_compte(lignes):

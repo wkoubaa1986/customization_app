@@ -1,0 +1,190 @@
+// Depuis le dépôt de l’application, node customization_app/tests/check_comptage_mensuel.js
+// DOM local et jQuery du bench, sans site ni réseau.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const domino = require(require.resolve("@mixmark-io/domino", {paths:[path.resolve(__dirname, "../../../raven")]}));
+const window = domino.createWindow("<!doctype html><body></body>", "http://localhost/");
+const $ = require("../../../frappe/node_modules/jquery")(window);
+const attendre = () => new Promise(resolve => setImmediate(resolve));
+const source = fs.readFileSync(path.join(__dirname, "../customize_erpnext/page/comptage_mensuel/comptage_mensuel.js"), "utf8");
+const app = {}, appels = [], alertes = [], wrapper = {};
+const donnees = {
+  nom:"Compteur", nom_validateur:"Validateur", type_comptage:"Trimestriel", objectif:70,
+  magasin:["A","B"], hall:[], accessoires:[], emplacements_complets:true,
+  entrepot_defectueux:"Cassé", entrepot_hall:"Hall", statut:"À compter",
+  droits:{compteur:true}, version:"v1", lignes:[
+    {code:"X", libelle:"Filtre", zone:"A", entrepot:"Mag", unite:"u", negatif:true},
+    {code:"X", libelle:"Filtre", zone:"B", entrepot:"Mag", unite:"u"},
+    {code:"Y", libelle:"Tube", zone:"Cassé", entrepot:"Cassé", unite:"m", defectueux:true},
+  ],
+};
+// Domino ne simule ni la sélection native du navigateur ni le défilement.
+$.valHooks.select = {set: (el, value) => Object.defineProperty(el, "value", {value, configurable:true})};
+window.HTMLElement.prototype.scrollIntoView = () => {};
+let suspendre, liberer, coupure;
+const frappe = {
+  pages:{"comptage-mensuel":app}, ui:{make_app_page:() => ({main:window.document.body})},
+  datetime:{str_to_user:s => s}, utils:{get_form_link:(type, n) => "/app/" + type + "/" + n},
+  msgprint:msg => alertes.push(msg),
+  call:async ({method,args,freeze}) => {
+    if (method.endsWith(".consulter")) return {message:structuredClone(donnees)};
+    assert.ok(method.endsWith(".enregistrer"));
+    appels.push({...structuredClone(args),freeze});
+    if (suspendre) {
+      suspendre = false;
+      await new Promise(resolve => {liberer = resolve;});
+    }
+    if (coupure) throw Error("Échec simulé");
+    assert.equal(args.version, donnees.version);
+    const le = "2026-12-23 09:41:00.001", quantites = {};
+    for (const [i,v] of Object.entries(args.quantites)) {
+      quantites[i] = v === "" ? null : Number(Number(v).toFixed(6));
+      Object.assign(donnees.lignes[i], {compte:quantites[i], compte_le:le});
+    }
+    for (const [i,v] of Object.entries(args.observations || {})) {
+      Object.assign(donnees.lignes[i], {observation:v, observation_le:le});
+    }
+    if (args.soumettre) donnees.statut = "À valider";
+    donnees.version = "v" + (Number(donnees.version.slice(1)) + 1);
+    return {message:{version:donnees.version, statut:donnees.statut, le, quantites}};
+  }
+};
+vm.runInNewContext(source, {frappe, window, document:window.document, $, URLSearchParams, crypto:require("node:crypto").webcrypto});
+app.on_page_load(wrapper);
+async function ouvrir() {
+  frappe.route_options = {fiche:"test-2026-12"};
+  await app.on_page_show(wrapper);
+  assert.equal($(".cm-row").length, 3);
+}
+const avertit = () => !window.dispatchEvent(new window.Event("beforeunload", {cancelable:true}));
+const bouton = titre => $("button").filter((_, el) => el.textContent === titre);
+function cliquer(titre) {
+  const cible = bouton(titre);
+  assert.equal(cible.length, 1, titre);
+  cible.trigger("click");
+}
+function saisir(input, texte, entree = false) {
+  input.val(texte).trigger("input");
+  if (entree) {
+    // Domino n'émet pas blur spontanément.
+    Object.defineProperty(input[0], "blur", {configurable:true, value() {this.dispatchEvent(new window.Event("blur"));}});
+    input.trigger($.Event("keydown", {key:"Enter"}));
+  } else input.triggerHandler("blur");
+}
+
+async function compteur() {
+  await ouvrir();
+  assert.equal(bouton("Enregistrer la saisie").length + bouton("A bougé depuis le comptage").length, 0);
+  assert.ok(!$("body").text().includes("NaN"));
+  const q = i => $(".cm-qty input").eq(i);
+  suspendre = true;
+  saisir(q(0), "12", true);
+  assert.ok(avertit());
+  assert.equal($(".cm-qty .cm-etat").first().text(), "Enregistrement…");
+  saisir(q(0), "10");
+  saisir(q(1), "4");
+  assert.equal(appels.length, 1);
+  liberer();
+  await attendre();
+  assert.equal($(".cm-qty .cm-etat").eq(1).text(), "Enregistré à 09:41");
+  assert.deepEqual(appels.map(r => r.version), ["v1", "v2", "v3"]);
+  assert.deepEqual(appels.map(r => r.quantites), [{"0":"12"}, {"0":"10"}, {"1":"4"}]);
+  assert.ok(!appels.some(r => r.freeze));
+  assert.equal(new Set(appels.map(r => r.id_envoi)).size, 3);
+  assert.equal(q(0).val(), "10");
+  assert.ok(!avertit());
+  saisir(q(0), "1,1234567");
+  await attendre();
+  assert.equal(q(0).val(), "1.123457");
+  saisir(q(0), "");
+  await attendre();
+  assert.deepEqual(appels.at(-1).quantites, {"0":""});
+  cliquer("À saisir");
+  assert.equal($(".cm-row").length, 2);
+  saisir(q(0), "0");
+  await attendre();
+  cliquer("Tout");
+  assert.equal(q(0).val(), "0");
+  saisir($("textarea"), "À contrôler", true);
+  await attendre();
+  assert.equal($(".cm-observation .cm-etat").text(), "Enregistré à 09:41");
+  assert.deepEqual(appels.at(-1).observations, {"0":"À contrôler"});
+
+  const avant = appels.length;
+  for (const invalide of ["-", "1.2.3", "-5"]) {
+    saisir(q(2), invalide);
+    assert.equal($(".cm-qty .cm-erreur").length, 1);
+  }
+  assert.equal(appels.length, avant);
+  coupure = true;
+  saisir(q(2), "1,25");
+  await attendre();
+  assert.equal($(".cm-qty .cm-erreur").text(), "Non enregistré");
+  assert.ok(avertit());
+  cliquer("Hall");
+  await app.on_page_show(wrapper);
+  cliquer("Soumettre pour validation");
+  await attendre();
+  assert.equal(alertes.length, 1);
+  assert.ok(!appels.some(a => a.soumettre));
+  cliquer("Tout");
+  assert.equal(q(2).val(), "1,25");
+  coupure = false;
+  const retry = $(".cm-qty button").last();
+  assert.notEqual(retry.css("display"), "none");
+  retry.trigger("click");
+  await attendre();
+  assert.equal($(".cm-qty .cm-etat").last().text(), "Enregistré à 09:41");
+  const [tentative, reprise] = appels.slice(-2);
+  assert.deepEqual(tentative, reprise);
+  assert.deepEqual(reprise.quantites, {"2":"1.25"});
+  assert.ok(!avertit());
+
+  suspendre = true;
+  saisir(q(1), "7");
+  cliquer("Soumettre pour validation");
+  assert.equal(appels.at(-1).quantites[1], "7");
+  assert.ok(!appels.some(a => a.soumettre));
+  liberer();
+  await attendre();
+  assert.equal($(".cm-title .cm-badge").text(), "À valider");
+  assert.equal(appels.at(-1).soumettre, 1);
+  assert.deepEqual(appels.at(-1).quantites, {});
+  assert.equal($(".cm-qty input, .cm-mouvements, .cm-historique").length, 0);
+}
+
+async function validateur() {
+  donnees.droits = {validateur:true};
+  const debut = "2026-12-23 09:40:00", fin = "2026-12-23 09:52:00";
+  Object.assign(donnees.lignes[0], {compte:6, compte_le:fin, negatif:{depot:-1, zone:-1, le:"2026-12-20"},
+    saisies:[{le:debut, compte:12, par:"test"}, {le:fin, compte:6, par:"test"}]});
+  Object.assign(donnees.lignes[1], {compte:4, compte_le:debut, saisies:[{le:debut, compte:4}]});
+  Object.assign(donnees.lignes[2], {compte:3, compte_le:debut, saisies:[{le:debut, compte:3}]});
+  donnees.suivi_articles = [
+    {code:"X", entrepot:"Mag", depuis:fin, total:10, variation:-2, a_trouver:8,
+     mouvements:[{type:"Delivery Note", numero:"BL-1", le:"2026-12-23 10:15:00", quantite:-2}],
+     pendant:[{type:"Stock Entry", numero:"ENT-1", le:"2026-12-23 09:43:00", quantite:3}]},
+    {code:"Y", entrepot:"Cassé", depuis:debut, total:3, variation:0, a_trouver:3, mouvements:[], pendant:[]}
+  ];
+  await ouvrir();
+  assert.equal($(".cm-qty input").length, 0);
+  cliquer("A bougé depuis le comptage");
+  assert.equal($(".cm-row").length, 2);
+  assert.equal($(".cm-historique summary").text(), "12 · 2026-12-23 à 09:40:00 → 6 · 2026-12-23 à 09:52:00");
+  const suivi = $(".cm-mouvements");
+  assert.equal(suivi.length, 1);
+  assert.ok(suivi.text().includes("Compté 10 · Mouvements -2 · À trouver maintenant au dépôt · 8 u"));
+  assert.ok(suivi.text().includes("10:15:00") && suivi.text().includes("+3 u") && suivi.text().includes("exclus du calcul"));
+  assert.equal(suivi.find("a").first().attr("href"), "/app/Delivery Note/BL-1");
+  cliquer("Actualiser les mouvements");
+  await attendre();
+  assert.equal($(".cm-row").length, 2);
+  cliquer("Magasin");
+  $(".cm-zone-select").val("B").trigger("change");
+  assert.equal($(".cm-row").length, 1);
+  assert.ok($(".cm-mouvements").text().includes("À trouver maintenant au dépôt · 8 u"));
+}
+
+compteur().then(validateur).then(() => console.log("Comptage · parcours compteur et validateur réussis hors ligne"));

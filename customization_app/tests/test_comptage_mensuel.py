@@ -1,6 +1,7 @@
 import json
 import random
 import unittest
+from datetime import datetime
 from unittest.mock import Mock, patch
 
 import frappe
@@ -9,7 +10,30 @@ from customization_app import comptage_mensuel as C
 from customization_app import prime_stock_achats as P
 
 
-class TestControleMensuel(unittest.TestCase):
+class SansBase(unittest.TestCase):
+    def setUp(self):
+        for cle, valeur in dict(site="test.invalid", flags=frappe._dict(mute_messages=True),
+                                system_settings={"time_zone": "Africa/Tunis", "rounding_method": "Banker's Rounding"},
+                                session=frappe._dict(user="compteur"), db=Mock()).items():
+            self.enterContext(patch.object(frappe.local, cle, valeur, create=not hasattr(frappe.local, cle)))
+
+
+class TestControleMensuel(SansBase):
+    def test_saisie_ciblee_conserve_la_repartition_du_depot(self):
+        zones = [frappe._dict(name=z) for z in ("A", "B")]
+        liens = [frappe._dict(parent="X", zone=z.name) for z in zones]
+        precedent = {("X", "Mag"): dict(zones=[dict(zone="B", qte=3)], total_compte=3)}
+        frappe.db.sql.return_value = [frappe._dict(code="X", qte=11, valeur=22)]
+        with patch.object(C.inventaire, "zones_de_l_espace", return_value=zones), \
+                patch.object(frappe, "get_all", return_value=liens) as emplacements, \
+                patch.object(C.inventaire, "derniers_comptages_par_zone", return_value=precedent):
+            depot = C._stock_par_case("Mag", "Magasin")
+            cible = C._stock_par_case("Mag", "Magasin", codes={"X"})
+        self.assertEqual(cible, depot)
+        self.assertEqual([r["attendu"] for r in cible], [8, 3])
+        self.assertEqual(emplacements.call_args.kwargs["filters"]["parent"], ["in", ["X"]])
+        self.assertEqual(frappe.db.sql.call_args.args[1][-2:], (0, ("X",)))
+
     def test_tirage_valeur_rotation_et_accessoires_sans_doublon(self):
         def case(zone, code, valeur, depot):
             return dict(zone=zone, code=code, libelle=code, attendu=valeur, taux=1,
@@ -171,3 +195,198 @@ class TestControleMensuel(unittest.TestCase):
                 ligne = P._bloc_stock_mensuel("E", "2026-12-01", "2026-12-31", "Q4", sa, True)
                 self.assertEqual(ligne["prime"], total)
 
+
+class TestSaisies(SansBase):
+    def setUp(self):
+        super().setUp()
+        self.a = dict(code="A", libelle="A", groupe="G", entrepot="Mag", zone="A1", taux=2,
+                      attendu=14, solde_depot=14, unite="Unité")
+        self.doc = frappe._dict(name="fiche", mois="2026-12-01", modified="v1", statut=C.OUVERT,
+                                employee="E", validateur="V", save=Mock(side_effect=self.sauver))
+        self.fiche(self.a)
+        self.droits = dict(compteur=True, validateur=False, direction=False)
+        self.charger = self.enterContext(patch.object(C, "_charger", return_value=(self.doc, self.droits)))
+        self.temps = self.enterContext(patch.object(C, "now_datetime", return_value=datetime(2026, 12, 23, 9, 40)))
+        self.enterContext(patch.object(C.stock, "magasin", return_value="Mag"))
+        self.enterContext(patch.object(C.inventaire, "espace", return_value="Magasin"))
+        self.stock = self.enterContext(patch.object(C, "_stock_par_case", return_value=[self.a]))
+        self.enterContext(patch.object(C, "_cases_controle", return_value=([self.a], [])))
+        self.enterContext(patch.object(C.defectueux, "completer", return_value=False))
+        self.enterContext(patch.object(C, "_alerter"))
+        self.enterContext(patch.object(C.inventaire, "est_autorise", return_value=False))
+        self.enterContext(patch.object(C.inventaires_comptage, "detail", return_value=[]))
+        self.enterContext(patch.object(frappe, "get_all", return_value=[]))
+        frappe.db.get_value.return_value = "Employé"
+        frappe.db.sql.return_value = []
+
+    def fiche(self, *lignes):
+        self.doc.feuille = json.dumps(dict(lignes=lignes, valeur=783, couverture=668, emplacements_complets=True,
+                                           entrepot_hall="Hall"))
+
+    def sauver(self, ignore_permissions):
+        self.doc.modified = f"v{self.doc.save.call_count + 1}"
+
+    def ligne(self):
+        return json.loads(self.doc.feuille)["lignes"][0]
+
+    def saisir(self, qte, **kwargs):
+        return C.enregistrer("fiche", self.doc.modified, {"0": qte}, **kwargs)
+
+    def test_chaque_correction_a_son_attendu_et_seule_la_derniere_fait_foi(self):
+        r = self.saisir("12")
+        self.charger.assert_called_once_with("fiche", True)
+        self.stock.assert_called_once_with("Mag", "Magasin", False, {"A"})
+        self.assertEqual(r, dict(statut=C.OUVERT, version="v2", le="2026-12-23 09:40:00", quantites={"0": 12}))
+        self.temps.return_value = datetime(2026, 12, 23, 9, 52)
+        self.stock.return_value = [dict(self.a, attendu=11, taux=3)]
+        r = C.enregistrer("fiche", r["version"], '{"0":"10"}')
+        self.assertEqual(self.ligne()["saisies"], [
+            dict(compte=12, attendu=14, le="2026-12-23 09:40:00", par="compteur"),
+            dict(compte=10, attendu=11, le="2026-12-23 09:52:00", par="compteur")])
+        self.assertEqual(self.ligne()["compte_le"], r["le"])
+        self.stock.return_value = [dict(self.a, attendu=8)]
+        r = C.enregistrer("fiche", r["version"], {}, soumettre=1)
+        self.assertEqual(r["statut"], C.SOUMIS)
+        self.droits.update(compteur=False, validateur=True)
+        with patch.object(C.inventaires_comptage, "preparer"):
+            C.verifier("fiche", r["version"], 1)
+        self.assertEqual((self.ligne()["ecart"], self.doc.ecart_net, self.doc.valeur_comptee), (-1, -3, 30))
+        self.assertEqual(len(self.ligne()["saisies"]), 2)
+
+    def test_ancienne_saisie_effacement_zero_et_nouvelle_saisie_identique(self):
+        self.fiche(dict(self.a, compte=2, compte_le="2026-12-22 08:00:00"))
+        self.stock.return_value = []
+        self.saisir("")
+        self.assertIsNone(self.ligne()["compte"])
+        self.assertEqual(self.ligne()["saisies"][0], dict(compte=2, le="2026-12-22 08:00:00", par=None, attendu=14))
+        with self.assertRaises(frappe.ValidationError):
+            C.enregistrer("fiche", self.doc.modified, {}, soumettre=1)
+        self.saisir(None)
+        self.saisir("0")
+        self.saisir(0)
+        self.assertEqual([s["compte"] for s in self.ligne()["saisies"]], [2, None, None, 0, 0])
+        self.assertEqual(self.ligne()["attendu"], 0)
+        self.assertTrue(C._tout_compte([self.ligne()]))
+
+    def test_reponse_perdue_reessai_identique_et_verrou_de_version(self):
+        r = self.saisir(12, id_envoi="essai")
+        self.assertEqual(C.enregistrer("fiche", "v1", {"0": 12}, id_envoi="essai"), r)
+        for valeur, identifiant in ((13, "essai"), (12, "autre"), (12, None)):
+            with self.assertRaises(frappe.ValidationError):
+                C.enregistrer("fiche", "v1", {"0": valeur}, id_envoi=identifiant)
+        self.doc.save.assert_called_once()
+        self.stock.assert_called_once()
+        self.assertEqual(len(self.ligne()["saisies"]), 1)
+
+    def test_effacement_visible_en_revue_sans_projection_et_sans_rejouer_la_saisie(self):
+        self.saisir("2.1234567", id_envoi="quantite")
+        self.saisir("", id_envoi="effacement")
+        with self.assertRaises(frappe.ValidationError):
+            C.enregistrer("fiche", "v1", {"0": "2.1234567"}, id_envoi="quantite")
+        self.droits.update(compteur=False, validateur=True)
+        detail = C.detail("fiche")
+        self.assertEqual(detail["suivi_articles"], [])
+        self.assertEqual([s["compte"] for s in detail["lignes"][0]["saisies"]], [2.123457, None])
+        frappe.db.sql.assert_not_called()
+
+    def test_refus_sans_ecriture(self):
+        for valeur in ("abc", True, "NaN", "1e13", "-Infinity"):
+            with self.subTest(valeur=valeur), self.assertRaises(frappe.ValidationError):
+                self.saisir(valeur)
+        with self.assertRaises(frappe.ValidationError):
+            C.enregistrer("fiche", "v1", {"1": ""})
+        with self.assertRaises(frappe.ValidationError):
+            C.enregistrer("fiche", "v1", {}, observations={"0": "note"})
+        self.doc.statut = C.SOUMIS
+        with self.assertRaises(frappe.ValidationError):
+            self.saisir(0)
+        self.doc.statut = C.OUVERT
+        self.droits.update(compteur=False, direction=True)
+        with self.assertRaises(frappe.PermissionError):
+            self.saisir(12)
+        self.doc.save.assert_not_called()
+
+    def test_observations_horodatees_sans_deplacer_le_comptage(self):
+        self.fiche(dict(self.a, negatif={"depot": -3}, observation="Avant"))
+        self.saisir(7)
+        self.temps.return_value = datetime(2026, 12, 23, 10)
+        for note in ("  Livré  ", ""):
+            C.enregistrer("fiche", self.doc.modified, {}, observations={"0": note})
+        l = self.ligne()
+        self.assertEqual([n["observation"] for n in l["observations"]], ["Avant", "Livré", ""])
+        self.assertEqual((l["observation"], l["observation_le"]), ("", "2026-12-23 10:00:00"))
+        self.assertEqual((l["compte_le"], len(l["saisies"])), ("2026-12-23 09:40:00", 1))
+        self.stock.assert_called_once()
+
+    def test_aveugle_meme_en_cas_de_cumul_des_roles(self):
+        self.fiche(dict(self.a, negatif=dict(depot=-12, zone=-13, piece={"numero": "piece-privee"})))
+        self.saisir(5, observations={"0": "remarque"}, id_envoi="envoi-prive")
+        self.droits["direction"] = True
+        for statut in (C.OUVERT, C.SOUMIS):
+            self.doc.statut = statut
+            detail = C.detail("fiche")
+            l = detail["lignes"][0]
+            self.assertIs(l["negatif"], True)
+            self.assertEqual((l["compte"], l["observation"]), (5, "remarque"))
+            for champ in ("attendu", "taux", "solde_depot", "ecart", "saisies", "observations"):
+                self.assertNotIn(champ, l)
+            for champ in ("suivi_articles", "dernier_envoi", "couverture", "valeur"):
+                self.assertNotIn(champ, detail)
+            self.assertNotIn("piece-privee", json.dumps(detail))
+        frappe.db.sql.assert_not_called()
+
+    @staticmethod
+    def mouvement(depot, heure, quantite, code="A"):
+        return frappe._dict(warehouse=depot, item_code=code, creation=datetime.fromisoformat("2026-12-23 " + heure),
+                            voucher_type="Stock Entry", voucher_no="P-" + heure, actual_qty=quantite)
+
+    def test_revue_borne_stricte_apres_correction_et_lecture_seule(self):
+        self.saisir(12)
+        self.temps.return_value = datetime(2026, 12, 23, 9, 52, 0, 100)
+        self.saisir(10)
+        avant = self.doc.feuille
+        frappe.db.sql.return_value = [
+            self.mouvement("Mag", "09:51:00", 3), self.mouvement("Mag", "09:52:00.000100", 1),
+            self.mouvement("Mag", "09:52:00.000101", -2), self.mouvement("Hall", "10:00:00", 5)]
+        for role in ("direction", "validateur"):
+            self.droits.update(compteur=False, direction=role == "direction", validateur=role == "validateur")
+            fiche = C.detail("fiche")
+            self.assertEqual([s["compte"] for s in fiche["lignes"][0]["saisies"]], [12, 10])
+            s, = fiche["suivi_articles"]
+            self.assertEqual((s["variation"], s["a_trouver"], s["pendant"]), (-2, 8, []))
+            self.assertEqual(s["mouvements"], [dict(type="Stock Entry", numero="P-09:52:00.000101",
+                                                  quantite=-2, le="2026-12-23 09:52:00.000101")])
+        sql, params = frappe.db.sql.call_args.args
+        self.assertIn("is_cancelled=0", sql)
+        self.assertIn("docstatus=1", sql)
+        self.assertIn("creation > %s", sql)
+        self.assertEqual(params, (self.temps.return_value, ("Mag",), ("A",)))
+        self.assertEqual(self.doc.feuille, avant)
+
+    def test_zones_et_depots_distincts_une_seule_lecture_meme_si_solde_nul(self):
+        a = dict(self.a, compte=6, compte_le="2026-12-23 09:00:00")
+        self.fiche(a, dict(a, zone="A2", compte=4, compte_le="2026-12-23 09:10:00"),
+                   dict(a, entrepot="Hall", compte=2), dict(a, code="B"), dict(self.a, code="B", zone="A2"),
+                   dict(a, code="C", compte_le=None))
+        frappe.db.sql.return_value = [self.mouvement("Mag", "09:03:00", 3), self.mouvement("Hall", "09:05:00", -1),
+                                      self.mouvement("Mag", "09:11:00", -2), self.mouvement("Mag", "09:12:00", 2)]
+        mag, hall, incomplet = C._suivi_articles(json.loads(self.doc.feuille))
+        frappe.db.sql.assert_called_once()
+        self.assertEqual([m["quantite"] for m in mag["pendant"]], [3])
+        self.assertEqual([m["quantite"] for m in mag["mouvements"]], [-2, 2])
+        self.assertEqual((mag["total"], mag["a_trouver"], hall["a_trouver"]), (10, 10, 1))
+        self.assertIsNone(incomplet["a_trouver"])
+
+    def test_defectueux_meme_trace_et_mouvements(self):
+        self.fiche(dict(self.a, defectueux=True, entrepot="D", zone="D"))
+        with patch.object(C.defectueux, "references", return_value=[frappe._dict(code="A", attendu=3, taux=1)]):
+            with self.assertRaises(frappe.ValidationError):
+                self.saisir(-1)
+            self.saisir(1)
+            self.saisir(None)
+            self.saisir(2)
+        self.assertEqual([s["compte"] for s in self.ligne()["saisies"]], [1, None, 2])
+        self.assertEqual(self.ligne()["attendu"], 3)
+        frappe.db.sql.return_value = [self.mouvement("D", "10:00:00", 1)]
+        suivi, = C._suivi_articles(json.loads(self.doc.feuille))
+        self.assertEqual(suivi["a_trouver"], 3)

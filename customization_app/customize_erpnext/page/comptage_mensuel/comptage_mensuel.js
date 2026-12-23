@@ -1,17 +1,25 @@
 frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
   const page = frappe.ui.make_app_page({parent: wrapper, title: "Comptage du stock", single_column: true});
   const root = $('<div class="cm-stock">').appendTo(page.main);
-  const api = async (method, args = {}) => (await frappe.call({
-    method: "customization_app.comptage_mensuel." + method, args, freeze: true,
+  const api = async (method, args = {}, freeze = true) => (await frappe.call({
+    method: "customization_app.comptage_mensuel." + method, args, freeze,
   })).message;
   const dt = v => Number(v).toLocaleString("fr-FR", {maximumFractionDigits: 3});
   const jour = v => frappe.datetime.str_to_user(v);
+  const instant = v => v ? jour(v.slice(0, 10)) + " à " + v.slice(11, 19) : "heure inconnue";
   const mois = v => new Date(v.slice(0, 7) + "-02T12:00:00").toLocaleDateString("fr-FR", {month:"long", year:"numeric"});
   const zone = v => v === "__sans__" ? "Non rangé" : v.replace(/^(Magasin|Hall) - /, "");
   const el = (tag, cls, txt) => $(document.createElement(tag)).addClass(cls).text(txt ?? "");
   const btn = (label, fn, parent, primary = false) => el("button", "btn btn-sm " + (primary ? "btn-primary" : "btn-default"), label)
     .attr("type", "button").on("click", fn).appendTo(parent);
   const badge = text => el("span", "cm-badge", text);
+  let enAttente = () => false;
+  window.addEventListener("beforeunload", e => {
+    if (enAttente()) {
+      e.preventDefault();
+      e.returnValue = "";
+    }
+  });
 
   async function liste() {
     let data = await api("liste");
@@ -44,15 +52,24 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
   async function fiche(name, vue = {filtre:"Tout", mot:"", page:0}) {
     const f = await api("consulter", {name});
     const saisie = f.droits.compteur && f.statut === "À compter";
-    const modifications = new Map(), notes = new Map();
+    const revue = Array.isArray(f.suivi_articles);
+    const cleArticle = l => JSON.stringify([l.entrepot, l.code]);
+    const mouvements = new Map((f.suivi_articles || []).map(s => [cleArticle(s), s]));
+    const filtreMouvements = "A bougé depuis le comptage";
+    const brouillons = new Map(), file = [], champs = new Map();
+    let traitement = null, echec = false, actionEnCours = false;
+    enAttente = () => brouillons.size > 0;
+    const valeurCase = i => {
+      const b = brouillons.get("q" + i);
+      return b ? (b.erreur ? "" : b.valeur) : (f.lignes[i].compte ?? "");
+    };
     const total = f.lignes.length;
     const depotDe = l => l.defectueux ? "Défectueux" : (l.entrepot === f.entrepot_hall ? "Hall" : "Magasin");
     const depotsNegatifs = new Set(f.lignes.filter(l => l.negatif?.depot < 0).map(l => JSON.stringify([l.entrepot, l.code])));
     const negatifs = new Set(f.lignes.filter(l => l.negatif).map(l => JSON.stringify([l.entrepot, l.code])));
     root.empty();
-    btn("‹ Tous les contrôles", () => {
-      if (!(modifications.size || notes.size) || window.confirm("Quitter sans enregistrer la saisie ?")) liste();
-    }, root);
+    btn("‹ Tous les contrôles", () => apresSaisies(liste), root);
+    if (revue) btn("Actualiser les mouvements", () => fiche(name, vue), root);
     const titre = el("header", "cm-title").appendTo(root);
     el("h2", "", f.nom).appendTo(titre);
     titre.append(el("span","cm-month", f.type_comptage + " · " + mois(name.slice(-7))), badge(f.statut));
@@ -72,12 +89,15 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       });
     }
     const annuel = f.type_comptage === "Annuel";
-    const mag = carte("Magasin", annuel ? "100 %" : dt(100 * f.couverture / f.valeur) + " %",
-      (annuel ? "Inventaire complet" : "Objectif " + f.objectif + " %") + " · " + dt(f.couverture) + " sur " + dt(f.valeur) + " DT");
+    const mag = f.valeur == null
+      ? carte("Magasin", f.magasin.length + " zones", annuel ? "Inventaire complet" : "Objectif " + f.objectif + " %")
+      : carte("Magasin", annuel ? "100 %" : dt(100 * f.couverture / f.valeur) + " %",
+        (annuel ? "Inventaire complet" : "Objectif " + f.objectif + " %") + " · " + dt(f.couverture) + " sur " + dt(f.valeur) + " DT");
     details(mag, "Voir les " + f.magasin.length + " zones", [f.magasin.map(zone).sort((a,b) => a.localeCompare(b,"fr",{numeric:true}))]);
     const hall = carte("Hall", f.hall.length + " zones", annuel ? "Tous les articles et emplacements" : f.accessoires.length + " références accessoires tirées au sort");
     details(hall, annuel ? "Voir les emplacements" : "Voir le tirage", annuel ? [f.hall.map(zone)] : [f.hall.map(zone), f.accessoires]);
-    const neg = carte("Stocks négatifs", String(negatifs.size), depotsNegatifs.size + " au niveau du dépôt · " +
+    const neg = carte("Stocks négatifs", String(negatifs.size), f.droits.compteur && f.statut !== "Validé"
+      ? "Observation sur place facultative" : depotsNegatifs.size + " au niveau du dépôt · " +
       (negatifs.size - depotsNegatifs.size) + " en zone uniquement");
     if (negatifs.size) {
       neg.addClass("cm-alert-card");
@@ -88,8 +108,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
     const progression = el("strong","").appendTo(av);
     const progress = el("progress","").attr({"aria-label":"Avancement du comptage",max:total || 1}).appendTo(av);
     function avancement() {
-      let n = f.lignes.filter(l => l.compte != null).length;
-      for (const [i, v] of modifications) n += Number(v !== "") - Number(f.lignes[i].compte != null);
+      const n = f.lignes.filter((l, i) => valeurCase(i) !== "").length;
       progression.text(n + " / " + total + " emplacements saisis");
       progress.val(n);
     }
@@ -101,7 +120,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       btn("Désigner le validateur", () => frappe.prompt([{fieldname:"validateur", fieldtype:"Link", options:"Employee",
         label:"Employé chargé de valider", reqd:1, default:f.validateur || "",
         get_query:() => ({filters:{status:"Active", name:["!=",f.employee], user_id:["is","set"]}})}],
-        async ({validateur}) => {await api("designer",{name,validateur}); await fiche(name,vue);}, "Désigner le validateur","Enregistrer"), valid);
+        ({validateur}) => apresSaisies(async () => {await api("designer",{name,validateur}); await fiche(name,vue);}), "Désigner le validateur","Enregistrer"), valid);
     }
     const actions = el("div","cm-actions").appendTo(root);
     if (f.inventaires?.length) {
@@ -128,18 +147,126 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         }
       }
     }
-    async function enregistrer(soumettre, articleDefectueux) {
-      for (const v of modifications.values()) {
-        if (!v.trim() || !Number.isFinite(Number(v))) return frappe.msgprint("Renseignez une quantité numérique dans chaque case modifiée.");
+    const bilan = el("span", "cm-bilan").attr("role", "status");
+    const reprise = saisie && btn("Réessayer", reessayer, actions).hide();
+    function etats(cleModifiee) {
+      const invalide = [...brouillons.values()].some(b => b.erreur);
+      bilan.toggleClass("cm-erreur", echec || invalide).text(echec ? "Non enregistré · envois en attente"
+        : invalide ? "Une quantité reste à corriger" : file.length ? "Enregistrement…" : "");
+      reprise.toggle(echec);
+      for (const [cle, {etat, retry, ligne, note}] of champs) {
+        if (cleModifiee && cle !== cleModifiee) continue;
+        const b = brouillons.get(cle), le = note ? ligne.observation_le : ligne.compte_le;
+        const erreur = b && (b.erreur || echec);
+        etat.toggleClass("cm-erreur", !!erreur).text(b
+          ? b.erreur || (echec ? "Non enregistré" : b.id ? "Enregistrement…" : "En cours de saisie")
+          : le ? "Enregistré à " + le.slice(11, 16) : "");
+        retry.toggle(!!b && echec && !b.erreur);
       }
-      const res = await api("enregistrer", {name, version:f.version, quantites:Object.fromEntries(modifications),
-        observations:Object.fromEntries(notes), soumettre, article_defectueux:articleDefectueux});
-      if (soumettre && res.statut === "À compter") frappe.msgprint("De nouveaux emplacements sont à compter avant de soumettre.");
-      await fiche(name,vue);
+    }
+
+    // Garder chaque sortie de case dans l'ordre, y compris deux corrections de la même case
+    // avant la première réponse. Un échec conserve la file et le même identifiant de réessai.
+    async function viderFile() {
+      while (file.length) {
+        const b = file[0], ligne = f.lignes[b.i];
+        let res;
+        try {
+          res = await api("enregistrer", {name, version:f.version, id_envoi:b.id,
+            quantites:b.note ? {} : {[b.i]:b.valeur}, observations:b.note ? {[b.i]:b.valeur} : {}}, false);
+          if (!res?.version || !res.le || (!b.note && res.quantites?.[b.i] === undefined)) {
+            throw Error("Confirmation manquante");
+          }
+        } catch {
+          echec = true;
+          etats();
+          return;
+        }
+        f.version = res.version;
+        file.shift();
+        if (b.note) {
+          ligne.observation = b.valeur.trim();
+          ligne.observation_le = res.le;
+        } else {
+          ligne.compte = res.quantites[b.i];
+          ligne.compte_le = res.le;
+        }
+        if (brouillons.get(b.cle) === b) {
+          brouillons.delete(b.cle);
+          // Afficher l'arrondi du serveur sans écraser une correction déjà commencée.
+          if (!b.note && b.valeur !== "" && Number(b.valeur) !== ligne.compte) {
+            const visible = champs.get(b.cle);
+            visible?.input.val(ligne.compte);
+            visible?.actualiser();
+          }
+        }
+        etats();
+      }
+    }
+    function envoyer() {
+      etats();
+      if (!traitement && !echec && file.length) {
+        traitement = viderFile().finally(() => { traitement = null; });
+      }
+    }
+    function reessayer() {
+      echec = false;
+      envoyer();
+    }
+    function champ(input, parent, i, note, actualiser) {
+      const cle = (note ? "n" : "q") + i, ligne = f.lignes[i];
+      input.val(brouillons.get(cle)?.brut ?? (note ? ligne.observation : ligne.compte) ?? "").appendTo(parent);
+      const etat = el("small", "cm-etat").attr("role", "status").appendTo(parent);
+      const retry = btn("Réessayer", reessayer, parent).hide();
+      champs.set(cle, {etat, retry, ligne, note, input, actualiser});
+      input.on("input", function () {
+        const brut = this.value, valeur = note ? brut : brut.trim().replace(",", ".");
+        let erreur = "";
+        if (!note && valeur) {
+          if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(valeur) || Math.abs(Number(valeur)) > 1e12) {
+            erreur = "Quantité invalide";
+          } else if (ligne.defectueux && Number(valeur) < 0) erreur = "Zéro ou plus";
+        }
+        brouillons.set(cle, {i, cle, note, brut, valeur, erreur});
+        etats(cle);
+        if (actualiser) actualiser();
+      }).on("keydown", function (e) {
+        if (e.key === "Enter" && !e.isComposing && !(note && e.shiftKey)) {
+          e.preventDefault();
+          this.blur();
+        }
+      }).on("blur", function () {
+        const b = brouillons.get(cle);
+        if (!b || b.id || b.erreur) return;
+        b.id = Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-");
+        file.push(b);
+        envoyer();
+      });
+    }
+    async function apresSaisies(action) {
+      if (actionEnCours) return;
+      actionEnCours = true;
+      try {
+        document.activeElement?.blur();
+        root.prop("inert", true);
+        await traitement;
+        if (enAttente()) return frappe.msgprint("Corrigez ou réessayez les saisies non enregistrées avant de continuer.");
+        await action();
+      } finally {
+        root.prop("inert", false);
+        actionEnCours = false;
+      }
+    }
+    function enregistrer(soumettre, articleDefectueux) {
+      return apresSaisies(async () => {
+        const res = await api("enregistrer", {name, version:f.version, quantites:{}, soumettre, article_defectueux:articleDefectueux});
+        if (soumettre && res.statut === "À compter") frappe.msgprint("De nouveaux emplacements sont à compter avant de soumettre.");
+        await fiche(name,vue);
+      });
     }
     if (saisie) {
-      btn("Enregistrer la saisie", () => enregistrer(0), actions, true);
-      btn("Soumettre pour validation", () => enregistrer(1), actions);
+      btn("Soumettre pour validation", () => enregistrer(1), actions, true);
+      actions.append(bilan, reprise);
     }
     if (f.droits.validateur && f.statut === "À valider") {
       const decision = async accepter => {
@@ -200,6 +327,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
     const criteres = ["Tout","Magasin","Hall"];
     if (f.entrepot_defectueux) criteres.push("Défectueux");
     criteres.push("Négatifs","À saisir");
+    if (revue) criteres.push(filtreMouvements);
     for (const label of criteres) btn(label, () => {vue.filtre=label; vue.page=0; afficher();}, filtres);
     const ajoutDefectueux = saisie && f.entrepot_defectueux ? btn("Ajouter un article défectueux trouvé", () =>
       frappe.prompt([{fieldname:"code", fieldtype:"Link", options:"Item", label:"Article trouvé", reqd:1,
@@ -210,7 +338,6 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
     const comparerZones = (a, b) => Number(a === "__sans__") - Number(b === "__sans__") ||
       tri.compare(zone(a), zone(b)) || a.localeCompare(b);
     const parArticle = new Map();
-    const cleArticle = l => JSON.stringify([l.entrepot, l.code]);
     const qte = new Intl.NumberFormat("fr-FR", {maximumFractionDigits:6});
     const parZone = new Map();
     f.lignes.forEach((l, i) => {
@@ -252,7 +379,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       let somme = 0, nb = 0;
       for (const i of indices) {
         const l = f.lignes[i];
-        const valeur = modifications.get(i) ?? l.compte ?? "";
+        const valeur = valeurCase(i);
         if (valeur !== "") {
           somme += Number(valeur);
           nb++;
@@ -268,11 +395,19 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
 
     function progressionZone(z) {
       const cases = parZone.get(z);
-      const n = cases.filter(i => (modifications.get(i) ?? f.lignes[i].compte ?? "") !== "").length;
+      const n = cases.filter(i => valeurCase(i) !== "").length;
       return n + " / " + cases.length + " saisis";
     }
 
     function explication(l) {
+      if (l.negatif === true) {
+        const bloc = el("div", "cm-observation");
+        if (saisie) {
+          champ($('<textarea maxlength="500" rows="2" class="form-control" placeholder="Observation sur place (facultatif)" aria-label="Observation sur place">'),
+            bloc, l.index, true);
+        } else if (l.observation) el("p", "", "Observation · " + l.observation).appendTo(bloc);
+        return bloc;
+      }
       const n = l.negatif, p = n.piece;
       const d = el("details","cm-negative");
       el("summary","", (n.depot < 0 ? "Stock du dépôt : " + dt(n.depot) : "Solde de zone : " + dt(n.zone)) + " " + l.unite + " · Pourquoi ?").appendTo(d);
@@ -285,15 +420,51 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         el("p","", "Au " + jour(n.le) + ", le dépôt totalisait " + dt(n.depot) + " " + l.unite +
           ". La répartition par emplacement attribue les mouvements à la première zone et conserve les derniers comptages des autres zones.").appendTo(d);
       }
-      if (saisie) {
-        const value = notes.get(l.index) ?? l.observation ?? "";
-        $('<textarea maxlength="500" rows="2" class="form-control" placeholder="Observation sur place (facultatif)" aria-label="Observation sur place">')
-          .val(value).on("input", function () {
-            if (this.value === (l.observation || "")) notes.delete(l.index);
-            else notes.set(l.index,this.value);
-          }).appendTo(d);
-      } else if (l.observation) el("p","", "Observation · " + l.observation).appendTo(d);
+      if (l.observation) el("p","", "Observation · " + l.observation).appendTo(d);
+      if (l.observations?.length > 1) {
+        for (const o of l.observations) {
+          el("small", "cm-muted", instant(o.le) + " · " + (o.observation || "Observation effacée")).appendTo(d);
+        }
+      }
       return d;
+    }
+    const signe = n => (n > 0 ? "+" : "") + qte.format(n);
+    const aBouge = s => s && (s.mouvements.length || s.pendant.length);
+    function historique(item, l) {
+      if (!l.saisies?.length) return;
+      const valeur = s => s.compte == null ? "Effacé" : qte.format(s.compte);
+      if (l.saisies.length === 1) {
+        el("small", "cm-muted", (l.compte == null ? "Effacé le " : "Compté le ") + instant(l.compte_le)).appendTo(item);
+        return;
+      }
+      const d = el("details", "cm-historique").appendTo(item);
+      el("summary", "", l.saisies.map(s => valeur(s) + " · " + instant(s.le)).join(" → ")).appendTo(d);
+      for (const s of l.saisies) {
+        el("div", "", valeur(s) + " · " + instant(s.le) + " · " + (s.par || "Auteur non renseigné")).appendTo(d);
+      }
+    }
+    function suiviDepot(item, s, unite) {
+      const bloc = el("div", "cm-mouvements").toggleClass("cm-bouge", !!aBouge(s)).appendTo(item);
+      el("small", "cm-muted", s.entrepot + " · Depuis le " + instant(s.depuis)).appendTo(bloc);
+      function pieces(list) {
+        for (const m of list) {
+          const ligne = el("div", "cm-piece").appendTo(bloc);
+          el("span", "", instant(m.le)).appendTo(ligne);
+          el("a", "", m.type + " · " + m.numero)
+            .attr("href", frappe.utils.get_form_link(m.type, m.numero)).appendTo(ligne);
+          el("strong", "", signe(m.quantite) + " " + unite).appendTo(ligne);
+        }
+      }
+      pieces(s.mouvements);
+      if (s.a_trouver != null) {
+        const calcul = s.mouvements.length ? "Compté " + qte.format(s.total) + " · Mouvements " + signe(s.variation) + " · " : "";
+        el("strong", "", calcul + "À trouver maintenant au dépôt · " + qte.format(s.a_trouver) + " " + unite).appendTo(bloc);
+      } else el("span", "", "Total indisponible · comptage incomplet ou non daté").appendTo(bloc);
+      if (s.pendant.length) {
+        el("div", "cm-attention", "À vérifier · mouvements entre deux zones, exclus du calcul").appendTo(bloc);
+        pieces(s.pendant);
+      }
+      return bloc;
     }
     function afficher() {
       filtres.children().each(function () {$(this).attr("aria-pressed", String($(this).text() === vue.filtre));});
@@ -305,15 +476,18 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         if (vue.filtre === "Magasin" && vue.zone && vue.zone !== l.zone) return false;
         if ((["Magasin","Hall","Défectueux"].includes(vue.filtre) && vue.filtre !== depot) ||
             (vue.filtre === "Négatifs" && !l.negatif) ||
-            (vue.filtre === "À saisir" && (modifications.get(i) ?? l.compte ?? "") !== "")) return false;
+            (vue.filtre === filtreMouvements && !aBouge(mouvements.get(cleArticle(l)))) ||
+            (vue.filtre === "À saisir" && valeurCase(i) !== "")) return false;
         return [l.entrepot,zone(l.zone),l.libelle,l.code].join(" ").toLocaleLowerCase().includes(mot);
       });
       const taille = 30, derniere = Math.max(0, Math.ceil(lignes.length / taille)-1);
       vue.page = Math.min(vue.page,derniere);
+      champs.clear();
       listeArticles.empty(); pages.empty();
       let groupe;
       const compteurs = new Map();
       const repartitions = new Map();
+      const suivisAffiches = new Map();
       for (const i of lignes.slice(vue.page*taille,(vue.page+1)*taille)) {
         const l = f.lignes[i], depot = depotDe(l);
         const magasin = depot === "Magasin";
@@ -341,20 +515,30 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         }
         if (f.accessoires.includes(l.code) && l.entrepot === f.entrepot_hall) item.append(el("small","cm-muted","Accessoire tiré au sort"));
         if (l.negatif) item.append(explication({...l,index:i}));
+        if (revue) {
+          historique(item, l);
+          const s = mouvements.get(cleRef);
+          if (s && !suivisAffiches.has(cleRef)) {
+            suivisAffiches.set(cleRef, suiviDepot(item, s, l.unite));
+          } else if (s) {
+            btn("Voir le total et les mouvements du dépôt", () =>
+              suivisAffiches.get(cleRef)[0].scrollIntoView({block:"center"}), item);
+          }
+        }
         const q = el("div","cm-qty").appendTo(row);
         if (saisie) {
-          $('<input type="number" step="any" class="form-control">').val(modifications.get(i) ?? l.compte ?? "")
-            .attr("aria-label","Quantité comptée · " + l.libelle + " · " + zone(l.zone)).on("input",function () {
-              if (this.value === String(l.compte ?? "")) modifications.delete(i);
-              else modifications.set(i,this.value);
-              avancement();
-              for (const bloc of repartitions.get(cleRef) || []) repartitionArticle(bloc, emplacements);
-              if (magasin) compteurs.get(l.zone).text(progressionZone(l.zone));
-            }).appendTo(q);
-        } else q.append(el("strong","",l.compte == null ? "À saisir" : dt(l.compte)));
+          const input = $('<input type="text" inputmode="decimal" autocomplete="off" placeholder="À compter" class="form-control">')
+            .attr("aria-label","Quantité comptée · " + l.libelle + " · " + zone(l.zone));
+          champ(input, q, i, false, () => {
+            avancement();
+            for (const bloc of repartitions.get(cleRef) || []) repartitionArticle(bloc, emplacements);
+            if (magasin) compteurs.get(l.zone).text(progressionZone(l.zone));
+          });
+        } else q.append(el("strong","",l.compte == null ? "À compter" : qte.format(l.compte)));
         q.append(el("small","cm-muted",l.unite));
         if (f.statut === "Validé") q.append(el("small","","Écart · " + dt(l.ecart)));
       }
+      if (saisie) etats();
       if (!lignes.length) listeArticles.append(el("p","cm-empty","Aucun emplacement pour ce filtre."));
       else {
         pages.append(el("span","cm-muted",(vue.page*taille+1)+"–"+Math.min((vue.page+1)*taille,lignes.length)+" sur "+lignes.length));
@@ -367,6 +551,8 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
     afficher();
   }
   wrapper.afficher_comptages = () => {
+    // Le Desk masque la page avant de la réafficher. Garder les saisies non confirmées.
+    if (enAttente()) return;
     const cible = new URLSearchParams(window.location.search).get("fiche") || (frappe.route_options || {}).fiche;
     if (frappe.route_options) delete frappe.route_options.fiche;
     return cible ? fiche(cible) : liste();
