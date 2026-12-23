@@ -106,7 +106,8 @@ class TestSelection(unittest.TestCase):
             review = selection.with_choices(dict(plan=self.changes, files=[], source="DEV"), [field["id"]])
         actual = deepcopy(self.base)
         item = actual["documents"]["Item"]["A"]
-        doc = SimpleNamespace(meta=SimpleNamespace(fields=[]), check_permission=Mock(), save=Mock(), add_comment=Mock())
+        doc = SimpleNamespace(doctype="Item", meta=SimpleNamespace(fields=[]), flags=frappe._dict(),
+                              save=Mock(), add_comment=Mock())
         receipt = Mock()
         db = Mock()
         db.get_value.return_value = None
@@ -127,6 +128,9 @@ class TestSelection(unittest.TestCase):
             result = publication.publish(dict(session="test", review=review, review_hash=plan.review_hash(review),
                                               approved_by="Responsable"))
         self.assertEqual(item, dict(self.base["documents"]["Item"]["A"], brand="Autre"))
+        self.assertTrue(doc.flags.ignore_permissions)
+        self.assertTrue(doc.flags.dont_update_variants)
+        self.assertIn("validée par Responsable", doc.add_comment.call_args.kwargs["text"])
         self.assertEqual(result["ecartes"], [line for line in self.lines if line != field])
         self.assertNotIn("audit", result)
         self.assertEqual(stored[0]["audit"]["before"], self.base)

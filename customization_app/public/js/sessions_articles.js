@@ -107,10 +107,16 @@ frappe.ready(() => {
   function render(session) {
     $("as-detail").hidden = false;
     $("as-title").textContent = session.titre;
-    $("as-status").textContent = `${states[session.etat] || session.etat} · Révision ${session.revision || 0}`;
+    const account = session.compte_partage ? " · Compte partagé" : "";
+    $("as-status").textContent = `${states[session.etat] || session.etat} · Révision ${session.revision || 0}${account}`;
     $("as-source").textContent = session.annulation_de ? `Annulation de ${session.annulation_de} · ${session.source}` : `Source : ${session.source} · Copie du ${session.copie_du || "en préparation"} UTC`;
     $("as-error").textContent = session.message || "";
-    $("as-approval").textContent = session.valide_par ? `Lot validé par ${session.valide_par}.` : "La publication exige la validation de ce lot par un responsable connecté.";
+    $("as-approval").textContent = session.valide_par ? `Lot validé par ${session.valide_par}.` : "";
+    if (session.etat === "En revue") {
+      $("as-approval").textContent = session.peut_valider
+        ? "Vous pouvez valider ce lot avec votre compte ERPNext, quel que soit l’auteur de la session."
+        : "Un validateur doit ouvrir cette revue avec son propre compte ERPNext.";
+    }
     $("as-actions").replaceChildren();
     if (session.peut_purger) button("Purger maintenant", async () => {
       if (confirm("Supprimer la base et les fichiers de cette copie ? La session et son reçu seront conservés.")) {
@@ -213,7 +219,8 @@ frappe.ready(() => {
     if (current && !sessions.some(s => s.session === current.session)) sessions.unshift(current);
     for (const row of sessions) {
       const session = row.session === current?.session ? current : row;
-      select.append(new Option(`${session.titre} — ${states[session.etat] || session.etat}`, session.session));
+      const account = session.compte_partage ? "Compte partagé · " : "";
+      select.append(new Option(`${account}${session.titre} — ${states[session.etat] || session.etat}`, session.session));
     }
     select.value = selected || "";
   }

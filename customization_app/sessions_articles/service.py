@@ -13,6 +13,8 @@ from frappe.utils import get_url, now_datetime, escape_html
 from . import plan, selection
 
 DT = "Session Articles MCP"
+VALIDATEUR = "Validateur Sessions Articles"
+ROLES_REVUE = {"System Manager", VALIDATEUR}
 TECHNIQUES = {"assistant.chatgpt@aquaworld.local", "articles.chatgpt@aquaworld.local", "Guest"}
 TERMINES = {"Publiee", "Abandonnee"}
 OUTILS_NON_TRANSFERABLES = {"creer_champ_article", "modifier_champ_article"}
@@ -45,13 +47,23 @@ def access():
         frappe.throw("Les sessions Articles ne sont pas configurées sur ce site.")
     if frappe.session.user == "Guest":
         frappe.throw("Authentification requise.", frappe.PermissionError)
-    frappe.only_for(("Assistant Articles", "System Manager", "Item Manager"))
+    if not can_review():
+        frappe.only_for(("Assistant Articles", "Item Manager"))
+
+
+def can_review():
+    user = frappe.session.user
+    return user not in TECHNIQUES and (user == "Administrator" or not ROLES_REVUE.isdisjoint(frappe.get_roles()))
+
+
+def can_manage():
+    user = frappe.session.user
+    return user not in TECHNIQUES and (user == "Administrator" or "System Manager" in frappe.get_roles())
 
 
 def reviewer():
-    if frappe.session.user in TECHNIQUES:
+    if not can_review():
         frappe.throw("La validation exige un utilisateur humain connecté à l'écran de revue.", frappe.PermissionError)
-    frappe.only_for("System Manager")
 
 
 def load(session, lock=False):
@@ -60,7 +72,7 @@ def load(session, lock=False):
         frappe.throw("Identifiant de session invalide.")
     doc = frappe.get_doc(DT, session, for_update=lock)
     members = json.loads(doc.membres or "[]")
-    if frappe.session.user not in {doc.owner, *members} and "System Manager" not in frappe.get_roles():
+    if frappe.session.user not in {doc.owner, *members} and not can_review():
         frappe.throw("Cette session appartient à un autre utilisateur.", frappe.PermissionError)
     return doc
 
@@ -83,15 +95,17 @@ def _approval_protected(doc):
 def view(doc, details=False):
     protected = _approval_protected(doc)
     result = {"session": doc.name, "titre": doc.titre, "etat": doc.etat, "source": doc.source_label,
+              "compte_partage": doc.owner in TECHNIQUES and doc.owner != "Guest",
               "copie_du": str(doc.snapshot_at) if doc.snapshot_at else None, "revision": doc.revision,
               "review_hash": doc.review_hash, "valide_par": doc.approved_by,
               "url_revue": _url_revue(doc.name),
               "message": doc.last_error or None,
-              "peut_valider": frappe.session.user not in TECHNIQUES and "System Manager" in frappe.get_roles(),
+              "peut_valider": can_review() and not _VIA_MCP.get(),
               "peut_reprendre": bool(doc.site_session and doc.etat in {"En revue", "Approuvee"} and not protected),
               "peut_abandonner": doc.etat not in TERMINES and doc.etat != "Publication" and not protected,
-              "peut_partager": frappe.session.user == doc.owner or "System Manager" in frappe.get_roles()}
-    if doc.site_session and doc.etat in TERMINES and "System Manager" in frappe.get_roles():
+              "peut_partager": (frappe.session.user == doc.owner or can_manage())
+                               and doc.etat in {"Ouverte", "En revue", "Approuvee"}}
+    if doc.site_session and doc.etat in TERMINES and can_manage():
         from .purge import retention, eligible
         result["peut_purger"] = eligible(doc, retention(config()), now_datetime())
     if doc.site_session and doc.etat not in {"Preparation", "Erreur", "Abandonnee"}:
@@ -140,6 +154,8 @@ def _verifier_plafond(owner):
     sessions = [dict(session=d.name, titre=d.titre, etat=d.etat, url_revue=_url_revue(d.name),
                      action=_suite_session(d)) for d in actives]
     lignes = [f"Limite de sessions actives atteinte ({limite}). Aucune nouvelle copie créée."]
+    lignes.append("Tout validateur Sessions Articles peut ouvrir le lien avec son propre compte ERPNext pour "
+                  "terminer la revue et publier, ou abandonner avec accord avant la publication.")
     lignes.extend(f"{s['session']} · {s['titre']} ({s['etat']}) — {s['action']} {s['url_revue']}" for s in sessions)
     raise ErreurEdition("\n".join(lignes), code="ACTIVE_SESSION_LIMIT", limite=limite, sessions_actives=sessions)
 
@@ -181,6 +197,11 @@ def voir_session_articles(session):
 @frappe.whitelist()
 def mes_sessions_articles():
     access()
+    if can_review():
+        # Le compte partagé peut être bloqué par une vieille copie. Une ancienne
+        # publication doit aussi rester accessible pour préparer son annulation.
+        docs = frappe.get_all(DT, fields=["*"], order_by="creation desc")
+        return sorted(map(view, docs), key=lambda row: row["etat"] in TERMINES)
     result = []
     # Une session ancienne peut encore occuper la place de l'utilisateur.
     actives = frappe.get_all(DT, filters=_filtre_actives(frappe.session.user), pluck="name", order_by="creation desc")
@@ -348,6 +369,8 @@ def preparer_annulation_publication(session):
 
 @frappe.whitelist(methods=["POST"])
 def approuver(session, empreinte):
+    if _VIA_MCP.get():
+        frappe.throw("Valider le lot depuis l’écran de revue ERPNext.", frappe.PermissionError)
     reviewer()
     doc = load(session, lock=True)
     if doc.etat != "En revue" or not empreinte or empreinte != doc.review_hash:
@@ -416,8 +439,8 @@ def abandonner_session_articles(session):
 @frappe.whitelist(methods=["POST"])
 def partager(session, utilisateur):
     doc = load(session, lock=True)
-    if frappe.session.user != doc.owner:
-        reviewer()
+    if frappe.session.user != doc.owner and not can_manage():
+        frappe.throw("Seuls le propriétaire et un gestionnaire peuvent partager la session.", frappe.PermissionError)
     if doc.etat in TERMINES | {"Publication", "Preparation", "Erreur"}:
         frappe.throw("Le partage exige une session de travail disponible.")
     if not frappe.db.exists("User", {"name": utilisateur, "enabled": 1, "user_type": "System User"}):
@@ -514,7 +537,7 @@ OUTILS = {
     "voir_changements_session": ("Lister les changements de la copie avec leur identifiant.", {"session": _S}, False, ["session"]),
     "retirer_changement_session": ("Rétablir dans la copie ouverte la valeur de départ d’un changement.",
         {"session": _S, "changement": ["string", "Identifiant obtenu par voir_changements_session"]}, True, ["session", "changement"]),
-    "preparer_annulation_publication": ("Préparer le lot inverse d’une publication pour sa revue humaine (System Manager).",
+    "preparer_annulation_publication": ("Préparer le lot inverse d’une publication pour sa revue humaine (validateur autorisé).",
         {"session": _S}, True, ["session"]),
     "preparer_revue_articles": ("Figer le lot à relire. La validation humaine se fait sur le lien de revue avec un compte ERPNext autorisé.", {"session": _S}, True, ["session"]),
     "publier_session_articles": ("Publier exactement une revue déjà approuvée par un humain. Contrôle des conflits et reprise idempotente côté cible.",

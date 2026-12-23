@@ -1,7 +1,8 @@
-"""Publication transactionnelle sur la source, sous les droits du validateur humain."""
+"""Publication transactionnelle du lot approuvé, sous l'identité du validateur humain."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
+from html import escape
 import re
 import hashlib
 import json
@@ -12,7 +13,7 @@ from unittest.mock import patch
 import frappe
 
 from . import annulation, catalogue, plan, projection_unite, references, selection, unites
-from .service import internal, TECHNIQUES
+from .service import internal, ROLES_REVUE, TECHNIQUES
 from .copie_allegee import chemin_fichier
 
 RECEIPT = "Publication Articles MCP"
@@ -42,13 +43,19 @@ def _live(changes):
     return {"schema": signature, "links": links, "documents": documents, "identities": identities}
 
 
-def _validator(user):
-    if user in TECHNIQUES:
+def _validator(user, *, lock=False):
+    if not user or user in TECHNIQUES:
         frappe.throw("Validation humaine requise.", frappe.PermissionError)
-    frappe.set_user(user)
-    frappe.only_for("System Manager")
-    if not frappe.db.get_value("User", user, "enabled"):
+    # Relire sur la cible sans le cache des rôles. À la publication, une
+    # désactivation ou un retrait de rôle ne peut pas couper le lot en deux.
+    account = frappe.db.get_value("User", user, ["name", "enabled"], as_dict=True, for_update=lock)
+    if not account or account.name != user or not account.enabled:
         frappe.throw("Le validateur n’est plus actif.", frappe.PermissionError)
+    if user != "Administrator" and not frappe.db.get_value(
+            "Has Role", {"parenttype": "User", "parent": user, "role": ["in", sorted(ROLES_REVUE)]},
+            "name", for_update=lock):
+        frappe.throw("Le validateur n’a plus le rôle requis.", frappe.PermissionError)
+    frappe.set_user(user)
 
 
 def _target_enabled():
@@ -165,6 +172,47 @@ def _check_file_update(op, inverse):
 
 
 @contextmanager
+def _catalogue_permissions(changes, before):
+    """Contrôles indirects des méthodes natives dans le processus source dédié.
+
+    Les objets créés/modifiés portent leur propre ignore_permissions. Le
+    renommage, la suppression et les contrôleurs du studio rechargent d'autres
+    instances. Ne déléguer que les actions du plan et la lecture des supports du studio.
+    """
+    from frappe import permissions
+
+    validator = frappe.session.user
+    rights = {("Item", r["old"], "write") for r in changes["renames"]}
+    studio = False
+    for op in changes["operations"]:
+        dt, name = op["doctype"], op["name"]
+        if dt in {"Dossier Produit", "Document Produit", "File"}:
+            studio = True
+        if op["action"] == "delete":
+            rights.add((dt, name, "delete"))
+        elif dt == "Document Produit":
+            # DocumentProduit.validate vérifie le droit d'écriture sur son dossier.
+            parent = (op.get("after") or before["documents"][dt][name])["dossier"]
+            rights.add(("Dossier Produit", parent, "write"))
+    if not studio and not rights:
+        yield
+        return
+    native = permissions.has_permission
+
+    def check(doctype, ptype="read", doc=None, user=None, *args, **kwargs):
+        if doc is not None and frappe.session.user == validator and (not user or user == validator):
+            name = doc if isinstance(doc, str) else getattr(doc, "name", None)
+            if (doctype, name, ptype) in rights:
+                return True
+            if studio and ptype == "read" and doctype in {*catalogue.PIECES, "Brand", "Letter Head", "File"}:
+                return True
+        return native(doctype, ptype, doc, user, *args, **kwargs)
+
+    with patch.object(permissions, "has_permission", check):
+        yield
+
+
+@contextmanager
 def _attachment_hooks(operations, comments, inverse=False):
     """Les File nommés du lot assurent eux-mêmes le rattachement natif."""
     from frappe.core.doctype.file import utils
@@ -273,7 +321,8 @@ def _set_values(doc, values):
         df = doc.meta.get_field(key)
         if not df or df.fieldtype == "Password" or key in plan.IGNORE or key.startswith("_"):
             _fail("Champ interdit dans la publication : " + str(key))
-        if df.permlevel and frappe.session.user != "Administrator" and df.permlevel not in doc.get_permlevel_access("write"):
+        if (df.permlevel and not doc.flags.ignore_permissions and frappe.session.user != "Administrator"
+                and df.permlevel not in doc.get_permlevel_access("write")):
             frappe.throw("Droit de champ manquant : " + key, frappe.PermissionError)
         # Frappe complète les lignes enfants en place : la revue approuvée doit rester immuable.
         value = copy.deepcopy(value)
@@ -297,6 +346,25 @@ def _prepare_attachment(doc):
     doc.file_size = doc.check_max_file_size()
     doc.content_hash = get_content_hash(content)
     doc.flags.copy_from_existing_file = True
+
+
+def _save_approved(doc, *, new=False, name=None):
+    """Conserver les validations natives sur cette instance du lot uniquement."""
+    with ExitStack() as stack:
+        if doc.doctype == "Item":
+            # La copie a déjà matérialisé les variantes et les tarifs. Les
+            # régénérer ici réécrirait des lignes écartées, parfois après commit.
+            doc.flags.dont_update_variants = True
+            if new and doc.get("standard_rate"):
+                stack.enter_context(patch.object(doc, "add_price", lambda price_list=None: None))
+        elif doc.doctype == "File":
+            # Le réglage « System Manager » s'applique même quand seul le
+            # rattachement d'une photo publique déjà présente change.
+            stack.enter_context(patch.object(doc, "enforce_public_file_restrictions", lambda: None))
+        if new:
+            doc.insert(set_name=name)
+        else:
+            doc.save()
 
 
 def _receipt(args, stored):
@@ -394,13 +462,20 @@ def publish(args):
     review = args["review"]
     if review["source"] != frappe.local.site or plan.review_hash(review) != args["review_hash"]:
         _fail("Source ou empreinte de revue incorrecte.")
-    _validator(args["approved_by"])
     # Toutes les publications sont sérialisées ; les modifications ERP ordinaires sont protégées par les verrous de lignes.
     locked = frappe.db.sql("select GET_LOCK(%s, 30)", ("articles-publication:" + frappe.local.site,))[0][0]
     if locked != 1:
         _fail("Une autre publication est en cours. Réessayer.")
     try:
         receipt = frappe.db.get_value(RECEIPT, args["session"], ["review_hash", "result_json"], as_dict=True, for_update=True)
+        try:
+            _validator(args["approved_by"], lock=True)
+        except frappe.PermissionError as exc:
+            if receipt:
+                # Ne jamais rouvrir une session déjà publiée sur la cible.
+                raise
+            # Sans reçu, permettre une nouvelle validation par un autre humain.
+            _fail(str(exc))
         if receipt:
             if receipt.review_hash != args["review_hash"]:
                 _fail("Cette session a déjà publié un autre lot.")
@@ -452,7 +527,8 @@ def publish(args):
             targets = {"links": changes.get("links", {}), "renames": changes["renames"], "operations": [
                 {"doctype": op["doctype"], "name": op["name"]} for op in changes["operations"]]}
             # Un hook qui tente un commit intermédiaire doit faire échouer le lot, pas le publier partiellement.
-            with patch.object(frappe.db, "commit", side_effect=RuntimeError("Commit intermédiaire interdit pendant la publication")), \
+            with ExitStack() as stack, \
+                    patch.object(frappe.db, "commit", side_effect=RuntimeError("Commit intermédiaire interdit pendant la publication")), \
                     _attachment_hooks(changes["operations"], comments, inverse=bool(inverse)):
                 unit_count, unit_audit = 0, {}
                 if units and not inverse:
@@ -465,6 +541,7 @@ def publish(args):
                     _fail("La source a changé depuis la copie. Aucune modification appliquée.", conflits=conflicts)
                 if not inverse:
                     _copy_files(args, created_files)
+                stack.enter_context(_catalogue_permissions(changes, before))
                 for rename in changes["renames"]:
                     frappe.rename_doc("Item", rename["old"], rename["new"], merge=False,
                                       show_alert=False, rebuild_search=False)
@@ -476,7 +553,7 @@ def publish(args):
                     dt, name = operation["doctype"], operation["name"]
                     new = operation["action"] == "create"
                     doc = frappe.new_doc(dt) if new else frappe.get_doc(dt, name, for_update=True)
-                    doc.check_permission("create" if new else "write")
+                    doc.flags.ignore_permissions = True
                     values = operation["after"] if new else {k: v["after"] for k, v in operation["changes"].items()}
                     if dt == "Document Produit":
                         doc.flags.document_produit_interne = True
@@ -492,12 +569,14 @@ def publish(args):
                     _set_values(doc, values)
                     if dt == "File" and new:
                         _prepare_attachment(doc)
-                    doc.insert(set_name=name) if new else doc.save()
-                    note = doc.add_comment("Comment", text="Publication de la session Articles " + args["session"])
+                    _save_approved(doc, new=new, name=name)
+                    note = doc.add_comment("Comment", text=escape(
+                        f"Publication de la session Articles {args['session']}, validée par {frappe.session.user}."))
                     if new:
                         comments.setdefault(dt, {}).setdefault(name, []).append(note.name)
                 for name, pieces in dossiers:
                     dossier = frappe.get_doc("Dossier Produit", name, for_update=True)
+                    dossier.flags.ignore_permissions = True
                     _set_values(dossier, pieces)
                     dossier.save(ignore_version=True)
                 for op in _delete_media(changes["operations"]):
@@ -533,7 +612,8 @@ def publish(args):
                                             "is_private": int(url.startswith("/private/")), "attached_to_doctype": "Item",
                                             "attached_to_name": item.name})
                             _prepare_attachment(attachment)
-                            attachment.insert()
+                            attachment.flags.ignore_permissions = True
+                            _save_approved(attachment, new=True)
                             targets["operations"].append({"doctype": "File", "name": attachment.name})
                 if units and inverse:
                     unit_count = _undo_units(args, units)

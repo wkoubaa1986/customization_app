@@ -16,7 +16,7 @@ if (typeof window !== "undefined") {
     lignes: {"Facture": 1}, stock: [{entrepot: "Principal", avant: "10", apres: "1"}],
     prix: [{liste: "Vente", avant: "1.5", apres: "15"}]};
   window.current = {session: "AS-1", titre: "Lot", source: "Test", etat: "En revue", revision: 1, review_hash: "1",
-    peut_valider: true, peut_reprendre: true, peut_abandonner: true,
+    compte_partage: true, peut_valider: true, peut_reprendre: true, peut_abandonner: true,
     changements: [{doctype:"Item", name:"A", field:"description", id:"a"}],
     revue: {plan: {unites: [unit, {...unit, article: "B", facteur:"1"}]}}};
   window.confirm = () => true;
@@ -93,6 +93,15 @@ async function test() {
   const button = label => actions.children.find(b => b.textContent.startsWith(label));
   const option = () => nodes["as-list"].children[0].children[1].textContent;
   const {current, timers} = context;
+  assert.match(option(), /Compte partagé/);
+  assert.match(status.textContent, /Compte partagé/);
+  assert.ok(button("Valider") && button("Reprendre") && button("Abandonner"));
+  assert.ok(!button("Partager") && !button("Purger"));
+  current.peut_valider = false;
+  await context.tick();
+  assert.ok(!button("Valider"));
+  current.peut_valider = true;
+  await context.tick();
   assert.equal(blocks.children.length, 2);
   assert.ok(blocks.children.every(b => b.open));
   assert.match(blocks.children[0].children[0].textContent, /2 lignes historiques/);
@@ -148,6 +157,7 @@ async function test() {
   await wait();
   assert.match(status.textContent, /Publiée/);
   assert.match(option(), /Publiée/);
+  assert.ok(button("Préparer l’annulation") && !button("Purger"));
   assert.ok(!button("Publier") && !button("Abandonner") && !timers.size);
   current.etat = "Approuvee";
   current.peut_abandonner = true;

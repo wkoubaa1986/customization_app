@@ -100,7 +100,7 @@ class TestAnnulation(unittest.TestCase):
             if isinstance(dt, dict):
                 return SimpleNamespace(insert=lambda **opts: receipts.update({opts["set_name"]: dt}))
             data = docs[dt][name]
-            return SimpleNamespace(data=data, meta=SimpleNamespace(fields=[]), check_permission=Mock(),
+            return SimpleNamespace(doctype=dt, data=data, meta=SimpleNamespace(fields=[]), flags=frappe._dict(),
                                    save=Mock(), add_comment=Mock())
         self.db.exists.side_effect = lambda dt, name: name in docs[dt]
         fingerprint = plan.review_hash(review)

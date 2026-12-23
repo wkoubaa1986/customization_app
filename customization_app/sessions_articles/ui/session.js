@@ -26,7 +26,7 @@ function render(result) {
   title.textContent = result.titre || "Session Articles";
   status.textContent = `${states[result.etat] || result.etat} · Révision ${result.revision || 0}`;
   source.textContent = result.annulation_de ? `Annulation de ${result.annulation_de} · ${result.source}` : `Source : ${result.source} · Copie : ${result.copie_du || "en préparation"} UTC`;
-  details.textContent = `${result.nombre_modifications || 0} modification(s) dans la revue. ${result.valide_par ? "Validée par " + result.valide_par : "La validation se fait sur l'écran de revue avec un compte ERPNext autorisé."}`;
+  details.textContent = `${result.nombre_modifications || 0} modification(s) dans la revue. ${result.valide_par ? "Validée par " + result.valide_par : "Tout validateur peut ouvrir la revue avec son propre compte ERPNext, même si un autre compte a ouvert la session."}`;
   links.replaceChildren(); link("Voir la revue et valider", result.url_revue); link("Ouvrir la copie ERPNext", result.url_dev);
   changes.replaceChildren();
   const actions = {create: "création", delete: "suppression"};

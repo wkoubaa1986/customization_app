@@ -304,3 +304,5 @@ customization_app.patches.client_relance_par_visible
 customization_app.patches.caisse_jamel_remise_18_12_corrigee
 # Bordereau Aramex : espèces, chèque ou traite, imprimé sous « Remarks ».
 customization_app.patches.aramex_mode_encaissement
+# Revue des sessions Articles de tous les comptes, sans affectation ni DocPerm.
+customization_app.patches.validateur_sessions_articles

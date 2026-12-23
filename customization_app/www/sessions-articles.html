@@ -4,6 +4,10 @@
   <p style="color:#49726c;letter-spacing:.08em">AQUA WORLD · CATALOGUE</p>
   <h1>Sessions Articles</h1>
   <p>Préparez vos changements dans une copie isolée, relisez le lot et validez sa publication.</p>
+  {% if validateur %}
+  <p>Vous pouvez traiter les sessions de tous les comptes. Les sessions actives apparaissent en premier.
+    Pour libérer la place du compte partagé, publiez le lot validé ou abandonnez la session avec l’accord de son auteur.</p>
+  {% endif %}
   <div id="as-message" role="status" style="margin:16px 0"></div>
   <div id="as-list"></div>
   <form id="as-create" style="display:flex;gap:12px;margin:20px 0">
@@ -38,5 +42,5 @@
     <div id="as-files"></div>
   </section>
 </main>
-<script src="/assets/customization_app/js/sessions_articles.js?v=56"></script>
+<script src="/assets/customization_app/js/sessions_articles.js?v=116"></script>
 {% endblock %}

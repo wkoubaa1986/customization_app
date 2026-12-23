@@ -136,6 +136,7 @@ class TestOuverture(unittest.TestCase):
         self.db.get_values.return_value = [self.creation.return_value]
         detail = self.refus()
         self.assertEqual(detail["limite"], 1)
+        self.assertIn("Tout validateur Sessions Articles", detail["message"])
         ligne, = detail["sessions_actives"]
         self.assertEqual(ligne["session"], premiere["session"])
         self.assertEqual(ligne["url_revue"], premiere["url_revue"])
@@ -331,6 +332,7 @@ class TestCatalogueSessions(unittest.TestCase):
             sandbox.record_rename(None, None, "A", "B")
             self.assertIs(Session.request, requete)
             self.assertFalse(service.OUTILS.keys() & {t["name"] for t in M.liste()})
+            self.assertEqual(len(M.liste()), 23)
             self.assertEqual(M.UI.resources(), [])
             with patch.object(mcp_chatgpt, "servir") as servir:
                 mcp_chatgpt.serveur()

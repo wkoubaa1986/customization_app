@@ -97,6 +97,8 @@ class CopieSimulee(SiteSimule):
     def get_doc(self, dt, name=None, **kw):
         doc = super().get_doc(dt, name)
         if isinstance(dt, str):
+            doc.doctype = dt
+            doc.flags = frappe._dict()
             doc.name, doc.dt, doc.values, doc.meta = name, dt, {}, SimpleNamespace(fields=[])
             doc.save = lambda: self.save(dt, name, doc.values)
         return doc
