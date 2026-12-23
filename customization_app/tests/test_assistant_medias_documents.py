@@ -70,12 +70,29 @@ class TestMediasDocuments(unittest.TestCase):
         self.assertIn("codes", outils["generer_fiches_techniques"]["inputSchema"]["required"])
 
     def test_description_reglages_et_consignes_du_mcp(self):
-        for champ in ("variante_modele", "consignes_variantes", "consignes", "mises_en_page", "plans"):
+        for champ in ("variante_modele", "consignes_variantes", "consignes", "mises_en_page", "modele_fiche", "plans"):
             self.assertIn(champ, F.CHAMPS_DOSSIER)
             self.assertIn(champ, F.OUTILS["preparer_dossier_produit"][0])
             self.assertIn(champ, F.INSTRUCTIONS)
         for mot in ("titre", "légendes", "forcer=1", "raison_actualisation", "appel_ia"):
             self.assertIn(mot, F.INSTRUCTIONS)
+
+    def test_fiche_une_page_dans_les_deux_catalogues(self):
+        from customization_app import mcp_articles
+        with patch.object(D.T, "enabled", return_value=True):
+            for serveur in (D, mcp_articles):
+                outils = {o["name"]: o for o in serveur.liste()}
+                for nom, requis in (("gabarit_fiche_une_page", []), ("essayer_fiche_une_page", ["document"])):
+                    outil = outils[nom]
+                    self.assertTrue(outil["annotations"]["readOnlyHint"])
+                    self.assertFalse(outil["annotations"]["openWorldHint"])
+                    self.assertEqual(outil["inputSchema"]["required"], requis)
+                    self.assertIn("session", outil["inputSchema"]["properties"])
+                for nom in ("preparer_dossier_produit", "lire_document_produit", "corriger_document_produit"):
+                    for mot in ("Fiche détaillée", "Fiche 1 page", "modele_fiche", "une_page", "sous_titre",
+                                "points_cles", "Avant de lancer la rédaction"):
+                        self.assertIn(mot, outils[nom]["description"])
+                        self.assertIn(mot, serveur.CATALOGUE["instructions"]())
 
     def test_apercu_et_refus_avant_mise_en_file_de_la_mere_corrigee(self):
         from aquaworld_ia.documents_produit import service as api, variantes as V, structure as S

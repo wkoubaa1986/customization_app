@@ -94,18 +94,25 @@ def documents_produit(code=None, dossier=None):
 
 
 CHAMPS_DOSSIER = {"consignes", "consignes_variantes", "variante_modele", "entete", "marque_document", "logo_marque_avec_entete", "connaissances_generales",
-                  "categories_caracteristiques", "mises_en_page", "plans", "variantes", "sources", "images"}
+                  "categories_caracteristiques", "mises_en_page", "modele_fiche", "plans", "variantes", "sources", "images"}
 
 
 def preparer_dossier_produit(code, valeurs=None, appliquer=0, modifie_le=None):
     api = _api()
-    from aquaworld_ia.documents_produit import contexte as C
+    from aquaworld_ia.documents_produit import contexte as C, mise_en_page as M
     a = C.article_lisible(code)
     valeurs = frappe.parse_json(valeurs) if isinstance(valeurs, str) else (valeurs or {})
     if not isinstance(valeurs, dict) or set(valeurs) - CHAMPS_DOSSIER:
         frappe.throw("Champs de dossier autorisés : " + ", ".join(sorted(CHAMPS_DOSSIER)))
     if appliquer not in (0, 1):
         frappe.throw("appliquer : 0 ou 1.")
+    if "modele_fiche" in valeurs:
+        if "mises_en_page" in valeurs:
+            frappe.throw("Fournir soit modele_fiche seul pour la présentation, soit les mises_en_page complètes.")
+        if not isinstance(valeurs["modele_fiche"], str) or valeurs["modele_fiche"] not in M.MODELES:
+            frappe.throw('Utiliser modele_fiche="une_page" ou une chaîne vide pour la fiche détaillée.')
+    elif "mises_en_page" in valeurs:
+        M.configuration(valeurs["mises_en_page"])
     parent = a.variant_of or a.name
     existant = frappe.db.get_value("Dossier Produit", {"article": parent}, "name")
     d = api.dossier(existant, "write", verrou=bool(appliquer)) if existant else None
@@ -135,13 +142,117 @@ def preparer_dossier_produit(code, valeurs=None, appliquer=0, modifie_le=None):
     nom = api.creer(code)["name"]
     if valeurs:
         # creer peut ajouter la variante et changer la version ; la version précédente a été vérifiée ci-dessus.
-        api.enregistrer(nom, valeurs, modified=str(api.dossier(nom).modified))
+        courant = api.dossier(nom)
+        if "modele_fiche" in valeurs:
+            # Même un dossier neuf peut avoir hérité d’une présentation de base et du QR du produit.
+            valeurs = dict(valeurs)
+            modele = valeurs.pop("modele_fiche")
+            pages = M.configuration(courant.get("mises_en_page"))
+            if modele:
+                pages.setdefault("fiche", {})["modele"] = modele
+            else:
+                pages.get("fiche", {}).pop("modele", None)
+            valeurs["mises_en_page"] = pages
+        api.enregistrer(nom, valeurs, modified=str(courant.modified))
     return {"applique": True, "dossier": nom, "modifie_le": str(api.dossier(nom).modified),
             "url": get_url("/app/documents-produit?dossier=" + nom)}
 
 
+def gabarit_fiche_une_page():
+    _api()
+    from aquaworld_ia.documents_produit import latex, structure as S, une_page as UP
+
+    return {
+        "modele": UP.CLE, "libelle": UP.LIBELLE, "unite": "points PDF",
+        "page": {"largeur": UP.PAGE_L, "hauteur": UP.PAGE_H},
+        "zones": {
+            "entete": {"contenu": "Bandeau du dossier, type et référence. Sigle en filigrane derrière la page.",
+                       "largeur": UP.LARGEUR},
+            "titre": {"largeur_avec_photo": UP.TEXTE_TETE, "largeur_sans_photo": UP.LARGEUR,
+                      "tailles": list(UP.TAILLES_TITRE), "caracteres_max": S.LIMITE_TITRE,
+                      "regle": "Viser court. La référence en tête n’est pas répétée. La taille décroît pour tenir en deux lignes."},
+            "sous_titre": {"facultatif": True, "caracteres_max": S.LIMITE_SOUS_TITRE},
+            "resume": {"largeur_avec_photo": UP.INTRO, "largeur_sans_photo": UP.LARGEUR},
+            "points_cles": {"facultatif": True, "nombre_max": S.POINTS_CLES_MAX,
+                            "caracteres_max_par_point": S.LIMITE_POINT_CLE, "rendu": "En gras, séparés par un filet."},
+            "photo": {"contenu": "Première photo à droite", "cote": UP.PHOTO},
+            "caracteristiques": {"largeur_tableau": UP.COLONNE, "rendu": "Tableaux par catégorie, côte à côte."},
+            "sections": {"largeur_colonne": UP.COLONNE, "rendu": "Rubriques équilibrées sur deux colonnes."},
+            "pied": {"contenu": "QR, légende et site, état, date, source et bandeau du dossier.",
+                     "hauteur": UP.PIED_HAUTEUR, "cote_qr": UP.QR},
+        },
+        "consigne_redaction": UP.CONSIGNE.strip(),
+        "non_imprime": ["autres photos", "images, tableaux et graphes des rubriques",
+                        "tableau des variantes", "points_a_verifier"],
+        "langues": {"ecritures": "Latine, grecque et cyrillique", "libelles": sorted(UP.TEXTES),
+                    "libelles_par_defaut": "en", "codes_fiche_detaillee": sorted(latex.POLICES),
+                    "repli": "L’arabe, le chinois et les écritures de droite à gauche gardent la fiche détaillée."},
+    }
+
+
+def _normaliser_contenu(v, contenu):
+    from aquaworld_ia.documents_produit import structure as S
+    contenu = frappe.parse_json(contenu) if isinstance(contenu, str) else contenu
+    return S.normaliser(contenu, json.loads(v.contexte_json))
+
+
+def essayer_fiche_une_page(document, contenu=None):
+    api = _api()
+    from aquaworld_ia.documents_produit import mise_en_page as M, une_page as UP
+
+    if not isinstance(document, str) or not document.strip():
+        frappe.throw("Fournir l’identifiant exact de la fiche technique.")
+    v = api.document(document)
+    if v.type_document != GENRE:
+        frappe.throw("Le modèle « Fiche 1 page » est réservé aux fiches techniques.")
+    disposition = M.pour_document(api.dossier(v.dossier), GENRE)
+    disposition["modele"] = UP.CLE
+    if contenu is not None:
+        contenu = _normaliser_contenu(v, contenu)
+    # L’aperçu natif actualise les photos, l’en-tête et la marque, et vérifie les droits sur les images.
+    apercu = api.apercu_document(v.dossier, document_name=v.name, contenu=contenu, mise_en_page=disposition, echelle=0.8)
+    return {"pages": apercu["total"], "alerte": apercu["alerte"],
+            "modele": UP.CLE if UP.compose(disposition, v.langue, v.rtl) else ""}
+
+
 def lire_document_produit(document):
-    return _api().lire_document(document)
+    resultat = _api().lire_document(document)
+    doc = resultat["doc"]
+    if not doc.get("pdf"):
+        return dict(resultat, pages=None, alerte="")
+
+    import pymupdf
+    from aquaworld_ia.documents_produit import une_page as UP
+
+    # Compter le PDF de cette version, même si le dossier a changé de modèle depuis la composition.
+    try:
+        fichier = _fichier_pdf(doc["name"], doc["pdf"])
+        with pymupdf.open(fichier.get_full_path(), filetype="pdf") as pdf:
+            if not pdf.is_pdf or pdf.needs_pass or not len(pdf):
+                raise ValueError("PDF illisible")
+            pages = len(pdf)
+    except (frappe.PermissionError, frappe.ValidationError, frappe.DoesNotExistError, OSError, ValueError, RuntimeError):
+        return dict(resultat, pages=None, alerte="PDF absent, inaccessible ou illisible. Nombre de pages inconnu.")
+    alerte = UP.alerte(resultat["contexte"].get("mise_en_page"), doc["langue"], doc.get("rtl"), pages)
+    return dict(resultat, pages=pages, alerte=alerte)
+
+
+def _fichier_pdf(document, url):
+    """Même rattachement et mêmes droits pour le comptage et le téléchargement."""
+    if not url:
+        frappe.throw("Cette version n'a pas encore de PDF. Lancer l'action pdf sur ce document, puis suivre le dossier.")
+    if not url.startswith(("/files/", "/private/files/")):
+        frappe.throw("Le PDF doit être enregistré sur ce site ERPNext.")
+    # Ne jamais accepter un chemin ou un File arbitraire fourni par le client.
+    noms = frappe.get_all("File", filters={"file_url": url, "attached_to_doctype": "Document Produit",
+                                          "attached_to_name": document, "is_folder": 0}, pluck="name")
+    from aquaworld_ia.documents_produit.contexte import lisible_par_rattachement
+    for nom in noms:
+        candidat = frappe.get_doc("File", nom)
+        if candidat.has_permission("read") or lisible_par_rattachement(candidat):
+            candidat.validate_file_path()
+            return candidat
+    raise frappe.PermissionError("Le fichier PDF lié à cette version est absent ou inaccessible.")
 
 
 def telecharger_document_produit(document, mode="fichier", debut=0, taille=65536, sha256_attendu=None):
@@ -157,25 +268,9 @@ def telecharger_document_produit(document, mode="fichier", debut=0, taille=65536
         frappe.throw("Pour lire un morceau, choisir mode=base64.")
     if sha256_attendu is not None and (not isinstance(sha256_attendu, str) or not re.fullmatch(r"[0-9a-f]{64}", sha256_attendu)):
         frappe.throw("sha256_attendu doit reprendre l'empreinte retournée par le premier appel.")
-    if not v.pdf:
-        frappe.throw("Cette version n'a pas encore de PDF. Lancer l'action pdf sur ce document, puis suivre le dossier.")
-    if not v.pdf.startswith(("/files/", "/private/files/")):
-        frappe.throw("Le PDF doit être enregistré sur ce site ERPNext.")
-    # Ne jamais accepter un chemin ou un File arbitraire fourni par le client.
-    noms = frappe.get_all("File", filters={"file_url": v.pdf, "attached_to_doctype": "Document Produit",
-                                          "attached_to_name": v.name, "is_folder": 0}, pluck="name")
-    from aquaworld_ia.documents_produit.contexte import lisible_par_rattachement
-    f = None
-    for nom in noms:
-        candidat = frappe.get_doc("File", nom)
-        if candidat.has_permission("read") or lisible_par_rattachement(candidat):
-            f = candidat
-            break
-    if not f:
-        raise frappe.PermissionError("Le fichier PDF lié à cette version est absent ou inaccessible.")
+    f = _fichier_pdf(v.name, v.pdf)
     if (f.file_size or 0) > MAX_PDF:
         frappe.throw("Le PDF dépasse la limite de transfert de 30 Mo.")
-    f.validate_file_path()
     try:
         with open(f.get_full_path(), "rb") as source:
             contenu = source.read(MAX_PDF + 1)
@@ -216,9 +311,7 @@ def telecharger_document_produit(document, mode="fichier", debut=0, taille=65536
 def corriger_document_produit(document, contenu, appliquer=0):
     api = _api()
     v = api.document(document, "write")
-    from aquaworld_ia.documents_produit import structure as S
-    contenu = frappe.parse_json(contenu) if isinstance(contenu, str) else contenu
-    normalise = S.normaliser(contenu, json.loads(v.contexte_json))
+    normalise = _normaliser_contenu(v, contenu)
     if appliquer not in (0, 1):
         frappe.throw("appliquer : 0 ou 1.")
     if not appliquer:
@@ -409,6 +502,13 @@ def executer_lot(dossier, token, codes, generer_pdf=1, forcer=0, utilisateur=Non
         frappe.set_user(precedent)
 
 
+CHOIX_FICHE = (
+    'Avant de lancer la rédaction, choisir dans preparer_dossier_produit valeurs.modele_fiche="une_page" '
+    'pour la Fiche 1 page ou "" pour la Fiche détaillée (défaut). Ce raccourci change uniquement '
+    'mises_en_page.fiche.modele. Seule la Fiche 1 page imprime sous_titre (texte) et points_cles (liste de textes), '
+    'facultatifs. Voir gabarit_fiche_une_page.'
+)
+
 OUTILS = {
     "telecharger_document_produit": ("Récupérer le PDF exact d'une version de fiche technique ou de manuel, sans appel IA. Par défaut joint une ressource MCP application/pdf (8 Mo max). Repli mode=base64 : morceaux de 64 Ko par défaut, jusqu'à 256 Ko, PDF de 30 Mo max ; assembler les octets et vérifier sha256. Aucun lien public ni clé n'est créé.", {
         "document": ["string", "Identifiant exact Document Produit, obtenu via les outils de lecture/suivi"],
@@ -419,20 +519,27 @@ OUTILS = {
     "articles_sans_fiche_technique": ("Compter et lister les articles sans fiche technique Documents produit IA. Total exact du périmètre accessible, pagination ; une variante exige sa propre fiche. Les PDF joints non classés sont signalés séparément.", {
         "texte": ["string", "Code ou nom"], "groupe": ["string", "Groupe et descendants"], "nature": ["string", "tous, simples, modeles ou variantes"], "langue": ["string", "fr par défaut"], "critere": ["string", "fiche (toute version), pdf ou validee (validée avec PDF)"], "inclure_desactives": ["integer", "0 par défaut"], "limite": ["integer", "1 à 100"], "debut": ["integer", "Position initiale"]}, False, []),
     "documents_produit": ("Lister les dossiers/documents d'un article ; avec dossier, lire sa préparation, ses photos et ses coûts. Pour chaque version à actualiser, consulter raison_actualisation, actualisation et appel_ia.", {"code": ["string", "Article ou variante"], "dossier": ["string", "Identifiant Dossier Produit"]}, False, []),
-    "preparer_dossier_produit": ("Préparer le dossier. plans impose les rubriques, consignes guide la fiche mère et le manuel, mises_en_page règle la présentation. Les variantes reçoivent les consignes figées dans la mère et le complément consignes_variantes. Les chiffres des deux champs comptent pour les variantes, même avec modèle. Choisir dans variante_modele l’identifiant exact d’une fiche française validée de ce dossier pour guider la forme, titre et légendes compris. Aperçu par défaut. Les tables fournies remplacent leur sélection. Fournir modifie_le pour modifier un dossier existant.", {
-        "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs autorisés consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
-    "lire_document_produit": ("Lire le contenu structuré d'une version de fiche technique ou de manuel pour relecture/correction.", {"document": ["string", "Identifiant Document Produit"]}, False, None),
-    "corriger_document_produit": ("Corriger dans une nouvelle version. Conserver origine en renommant une rubrique. Une correction de variante ne guide les autres que si cette version est validée et choisie comme variante_modele.", {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
+    "preparer_dossier_produit": (CHOIX_FICHE + " mises_en_page remplace toute la présentation, manuel compris. Ne pas le combiner avec modele_fiche. plans impose les rubriques, consignes guide la mère et le manuel. Les variantes reçoivent les consignes figées dans la mère et le complément consignes_variantes. Les chiffres des deux champs comptent même avec modèle. Choisir dans variante_modele l’identifiant exact d’une fiche française validée du dossier pour guider la forme, titre et légendes compris. Aperçu par défaut. Les tables fournies remplacent leur sélection. Fournir modifie_le pour modifier un dossier existant.", {
+        "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
+    "gabarit_fiche_une_page": ("Lire les zones et mesures de la Fiche 1 page, les consignes de rédaction, les limites des champs, les éléments absents du PDF et les langues prises en charge.", {}, False, []),
+    "essayer_fiche_une_page": ('Essayer la Fiche 1 page en mémoire avec la présentation actuelle du dossier, même si le modèle détaillé est sélectionné. Aucun enregistrement ni appel IA. Renvoie pages, alerte et modele effectif ("une_page" ou "" si la langue impose la fiche détaillée). Raccourcir et réessayer avant corriger_document_produit.', {
+        "document": ["string", "Identifiant exact d’une version de fiche technique"],
+        "contenu": ["object", "Contenu complet à essayer, issu de lire_document_produit. Omettre pour composer la version enregistrée."]}, False, ["document"]),
+    "lire_document_produit": ("Lire le contenu structuré d’une fiche technique ou d’un manuel. Après pdf ou valider, lire la version produite pour connaître pages et alerte du PDF enregistré. pages vaut null sans PDF lisible. " + CHOIX_FICHE, {"document": ["string", "Identifiant Document Produit"]}, False, None),
+    "corriger_document_produit": ("Corriger dans une nouvelle version. Pour la Fiche 1 page, tester le contenu complet avec essayer_fiche_une_page avant enregistrement. Conserver origine en renommant une rubrique. Une correction de variante ne guide les autres que si cette version est validée et choisie comme variante_modele. " + CHOIX_FICHE, {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
     "lancer_document_produit": ("Piloter Documents produit IA en arrière-plan : fiche, manuel, les_deux, traduire, pdf, valider, photos, variantes, valider_variantes. Les plafonds IA et les points à vérifier restent contrôlés par le service natif.", {
         "dossier": ["string", "Dossier Produit"], "action": ["string", "Action native"], "document": ["string", "Version pour traduction/pdf/validation"], "langue": ["string", "Langue cible pour traduction"], "articles": ["array", "Codes de variantes sélectionnées", {"items": {"type": "string"}}], "forcer": ["integer", "0 par défaut"], "appliquer": ["integer", "0 aperçu, 1 lancement"]}, True, ["dossier", "action"]),
     "generer_fiches_techniques": ("Créer les fiches de 1 à 20 articles ou variantes avec PDF et suivi. Vérifier dans l’aperçu mere.reecriture et mere.avertissement avant de lancer. Réécrire une mère corrigée exige forcer=1. La variante modèle reste protégée. Aucune validation ni publication automatique.", {
         "codes": ["array", "Sélection explicite des articles", {"items": {"type": "string"}, "minItems": 1, "maxItems": 20}], "generer_pdf": ["integer", "1 par défaut ; les variantes produisent toujours leurs PDF natifs"], "forcer": ["integer", "1 réécrit la mère et les variantes demandées même à jour, hors variante modèle"], "appliquer": ["integer", "0 aperçu, 1 lancer"]}, True, ["codes"]),
-    "suivre_documents_produit": ("Suivre jusqu'à 50 dossiers : état, progression, message, versions et liens PDF. Terminé ne signifie pas Validé.", {"dossiers": ["array", "Identifiants Dossier Produit", {"items": {"type": "string"}, "minItems": 1, "maxItems": 50}]}, False, None),
+    "suivre_documents_produit": ("Suivre jusqu’à 50 dossiers, état, progression, message, versions et liens PDF. Terminé ne signifie pas Validé. Après pdf ou valider, appeler lire_document_produit sur la version produite pour obtenir pages et alerte.", {"dossiers": ["array", "Identifiants Dossier Produit", {"items": {"type": "string"}, "minItems": 1, "maxItems": 50}]}, False, None),
 }
 
 INSTRUCTIONS = """Documents produit IA : articles_sans_fiche_technique donne le total et la liste paginée, avec critere fiche/pdf/validee. Une fiche parent ne compte pas pour ses variantes. Un PDF joint sans classement n'est pas une fiche identifiée. documents_produit lit la préparation et les versions ; preparer_dossier_produit crée/règle le dossier, dont consignes, sources et images. Les tables fournies remplacent les sélections : relire avant d'écrire. generer_fiches_techniques automatise une liste explicite de codes en arrière-plan ; réutilise les fiches à jour, laisse les résultats en brouillon. Suivre avec suivre_documents_produit jusqu'à Terminé ou Échec, rapporter aussi les échecs partiels. Les générations consomment le budget IA configuré. lire_document_produit/corriger_document_produit servent à la relecture. lancer_document_produit pilote aussi manuels, traductions, PDF et validation ; ne valider que sur demande, après les contrôles natifs. Ne pas confondre lancé, généré, PDF et validé."""
 
-INSTRUCTIONS += """
+INSTRUCTIONS += "\n" + CHOIX_FICHE + """
+Le manuel n’a pas de modèle. Pour changer seulement le modèle de fiche, omettre mises_en_page qui remplace la présentation complète de la fiche et du manuel. Enregistrer le choix avant generer_fiches_techniques ou lancer_document_produit.
+Pour la Fiche 1 page, lire le gabarit puis essayer_fiche_une_page sur la version ou le contenu complet corrigé. L’essai ne change aucun réglage. Vérifier modele et alerte, raccourcir jusqu’à pages=1 si le modèle s’applique, puis corriger_document_produit. Conserver les points à vérifier même si le PDF ne les imprime pas.
+Après pdf ou valider, suivre le dossier puis appeler lire_document_produit sur la version produite (elle peut changer avec la présentation). Rapporter pages et alerte. Garder la même session Articles pour lire et tester les modifications de la copie.
 Dans preparer_dossier_produit, plans impose les rubriques. consignes guide la rédaction de la fiche mère et du manuel. mises_en_page règle la présentation (position des photos, logo, QR code).
 Les variantes reçoivent les consignes figées dans la version de la mère et les consignes_variantes actuelles. Utiliser consignes_variantes pour compléter ces règles sans réécrire la mère. Les chiffres fournis par l’entreprise dans les deux champs comptent comme données des variantes, même avec modèle. Préciser les options concernées.
 Une correction de variante reste locale. Pour guider les autres, faire valider sa fiche française puis choisir son identifiant exact dans variante_modele du même dossier. Le lot épargne cette variante. L’exemple guide la forme uniquement. Un chiffre propre au modèle ou à la liste des options de la gamme est refusé avec modèle. Sans modèle, le titre réunit référence, nom et marque, et les légendes viennent de la lecture des photos. Avec modèle, l’IA rédige le titre après « CODE — » et les légendes (huit mots maximum, sans marque ni chiffre).
