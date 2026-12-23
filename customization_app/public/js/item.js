@@ -25,14 +25,23 @@ frappe.ui.form.on("Item", {
 
 // --- 1) Verrou sync WooCommerce sans image -------------------------------
 
+// L'article a-t-il déjà un produit sur le site ? (une ligne « WooCommerce Servers » qui porte son numéro)
+function deja_sur_le_site(frm) {
+	return (frm.doc.woocommerce_servers || []).some((l) => l.woocommerce_id);
+}
+
 function toggle_woocommerce_sync(frm) {
 	const has_image = !!frm.doc.image;
+	// Un article DÉJÀ sur le site garde sa case : changer sa photo, c'est retirer l'ancienne puis déposer la nouvelle,
+	// et chaque geste enregistre la fiche. Décocher ici faisait SUPPRIMER le produit du site à la synchronisation
+	// suivante (FRP-1665, 23/12/2026).
+	const verrou = !has_image && !deja_sur_le_site(frm);
 
 	// Case non cochable tant qu'il n'y a pas d'image
-	frm.set_df_property("custom_sync_avec_woocommerce", "read_only", has_image ? 0 : 1);
+	frm.set_df_property("custom_sync_avec_woocommerce", "read_only", verrou ? 1 : 0);
 
 	// Si pas d'image mais la case est cochée -> on décoche pour empêcher la sync
-	if (!has_image && frm.doc.custom_sync_avec_woocommerce) {
+	if (verrou && frm.doc.custom_sync_avec_woocommerce) {
 		frm.set_value("custom_sync_avec_woocommerce", 0);
 		frappe.show_alert({
 			message: __(
@@ -40,7 +49,15 @@ function toggle_woocommerce_sync(frm) {
 			),
 			indicator: "orange",
 		});
+	} else if (!has_image && frm.doc.custom_sync_avec_woocommerce && frm.__wc_image_avant) {
+		frappe.show_alert({
+			message: __(
+				"Image retirée. L’article reste coché pour le site : déposez la nouvelle image avant de synchroniser."
+			),
+			indicator: "orange",
+		}, 8);
 	}
+	frm.__wc_image_avant = has_image;
 
 	frm.set_df_property(
 		"custom_sync_avec_woocommerce",
