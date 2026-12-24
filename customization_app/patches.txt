@@ -308,3 +308,5 @@ customization_app.patches.aramex_mode_encaissement
 customization_app.patches.validateur_sessions_articles
 # Validateurs des sessions Articles : Sadok, Jamel et Hedi (décision du 23/12/2026).
 customization_app.patches.validateurs_sessions_articles_23_12
+# Jamel responsable B2B : il voit l'onglet « Clients Pro » (décision du 24/12/2026).
+customization_app.patches.responsable_b2b_jamel_24_12
