@@ -1200,12 +1200,16 @@ doctype_js = {
     "Address": ["public/js/address_sectorisation.js", "public/js/address_geocodage.js"],
     # Fiche client : bandeau « géré par le partenaire » + bouton pour (dé)marquer (partenaire_clients).
     "Customer": "public/js/customer_partenaire.js",
+    # Facture de vente « Payé » par une dette accordée : la dette restante à côté du statut (facture_dette).
+    "Sales Invoice": "public/js/facture_dette_fiche.js",
     # Design d'emballage : envoi à la validation / validation, prime selon le délai (prime_relation_client, 09/12/2026).
     "Design Emballage": "public/js/design_emballage_prime.js",
     # Facture d'achat : bouton « 📦 Rattacher des BL » (bons de livraison capturés en caisse,
     # en attente de leur facture — voir caisse_depenses.bls_en_attente) ; et le panneau qui
     # montre le scan pendant la saisie.
     "Purchase Invoice": ["public/js/purchase_invoice_caisse.js",
+                         # « Payé », mais l'argent n'est pas encore sorti : la dette restante (facture_dette).
+                         "public/js/facture_dette_fiche.js",
                          "public/js/document_a_saisir.js",
                          # La date de comptabilisation suit la date de la facture du fournisseur (31/10/2026).
                          "public/js/purchase_invoice_dates.js"],
@@ -1263,6 +1267,9 @@ doctype_list_js = {
     "Item": "public/js/item_list.js",
     # Liste des employés : « Nouveau technicien » — utilisateur, rôles, fiche, stock, réglages en un geste.
     "Employee": "public/js/employee_list_arrivee.js",
+    # Factures « Payé » dont l'argent n'est pas encore là : la dette restante sous la ligne (facture_dette).
+    "Sales Invoice": "public/js/facture_dette_liste.js",
+    "Purchase Invoice": "public/js/facture_dette_liste.js",
 }
 # Plan comptable (arbre) : sections en couleur — comptes fermés en rouge, bancaires en bleu,
 # liquidités en vert, liste créance en orange (account_tree.js).
