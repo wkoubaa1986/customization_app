@@ -476,6 +476,10 @@ def valider_fiches_lot(code=None, variantes=None, toutes=0, documents=None, appl
     return _lots().valider_fiches_lot(code, variantes, toutes, documents, appliquer, jeton_lot)
 
 
+def regenerer_pdf_lot(code=None, variantes=None, toutes=0, documents=None, appliquer=0):
+    return _lots().regenerer_pdf_lot(code, variantes, toutes, documents, appliquer)
+
+
 def valider_fiches(document, empreinte, type_document=GENRE):
     _api()
     from aquaworld_ia.documents_produit import validation_agent
@@ -770,6 +774,9 @@ def _domaines(*autres):
 
 
 OUTILS_DIRECTS = {
+    "regenerer_pdf_lot": ("Recomposer les PDF en arrière-plan sans IA, à statut et contenu constants. "
+                          "Donner documents, code avec variantes, ou code et toutes=1 pour inclure aussi la mère. "
+                          "Un rendu identique conserve le fichier.", SELECTION_LOT, True, []),
     "valider_fiches_lot": ("Contrôler chaque fiche et composer ses PDF sans IA en arrière-plan. "
                            "Donner code avec variantes ou toutes=1, ou documents seuls. Simuler, suivre le lot, "
                            "puis reprendre la sélection avec appliquer=1 et jeton_lot.", {

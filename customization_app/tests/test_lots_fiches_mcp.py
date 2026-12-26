@@ -42,3 +42,7 @@ class LotsMCP(unittest.TestCase):
     def test_valider_fiches_lot(self):
         self.verifier("valider_fiches_lot", dict(code="M", toutes=1))
         self.verifier("valider_fiches_lot", dict(documents=["V1"], appliquer=1, jeton_lot="a" * 64))
+
+    def test_regenerer_pdf_lot(self):
+        self.verifier("regenerer_pdf_lot", dict(documents=["V1"]))
+        self.verifier("regenerer_pdf_lot", dict(code="M", toutes=1, appliquer=1))
