@@ -57,9 +57,9 @@ def valideur_de(user_employe) -> str:
     return _direction() if user_employe == _gerant() else _gerant()
 
 
-def _exiger_decideur():
+def _exiger_decideur(message=None):
     if not est_decideur():
-        frappe.throw(_("Seul {0} décide si une avance va sur la fiche de paie.").format(
+        frappe.throw((message or _("Seul {0} décide si une avance va sur la fiche de paie.")).format(
             frappe.utils.get_fullname(_direction())), frappe.PermissionError)
 
 
@@ -395,16 +395,21 @@ def ecriture_annulee(je, method=None):
 
 
 def retenue_du_virement(regle, date) -> float:
-    """Ce que le virement du salaire doit perdre : les avances mises sur la fiche de ce mois. Appelée par
-    bank_retenue_sync, dont la dépense récurrente « Salaire … » porte un montant fixe — sans cela l'avance serait
-    payée deux fois."""
+    """Ce que le virement du salaire doit perdre : les avances et l'autre retenue portées par la fiche de ce mois (sans
+    fiche encore : les avances décidées). Appelée par bank_retenue_sync, dont la dépense récurrente « Salaire … » porte
+    un montant fixe — sans cela l'argent serait payé deux fois."""
     from customization_app.depart_employe import lignes_salaire_de
-    total = 0.0
-    for a in frappe.get_all(DOCTYPE, filters={"statut": RECUE, "decision": SUR_FICHE, "mois": getdate(get_first_day(getdate(date)))},
-                            fields=["nom_employe", "montant"]):
-        if lignes_salaire_de(a.nom_employe, [regle]):
-            total += flt(a.montant)
-    return flt(total, 3)
+    from customization_app.paie import AUTRE_RETENUE
+    mois, dus = getdate(get_first_day(getdate(date))), {}
+    for a in frappe.get_all(DOCTYPE, filters={"statut": RECUE, "decision": SUR_FICHE, "mois": mois},
+                            fields=["employe", "nom_employe", "montant"]):
+        dus[a.employe] = (a.nom_employe, dus.get(a.employe, ("", 0.0))[1] + flt(a.montant))
+    for f in frappe.db.sql("""SELECT s.employee, s.employee_name, SUM(IF(d.salary_component IN %s, d.amount, 0)) montant
+                              FROM `tabSalary Slip` s JOIN `tabSalary Detail` d ON d.parent = s.name AND d.parentfield = 'deductions'
+                              WHERE s.start_date = %s AND s.docstatus < 2 GROUP BY s.name""",
+                           ((COMPOSANT, AUTRE_RETENUE), mois), as_dict=True):
+        dus[f.employee] = (f.employee_name, flt(f.montant))
+    return flt(sum(m for nom, m in dus.values() if m and lignes_salaire_de(nom, [regle])), 3)
 
 
 # ── Une dépense de caisse qui était une avance ─────────────────────────────────────────────────────────────────────

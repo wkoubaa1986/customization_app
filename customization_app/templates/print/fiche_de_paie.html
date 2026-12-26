@@ -114,7 +114,7 @@
       <tr><td>IRPP</td><td>IMPÔT SUR LE REVENU</td><td></td><td></td><td class="n">{{ dt(irpp) }}</td></tr>
       <tr><td>CSS</td><td>CONTRIBUTION SOCIALE DE SOLIDARITÉ</td><td></td><td></td><td class="n">{{ dt(css) }}</td></tr>
       {%- for r in retenues_hors %}
-      <tr><td>—</td><td>{{ r.salary_component | upper }}</td><td></td><td></td><td class="n">{{ dt(r.amount) }}</td></tr>
+      <tr><td>—</td><td>{{ r.salary_component | upper }}{% if r.salary_component == "Autre retenue" and doc.custom_motif_retenue %} : {{ doc.custom_motif_retenue | e }}{% endif %}</td><td></td><td></td><td class="n">{{ dt(r.amount) }}</td></tr>
       {%- endfor %}
       <tr class="tot"><td>SNET</td><td>SALAIRE NET</td><td></td><td class="n">{{ dt(doc.net_pay) }}</td><td></td></tr>
       <tr class="tot"><td>NETAP</td><td>NET À PAYER</td><td></td><td class="n">{{ dt(doc.rounded_total or doc.net_pay) }}</td><td></td></tr>

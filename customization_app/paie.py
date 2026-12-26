@@ -382,6 +382,8 @@ def _champs():
                  insert_after="custom_jours_payes"),
             dict(fieldname="custom_avances_decidees", label="Avances mises sur la fiche par la direction", fieldtype="Currency",
                  options="currency", read_only=1, hidden=1, insert_after="custom_paie_profil"),
+            dict(fieldname="custom_motif_retenue", label="Motif de l’autre retenue", fieldtype="Data",
+                 insert_after="custom_avances_decidees", description="Imprimé sur la fiche de paie."),
         ],
         "Company": [
             dict(fieldname="custom_cnss_employeur", label="N° CNSS employeur", fieldtype="Data",
@@ -391,8 +393,10 @@ def _champs():
 
 
 # À ajouter à la main sur un brouillon (hors structures) : une prime compte dans le brut (CNSS, IRPP) ; une avance
-# se retire du net, après impôt.
-COMPOSANTS_LIBRES = [("Prime exceptionnelle", "PEXC", "Earning"), ("Avance sur salaire", "AVANCE", "Deduction")]
+# se retire du net, après impôt ; de même une autre retenue (sinistre, outil manquant… 26/12/2026), avec son motif.
+AUTRE_RETENUE = "Autre retenue"
+COMPOSANTS_LIBRES = [("Prime exceptionnelle", "PEXC", "Earning"), ("Avance sur salaire", "AVANCE", "Deduction"),
+                     (AUTRE_RETENUE, "RETDIV", "Deduction")]
 
 
 def _composants_et_structures():
@@ -487,6 +491,7 @@ def _ligne_controle(doc) -> dict:
             "css": _montant(doc, "Contribution sociale de solidarité"),
             "prime": _montant(doc, "Prime exceptionnelle"), "avance": _montant(doc, "Avance sur salaire"),
             "avance_decidee": flt(doc.get("custom_avances_decidees"), 3),
+            "retenue": _montant(doc, AUTRE_RETENUE), "motif_retenue": doc.get("custom_motif_retenue") or "",
             "net": flt(doc.net_pay, 3), "a_payer": flt(doc.rounded_total or doc.net_pay, 3)}
 
 
@@ -533,9 +538,10 @@ def controle(mois=None) -> dict:
 
 
 @frappe.whitelist(methods=["POST"])
-def modifier_fiche(fiche, absences=0, prime=0, avance=0) -> dict:
+def modifier_fiche(fiche, absences=0, prime=0, avance=0, retenue=None, motif_retenue=None) -> dict:
     """Brouillon seulement : jours d'absence non payés (sur 26), prime exceptionnelle (soumise), avance (après impôt).
-    `avance` : la part saisie à la main ; les avances décidées par la direction (avance_salaire) s'y ajoutent."""
+    `avance` : la part saisie à la main ; les avances décidées par la direction (avance_salaire) s'y ajoutent.
+    `retenue` : autre retenue après impôt (sinistre, outil manquant…) avec son motif ; None = ne pas y toucher."""
     _exiger_responsable()
     doc = frappe.get_doc("Salary Slip", fiche)
     if doc.docstatus != 0:
@@ -544,13 +550,26 @@ def modifier_fiche(fiche, absences=0, prime=0, avance=0) -> dict:
     # Mettre ou non une avance sur la fiche : la direction seule (26/12/2026), à la main comme par le parcours.
     if not A.est_decideur() and abs(flt(avance) - A.part_manuelle(_montant(doc, A.COMPOSANT), doc.get("custom_avances_decidees"))) > 0.0005:
         A._exiger_decideur()
+    avant = (_montant(doc, AUTRE_RETENUE), doc.get("custom_motif_retenue") or "")
+    retenue = avant[0] if retenue is None else flt(retenue, 3)
+    motif_retenue = ((avant[1] if motif_retenue is None else motif_retenue) or "").strip()[:100] if retenue else ""
+    if abs(retenue - avant[0]) > 0.0005 or motif_retenue != avant[1]:
+        A._exiger_decideur(_("Seul {0} met une retenue sur la fiche de paie."))
+    if retenue < 0:
+        frappe.throw(_("La retenue ne peut pas être négative."))
+    if retenue and not motif_retenue:
+        frappe.throw(_("Écrivez le motif de la retenue : il est imprimé sur la fiche de paie."))
+    doc.custom_motif_retenue = motif_retenue
     doc.custom_jours_absence = max(0.0, min(flt(absences), P.JOURS_MOIS))
-    for table, composant, montant in (("earnings", "Prime exceptionnelle", flt(prime)), ("deductions", "Avance sur salaire", flt(avance))):
+    for table, composant, montant in (("earnings", "Prime exceptionnelle", flt(prime)), ("deductions", "Avance sur salaire", flt(avance)),
+                                     ("deductions", AUTRE_RETENUE, retenue)):
         doc.set(table, [r for r in doc.get(table) if r.salary_component != composant])
         if montant > 0:
             doc.append(table, {"salary_component": composant, "amount": montant})
     doc.custom_avances_decidees = 0
     doc.save()
+    if flt(doc.net_pay, 3) < 0:
+        frappe.throw(_("Les avances et retenues dépassent le salaire : le net serait de {0}.").format(A.dinars(doc.net_pay)))
     return _ligne_controle(doc)
 
 

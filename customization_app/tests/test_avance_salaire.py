@@ -84,6 +84,16 @@ class TestAvance(unittest.TestCase):
         self.assertIsNone(A.accordee_par("Gasoil\nType : Dépense non facturée"))
         self.assertIsNone(A.accordee_par(None))
 
+    def test_le_virement_perd_ce_que_la_fiche_retient(self):
+        # Décidées : E1 100 (fiche faite : 100 + 50 de sinistre), E2 80 (pas encore de fiche), E3 30 (autre personne).
+        decidees = [frappe._dict(employe=e, nom_employe=n, montant=m) for e, n, m in (("E1", "Ali", 60), ("E1", "Ali", 40), ("E2", "Ali", 80), ("E3", "Sami", 30))]
+        fiches = [frappe._dict(employee="E1", employee_name="Ali", montant=150), frappe._dict(employee="E4", employee_name="Ali", montant=0)]
+        base = mock.Mock()
+        base.sql.return_value = fiches
+        with mock.patch.object(frappe, "get_all", return_value=decidees), mock.patch.object(frappe, "db", base), \
+                mock.patch("customization_app.depart_employe.lignes_salaire_de", side_effect=lambda nom, r: r if nom == "Ali" else []):
+            self.assertEqual(A.retenue_du_virement({"cle": "salaire_ali"}, "2026-12-29"), 230)
+
     def test_au_dela_du_seuil_ce_n_est_pas_une_depense_sans_accord(self):
         ligne = {"name": "JV", "montant": 300, "especes": 300, "date": "2026-12-26", "photos": [], "type": A.TYPE}
         codes = lambda l: {s["code"] for s in R.signaux_depense(l, [], 200)}

@@ -94,11 +94,13 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                     ? `<div class="cp-bandeau ok"><span>✅ ${c.validees} ${__("fiche(s) validée(s)")} — ${__("chaque employé voit la sienne dans « Mes congés et ma paie »")}.</span></div>`
                     : "";
             const t = c.totaux || {};
+            const avec_retenue = (c.lignes || []).some((l) => l.retenue);     // la colonne n'existe que si elle sert
             const lignes = (c.lignes || []).map((l) => {
                 const statut = !l.fiche ? [__("Pas encore de fiche"), "#9ca3af"] : l.docstatus === 1 ? [__("Validée"), "#15803d"] : [__("Brouillon"), "#b45309"];
                 // L'avance a sa colonne : mêlée aux retenues, celle de Badis (CIVP, sans impôt) passait pour un impôt (26/12/2026).
                 const retenues = (l.cnss || 0) + (l.irpp || 0) + (l.css || 0);
-                const details = l.fiche ? [l.absences ? `${jr(l.absences)} ${__("j. d’absence")}` : "", l.prime ? `${__("prime")} ${dt(l.prime)}` : ""].filter(Boolean).join(" · ") : "";
+                const details = l.fiche ? [l.absences ? `${jr(l.absences)} ${__("j. d’absence")}` : "", l.prime ? `${__("prime")} ${dt(l.prime)}` : "",
+                    l.retenue ? `${__("retenue")} : ${l.motif_retenue}` : ""].filter(Boolean).join(" · ") : "";
                 return `<tr>
                     <td><b>${esc(l.nom)}</b> <span class="cp-petit">${esc(l.profil)}${l.parti ? " · " + __("parti") : ""}</span>
                         ${details ? `<div class="cp-petit">${esc(details)}</div>` : ""}</td>
@@ -106,11 +108,12 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                     <td class="n" data-l="${__("Brut")}">${l.fiche ? dt(l.brut) : "—"}</td>
                     <td class="n" data-l="${__("CNSS et impôts")}" title="CNSS ${dt(l.cnss)} · IRPP ${dt(l.irpp)} · CSS ${dt(l.css)}">${l.fiche ? (retenues ? dt(retenues) : __("aucun")) : "—"}</td>
                     <td class="n" data-l="${__("Avance")}">${l.avance ? dt(l.avance) : "—"}</td>
+                    ${avec_retenue ? `<td class="n" data-l="${__("Autre retenue")}">${l.retenue ? dt(l.retenue) : "—"}</td>` : ""}
                     <td class="n" data-l="${__("Net à payer")}"><b>${l.fiche ? dt(l.a_payer) : "—"}</b></td>
                     <td data-l="${__("Statut")}"><span class="cp-pastille" style="background:${statut[1]}">${statut[0]}</span></td>
                     <td class="cp-actions">${l.fiche ? `
                         <a class="btn btn-xs btn-default" href="${pdf(l.fiche)}" target="_blank" rel="noopener" title="${__("PDF")}">📄</a>
-                        ${l.docstatus === 0 ? `<button class="btn btn-xs btn-default cp-modifier" data-fiche="${esc(l.fiche)}" title="${__("Absences, prime, avance")}">✏️</button>` : ""}
+                        ${l.docstatus === 0 ? `<button class="btn btn-xs btn-default cp-modifier" data-fiche="${esc(l.fiche)}" title="${__("Absences, prime, avance, autre retenue")}">✏️</button>` : ""}
                         <a class="btn btn-xs btn-default" href="/app/salary-slip/${encodeURIComponent(l.fiche)}" title="${__("Ouvrir la fiche")}">↗</a>` : ""}</td>
                 </tr>`;
             }).join("");
@@ -137,7 +140,7 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                     </div></div>
                 <div class="cp-bloc"><div class="cp-titre">👥 ${__("Fiches du mois")}</div>
                     ${lignes ? `<table class="cp-table"><thead><tr><th>${__("Employé")}</th><th class="n">${__("Jours")}</th><th class="n">${__("Brut")}</th>
-                        <th class="n">${__("CNSS et impôts")}</th><th class="n">${__("Avance")}</th><th class="n">${__("Net à payer")}</th><th>${__("Statut")}</th><th></th></tr></thead><tbody>${lignes}</tbody></table>`
+                        <th class="n">${__("CNSS et impôts")}</th><th class="n">${__("Avance")}</th>${avec_retenue ? `<th class="n">${__("Autre retenue")}</th>` : ""}<th class="n">${__("Net à payer")}</th><th>${__("Statut")}</th><th></th></tr></thead><tbody>${lignes}</tbody></table>`
                         : `<div class="cp-petit">${__("Aucun employé paramétré pour ce mois.")}</div>`}</div>
                 ${a_param ? `<div class="cp-bloc"><div class="cp-titre">⚙️ ${__("À compléter pour avoir des fiches")}</div>${a_param}</div>` : ""}
                 ${sans ? `<div class="cp-bloc"><div class="cp-titre" style="font-size:13px">${__("Sans contrat de paie (aucune fiche)")}</div><div class="cp-petit">${sans}</div></div>` : ""}
@@ -322,10 +325,15 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                     { fieldtype: "Currency", fieldname: "avance", label: __("Avance saisie à la main (retirée du net)"), default: manuelle, read_only: v.decideur ? 0 : 1,
                         description: [l.avance_decidee ? __("S’y ajoutent {0} DT décidés dans « Avances sur salaire ».", [dt(l.avance_decidee)]) : "",
                             v.decideur ? "" : __("Seul {0} met une avance sur la fiche.", [esc(v.direction)])].filter(Boolean).join(" ") },
+                    { fieldtype: "Currency", fieldname: "retenue", label: __("Autre retenue (retirée du net)"), default: l.retenue || 0, read_only: v.decideur ? 0 : 1,
+                        description: v.decideur ? __("Outil ou matériel manquant, sinistre, autre dépense. Pour un sinistre, faites signer un accord avec le montant.")
+                            : __("Seul {0} met une retenue sur la fiche.", [esc(v.direction)]) },
+                    { fieldtype: "Data", fieldname: "motif_retenue", label: __("Motif de la retenue (imprimé sur la fiche)"), default: l.motif_retenue || "", read_only: v.decideur ? 0 : 1,
+                        length: 100, depends_on: "eval:doc.retenue", mandatory_depends_on: "eval:doc.retenue" },
                 ],
                 primary_action_label: __("Recalculer la fiche"),
                 primary_action: (v) => {
-                    frappe.call({ method: API + ".modifier_fiche", args: { fiche, absences: v.absences || 0, prime: v.prime || 0, avance: v.avance || 0 }, freeze: true })
+                    frappe.call({ method: API + ".modifier_fiche", args: { fiche, absences: v.absences || 0, prime: v.prime || 0, avance: v.avance || 0, retenue: v.retenue || 0, motif_retenue: v.motif_retenue || "" }, freeze: true })
                         .then((r) => {
                             d.hide();
                             frappe.show_alert({ message: __("Net à payer : {0} DT", [dt((r.message || {}).a_payer)]), indicator: "green" });

@@ -10,6 +10,7 @@ import frappe
 from frappe.utils import flt
 
 from customization_app import avance_salaire as A
+from customization_app import paie
 
 BADIS, AMINE, MOIS = "Badis Nasri", "MOHAMED AMINE FERCHICHI", "2026-12-01"
 REPRISES = {"ACC-JV-2026-01158": [(BADIS, 105), (AMINE, 100)], "ACC-JV-2026-01148": [(AMINE, 50)], "ACC-JV-2026-01193": [(AMINE, 50)]}
@@ -19,6 +20,7 @@ def execute():
     employes = {n: frappe.db.get_value("Employee", {"employee_name": n}, "name") for n in (BADIS, AMINE)}
     if not all(employes.values()):
         return
+    paie._champs()          # créés sinon APRÈS les patchs (after_migrate) : `custom_avances_decidees` est lu ici
     for ecriture, parts in REPRISES.items():
         d = A._depenses_ressemblantes(None, None, ecriture)          # vide : absente, annulée ou déjà reprise
         if not d or abs(flt(d[0].montant) - sum(m for _n, m in parts)) > 0.0005:
