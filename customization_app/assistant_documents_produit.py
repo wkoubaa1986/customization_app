@@ -405,7 +405,23 @@ def corriger_document_produit(document, contenu, appliquer=0):
     return {"applique": True, "resultat": api.corriger(document, normalise)}
 
 
-def lancer_document_produit(dossier, action, document=None, langue=None, articles=None, forcer=0, appliquer=0):
+ACTIONS_IA = frozenset({"fiche", "manuel", "les_deux", "traduire", "photos", "variantes"})
+OPTION_IA = ["integer", "1 uniquement sur demande expresse de l’utilisateur pour l’IA payante du site", {"enum": [0, 1]}]
+
+
+def _accord_ia(action, ia_du_site):
+    if action in ACTIONS_IA and (type(ia_du_site) is not int or ia_du_site != 1):
+        conseil = {
+            "photos": "Lire les images avec voir_media_fiche.",
+            "variantes": "Rédiger avec enregistrer_fiches(variantes=…).",
+            "manuel": "Lire dossier_redaction et rédiger le manuel soi-même.",
+            "traduire": "Lire le contenu avec lire_document_produit et le traduire soi-même.",
+        }.get(action, "Rédiger avec dossier_redaction puis enregistrer_fiches.")
+        raise ValueError(f"{conseil} L’IA payante du site exige ia_du_site=1 sur demande expresse de l’utilisateur.")
+
+
+def lancer_document_produit(dossier, action, document=None, langue=None, articles=None, forcer=0, appliquer=0, ia_du_site=0):
+    _accord_ia(action, ia_du_site)
     api = _api()
     api.dossier(dossier, "write")
     if action not in ("fiche", "manuel", "les_deux", "traduire", "pdf", "valider", "photos", "variantes", "valider_variantes"):
@@ -474,8 +490,9 @@ def _verifier_mere(decision, forcer):
         frappe.throw(decision["avertissement"])
 
 
-def generer_fiches_techniques(codes, generer_pdf=1, forcer=0, appliquer=0):
+def generer_fiches_techniques(codes, generer_pdf=1, forcer=0, appliquer=0, ia_du_site=0):
     """Un travail durable par dossier ; chaque parent et ses variantes sont regroupés."""
+    _accord_ia("fiche", ia_du_site)
     api = _api()
     from aquaworld_ia.documents_produit import contexte as C
     from aquaworld_ia.ia import journal
@@ -665,16 +682,17 @@ OUTILS = {
         "precedente": ["string", "Dernière version relue, obligatoire pour la modifier"],
         "appliquer": ["integer", "1 pour enregistrer le brouillon", {"enum": [0, 1]}]}, True, ["code"]),
     "corriger_document_produit": ("Corriger dans une nouvelle version. Pour la Fiche 1 page, tester le contenu complet avec essayer_fiche_une_page avant enregistrement. Conserver origine en renommant une rubrique. Une correction de variante ne guide les autres que si cette version est validée et choisie comme variante_modele. " + CHOIX_FICHE, {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
-    "lancer_document_produit": ("Piloter Documents produit IA en arrière-plan : fiche, manuel, les_deux, traduire, pdf, valider, photos, variantes, valider_variantes. Les plafonds IA et les points à vérifier restent contrôlés par le service natif.", {
-        "dossier": ["string", "Dossier Produit"], "action": ["string", "Action native"], "document": ["string", "Version pour traduction/pdf/validation"], "langue": ["string", "Langue cible pour traduction"], "articles": ["array", "Codes de variantes sélectionnées", {"items": {"type": "string"}}], "forcer": ["integer", "0 par défaut"], "appliquer": ["integer", "0 aperçu, 1 lancement"]}, True, ["dossier", "action"]),
-    "generer_fiches_techniques": ("Créer les fiches de 1 à 20 articles ou variantes avec PDF et suivi. Vérifier dans l’aperçu mere.reecriture et mere.avertissement avant de lancer. Réécrire une mère corrigée exige forcer=1. La variante modèle reste protégée. Aucune validation ni publication automatique.", {
-        "codes": ["array", "Sélection explicite des articles", {"items": {"type": "string"}, "minItems": 1, "maxItems": 20}], "generer_pdf": ["integer", "1 par défaut ; les variantes produisent toujours leurs PDF natifs"], "forcer": ["integer", "1 réécrit la mère et les variantes demandées même à jour, hors variante modèle"], "appliquer": ["integer", "0 aperçu, 1 lancer"]}, True, ["codes"]),
+    "lancer_document_produit": ("Travail en arrière-plan. fiche, manuel, les_deux, traduire, photos et variantes exigent ia_du_site=1. pdf, valider et valider_variantes sans IA. Les plafonds IA et les points à vérifier restent contrôlés par le service natif.", {
+        "ia_du_site": OPTION_IA, "dossier": ["string", "Dossier Produit"], "action": ["string", "Action native"], "document": ["string", "Version pour traduction/pdf/validation"], "langue": ["string", "Langue cible pour traduction"], "articles": ["array", "Codes de variantes sélectionnées", {"items": {"type": "string"}}], "forcer": ["integer", "0 par défaut"], "appliquer": ["integer", "0 aperçu, 1 lancement"]}, True, ["dossier", "action"]),
+    "generer_fiches_techniques": ("IA payante du site sur demande expresse (ia_du_site=1). De 1 à 20 articles ou variantes avec PDF et suivi. Vérifier dans l’aperçu mere.reecriture et mere.avertissement avant de lancer. Réécrire une mère corrigée exige forcer=1. La variante modèle reste protégée. Aucune validation ni publication automatique.", {
+        "ia_du_site": OPTION_IA, "codes": ["array", "Sélection explicite des articles", {"items": {"type": "string"}, "minItems": 1, "maxItems": 20}], "generer_pdf": ["integer", "1 par défaut ; les variantes produisent toujours leurs PDF natifs"], "forcer": ["integer", "1 réécrit la mère et les variantes demandées même à jour, hors variante modèle"], "appliquer": ["integer", "0 aperçu, 1 lancer"]}, True, ["codes"]),
     "suivre_documents_produit": ("Suivre jusqu’à 50 dossiers, état, progression, message, versions et liens PDF. Terminé ne signifie pas Validé. Après pdf ou valider, appeler lire_document_produit sur la version produite pour obtenir pages et alerte.", {
         "gamme": ["integer", "1 avec un seul dossier pour le suivi des variantes, les constats regroupés et les écarts", {"enum": [0, 1]}],
         "dossiers": ["array", "Identifiants Dossier Produit", {"items": {"type": "string"}, "minItems": 1, "maxItems": 50}]}, False, ["dossiers"]),
 }
 
-INSTRUCTIONS = """Documents produit IA : articles_sans_fiche_technique donne le total et la liste paginée, avec critere fiche/pdf/validee. Une fiche parent ne compte pas pour ses variantes. Un PDF joint sans classement n'est pas une fiche identifiée. documents_produit lit la préparation et les versions ; preparer_dossier_produit crée/règle le dossier, dont consignes, sources et images. Les tables fournies remplacent les sélections : relire avant d'écrire. generer_fiches_techniques automatise une liste explicite de codes en arrière-plan ; réutilise les fiches à jour, laisse les résultats en brouillon. Suivre avec suivre_documents_produit jusqu'à Terminé ou Échec, rapporter aussi les échecs partiels. Les générations consomment le budget IA configuré. lire_document_produit/corriger_document_produit servent à la relecture. lancer_document_produit pilote aussi manuels, traductions, PDF et validation ; ne valider que sur demande, après les contrôles natifs. Ne pas confondre lancé, généré, PDF et validé."""
+INSTRUCTIONS = """Rédiger soi-même par défaut, variantes comprises. Ne jamais utiliser l’IA payante du site sans demande expresse de l’utilisateur (ia_du_site=1). Un accord pour rédiger ou valider ne suffit pas.
+Documents produit IA : articles_sans_fiche_technique donne le total et la liste paginée, avec critere fiche/pdf/validee. Une fiche parent ne compte pas pour ses variantes. Un PDF joint sans classement n'est pas une fiche identifiée. documents_produit lit la préparation et les versions ; preparer_dossier_produit crée/règle le dossier, dont consignes, sources et images. Les tables fournies remplacent les sélections : relire avant d'écrire. generer_fiches_techniques automatise une liste explicite de codes en arrière-plan ; réutilise les fiches à jour, laisse les résultats en brouillon. Suivre avec suivre_documents_produit jusqu'à Terminé ou Échec, rapporter aussi les échecs partiels. Les générations consomment le budget IA configuré. lire_document_produit/corriger_document_produit servent à la relecture. lancer_document_produit pilote aussi manuels, traductions, PDF et validation ; ne valider que sur demande, après les contrôles natifs. Ne pas confondre lancé, généré, PDF et validé."""
 
 INSTRUCTIONS += "\n" + CHOIX_FICHE + """
 Le manuel n’a pas de modèle. Pour changer seulement le modèle de fiche, omettre mises_en_page qui remplace la présentation complète de la fiche et du manuel. Enregistrer le choix avant generer_fiches_techniques ou lancer_document_produit.

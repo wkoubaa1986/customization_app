@@ -110,7 +110,7 @@ class TestMediasDocuments(unittest.TestCase):
                 patch.object(api.C, "contexte", return_value=ctx), patch.object(V, "mere_courante", return_value=v), \
                 patch.object(api, "creer") as creer:
             def apercu(code="B", forcer=0):
-                return F.generer_fiches_techniques([code], forcer=forcer)["travaux"][0]["mere"]
+                return F.generer_fiches_techniques([code], forcer=forcer, ia_du_site=1)["travaux"][0]["mere"]
             self.assertFalse(apercu()["reecriture"])
             d.consignes_variantes = "Une règle différente"
             self.assertFalse(apercu()["reecriture"])
@@ -122,7 +122,7 @@ class TestMediasDocuments(unittest.TestCase):
             self.assertTrue(decision["reecriture"] and decision["forcer_requis"])
             self.assertIn("corrections", decision["avertissement"])
             with self.assertRaisesRegex(ValueError, "forcer=1"):
-                F.generer_fiches_techniques(["B"], appliquer=1)
+                F.generer_fiches_techniques(["B"], appliquer=1, ia_du_site=1)
             F._verifier_mere(decision, 1)
             file.assert_not_called()
             creer.assert_not_called()
