@@ -49,6 +49,12 @@ avant de préparer une nouvelle version. La variante modèle reste protégée.
 Une ligne reprise à l’identique conserve les justifications et les confirmations applicables. Pour
 `contradiction_mere`, lire la ligne d’origine avec l’issue `ligne_mere`, puis citer les données de la variante,
 obtenir une confirmation pour cette seule référence ou remettre le texte et la source de la mère.
+Dans les adaptations d’une variante, **Fiche du produit** et les anciens numéros des fiches mères du
+même dossier renvoient à la mère validée de rattachement. La synchronisation remplace ces numéros par le
+libellé stable. La même rubrique garde ses mesures communes. Justifiez chaque nombre ajouté pour la variante.
+Une mention de conformité ne change ni d’objet ni de portée. **Connaissances générales** entraîne un
+avertissement `connaissances_generales` à relire et ne justifie aucun nombre ni sigle.
+
 Contrôler la nouvelle version avec `diagnostiquer_fiche` et relire le PDF avant validation.
 
 ### Diagnostic d’une version enregistrée
