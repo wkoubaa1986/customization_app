@@ -1125,6 +1125,8 @@ after_migrate = [
     # Fiches de paie : rôle, champs, composants et structures CDI / CIVP / Gérant, droits, format d'impression.
     "customization_app.paie.installer",
     "customization_app.patches.ensure_geocodage_qualite.execute",
+    # Droits du compte MCP Articles sur les formats de fiche (aquaworld_ia), 26/12/2026.
+    "customization_app.patches.ensure_droits_formats_fiche.execute",
     # Onglet « Suivi d'activité » + rôles Suivi Activité / Responsable Activité.
     "customization_app.patches.ensure_onglet_suivi_activite.execute",
     # Onglet « Suivi des techniciens » (flotte GPS) : où sont les techniciens, journées par véhicule, réglage.
