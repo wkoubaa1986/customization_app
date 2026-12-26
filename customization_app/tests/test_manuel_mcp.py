@@ -132,6 +132,7 @@ class TestManuelMCP(unittest.TestCase):
             return []
 
         for module, nom, valeur in (
+            (C, "produit_ici", lambda url: False),          # le PDF fournisseur n'est pas une fiche composée ici
             (C, "fichier_lisible", piece), (C, "octets", lambda url: fichier if url.endswith("pdf") else photo.getvalue()),
             (F, "_fichier_pdf", lambda doc, url: piece(url)), (latex, "save_file", enregistrer),
             (formats, "lire", Mock(return_value=fmt)), (formats, "dernier", Mock(return_value=fmt)),
