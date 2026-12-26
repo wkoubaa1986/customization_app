@@ -463,7 +463,8 @@ def ouvrir_dev(session):
 
 
 def _resultat(nom, resultat, session=None):
-    if nom == "telecharger_document_produit" and "blob" in resultat:
+    if ((nom == "telecharger_document_produit" and "blob" in resultat)
+            or (nom in {"voir_media_fiche", "apercu_fiche"} and "images_mcp" in resultat)):
         from .medias import fichier_mcp
         return fichier_mcp(resultat, session)
     if not session:

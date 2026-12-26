@@ -27,7 +27,7 @@ from werkzeug.wrappers import Response
 
 from customization_app import assistant_chatgpt as A
 from customization_app import verrou_chatgpt as V
-from customization_app.mcp_fichiers import FichierMCP
+from customization_app.mcp_fichiers import FichierMCP, ImagesMCP
 
 VERSION_PROTOCOLE = "2025-06-18"
 NOM_SERVEUR = "aqua-world-erp"
@@ -147,7 +147,7 @@ def traiter(message: dict, appeler, catalogue: dict | None = None) -> dict | Non
             if c.get("verrou"):
                 arguments = c["verrou"](nom, arguments)
             resultat = appeler(nom, arguments)
-            fichier = resultat if isinstance(resultat, FichierMCP) else None
+            fichier = resultat if isinstance(resultat, (FichierMCP, ImagesMCP)) else None
             serialise = frappe.as_json(fichier.informations if fichier else resultat, indent=None, ensure_ascii=False)
             resultat = json.loads(serialise)  # dates, décimaux et lignes enfants deviennent du JSON MCP
             res = {"content": [{"type": "text", "text": serialise}],

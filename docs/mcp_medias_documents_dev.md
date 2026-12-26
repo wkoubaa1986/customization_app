@@ -215,3 +215,11 @@ n'a été copié pour cette recette.
 L'affichage natif de la pièce jointe dans ChatGPT reste à vérifier après
 actualisation du catalogue de la connexion. La récupération du fichier par le
 transport MCP HTTP et sa reconstruction par un agent sont vérifiées sur DEV.
+
+## Pages et photos en lecture
+
+Le transport `ImagesMCP` livre le résumé en texte et en JSON structuré, puis les
+blocs `image` PNG ou JPEG dans l’ordre des légendes `images`. Il conserve ces blocs
+sur la source publiée et dans la copie. Le budget de 7 Mio comprend le base64 et
+le résumé. Tant que `debut_suivant` est renseigné, reprendre les mêmes arguments
+avec cette valeur dans `debut` (première image à zéro).

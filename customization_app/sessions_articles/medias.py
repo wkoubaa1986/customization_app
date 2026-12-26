@@ -6,7 +6,7 @@ from unittest.mock import patch
 import frappe
 
 from customization_app import assistant_documents_produit as documents, assistant_medias as photos
-from customization_app.mcp_fichiers import FichierMCP
+from customization_app.mcp_fichiers import FichierMCP, ImagesMCP
 from . import fournisseur, sandbox
 
 LOT = "customization_app.assistant_documents_produit.executer_lot"
@@ -21,6 +21,9 @@ def appeler(nom, arguments):
     if module.OUTILS[nom][2]:
         return _modifier(getattr(module, nom), arguments)
     result = executer(getattr(module, nom), arguments)
+    if isinstance(result, ImagesMCP):
+        return {"informations": result.informations,
+                "images_mcp": [base64.b64encode(i).decode("ascii") for i in result.images]}
     if isinstance(result, FichierMCP):
         return {"informations": result.informations, "blob": base64.b64encode(result.contenu).decode("ascii")}
     return result
@@ -48,6 +51,8 @@ def fichier_mcp(result, session):
     infos = dict(result["informations"], environnement="Source publiée")
     if session:
         infos.update(session=session, environnement="Session " + session)
+    if "images_mcp" in result:
+        return ImagesMCP(infos, tuple(base64.b64decode(i, validate=True) for i in result["images_mcp"]))
     return FichierMCP(base64.b64decode(result["blob"], validate=True), infos["nom_fichier"],
                       infos["uri"], infos["mime_type"], infos)
 
