@@ -33,6 +33,15 @@ assert.doesNotMatch(html, /<test>|undefined/);
 assert.match(vente({ caisse: "C", commande: "SO2" }), /compté chez C · SO2/);
 assert.match(vente({ banque: true }), /en banque, hors caisse/);
 assert.doesNotMatch(vente({ caisse: null }), /compté chez/);
+// Paiement arrivé dans la caisse après son comptage : une étiquette grise, plus de « — » muet.
+const ligne = payments => rapport._order_rows({ sales_order: "SO", grand_total: 60, total_paid: 60, payments }, "A")
+  .split("rcj-detail")[0];
+const apres = ligne([{ name: "PE2", mode: "Espèces", part: 60, amount: 60, hors_comptage: "CLO-<1>" }]);
+assert.match(apres, /Espèces 60 · arrivé après le comptage/);
+assert.match(apres, /comptage CLO-&lt;1&gt;/);
+assert.doesNotMatch(apres, /<td><span class="rcj-empty">—<\/span><\/td>\s*<td style="font-size:11px;">/);
+assert.match(ligne([]), /<td><span class="rcj-empty">—<\/span><\/td>\s*<td style="font-size:11px;">/);
+assert.doesNotMatch(ligne([{ name: "PE3", mode: "Espèces", part: 60, amount: 60 }]), /arrivé après le comptage/);
 rapport._data = { anciens: { paiements: [{ ...piece, vente_collegue: true, saisi_par: "B" }], total: 150 } };
 rapport._render_anciens();
 assert.match(rendu["#rcj-anciens"], /Total : 150/);

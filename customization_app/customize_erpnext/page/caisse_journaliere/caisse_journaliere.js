@@ -736,7 +736,17 @@ class RapportCaisseJournaliere {
   _order_rows(o, caisse) {
     const du_jour = (o.payments || []).filter(p => !p.hors_periode && !p.deja_compte && !p.hors_comptage);
     const modes = [...new Set(du_jour.map(p => p.mode).filter(Boolean))];
-    let modeChips = modes.map(m => this._chip(m, RCJ_MODE[m])).join(" ") || '<span class="rcj-empty">—</span>';
+    let modeChips = modes.map(m => this._chip(m, RCJ_MODE[m])).join(" ");
+    // Paiement entré dans CETTE caisse après son comptage du jour (commande rattachée à la tâche du technicien une
+    // fois sa caisse comptée, 26/12/2026) : hors du total compté, il fait l'écart du comptage. Sans étiquette la
+    // ligne affichait « — », comme si rien n'avait été payé.
+    (o.payments || []).filter(p => p.hors_comptage && !p.hors_periode && !p.deja_compte).forEach(p => {
+      modeChips += ` <span class="rcj-chip" style="background:#eceff1;color:#546e7a" title="${
+        __("Hors du total compté : ce paiement est entré dans cette caisse après le comptage {0}.",
+          [frappe.utils.escape_html(p.hors_comptage)])}">${frappe.utils.escape_html(p.mode || "?")} ${
+        this._fmt(p.part != null ? p.part : p.amount)} · ${__("arrivé après le comptage")}</span>`;
+    });
+    if (!modeChips) modeChips = '<span class="rcj-empty">—</span>';
     (o.paiements_ailleurs || []).forEach(p => {
       modeChips += ` <span class="rcj-chip" style="background:#e8f0fb;color:#1d4e89">🔗 ${
         frappe.utils.escape_html(p.mode || "?")} ${this._fmt(p.part)} · ${this._destination_paiement(p)}</span>`;
