@@ -26,6 +26,26 @@ class TestRegles(unittest.TestCase):
         self.assertEqual((len(j), j[0]["semaine"], j[-1]["jour"]), (28, "Di", 28))
 
 
+class TestJoursGardes(unittest.TestCase):
+    """Jour de récupération non pris (26/12/2026) : règles pures. Le parcours complet a été essayé sans trace dans le site."""
+
+    def test_annulable(self):
+        from customization_app import recuperation_jours as RJ
+        oui = lambda etat, date, jours=1: RJ.annulable(etat, date, jours, "2026-12-26")
+        self.assertTrue(oui("", "2026-12-26") and oui(None, "2027-03-01") and oui("", "2026-12-19") and oui(RJ.UTILISEE, "2026-12-26"))
+        self.assertFalse(oui("", "2026-12-18"), "plus de 7 jours après, il compte comme pris")
+        self.assertFalse(oui(RJ.ANNULATION, "2026-12-26") or oui(RJ.GARDEE, "2026-12-26") or oui("", "2026-12-26", 2))
+        self.assertEqual((RJ.etat_apres_refus(None), RJ.etat_apres_refus("HR-LAP-1")), ("", RJ.UTILISEE))
+
+    def test_barre_muette_avant_la_migration(self):
+        import frappe
+        from customization_app.deploiement import base_en_retard
+        E = frappe.db.ProgrammingError
+        self.assertTrue(base_en_retard(E("DocType", "Avance sur Salaire")) and base_en_retard(E(1146, "table")))
+        self.assertTrue(base_en_retard(frappe.db.OperationalError(1054, "Unknown column")))
+        self.assertFalse(base_en_retard(E(1064, "syntaxe")))
+
+
 class TestHRMS(unittest.TestCase):
     """Planification, affectation à la main, tâches calendrier, attribution — via HRMS, tout annulé."""
 

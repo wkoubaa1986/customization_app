@@ -26,6 +26,7 @@ class CongesRecuperations {
     this._fetch();
     // Demandes de congé à valider (24/11/2026) : en tête de page, mises à jour en temps réel.
     this.$dem = $('<div class="cr-card" id="cr-demandes" style="display:none"></div>').prependTo(this.$root.find("#cr-main"));
+    this.$dem.on("click", "[data-annulation]", (e) => this._decider_annulation($(e.currentTarget).attr("data-name"), +$(e.currentTarget).attr("data-annulation")));
     this.$dem.on("click", "[data-decision]", (e) => this._decider($(e.currentTarget).attr("data-name"), $(e.currentTarget).attr("data-decision")));
     frappe.realtime.on("conges_a_valider", () => this._demandes());
   }
@@ -46,15 +47,30 @@ class CongesRecuperations {
         <td>${jour(d.from_date)}${d.to_date !== d.from_date ? " → " + jour(d.to_date) : ""}${d.half_day ? " (demi-journée)" : ""}</td>
         <td class="num"><b>${this._fmt(d.total_leave_days)}</b> j.</td>
         <td class="num">${d.solde == null ? "—" : this._fmt(d.solde) + " j."}</td>
-        <td>${esc(d.description || "")}</td>
-        <td style="white-space:nowrap;text-align:right">
+        <td>${esc(d.description || "")}${d.travail ? `<div class="cr-hint" style="margin:0">${esc(d.travail)}</div>` : ""}</td>
+        <td style="white-space:nowrap;text-align:right">${d.annulation ? `
+          <button class="btn btn-xs btn-success" data-name="${esc(d.name)}" data-annulation="1">✅ Accepter, jour gardé</button>
+          <button class="btn btn-xs btn-danger" data-name="${esc(d.name)}" data-annulation="0">❌ Refuser</button></td></tr>` : `
           <button class="btn btn-xs btn-success" data-name="${esc(d.name)}" data-decision="Approved">✅ Approuver</button>
           <button class="btn btn-xs btn-danger" data-name="${esc(d.name)}" data-decision="Rejected">❌ Refuser</button></td>
-      </tr>`).join("");
+      </tr>`}`).join("");
     this.$dem.html(`<div class="cr-title">🏖️ Demandes à valider <span class="cr-sub">${liste.length} en attente — l’employé est prévenu de la décision</span></div>
       <div class="cr-wrap"><table class="cr-tbl"><thead><tr><th>Employé</th><th>Type</th><th>Dates</th><th class="num">Jours</th>
         <th class="num">Solde avant</th><th>Motif</th><th></th></tr></thead><tbody>${lignes}</tbody></table></div>`).show();
     if (defiler) this.$dem[0].scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  // Jour de récupération que l'employé n'a pas pris (26/12/2026) : accepté = l'absence s'annule et il garde son jour.
+  _decider_annulation(name, accord) {
+    const envoyer = async (motif) => {
+      await frappe.call({ method: "customization_app.recuperation_jours.traiter_annulation", args: { name, accord, motif: motif || null }, freeze: true });
+      frappe.show_alert({ message: accord ? "Récupération annulée : il garde son jour" : "Refusé : le jour compte comme pris", indicator: accord ? "green" : "orange" });
+      this._demandes();
+      this._fetch();
+    };
+    if (accord) frappe.confirm("Annuler ce jour de récupération ? L’employé le garde et pourra le demander plus tard.", () => envoyer());
+    else frappe.prompt({ fieldtype: "Small Text", fieldname: "motif", label: "Motif du refus (facultatif, envoyé à l’employé)" },
+      (v) => envoyer(v.motif), "Refuser : le jour compte comme pris", "Refuser");
   }
 
   _decider(name, decision) {
@@ -265,7 +281,7 @@ class CongesRecuperations {
 
   _render_regles() {
     const d = this._data;
-    let h = '<table class="cr-tbl"><thead><tr><th>Employé</th><th>Premier jour</th><th class="num">Toutes les</th><th class="num">Planifié à l’avance</th><th>Dernier jour planifié</th><th class="num">Jours cette année</th><th>État</th><th></th></tr></thead><tbody>';
+    let h = '<table class="cr-tbl"><thead><tr><th>Employé</th><th>Premier jour</th><th class="num">Toutes les</th><th class="num">Planifié à l’avance</th><th>Dernier jour planifié</th><th class="num">Jours cette année</th><th class="num">Jours gardés</th><th>État</th><th></th></tr></thead><tbody>';
     d.regles.forEach((r) => {
       const auj = frappe.datetime.get_today();
       const susp = r.existe && r.actif && (r.suspendue_du || r.suspendue_au) && (!r.suspendue_au || r.suspendue_au >= auj);
@@ -277,7 +293,7 @@ class CongesRecuperations {
         <td class="num">${r.existe ? `${r.periodicite_semaines} sem.` : "—"}</td>
         <td class="num">${r.existe ? `${r.horizon_semaines} sem.` : "—"}</td>
         <td>${r.derniere ? frappe.datetime.str_to_user(r.derniere) : '<span class="cr-muted">—</span>'}${r.a_venir ? ` <span class="cr-muted">· ${r.a_venir} posé(s) à venir</span>` : ""}</td>
-        <td class="num">${this._fmt(r.jours_annee)}</td><td>${etat}</td>
+        <td class="num">${this._fmt(r.jours_annee)}</td><td class="num">${(d.gardes || {})[r.employee] ? `<b class="cr-pos">${d.gardes[r.employee]}</b>` : "—"}</td><td>${etat}</td>
         <td style="white-space:nowrap">${d.peut_modifier ? `<button class="btn btn-default btn-xs cr-regle" data-employee="${r.employee}">✏️ Règle</button> ${r.existe ? `<span class="cr-del cr-regle-suppr" data-employee="${r.employee}" title="Supprimer la règle">🗑️</span>` : ""}` : ""}</td></tr>`;
     });
     h += "</tbody></table>";
@@ -304,7 +320,7 @@ class CongesRecuperations {
         const r = await frappe.call({ method: "customization_app.conges_recuperations.affecter_absence",
           args: { employee: pre.employee, ...v }, freeze: true });
         dlg.hide();
-        frappe.show_alert({ message: `Absence ${r.message.name} posée (${r.message.jours} j)`, indicator: "green" });
+        frappe.show_alert({ message: `Absence ${r.message.name} posée (${r.message.jours} j)${r.message.gardes_repris ? ` — ${r.message.gardes_repris} jour(s) gardé(s) utilisé(s)` : ""}`, indicator: "green" });
         this._fetch();
       },
     });

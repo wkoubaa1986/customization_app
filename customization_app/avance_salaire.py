@@ -518,6 +518,16 @@ def _avance_de_la_fiche(nom) -> tuple[float, float]:
 
 @frappe.whitelist()
 def barre() -> dict | None:
+    from customization_app.deploiement import base_en_retard
+    try:
+        return _barre()
+    except frappe.db.ProgrammingError as e:
+        if base_en_retard(e):
+            return None
+        raise
+
+
+def _barre() -> dict | None:
     """Une seule phrase pour la barre du haut, la plus urgente pour CET utilisateur ; None s'il n'a rien à faire."""
     user = frappe.session.user
     if user == "Guest":

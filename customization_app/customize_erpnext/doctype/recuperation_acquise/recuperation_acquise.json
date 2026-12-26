@@ -13,7 +13,17 @@
   "jours",
   "origine",
   "leave_application",
-  "leave_allocation"
+  "leave_allocation",
+  "section_annulation",
+  "etat",
+  "pour",
+  "utilisee_par",
+  "column_break_2",
+  "demande_le",
+  "demande_motif",
+  "traite_par",
+  "traite_le",
+  "reponse"
  ],
  "fields": [
   {
@@ -77,11 +87,79 @@
    "fieldtype": "Link",
    "label": "Allocation HRMS",
    "options": "Leave Allocation"
+  },
+  {
+   "fieldname": "section_annulation",
+   "fieldtype": "Section Break",
+   "label": "Annulé et gardé"
+  },
+  {
+   "fieldname": "etat",
+   "fieldtype": "Select",
+   "label": "État",
+   "options": "\nAnnulation demandée\nGardée\nRedemandée\nUtilisée",
+   "read_only": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "search_index": 1,
+   "description": "Vide : jour posé, pris une fois la date passée."
+  },
+  {
+   "fieldname": "pour",
+   "fieldtype": "Link",
+   "label": "Gardé pour",
+   "options": "Employee",
+   "read_only": 1,
+   "search_index": 1,
+   "description": "L’employé qui avait ce jour au calendrier et l’a annulé."
+  },
+  {
+   "fieldname": "utilisee_par",
+   "fieldtype": "Link",
+   "label": "Repris par la demande",
+   "options": "Leave Application",
+   "read_only": 1,
+   "search_index": 1
+  },
+  {
+   "fieldname": "column_break_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "demande_le",
+   "fieldtype": "Datetime",
+   "label": "Annulation demandée le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "demande_motif",
+   "fieldtype": "Data",
+   "label": "Motif de l’employé",
+   "read_only": 1
+  },
+  {
+   "fieldname": "traite_par",
+   "fieldtype": "Link",
+   "label": "Répondu par",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "traite_le",
+   "fieldtype": "Datetime",
+   "label": "Répondu le",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reponse",
+   "fieldtype": "Data",
+   "label": "Réponse",
+   "read_only": 1
   }
  ],
  "index_web_pages_for_search": 1,
  "links": [],
- "modified": "2026-10-01 13:00:00.000000",
+ "modified": "2026-12-26 14:30:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Recuperation Acquise",

@@ -14,7 +14,8 @@ from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
 from customization_app.avance_salaire import pour_employe
-from customization_app.conges_recuperations import approbateur_de
+from customization_app.conges_recuperations import TYPE_RECUP, approbateur_de
+from customization_app import recuperation_jours as recup
 
 PAGE = "rh-technicien"
 # Le format par défaut du Salary Slip (« Aqua World Fiche de paie » depuis le 24/11/2026, paie.py) : le même PDF
@@ -113,7 +114,9 @@ def _etat_de(emp) -> dict:
                                 order_by="holiday_date", limit_page_length=5)
     return {"employe": emp.name, "nom": emp.employee_name,
             "approbateur": frappe.utils.get_fullname(emp.leave_approver) if emp.leave_approver else None,
-            "soldes": soldes(emp.name), "avances": pour_employe(emp.name),
+            # Récupération : les jours gardés, pas le solde HRMS (crédité et débité jour par jour, il ne dit rien à l'employé).
+            "soldes": [s for s in soldes(emp.name) if s["type"] != TYPE_RECUP], "recup": recup.pour_employe(emp.name), "type_recup": TYPE_RECUP,
+            "avances": pour_employe(emp.name),
             "demandes": [dict(d, annulable=(d.docstatus == 0 and d.status == "Open")) for d in demandes],
             "fiches": fiches, "feries": [{"date": str(f.holiday_date), "libelle": f.description} for f in feries]}
 
@@ -128,6 +131,7 @@ def demander_conge(leave_type, from_date, to_date=None, half_day=0, half_day_dat
     to_date = getdate(to_date or from_date)
     if to_date < from_date:
         frappe.throw(_("La date de fin précède la date de début."))
+    gardes = recup.preparer_demande(emp.name, from_date, to_date, half_day) if leave_type == TYPE_RECUP else []
     doc = frappe.get_doc({
         "doctype": "Leave Application", "employee": emp.name, "leave_type": leave_type,
         "from_date": from_date, "to_date": to_date, "half_day": cint(half_day),
@@ -137,6 +141,7 @@ def demander_conge(leave_type, from_date, to_date=None, half_day=0, half_day_dat
         "leave_approver": emp.leave_approver or approbateur_de(emp.name), "posting_date": nowdate(),
     })
     doc.insert()         # avec les droits du technicien (rôle Employee), les règles HRMS jouent
+    recup.reserver(gardes, doc.name)
     return {"name": doc.name, "jours": flt(doc.total_leave_days, 1), "statut": doc.status}
 
 

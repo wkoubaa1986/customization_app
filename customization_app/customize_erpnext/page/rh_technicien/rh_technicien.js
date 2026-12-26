@@ -61,7 +61,7 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
             this.$el = $('<div class="rh"></div>').appendTo($parent);
             this.apercu = null;      // « Voir comme » : l'employé dont le responsable regarde la page
             // La réponse du gérant s'affiche sans recharger la page.
-            frappe.realtime.on("avance_salaire", () => { if (frappe.get_route()[0] === "rh-technicien") this.rafraichir(); });
+            ["avance_salaire", "conges_a_valider"].forEach((ev) => frappe.realtime.on(ev, () => { if (frappe.get_route()[0] === "rh-technicien") this.rafraichir(); }));
             this.rafraichir();
         }
 
@@ -141,17 +141,57 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
                     ${soldes}
                     ${e.apercu ? "" : `<button class="btn btn-primary rh-gros rh-demander" style="margin-top:10px">➕ ${__("Demander un congé")}</button>`}
                 </div>
+                ${this.bloc_recup(e)}
                 <div class="rh-bloc"><div class="rh-titre"><span>🗂️ ${__("Mes demandes")}</span></div>${demandes}</div>
                 ${a_confirmer ? "" : avances}
                 <div class="rh-bloc"><div class="rh-titre"><span>💵 ${__("Mes fiches de paie")}</span></div>${fiches}</div>
                 ${feries ? `<div class="rh-bloc"><div class="rh-titre"><span>📅 ${__("Prochains jours fériés")}</span></div>${feries}</div>` : ""}`);
             lier();
             this.$el.find(".rh-demander").on("click", () => this.demander());
+            this.$el.find(".rh-recup-prendre").on("click", () => this.demander(e.type_recup));
+            this.$el.find(".rh-recup-non").on("click", (ev) => this.recup_non_prise($(ev.currentTarget).attr("data-name")));
+            this.$el.find(".rh-recup-retirer").on("click", (ev) => this.agir_recup("retirer_annulation", { name: $(ev.currentTarget).attr("data-name") }, __("Demande retirée.")));
             this.$el.find(".rh-annuler").on("click", (ev) => this.annuler($(ev.currentTarget).attr("data-name")));
             this.$el.find(".rh-avance").on("click", () => this.demander_avance());
             this.$el.find(".rh-avance-recue").on("click", (ev) => this.confirmer_avance($(ev.currentTarget).attr("data-name")));
             this.$el.find(".rh-avance-retirer").on("click", (ev) => this.agir_avance("retirer", { name: $(ev.currentTarget).attr("data-name") },
                 __("Demande retirée."), __("Retirer cette demande d’avance ?")));
+        }
+
+        /** « 🛌 Mes récupérations » : chaque jour passé est pris, sauf si l'employé dit le contraire ; le jour est alors gardé. */
+        bloc_recup(e) {
+            const r = e.recup || {}, jours = r.jours || [];
+            if (!jours.length && !r.gardes) return "";
+            const lignes = jours.map((j) => {
+                const [lib, couleur] = j.attente ? [__("Annulation demandée"), "#b45309"] : j.passe ? [__("Pris"), "#15803d"] : [__("Prévu"), "#6b7280"];
+                const bouton = e.apercu ? "" : j.attente
+                    ? `<button class="btn btn-xs btn-default rh-recup-retirer" data-name="${esc(j.name)}" title="${__("Retirer")}">✕</button>`
+                    : j.annulable ? `<button class="btn btn-sm btn-default rh-recup-non" data-name="${esc(j.name)}">${j.passe ? __("Je ne l’ai pas pris") : __("Je ne le prends pas")}</button>` : "";
+                return `<div class="rh-ligne"><div><b>${dt(j.date)}</b>${j.reponse && !j.attente ? `<div class="text-muted" style="font-size:12px">« ${esc(j.reponse)} »</div>` : ""}</div>
+                    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end"><span class="rh-pastille" style="background:${couleur}">${lib}</span>${bouton}</div></div>`;
+            }).join("");
+            const garde = r.gardes ? `<div class="rh-avance-ok"><div style="font-size:15px">${__("Jours gardés")} : <b style="font-size:20px">${r.gardes}</b></div>
+                ${e.apercu ? "" : `<button class="btn btn-primary rh-gros rh-recup-prendre" style="margin-top:8px">🛌 ${__("Demander un jour gardé")}</button>`}</div>` : "";
+            return `<div class="rh-bloc"><div class="rh-titre"><span>🛌 ${__("Mes récupérations")}</span></div>${garde}${lignes}</div>`;
+        }
+
+        recup_non_prise(name) {
+            const j = ((this.etat.recup || {}).jours || []).find((x) => x.name === name) || {};
+            const d = new frappe.ui.Dialog({
+                title: __("Récupération du {0}", [dt(j.date)]),
+                fields: [{ fieldtype: "HTML", options: `<p>${j.passe ? __("Vous avez travaillé ce jour-là ?") : __("Vous travaillerez ce jour-là ?")} ${__("Après l’accord de votre responsable, le jour est gardé et vous pourrez le demander plus tard.")}</p>` },
+                    { fieldtype: "Small Text", fieldname: "motif", label: __("Motif (facultatif)") }],
+                primary_action_label: __("Envoyer la demande"),
+                primary_action: (v) => this.agir_recup("demander_annulation", { name, motif: v.motif }, __("Demande envoyée : vous serez prévenu de la réponse.")).then(() => d.hide()),
+            });
+            d.show();
+        }
+
+        agir_recup(action, args, message) {
+            return frappe.call({ method: "customization_app.recuperation_jours." + action, args, freeze: true }).then(() => {
+                frappe.show_alert({ message, indicator: "green" });
+                this.rafraichir();
+            });
         }
 
         /** « 💶 Mes avances » : ce que j'ai demandé, ce qu'on m'accorde, et « J'ai reçu l'argent ». */
@@ -213,13 +253,13 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
             return question ? new Promise((ok) => frappe.confirm(question, () => faire().then(ok))) : faire();
         }
 
-        demander() {
-            const types = (this.etat.soldes || []).map((s) => s.type);
+        demander(type) {
+            const types = (this.etat.soldes || []).map((s) => s.type).concat((this.etat.recup || {}).gardes ? [this.etat.type_recup] : []);
             if (!types.length) { frappe.msgprint(__("Aucun droit à congé ne vous est attribué : voyez avec votre responsable.")); return; }
             const d = new frappe.ui.Dialog({
                 title: __("Demander un congé"),
                 fields: [
-                    { fieldtype: "Select", fieldname: "leave_type", label: __("Type de congé"), options: types.join("\n"), default: types[0], reqd: 1 },
+                    { fieldtype: "Select", fieldname: "leave_type", label: __("Type de congé"), options: types.join("\n"), default: type || types[0], reqd: 1 },
                     { fieldtype: "Date", fieldname: "from_date", label: __("Du"), reqd: 1, default: frappe.datetime.get_today() },
                     { fieldtype: "Date", fieldname: "to_date", label: __("Jusqu'au"), reqd: 1, default: frappe.datetime.get_today() },
                     { fieldtype: "Check", fieldname: "half_day", label: __("Demi-journée") },

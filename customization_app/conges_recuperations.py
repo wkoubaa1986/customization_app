@@ -162,6 +162,7 @@ def _soldes(annee: int) -> dict[str, dict[str, dict]]:
 def get_context(annee=None, mois=None, employee=None):
     """Tout l'écran : planning du mois, soldes de l'année, règles de récupération, absences de l'année."""
     _verifier_acces()
+    from customization_app.recuperation_jours import gardes_par_employe
     auj = getdate(nowdate())
     annee = cint(annee) or auj.year
     mois = cint(mois) or auj.month
@@ -189,7 +190,8 @@ def get_context(annee=None, mois=None, employee=None):
         "Regle Recuperation", fields=["employee", "date_premiere", "periodicite_semaines", "horizon_semaines", "actif", "derniere_planifiee",
                                       "suspendue_du", "suspendue_au"])}
     a_venir = {r.employee: cint(r.n) for r in frappe.db.sql("""
-        SELECT employee, COUNT(*) AS n FROM `tabRecuperation Acquise` WHERE origine = 'Planifié' AND date_debut >= %s GROUP BY employee
+        SELECT employee, COUNT(*) AS n FROM `tabRecuperation Acquise` WHERE origine = 'Planifié' AND date_debut >= %s
+            AND IFNULL(etat, '') NOT IN ('Gardée', 'Redemandée', 'Utilisée') GROUP BY employee
     """, (str(auj),), as_dict=True)}
     acquis = {r.employee: flt(r.total) for r in frappe.db.sql("""
         SELECT employee, SUM(jours) AS total FROM `tabRecuperation Acquise` WHERE YEAR(date_fin) = %s GROUP BY employee
@@ -199,7 +201,7 @@ def get_context(annee=None, mois=None, employee=None):
         "jours": jours_du_mois(annee, mois),
         "employes": [{"employee": e.name, "employee_name": e.employee_name, "image": e.image or ""} for e in employes],
         "types": _types_conges(), "type_recup": TYPE_RECUP,
-        "planning": planning,
+        "planning": planning, "gardes": gardes_par_employe(),
         "soldes": _soldes(annee),
         "regles": [{"employee": e.name, "employee_name": e.employee_name, "existe": e.name in regles,
                     "date_premiere": str(regles[e.name].date_premiere) if e.name in regles and regles[e.name].date_premiere else None,
@@ -254,10 +256,18 @@ def _poser_absence(employee, leave_type, from_date, to_date, half_day=0, half_da
     doc.flags.ignore_permissions = True
     doc.insert()
     doc.submit()
+    repris = 0
     if leave_type == TYPE_RECUP:
-        frappe.get_doc({"doctype": "Recuperation Acquise", "employee": employee, "date_debut": from_date, "date_fin": to_date,
-                        "jours": flt(doc.total_leave_days), "origine": origine, "leave_application": doc.name}).insert(ignore_permissions=True)
-    return {"name": doc.name, "jours": flt(doc.total_leave_days)}
+        from customization_app import recuperation_jours as RJ
+        jours = flt(doc.total_leave_days)
+        libres = RJ.gardes(employee) if origine != "Planifié" else []
+        if jours == cint(jours) and 0 < jours <= len(libres):
+            repris = cint(jours)          # posé à la main pour quelqu'un qui a des jours gardés : on les utilise
+            RJ.reserver(libres[:repris], doc.name, RJ.UTILISEE)
+        else:
+            frappe.get_doc({"doctype": "Recuperation Acquise", "employee": employee, "date_debut": from_date, "date_fin": to_date,
+                            "jours": jours, "origine": origine, "leave_application": doc.name}).insert(ignore_permissions=True)
+    return {"name": doc.name, "jours": flt(doc.total_leave_days), "gardes_repris": repris}
 
 
 @frappe.whitelist()
@@ -368,7 +378,9 @@ def jours_planifies_a_venir(employee: str, du=None, au=None) -> list[dict]:
     """Les jours de récupération POSÉS PAR LA RÈGLE (origine « Planifié »), à partir d'aujourd'hui (ou de `du`),
     jusqu'à `au` si donné : [{date, leave_application}]."""
     debut = max(getdate(nowdate()), getdate(du)) if du else getdate(nowdate())
-    filtres = {"employee": employee, "origine": "Planifié", "date_debut": [">=", str(debut)]}
+    # Un jour annulé et gardé (recuperation_jours) n'est plus posé : la règle n'y touche pas.
+    filtres = {"employee": employee, "origine": "Planifié", "date_debut": [">=", str(debut)],
+               "etat": ["not in", ["Gardée", "Redemandée", "Utilisée"]]}
     if au:
         filtres["date_debut"] = ["between", [str(debut), str(getdate(au))]]
     return [{"date": str(r.date_debut), "leave_application": r.leave_application}
@@ -560,13 +572,16 @@ def leave_application_on_cancel(doc, method=None):
             frappe.delete_doc("Tache de travail", a.custom_lien_in_calendrier, ignore_permissions=True, force=True)
         if a.custom_lien_in_calendrier:
             frappe.db.set_value("Attendance", a.name, "custom_lien_in_calendrier", None, update_modified=False)
-    # Trace de récupération : elle suit l'absence.
-    for tr in frappe.get_all("Recuperation Acquise", filters={"leave_application": doc.name}, pluck="name"):
-        frappe.delete_doc("Recuperation Acquise", tr, ignore_permissions=True, force=True)
+    # Trace de récupération : elle suit l'absence, ou reste comme jour gardé (recuperation_jours).
+    from customization_app.recuperation_jours import absence_annulee
+    absence_annulee(doc)
 
 
 def tache_quotidienne():
-    """Scheduler : complète la planification (rien à faire tant qu'aucune règle n'est active)."""
+    """Scheduler : les récupérations passées en vert, puis la planification (rien tant qu'aucune règle n'est active)."""
+    from customization_app.recuperation_jours import verdir_passes
+    if verdir_passes():
+        frappe.db.commit()
     if not frappe.db.exists("Regle Recuperation", {"actif": 1}):
         return
     frappe.set_user("Administrator")
@@ -617,7 +632,8 @@ def demandes_a_valider() -> list[dict]:
     for d in _demandes_ouvertes():
         out.append(dict(d, solde=_solde_avant(d.employee, d.leave_type, d.from_date),
                         approbateur=frappe.utils.get_fullname(d.leave_approver) if d.leave_approver else None))
-    return out
+    from customization_app.recuperation_jours import annulations_a_valider
+    return out + annulations_a_valider()
 
 
 @frappe.whitelist(methods=["POST"])
@@ -663,7 +679,14 @@ def compteur_demandes():
     """Pour la barre de toutes les pages du Desk ; None pour qui ne valide pas les congés."""
     if frappe.session.user == "Guest" or not set(frappe.get_roles()).intersection(ROLES):
         return None
+    from customization_app.deploiement import base_en_retard
+    from customization_app.recuperation_jours import annulations_a_valider
     demandes = _demandes_ouvertes()
+    try:
+        demandes += [frappe._dict(a) for a in annulations_a_valider()]
+    except (frappe.db.ProgrammingError, frappe.db.OperationalError) as e:
+        if not base_en_retard(e):
+            raise
     return {"n": len(demandes),
             "apercu": [{"nom": d.employee_name, "type": d.leave_type, "du": str(d.from_date), "au": str(d.to_date),
                         "jours": flt(d.total_leave_days, 1)} for d in demandes[:3]]}
