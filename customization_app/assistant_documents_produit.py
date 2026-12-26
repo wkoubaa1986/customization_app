@@ -692,6 +692,14 @@ CHOIX_FICHE = (
     'facultatifs. Voir gabarit_fiche_une_page.'
 )
 
+REGLAGES_GALERIE = (
+    "Fiche détaillée avec QR dans les illustrations après la présentation. "
+    "regrouper_photos_qr et conserver_galerie_sur_une_page valent 0 ou 1 (défaut 1). "
+    "hauteur_photo (20–120 mm), largeur_photo (20–80 %), colonnes_photos (1–4), qr_taille (15–40 mm). "
+    "Alias respectifs hauteur_photo_principale, largeur_photo_principale, nombre_colonnes_galerie, taille_qr_code. "
+    "Le logo et le QR restent avec les premières vues. Les vues en excès continuent en grille."
+)
+
 CONSIGNE_CONFIRMATION = (
     "N’appeler confirmer_fiche que si la personne qui te commande a confirmé ces lignes dans la conversation. "
     "Lui montrer d’abord chaque ligne et sa valeur. Citer sa réponse exacte dans paroles. "
@@ -747,7 +755,7 @@ OUTILS = {
         "debut": ["integer", "Reprendre debut_suivant", {"minimum": 0}],
         "limite": ["integer", "Constats par page, 100 par défaut", {"minimum": 1, "maximum": 100}],
         "empreinte_attendue": ["string", "empreinte_diagnostic de la première page"]}, False, []),
-    "dossier_redaction": ("Lire article, variantes, consignes, plan, dernières versions, règles et schéma de rédaction par type, sans IA.", {
+    "dossier_redaction": ("Lire article, variantes, consignes, plan, dernières versions, règles et schéma de rédaction par type, sans IA. Pour la fiche, mise_en_page et mise_en_page_variantes (null si héritée).", {
         "type_document": TYPE_DOCUMENT,
         "code": ["string", "Article simple, modèle ou variante"],
         "limite": ["integer", "Nombre de variantes par paquet", {"minimum": 1, "maximum": 50}],
@@ -769,14 +777,14 @@ OUTILS = {
         "debut": ["integer", "Reprendre debut_suivant", {"minimum": 0}]}, False, []),
     "enregistrer_format_fiche": ("Créer un format ou réviser la dernière version, sans IA. Aperçu par défaut, consulter proches. Aucun choix du format par défaut.", {
         "type_document": TYPE_DOCUMENT,
-        "valeurs": ["object", "nom, description, actif (0/1), mise_en_page, plan [{titre,sous}], regles. Fiche seule pour modele, categories et entete."],
+        "valeurs": ["object", "nom, description, actif (0/1), mise_en_page, plan [{titre,sous}], regles. Fiche seule pour modele, categories, entete et mise_en_page_variantes (jeu complet ou null pour suivre la mère). " + REGLAGES_GALERIE],
         "precedente": ["string", "Identifiant de la dernière version à modifier"],
         "document": ["string", "Version validée du même type à reprendre à la création"],
         "distinct_de": ["string", "Voisin signalé dont la différence est voulue"],
         "appliquer": ["integer", "1 pour enregistrer", {"enum": [0, 1]}]}, True, ["valeurs"]),
     "preparer_dossier_produit": ("Créer ou régler le dossier. Aperçu par défaut, modifie_le requis pour modifier. Fournir valeurs.format_fiche ou valeurs.format_manuel seul pour appliquer la version choisie à la gamme. Pour un modèle seul, voir ci-dessous. " + CHOIX_FICHE + " Autres réglages possibles, mises_en_page complète, plans, consignes, consignes_variantes, variante_modele validée. Les listes fournies remplacent la sélection.", {
         "type_document": TYPE_DOCUMENT,
-        "code": ["string", "Article ou variante"], "valeurs": ["object", "format_fiche ou format_manuel seul ou champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
+        "code": ["string", "Article ou variante"], "valeurs": ["object", "format_fiche ou format_manuel seul ou champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page (objet complet avec fiche, manuel et éventuellement variante qui remplace la disposition de fiche pour les variantes), plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]. " + REGLAGES_GALERIE], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
     "gabarit_fiche_une_page": ("Lire les zones et mesures de la Fiche 1 page, les consignes de rédaction, les limites des champs, les éléments absents du PDF et les langues prises en charge.", {}, False, []),
     "apercu_fiche": ("Voir les pages de la fiche (deux modèles), du manuel (un seul) ou de la traduction sans IA. Fournir document ou code et contenu.", {
         "type_document": TYPE_DOCUMENT, **TRADUCTION,
@@ -819,7 +827,7 @@ INSTRUCTIONS = """Rédiger soi-même par défaut, variantes comprises. Ne jamais
 Documents produit IA : articles_sans_fiche_technique donne le total et la liste paginée, avec critere fiche/pdf/validee. Une fiche parent ne compte pas pour ses variantes. Un PDF joint sans classement n'est pas une fiche identifiée. documents_produit lit la préparation et les versions ; preparer_dossier_produit crée/règle le dossier, dont consignes, sources et images. Les tables fournies remplacent les sélections : relire avant d'écrire. generer_fiches_techniques automatise une liste explicite de codes en arrière-plan ; réutilise les fiches à jour, laisse les résultats en brouillon. Suivre avec suivre_documents_produit jusqu'à Terminé ou Échec, rapporter aussi les échecs partiels. Les générations consomment le budget IA configuré. lire_document_produit/corriger_document_produit servent à la relecture. lancer_document_produit pilote aussi manuels, traductions, PDF et validation ; ne valider que sur demande, après les contrôles natifs. Ne pas confondre lancé, généré, PDF et validé."""
 
 INSTRUCTIONS += "\n" + CHOIX_FICHE + """
-Le manuel n’a pas de modèle. Pour changer seulement le modèle de fiche, omettre mises_en_page qui remplace la présentation complète de la fiche et du manuel. Enregistrer le choix avant generer_fiches_techniques ou lancer_document_produit.
+Le manuel n’a pas de modèle. Pour changer seulement le modèle de fiche, omettre mises_en_page qui remplace la présentation complète de la fiche, des variantes et du manuel. Enregistrer le choix avant generer_fiches_techniques ou lancer_document_produit.
 Pour la Fiche 1 page, lire le gabarit puis essayer_fiche_une_page sur la version ou le contenu complet corrigé. L’essai ne change aucun réglage. Vérifier modele et alerte, raccourcir jusqu’à pages=1 si le modèle s’applique, puis corriger_document_produit. Conserver les points à vérifier même si le PDF ne les imprime pas.
 Après pdf ou valider, suivre le dossier puis appeler lire_document_produit sur la version produite (elle peut changer avec la présentation). Rapporter pages et alerte.
 Dans preparer_dossier_produit, plans impose les rubriques. consignes guide la rédaction de la fiche mère et du manuel. mises_en_page règle la présentation (position des photos, logo, QR code).
