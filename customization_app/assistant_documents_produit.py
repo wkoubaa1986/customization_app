@@ -109,6 +109,26 @@ def _options(type_document, source_fr=None, langue=None):
     return options
 
 
+def diagnostiquer_fiche(document=None, code=None, type_document=GENRE, debut=0, limite=100, empreinte_attendue=None):
+    """Paginer le diagnostic de l’écran, constats ouverts puis levés, sans toucher au bilan global."""
+    _api()
+    from aquaworld_ia.documents_produit import diagnostic, structure
+
+    if type(debut) is not int or debut < 0 or type(limite) is not int or not 1 <= limite <= 100:
+        raise ValueError("Position positive ou nulle et limite entre 1 et 100 attendues.")
+    bilan = diagnostic.diagnostiquer_fiche(document, code, **_options(type_document))
+    empreinte = structure.empreinte(bilan)
+    if empreinte_attendue is not None and empreinte_attendue != empreinte:
+        raise ValueError("Le diagnostic a changé. Reprenez à la première page.")
+    ouverts, leves = bilan["constats"], bilan["leves"]
+    total = len(ouverts) + len(leves)
+    if debut and debut >= total:
+        raise ValueError("Position hors du diagnostic.")
+    fin = min(debut + limite, total)
+    return dict(bilan, constats=ouverts[debut:fin], leves=leves[max(0, debut-len(ouverts)):max(0, fin-len(ouverts))],
+                total=total, debut=debut, debut_suivant=fin if fin < total else None, empreinte_diagnostic=empreinte)
+
+
 def dossier_redaction(code, debut=0, limite=50, commun=1, type_document=GENRE):
     _api()
     from aquaworld_ia.documents_produit import redaction
@@ -663,7 +683,7 @@ CHOIX_FICHE = (
 )
 
 OUTILS_DIRECTS = {
-    "valider_fiches": ("Valider directement une fiche, un manuel ou leur traduction relus. Aucun constat ni point ouvert. Français avant traduction, produit avant variantes.", {
+    "valider_fiches": ("Valider directement une fiche, un manuel ou leur traduction relus. Aucun constat bloquant ni point ouvert. Français avant traduction, produit avant variantes.", {
         "type_document": TYPE_DOCUMENT,
         "document": ["string", "Dernière version relue dans apercu_fiche"],
         "empreinte": ["string", "empreinte du modèle actuel, différente de empreinte_lot", {"pattern": "^[0-9a-f]{64}$"}]},
@@ -685,6 +705,14 @@ OUTILS = {
         "taille": ["string", "Par défaut miniature pour P et I, grand pour S", {"enum": ["miniature", "grand"]}],
         "page": ["integer", "Page PDF d’origine, première sélectionnée par défaut", {"minimum": 1}],
         "debut_texte": ["integer", "Reprendre debut_texte_suivant sur la même page", {"minimum": 0}]}, False, ["code", "media"]),
+    "diagnostiquer_fiche": ("Lire les contrôles de la version enregistrée, comme à l’écran. Donner document ou code. "
+        "Résumé global, points, constats ouverts puis levés et corrections proposées. Sans IA.", {
+        "type_document": TYPE_DOCUMENT,
+        "document": ["string", "Version exacte, y compris pour une traduction"],
+        "code": ["string", "Dernier français du modèle, article ou variante"],
+        "debut": ["integer", "Reprendre debut_suivant", {"minimum": 0}],
+        "limite": ["integer", "Constats par page, 100 par défaut", {"minimum": 1, "maximum": 100}],
+        "empreinte_attendue": ["string", "empreinte_diagnostic de la première page"]}, False, []),
     "dossier_redaction": ("Lire article, variantes, consignes, plan, dernières versions, règles et schéma de rédaction par type, sans IA.", {
         "type_document": TYPE_DOCUMENT,
         "code": ["string", "Article simple, modèle ou variante"],
@@ -794,7 +822,10 @@ Pour illustrer une rubrique, indiquer dans image une photo du dossier (I1) ou un
 Voir le manuel ou comparer les deux présentations de fiche dans apercu_fiche(code, contenu). Corriger les constats et les points à vérifier, contrôler le nombre de pages.
 4. Appeler enregistrer_fiches(code, contenu), relire, puis appliquer=1. Corriger avec precedente et le contenu complet.
 Pour justifier une valeur, fournir endroit, valeur, source et raison. Une justification doit être vérifiable par le serveur.
-5. Pour chaque version finale, relire apercu_fiche(document, modele="actuel") sans remplacement de contenu. Suivre debut_suivant avec
+5. Lire diagnostiquer_fiche(document) pour les points et les constats. Suivre debut_suivant avec empreinte_attendue=empreinte_diagnostic.
+Corriger chaque bloquant et signaler les avertissements. La gamme justifie ses décomptes et bornes, citer Calcul ERPNext sur une ligne.
+Faire confirmer les données manquantes à l’écran par une personne habilitée. Aucune confirmation ne prouve une certification.
+Pour chaque version finale, relire apercu_fiche(document, modele="actuel") sans remplacement de contenu. Suivre debut_suivant avec
 empreinte_attendue=empreinte_lot. Vérifier les pages, le modèle, la conformité, les constats et les alertes.
 Pour valider, appeler valider_fiches(document, empreinte) avec l’empreinte du modèle actuel. Valider le produit avant ses variantes.
 6. Pour les variantes, enregistrer_fiches(code parent, variantes) par paquets distincts, avec code et specificites ou contenu par entrée.
@@ -813,4 +844,4 @@ Relire raison_actualisation et appel_ia. Signaler toute réécriture et obtenir 
 
 
 def instructions(direct):
-    return PARCOURS_DIRECT if direct else INSTRUCTIONS
+    return PARCOURS_DIRECT if direct else INSTRUCTIONS + "\nLire diagnostiquer_fiche pour les constats, les points et les corrections proposées."

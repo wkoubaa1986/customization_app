@@ -30,6 +30,31 @@ Aucune de ces étapes ne demande de budget IA. Seule une demande expresse pour l
 `ia_du_site=1` dans `generer_fiches_techniques` ou dans `lancer_document_produit` pour les actions payantes.
 Le circuit direct ne donne pas accès à la validation native de l’écran par `lancer_document_produit`.
 
+### Diagnostic d’une version enregistrée
+
+Les catalogues Articles avec sessions 2.3.0 et combiné DEV 1.3.0 proposent `diagnostiquer_fiche` en lecture seule.
+Donner `document` pour une version précise ou `code` pour le dernier français de l’article, du modèle ou de la
+variante. Avec `type_document="Manuel d'utilisation"`, le code désigne le manuel de gamme. Le contrôle utilise
+les droits du compte et les mêmes règles que l’écran. Il n’enregistre aucune version et n’appelle aucune IA.
+
+Lire `points_a_verifier`, `resume` par code, `bloquants`, `avertissements`, `nombre_leves` et `pret_a_valider`.
+Les listes `constats` puis `leves` partagent une pagination de 100 constats au plus. Les compteurs restent globaux.
+Reprendre `debut_suivant` dans `debut` avec `empreinte_attendue=empreinte_diagnostic` jusqu’à la fin.
+Si le diagnostic change, recommencer. Cette empreinte ne sert pas à valider une fiche.
+
+Chaque constat donne l’`endroit` technique, le `libelle_endroit` lisible, la `valeur`, la `source_citee`,
+la `gravite`, la `cause`, la `raison` et la `solution`. Une levée donne aussi la `source` et la `justification`.
+Corriger les points et les blocages, signaler les avertissements, puis vérifier l’aperçu final comme à l’étape 4.
+Pour les décomptes de gamme et les bornes calculées des attributs, citer `Calcul ERPNext` sur la ligne.
+Seule une personne habilitée peut confirmer une donnée dans Documents produit. Les certifications restent
+soumises à une preuve distincte. Un commentaire de validation conserve les avertissements éventuels.
+
+Pour la recette DEV après migration d’`aquaworld_ia`, vérifier les mêmes sous-totaux dans le bandeau, dans
+la fiche et par `diagnostiquer_fiche`. Rejouer le patch `confirmations_fiches` sans nouvelles lignes.
+Vérifier sur une correction en brouillon que changer la valeur produit `confirmation_perimee`.
+En cas de retour au code précédent, retirer d’abord le nouveau catalogue MCP, puis restaurer la version
+compatible de l’application. Conserver le journal des confirmations et les versions pour la reprise.
+
 ### Manuel de gamme
 
 Utiliser les mêmes outils avec `type_document="Manuel d'utilisation"`. Le défaut reste `Fiche technique`.
