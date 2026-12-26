@@ -211,6 +211,7 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
                 const [lib, couleur] = statut[a.statut] || [a.statut, "#6b7280"];
                 const detail = [dt(String(a.recue_le || a.creation).slice(0, 10)), a.statut === "Demandée" ? __("réponse de {0}", [esc(a.valideur)]) : "",
                     a.motif ? esc(a.motif) : "", a.statut === "Refusée" && a.reponse ? "« " + esc(a.reponse) + " »" : "",
+                    a.par_mois ? (a.reste ? __("{0} par mois sur la fiche · reste {1}", [montant(a.par_mois), montant(a.reste)]) : __("entièrement retirée des fiches")) : "",
                     a.retenue_le ? __("retirée de la fiche de {0}", [esc(mois_fr(a.retenue_le))]) : ""].filter(Boolean).join(" · ");
                 return `<div class="rh-ligne"><div><b>${montant(a.statut === "Reçue" ? a.montant : a.montant_demande)}</b>
                         <div class="text-muted" style="font-size:12px">${detail}</div></div>

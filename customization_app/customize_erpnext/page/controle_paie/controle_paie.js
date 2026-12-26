@@ -19,6 +19,7 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
     const FORMAT = "Aqua World Fiche de paie";
     const esc = (t) => frappe.utils.escape_html(String(t == null ? "" : t));
     const dt = (v) => (v || v === 0 ? (Math.round(v * 1000) / 1000).toLocaleString("fr-FR", { minimumFractionDigits: 3, maximumFractionDigits: 3 }) : "—");
+    const court = (v) => (Math.round((v || 0) * 1000) / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 3 });
     const jr = (v) => String(Math.round((v || 0) * 100) / 100).replace(".", ",");
     const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
     const lib_mois = (iso) => { const [a, m] = iso.split("-"); return MOIS[+m - 1] + " " + a; };
@@ -166,7 +167,7 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
         // ── Avances sur salaire ────────────────────────────────────────────────────────────────────────────────────
 
         bloc_avances(v) {
-            const m = (x) => (Math.round((x || 0) * 1000) / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 3 }) + " DT";
+            const m = (x) => court(x) + " DT";
             const jour = (d) => esc(frappe.datetime.str_to_user(String(d).slice(0, 10)));
             const bt = (action, name, libelle, principal) => `<button class="btn btn-sm ${principal ? "btn-primary" : "btn-default"}" data-av="${action}" data-name="${esc(name || "")}">${libelle}</button>`;
             const ligne = (texte, detail, boutons) => `<div class="cp-av"><div>${texte}${detail ? `<div class="cp-petit">${detail}</div>` : ""}</div><div>${boutons}</div></div>`;
@@ -181,15 +182,25 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                 a.mienne ? "" : bt("annuler", a.name, "↩ " + __("Annuler l’accord"))));
             const a_decider = (v.a_decider || []).map((a) => ligne(`<b>${esc(a.nom_employe)}</b> ${__("a reçu")} <b>${m(a.montant)}</b> ${__("le")} ${jour(a.recue_le)}`,
                 [a.motif ? "« " + esc(a.motif) + " »" : "", a.manuel ? __("{0} d’avance déjà saisis à la main sur sa fiche", [m(a.manuel)]) : ""].filter(Boolean).join(" · "),
-                v.decideur ? bt("sur_fiche", a.name, "🧾 " + __("Sur la fiche"), true) + bt("hors_fiche", a.name, "💵 " + __("Hors fiche"))
+                v.decideur ? bt("sur_fiche", a.name, "🧾 " + __("Sur la fiche"), true) + bt("petit", a.name, "📆 " + __("Petit à petit")) + bt("hors_fiche", a.name, "💵 " + __("Hors fiche"))
                     : `<span class="cp-petit">${__("attend la décision de {0}", [esc(v.direction)])}</span>`));
-            const decidees = (v.decidees || []).map((a) => ligne(`<b>${esc(a.nom_employe)}</b> · ${m(a.montant)} · ${a.decision === "Sur la fiche"
+            // Petit à petit : ce qui est fait (✓), ce qui vient, ce qui reste ; au-delà de six mois, seulement la fin.
+            const petits = (v.petit_a_petit || []).map((a) => {
+                const un = (e) => `<span style="white-space:nowrap${e.faite ? ";color:#15803d" : e.montant ? "" : ";color:#b45309"}">${esc(lib_mois(e.mois))} : ${e.montant ? m(e.montant) : __("sauté")}${e.faite ? " ✓" : ""}</span>`;
+                const p = a.plan || [];
+                const plan = p.length > 7 ? p.slice(0, 5).map(un).concat("…", un(p[p.length - 1])) : p.map(un);
+                return ligne(`<b>${esc(a.nom_employe)}</b> · ${m(a.montant)}, ${__("{0} par mois", [m(a.par_mois)])} · ${a.reste ? __("reste <b>{0}</b>", [m(a.reste)]) : "✅ " + __("terminée")}`,
+                    plan.join(" · ") + (a.parti && a.reste ? `<div><b style="color:#b91c1c">${__("A quitté : mettez tout le reste sur sa dernière fiche, ou hors fiche.")}</b></div>` : ""),
+                    v.decideur && a.reste ? bt("changer", a.name, "✏️ " + __("Changer")) + (p.some((e) => e.faite) ? "" : bt("remettre", a.name, "↩")) : "");
+            });
+            const decidees = (v.decidees || []).map((a) => ligne(`<b>${esc(a.nom_employe)}</b> · ${m(a.hors_fiche || a.montant)} · ${a.decision === "Sur la fiche"
                 ? __("retirée de la fiche de {0}", [esc(lib_mois(a.mois))]) : __("hors fiche (complément en espèces)")}`, "",
                 v.decideur && !a.fiche ? bt("remettre", a.name, "↩") : ""));
             const depenses = (v.depenses || []).map((d) => ligne(`${esc(d.libelle)} · <b>${m(d.montant)}</b>`,
                 `${jour(d.date)} · <a href="/app/journal-entry/${encodeURIComponent(d.name)}">${esc(d.name)}</a>`, bt("reprendre", d.name, __("C’est une avance"))));
             const contenu = groupe(__("À accorder"), a_traiter) + groupe(__("L’employé doit confirmer"), a_confirmer)
-                + groupe(v.decideur ? __("Sur la fiche de paie ou non ? À vous de décider") : __("Données"), a_decider) + groupe(__("Décidées"), decidees)
+                + groupe(v.decideur ? __("Sur la fiche de paie ou non ? À vous de décider") : __("Données"), a_decider)
+                + groupe(__("Retirées petit à petit"), petits) + groupe(__("Décidées"), decidees)
                 + groupe(__("Dépenses de caisse du mois qui ressemblent à une avance"), depenses);
             return `<div class="cp-bloc"><div class="cp-titre" style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
                 <span>💶 ${__("Avances sur salaire")}</span>${bt("donner", "", "➕ " + __("Donner une avance"))}</div>
@@ -198,7 +209,7 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
 
         avance(name) {
             const v = this.c.avances || {};
-            return [].concat(v.a_traiter || [], v.a_confirmer || [], v.a_decider || [], v.decidees || [], v.depenses || []).find((a) => a.name === name) || {};
+            return [].concat(v.a_traiter || [], v.a_confirmer || [], v.a_decider || [], v.petit_a_petit || [], v.decidees || [], v.depenses || []).find((a) => a.name === name) || {};
         }
 
         avance_agir(action, args, message) {
@@ -268,9 +279,70 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
             d.show();
         }
 
+        /** « 50 DT par mois » : le montant, la première fiche, et tout de suite la liste des mois que ça donne. */
+        avance_petit(name) {
+            const a = this.avance(name);
+            const [an, mo] = this.c.mois.split("-").map(Number);
+            const le = (n) => { const i = mo - 1 + n; return `${an + Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}-01`; };
+            const mois = (a.fiche_validee ? [] : [this.c.mois]).concat([le(1), le(2)]);
+            const d = new frappe.ui.Dialog({
+                title: __("{0} : {1} DT petit à petit", [a.nom_employe, court(a.montant)]),
+                fields: [
+                    { fieldtype: "Float", fieldname: "par_mois", label: __("Retirer chaque mois (DT)"), reqd: 1, precision: 3, onchange: () => apercu() },
+                    { fieldtype: "Select", fieldname: "mois", label: __("À partir de la fiche de"), reqd: 1, default: mois[0], options: mois.map((x) => ({ value: x, label: lib_mois(x) })), onchange: () => apercu() },
+                    { fieldtype: "HTML", fieldname: "apercu" },
+                ],
+                primary_action_label: __("C’est bon"),
+                primary_action: (x) => this.avance_agir("decider", { name, decision: "Petit à petit", mois: x.mois, par_mois: x.par_mois },
+                    __("C’est fait : {0} DT par mois, à partir de {1}.", [court(x.par_mois), lib_mois(x.mois)])).then(() => d.hide()),
+            });
+            const apercu = () => {
+                const par = flt(d.get_value("par_mois")), debut = mois.indexOf(d.get_value("mois"));
+                let texte = __("Le montant est retiré du net et du virement de chaque mois, jusqu’à zéro.");
+                if (par > 0 && par <= a.montant) {
+                    const n = Math.ceil(Math.round((a.montant / par) * 1e6) / 1e6), dernier = Math.round((a.montant - par * (n - 1)) * 1000) / 1000;
+                    const depart = (a.fiche_validee ? 1 : 0) + Math.max(0, debut);
+                    texte = n === 1 ? __("En une fois : {0} DT sur {1}.", [court(a.montant), lib_mois(le(depart))])
+                        : `<b>${__("{0} mois", [n])}</b> : ${__("de {0} à {1}", [lib_mois(le(depart)), lib_mois(le(depart + n - 1))])}${dernier !== par ? " · " + __("le dernier mois : {0} DT", [court(dernier)]) : ""}`;
+                } else if (par > a.montant) texte = __("C’est plus que l’avance ({0} DT).", [court(a.montant)]);
+                d.fields_dict.apercu.$wrapper.html(`<div style="padding:8px 0">${texte}</div>`);
+            };
+            d.show();
+            apercu();
+        }
+
+        /** Changer le montant de chaque mois, ou d'un seul (0 = sauter) ; ou passer le reste hors fiche. */
+        avance_changer(name) {
+            const a = this.avance(name);
+            const venir = (a.plan || []).filter((e) => !e.faite);
+            const d = new frappe.ui.Dialog({
+                title: __("{0} : reste {1} DT", [a.nom_employe, court(a.reste)]),
+                fields: [
+                    { fieldtype: "Float", fieldname: "par_mois", label: __("Chaque mois (DT)"), precision: 3, default: a.par_mois, reqd: 1,
+                        description: __("Pour finir en une fois, mettez {0}.", [court(a.reste)]) },
+                    { fieldtype: "Section Break", label: __("Un mois différent ? (facultatif)") },
+                    { fieldtype: "Select", fieldname: "mois", label: __("Mois"), options: [{ value: "", label: "" }].concat(venir.map((e) => ({ value: e.mois, label: lib_mois(e.mois) + (e.regle ? " (" + (e.montant ? court(e.montant) + " DT" : __("sauté")) + ")" : "") }))) },
+                    { fieldtype: "Float", fieldname: "montant", label: __("Retirer ce mois-là (DT)"), precision: 3, default: 0, depends_on: "mois", description: __("0 ou vide = sauter ce mois.") },
+                ],
+                primary_action_label: __("Enregistrer"),
+                primary_action: (x) => this.avance_agir_mois({ name, par_mois: Math.min(x.par_mois, a.reste), mois: x.mois || null, montant: x.montant || 0,
+                    normal: x.mois && flt(x.montant) === flt(x.par_mois) ? 1 : 0 }).then(() => d.hide()),
+                secondary_action_label: "💵 " + __("Le reste hors fiche"),
+                secondary_action: () => { d.hide(); this.avance_hors_fiche(name); },
+            });
+            d.show();
+        }
+
+        avance_agir_mois(args) {
+            return frappe.call({ method: "customization_app.avance_mois.regler", args, freeze: true }).then(() => {
+                frappe.show_alert({ message: __("C’est enregistré."), indicator: "green" });
+                this.charger();
+            });
+        }
+
         avance_hors_fiche(name) {
             const a = this.avance(name);
-            frappe.confirm(__("Ne pas mettre les <b>{0} DT</b> de {1} sur la fiche de paie ? Le net et le virement ne changent pas ; vous les déduisez du complément payé en espèces.", [dt(a.montant), esc(a.nom_employe)]),
+            frappe.confirm(__("Ne pas mettre les <b>{0} DT</b> de {1} sur la fiche de paie ? Le net et le virement ne changent pas ; vous les déduisez du complément payé en espèces.", [dt(a.reste || a.montant), esc(a.nom_employe)]),
                 () => this.avance_agir("decider", { name, decision: "Hors fiche" }, __("Noté : hors fiche.")));
         }
 

@@ -1,0 +1,60 @@
+{
+ "actions": [],
+ "creation": "2026-12-26 15:05:00.000000",
+ "doctype": "DocType",
+ "editable_grid": 0,
+ "engine": "InnoDB",
+ "field_order": [
+  "mois",
+  "montant",
+  "fiche",
+  "ecriture"
+ ],
+ "fields": [
+  {
+   "fieldname": "mois",
+   "label": "Mois",
+   "fieldtype": "Date",
+   "in_list_view": 1,
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "montant",
+   "label": "Retiré",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "description": "0 : mois sauté.",
+   "read_only": 1
+  },
+  {
+   "fieldname": "fiche",
+   "label": "Fiche de paie",
+   "fieldtype": "Link",
+   "options": "Salary Slip",
+   "in_list_view": 1,
+   "ignore_user_permissions": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "ecriture",
+   "label": "Écriture",
+   "fieldtype": "Link",
+   "options": "Journal Entry",
+   "in_list_view": 1,
+   "ignore_user_permissions": 1,
+   "read_only": 1
+  }
+ ],
+ "istable": 1,
+ "links": [],
+ "modified": "2026-12-26 15:05:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Avance sur Salaire Retenue",
+ "owner": "Administrator",
+ "permissions": [],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": []
+}

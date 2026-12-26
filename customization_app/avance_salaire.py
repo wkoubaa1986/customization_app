@@ -6,8 +6,8 @@ Le parcours :
    celles de Néjib vont à la direction ;
 3. l'employé confirme qu'il a reçu l'argent : c'est là que l'écriture est passée, Espèces → « Avances versées aux
    employés », dans la caisse de celui qui a donné l'argent ;
-4. la direction SEULE décide ensuite : sur la fiche de paie du mois (l'avance se retire du net et du virement), ou
-   hors fiche (elle se déduit du complément payé en espèces). Rien ne va sur une fiche sans cette décision
+4. la direction SEULE décide ensuite : sur la fiche de paie du mois (l'avance se retire du net et du virement), petit à
+   petit (un montant par mois jusqu'à zéro, avance_mois), ou hors fiche (elle se déduit du complément payé en espèces). Rien ne va sur une fiche sans cette décision
    (« l'idée de mettre ou pas le salaire ça doit venir de moi »).
 À chaque étape, l'autre est prévenu : notification, téléphone et barre en haut de l'écran.
 
@@ -19,6 +19,9 @@ import json
 import frappe
 from frappe import _
 from frappe.utils import cint, flt, get_first_day, getdate, now_datetime, nowdate
+
+from customization_app import avance_mois
+from customization_app.avance_mois import PETIT_A_PETIT
 
 DOCTYPE = "Avance sur Salaire"
 DEMANDEE, ACCORDEE, RECUE, REFUSEE, ANNULEE = "Demandée", "Accordée", "Reçue", "Refusée", "Annulée"
@@ -247,8 +250,35 @@ def _defaire_decision(doc):
     ancien = (doc.decision, doc.mois)
     if doc.ecriture_solde:
         _annuler_ecriture(doc.ecriture_solde)
-    doc.update({"decision": "", "mois": None, "fiche": None, "ecriture_solde": None})
+    doc.update({"decision": "", "mois": None, "fiche": None, "ecriture_solde": None, "par_mois": 0, "retenues": []})
     return ancien
+
+
+def _decider_le_reste(doc, decision):
+    """Une avance déjà retirée en partie (petit à petit) : les mois faits ne bougent plus. Le reste peut passer hors fiche,
+    et en revenir ; pour finir en une fois, c'est le montant par mois qu'on change (avance_mois.regler)."""
+    if decision == HORS_FICHE and doc.decision == PETIT_A_PETIT:
+        du = avance_mois.reste(doc.montant, doc.retenues)
+        if du <= avance_mois.RIEN:
+            frappe.throw(_("Cette avance est déjà entièrement retirée."))
+        doc.ecriture_solde = _ecriture_hors_fiche(doc, du)
+        doc.set("retenues", [l for l in doc.retenues if l.ecriture])
+    elif not decision and doc.decision == HORS_FICHE:
+        _annuler_ecriture(doc.ecriture_solde)
+        doc.ecriture_solde, decision = None, PETIT_A_PETIT
+    else:
+        frappe.throw(_("Une partie est déjà retirée des fiches validées : changez le montant par mois, ou passez le reste hors fiche."))
+    doc.update({"decision": decision, "decide_par": frappe.session.user, "decide_le": now_datetime()})
+    _enregistrer(doc)
+    _recalculer_brouillons(doc.employe)
+    return {"name": doc.name, "decision": doc.decision, "net": None}
+
+
+def _ecriture_hors_fiche(doc, montant) -> str:
+    from customization_app import caisse_depenses as CD
+    return CD._ecriture(_lignes(CD.COMPTE_DEPENSE_DEFAUT, COMPTE_AVANCES, montant, doc.employe), doc.nom_employe,
+                        [_("Avance hors fiche — {0}").format(doc.nom_employe),
+                         _("Déduite du complément payé en espèces ({0})").format(doc.name)], prefixe=_("Avance hors fiche — ")).name
 
 
 def _annuler_ecriture(nom):
@@ -276,20 +306,37 @@ def _recalculer(employe, mois, enlever=0.0):
     return flt(slip.net_pay, 3)
 
 
+def _recalculer_brouillons(employe):
+    """Avance petit à petit : tous les brouillons de l'employé, du plus ancien au plus récent (un mois change le reste)."""
+    from customization_app.paie import libelle_mois
+    for mois in sorted(avance_mois._brouillons(employe)):
+        net = _recalculer(employe, mois)
+        if net is not None and net < 0:
+            frappe.throw(_("L’avance dépasse le net de {0} : retirez moins ce mois-là.").format(libelle_mois(mois)))
+
+
 @frappe.whitelist(methods=["POST"])
-def decider(name, decision=None, mois=None, remplace_manuel=0) -> dict:
-    """`decision` : « Sur la fiche » (avec `mois`), « Hors fiche », ou vide pour remettre en attente.
+def decider(name, decision=None, mois=None, remplace_manuel=0, par_mois=None) -> dict:
+    """`decision` : « Sur la fiche » (avec `mois`), « Petit à petit » (`mois` = première fiche, `par_mois`), « Hors fiche »,
+    ou vide pour remettre en attente.
     `remplace_manuel` : l'avance déjà saisie à la main sur la fiche (✏️) est la même, ne pas la compter deux fois ;
     c'est aussi le seul cas où une fiche déjà VALIDÉE est acceptée (elle ne change pas, l'avance est soldée)."""
-    from customization_app import caisse_depenses as CD
     from customization_app.paie import libelle_mois
     _exiger_decideur()
-    if decision not in (None, "", SUR_FICHE, HORS_FICHE):
+    if decision not in (None, "", SUR_FICHE, PETIT_A_PETIT, HORS_FICHE):
         frappe.throw(_("Décision inconnue."))
     doc = _lire(name, RECUE)
+    if any(l.ecriture for l in doc.retenues):
+        return _decider_le_reste(doc, decision)
+    petit = decision == PETIT_A_PETIT
+    remplace_manuel = 0 if petit else cint(remplace_manuel)
     avant, mois_avant = _defaire_decision(doc)
     montant, validee = flt(doc.montant, 3), None
-    premier = getdate(get_first_day(getdate(mois or nowdate()))) if decision == SUR_FICHE else None
+    premier = getdate(get_first_day(getdate(mois or nowdate()))) if decision == SUR_FICHE or petit else None
+    if petit:
+        doc.par_mois = avance_mois.verifier(montant, par_mois)
+        if premier < getdate(get_first_day(getdate(nowdate()))) and not _fiche_du(doc.employe, premier):
+            frappe.throw(_("{0} est passé et n’a pas de fiche : choisissez un autre premier mois.").format(libelle_mois(premier)))
     if premier:
         fiche = _fiche_du(doc.employe, premier)
         validee = fiche.name if fiche and fiche.docstatus == 1 else None
@@ -299,14 +346,13 @@ def decider(name, decision=None, mois=None, remplace_manuel=0) -> dict:
     doc.update({"decision": decision or "", "mois": premier, "decide_par": frappe.session.user if decision else None,
                 "decide_le": now_datetime() if decision else None})
     if decision == HORS_FICHE:
-        titre = _("Avance hors fiche — {0}").format(doc.nom_employe)
-        doc.ecriture_solde = CD._ecriture(
-            _lignes(CD.COMPTE_DEPENSE_DEFAUT, COMPTE_AVANCES, montant, doc.employe), doc.nom_employe,
-            [titre, _("Déduite du complément payé en espèces ({0})").format(doc.name)], prefixe=_("Avance hors fiche — ")).name
+        doc.ecriture_solde = _ecriture_hors_fiche(doc, montant)
     _enregistrer(doc)
     if avant == SUR_FICHE and mois_avant and getdate(mois_avant) != premier:
         _recalculer(doc.employe, getdate(mois_avant))
     net = None
+    if petit or avant == PETIT_A_PETIT:
+        _recalculer_brouillons(doc.employe)
     if validee:
         slip = frappe.get_doc("Salary Slip", validee)
         slip.db_set("custom_avances_decidees", flt(flt(slip.custom_avances_decidees) + montant, 3), update_modified=False)
@@ -321,9 +367,10 @@ def decider(name, decision=None, mois=None, remplace_manuel=0) -> dict:
 # ── Fiche de paie et virement ──────────────────────────────────────────────────────────────────────────────────────
 
 def _sur_fiche(employe, mois) -> list[dict]:
+    """Ce que la direction retire de la fiche de ce mois : les avances en une fois, et la part du mois des autres."""
     return frappe.get_all(DOCTYPE, filters={"employe": employe, "statut": RECUE, "decision": SUR_FICHE,
                                             "mois": getdate(get_first_day(getdate(mois)))},
-                          fields=["name", "montant", "ecriture_solde"], order_by="creation")
+                          fields=["name", "montant", "ecriture_solde"], order_by="creation") + avance_mois.dus(mois, employe)
 
 
 def part_manuelle(total, decidees) -> float:
@@ -361,7 +408,10 @@ def fiche_validee(slip, method=None):
         je = CD._ecriture(_lignes(COMPTE_SALAIRE, COMPTE_AVANCES, flt(a.montant, 3), slip.employee), slip.employee_name,
                           [titre, "%s · %s" % (slip.name, a.name)], prefixe=_("Avance retenue — "),
                           date=min(getdate(slip.end_date), getdate(nowdate())))
-        frappe.db.set_value(DOCTYPE, a.name, {"fiche": slip.name, "ecriture_solde": je.name})
+        if a.get("petit"):
+            avance_mois.noter(a.name, slip.start_date, a.montant, slip.name, je.name)
+        else:
+            frappe.db.set_value(DOCTYPE, a.name, {"fiche": slip.name, "ecriture_solde": je.name})
 
 
 def fiche_annulee(slip, method=None):
@@ -370,6 +420,8 @@ def fiche_annulee(slip, method=None):
         frappe.db.set_value(DOCTYPE, a.name, {"fiche": None, "ecriture_solde": None})
         if a.ecriture_solde:
             _annuler_ecriture(a.ecriture_solde)
+    for ecriture in avance_mois.fiche_annulee(slip.name):
+        _annuler_ecriture(ecriture)
 
 
 def ecriture_annulee(je, method=None):
@@ -380,7 +432,12 @@ def ecriture_annulee(je, method=None):
     if a:
         if a.decision == SUR_FICHE:
             frappe.throw(_("Cette écriture vient d’une fiche de paie validée ({0}) : annulez plutôt la fiche.").format(a.name))
-        frappe.db.set_value(DOCTYPE, a.name, {"decision": "", "mois": None, "ecriture_solde": None})
+        partie = frappe.db.exists(avance_mois.LIGNE, {"parent": a.name, "ecriture": ["is", "set"]})
+        frappe.db.set_value(DOCTYPE, a.name, {"decision": PETIT_A_PETIT, "ecriture_solde": None} if partie else
+                            {"decision": "", "mois": None, "ecriture_solde": None})
+    petit = frappe.db.get_value(avance_mois.LIGNE, {"ecriture": je.name}, "parent")
+    if petit:
+        frappe.throw(_("Cette écriture vient d’une fiche de paie validée ({0}) : annulez plutôt la fiche.").format(petit))
     for champ in ("ecriture", "ecriture_reprise"):
         for a in frappe.get_all(DOCTYPE, filters={champ: je.name, "statut": RECUE}, fields=["name", "decision", "ecriture_reprise"]):
             if a.decision:
@@ -403,6 +460,8 @@ def retenue_du_virement(regle, date) -> float:
     mois, dus = getdate(get_first_day(getdate(date))), {}
     for a in frappe.get_all(DOCTYPE, filters={"statut": RECUE, "decision": SUR_FICHE, "mois": mois},
                             fields=["employe", "nom_employe", "montant"]):
+        dus[a.employe] = (a.nom_employe, dus.get(a.employe, ("", 0.0))[1] + flt(a.montant))
+    for a in avance_mois.dus(mois):
         dus[a.employe] = (a.nom_employe, dus.get(a.employe, ("", 0.0))[1] + flt(a.montant))
     for f in frappe.db.sql("""SELECT s.employee, s.employee_name, SUM(IF(d.salary_component IN %s, d.amount, 0)) montant
                               FROM `tabSalary Slip` s JOIN `tabSalary Detail` d ON d.parent = s.name AND d.parentfield = 'deductions'
@@ -464,16 +523,20 @@ def reprendre(ecriture, parts) -> list:
 # ── Lecture : pages et barre ───────────────────────────────────────────────────────────────────────────────────────
 
 CHAMPS = ["name", "employe", "nom_employe", "statut", "montant_demande", "montant", "motif", "reponse", "caisse", "traite_par",
-          "traite_le", "recue_le", "decision", "mois", "fiche", "creation"]
+          "traite_le", "recue_le", "decision", "mois", "par_mois", "fiche", "creation"]
 
 
 def pour_employe(employe) -> list[dict]:
     lignes = frappe.get_all(DOCTYPE, filters={"employe": employe, "statut": ["!=", ANNULEE]}, fields=CHAMPS,
                             order_by="creation desc", limit_page_length=8)
+    retirees = avance_mois.lignes_de([a.name for a in lignes if a.decision == PETIT_A_PETIT])
     for a in lignes:
         a["valideur"] = frappe.utils.get_fullname(a.traite_par or valideur_de(_user_de(employe)))
         # L'employé voit ce qui est retiré de sa fiche ; le « hors fiche » reste entre lui et la direction.
         a["retenue_le"] = str(a.mois) if a.decision == SUR_FICHE else None
+        petit = a.decision == PETIT_A_PETIT
+        a["reste"] = avance_mois.reste(a.montant, retirees[a.name]) if petit else None
+        a["par_mois"] = a.par_mois if petit else None
         for champ in ("decision", "mois", "fiche", "traite_par", "caisse"):
             a.pop(champ, None)
     return lignes
@@ -485,8 +548,22 @@ def pour_controle(premier, fin) -> dict:
                             limit_page_length=0)
     decideur, moi = est_decideur(), frappe.session.user
     out = {"decideur": decideur, "direction": frappe.utils.get_fullname(_direction()), "a_traiter": [], "a_confirmer": [],
-           "a_decider": [], "decidees": []}
+           "a_decider": [], "petit_a_petit": [], "decidees": []}
+    retirees = avance_mois.lignes_de([a.name for a in lignes if a.par_mois])
+    partis = set(frappe.get_all("Employee", filters={"status": "Left"}, pluck="name"))
     for a in lignes:
+        a["reste"] = avance_mois.reste(a.montant, retirees[a.name]) if a.decision == PETIT_A_PETIT else 0.0
+        if a.decision == PETIT_A_PETIT:
+            a["plan"] = [dict(e, mois=str(e["mois"])) for e in avance_mois.plan(a, retirees[a.name])]
+            a["parti"] = a.employe in partis
+        elif a.par_mois:            # commencée petit à petit, le reste passé hors fiche
+            a["hors_fiche"] = avance_mois.reste(a.montant, retirees[a.name])
+    for a in lignes:
+        if a.statut == RECUE and a.decision == PETIT_A_PETIT:
+            # Tant qu'il reste quelque chose à retirer, et le mois où elle finit.
+            if a.reste > avance_mois.RIEN or any(e["mois"] == str(premier) for e in a.plan):
+                out["petit_a_petit"].append(a)
+            continue
         if a.statut == RECUE and a.decision:
             if getdate(a.mois or a.recue_le) == premier or (not a.mois and premier <= getdate(a.recue_le) <= fin):
                 out["decidees"].append(a)
@@ -495,8 +572,8 @@ def pour_controle(premier, fin) -> dict:
         a["net"] = flt(frappe.db.get_value("Salary Slip", fiche.name, "net_pay"), 3) if fiche else None
         a["fiche_validee"] = bool(fiche and fiche.docstatus)
         a["manuel"] = part_manuelle(*_avance_de_la_fiche(fiche.name)) if fiche else 0.0
-        a["en_cours"] = flt(sum(flt(b.montant) for b in lignes if b.employe == a.employe and b.statut == RECUE and not b.decision
-                                and b.name != a.name), 3)
+        a["en_cours"] = flt(sum(b.reste or (0.0 if b.decision else flt(b.montant)) for b in lignes
+                                if b.employe == a.employe and b.statut == RECUE and b.name != a.name), 3)
         a["user"] = _user_de(a.employe)
         a["mienne"] = a.user == moi
         a["valideur"] = frappe.utils.get_fullname(valideur_de(a.user))
