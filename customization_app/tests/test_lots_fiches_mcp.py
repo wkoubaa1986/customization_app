@@ -70,3 +70,87 @@ class LotsMCP(unittest.TestCase):
             with patch.dict(frappe.conf, articles_fiches_directes=0):
                 self.assertFalse(set(serveur.CATALOGUE["outils"]) & F.OUTILS_LOTS)
                 self.assertNotIn("valider_fiches_lot", serveur.CATALOGUE["instructions"]())
+
+
+class ParcoursLots(unittest.TestCase):
+    """JSON-RPC, contrôles de la source, file rejouée localement et compilation XeLaTeX."""
+
+    def setUp(self):
+        from unittest.mock import Mock
+        from customization_app.tests.test_validation_fiches_mcp import TestValidationMCP
+
+        t = self.t = TestValidationMCP()
+        t.setUp()
+        self.addCleanup(t.doCleanups)
+        self.outil = t.outil
+        self.rapports = {}
+        self.pdf = {}
+        table = lots_fiches.R.TABLE
+
+        def creer(obj):
+            if obj["doctype"] != table:
+                return t.creer(obj)
+            r = frappe._dict(obj, flags=frappe._dict(), name="L" + str(len(self.rapports)), owner="agent")
+            r.insert = lambda **kw: self.rapports.update({r.name: r})
+            return r
+
+        def lire(dt, nom, champ, **kw):
+            if dt == table:
+                return next((r for r in reversed(list(self.rapports.values()))
+                             if all(r.get(k) == v for k, v in nom.items())), None)
+            if dt == "Dossier Produit":
+                return t.d[champ]
+            return t.valeur(dt, nom, champ, **kw)
+
+        def ecrire(dt, nom, champs, **kw):
+            if dt == table:
+                self.rapports[nom].update(champs)
+            elif dt == "Dossier Produit":
+                t.d.update(champs)
+
+        def fichier(nom, octets, *a, **kw):
+            self.pdf[nom] = octets
+            return frappe._dict(file_url=nom)
+
+        self.enterContext(patch.object(frappe, "get_doc", creer))
+        self.enterContext(patch.object(frappe, "generate_hash", side_effect=lambda length: "T" + str(len(self.rapports))))
+        self.enterContext(patch.object(lots_fiches.C, "octets", self.pdf.__getitem__))
+        self.enterContext(patch.object(lots_fiches.validation_agent.latex, "save_file", fichier))
+        self.enterContext(patch.object(frappe, "enqueue", Mock()))
+        frappe.db.get_value.side_effect = lire
+        frappe.db.set_value.side_effect = ecrire
+
+    def lot(self, outil, **arguments):
+        r = self.outil(outil, **arguments)
+        self.assertEqual(r["suivant"], "suivre_lot_fiches")
+        appel = frappe.enqueue.call_args
+        self.assertEqual(appel.args[0], lots_fiches.executer.__module__ + ".executer")
+        self.assertEqual(appel.kwargs["queue"], "long")
+        self.assertTrue(appel.kwargs["enqueue_after_commit"])
+        lots_fiches.executer(**{k: appel.kwargs[k] for k in ("name", "token", "utilisateur", "lot")})
+        return self.outil(r["suivant"], **r["suite"]["arguments"])
+
+    def test_parcours_complet(self):
+        contenu = dict(titre="Filtre", sections=[dict(titre="Usage", texte="Eau", source="Article M")])
+        self.outil("enregistrer_fiches", code="M", contenu=contenu, appliquer=1)
+        self.assertTrue(self.outil("diagnostiquer_fiche", code="M")["pret_a_valider"])
+        self.assertEqual(self.outil("actualiser_fiche", code="M")["suivant"], "apercu_fiche")
+        e = self.outil("apercu_fiche", document="F1", modele="actuel")
+        self.outil("valider_fiches", document="F1", empreinte=e)
+        self.outil("enregistrer_fiches", code="M", variantes=[dict(code="V", specificites=dict(resume="Bleu"))], appliquer=1)
+        sync = self.outil("synchroniser_variantes", code="M", appliquer=1)
+        self.assertEqual(sync["classes"], {"a_jour": 1})
+        sim = self.lot(sync["suivant"], **sync["suite"]["arguments"])
+        self.assertEqual(sim["totaux"], {"admissible": 1})
+        self.assertEqual(self.t.docs["F2"].statut, "Brouillon")
+        for etat in ("validé", "déjà validé"):
+            r = self.lot(sim["suivant"], **sim["suite"]["arguments"])
+            self.assertEqual(r["totaux"], {etat: 1})
+            self.assertTrue(r["documents"][0]["pdf"])
+        self.t.docs["F2"].add_comment.assert_called_once()
+        r = self.lot("regenerer_pdf_lot", documents=["F2"], appliquer=1)
+        self.assertEqual(r["totaux"], {"inchangé": 1})
+        self.assertEqual(self.outil("suivre_lot_fiches", code="M")["lot"], r["lot"])
+        self.assertEqual(len(self.t.docs), 2)
+        for interdit in self.t.interdits:
+            interdit.assert_not_called()
