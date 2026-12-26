@@ -36,3 +36,10 @@ class TestRedaction(unittest.TestCase):
             r = self.appel("dossier_redaction", code="V")
             self.assertEqual(r["structuredContent"], {"environnement": "Source publiée", "resultat": {"dossier": None}})
             lire.assert_called_once_with("V", 0)
+
+    def test_media_page_source(self):
+        with patch("aquaworld_ia.documents_produit.medias.voir", return_value=(
+                {"source": "S1 p.3", "texte": "pompe"}, b"\x89PNG\r\n\x1a\n")):
+            r = self.appel("voir_media_fiche", code="V", media="S1", page=3)
+            self.assertEqual(r["structuredContent"]["images"], ["S1 p.3"])
+            self.assertEqual(r["content"][1]["type"], "image")
