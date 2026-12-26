@@ -696,18 +696,25 @@ CONSIGNE_CONFIRMATION = (
     "N’appeler confirmer_fiche que si la personne qui te commande a confirmé ces lignes dans la conversation. "
     "Lui montrer d’abord chaque ligne et sa valeur. Citer sa réponse exacte dans paroles. "
     "Un « oui pour tout » vaut uniquement après avoir énuméré ces lignes. "
-    "Jamais de ta propre initiative, jamais pour faire passer un contrôle."
+    "Jamais de ta propre initiative, jamais pour faire passer un contrôle. "
+    "Pour une conformité, demander l’objet de chaque sigle et le composant éventuel. "
+    "Une définition ne confirme aucune autre ligne. Une photo ou une consigne ne prouve aucune conformité."
 )
 
 OUTILS_DIRECTS = {
     "confirmer_fiche": (CONSIGNE_CONFIRMATION + " Simuler avec appliquer=0 puis enregistrer en une version avec appliquer=1.", {
         "type_document": TYPE_DOCUMENT,
         "document": ["string", "Dernier brouillon français de la fiche ou du manuel"],
-        "confirmations": ["array", "Une entrée par ligne confirmée dans diagnostiquer_fiche", {
+        "confirmations": ["array", "Une entrée par ligne et par sigle confirmé dans diagnostiquer_fiche", {
             "minItems": 1, "maxItems": 250, "items": {"type": "object", "additionalProperties": False,
                 "required": ["endroit", "code", "valeur", "paroles"], "properties": {
                     "endroit": {"type": "string"}, "code": {"type": "string"}, "valeur": {"type": "string"},
-                    "paroles": {"type": "string", "minLength": 1, "maxLength": 2000}}}}],
+                    "paroles": {"type": "string", "minLength": 1, "maxLength": 2000},
+                    "genre": {"type": "string", "enum": ["information", "conformité"]},
+                    "sigle": {"type": "string", "description": "Reprendre la valeur du constat de conformité"},
+                    "objet": {"type": "string", "description": "Obligatoire pour une conformité",
+                              "enum": ["Produit complet", "Composant", "Définition du sigle"]},
+                    "composant": {"type": "string", "description": "Nom présent sur la ligne si objet Composant"}}}}],
         "appliquer": ["integer", "0 pour simuler, 1 pour enregistrer", {"enum": [0, 1]}]},
         True, ["document", "confirmations"]),
     "valider_fiches": ("Valider directement une fiche, un manuel ou leur traduction relus. Aucun constat bloquant ni point ouvert. Français avant traduction, produit avant variantes.", {

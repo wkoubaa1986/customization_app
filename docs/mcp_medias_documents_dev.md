@@ -56,6 +56,14 @@ Suivre `diagnostic` et `suite` sur le document retourné. Les rubriques du manue
 `type_document`, les autres champs du manuel et les traductions sont exclus. Le commentaire de validation
 dénombre les lignes par origine et conserve les avertissements. Le journal nominatif reste à l’écran.
 
+Pour `conformite_absente`, une entrée par sigle, même dans une seule rubrique. Utiliser
+`genre="conformité"`, `sigle=valeur` et la réponse de la personne pour choisir `objet` parmi
+`Produit complet`, `Composant` et `Définition du sigle`. Pour un composant, renseigner aussi `composant`
+avec son nom figurant dans le texte. Une définition couvre uniquement la ligne explicitement confirmée.
+Une déclaration sur la mère couvre la même ligne héritée avec sa référence, dans sa portée et à texte inchangé.
+Une déclaration sur une variante ne se transmet pas. Ni photo, ni consigne, ni information ordinaire, ni
+reprise historique ne prouve une conformité. Aucune déclaration n’ajoute de signe au PDF.
+
 Pour la recette DEV après migration d’`aquaworld_ia`, vérifier les mêmes sous-totaux dans le bandeau, dans
 la fiche et par `diagnostiquer_fiche`. Rejouer le patch `confirmations_fiches` sans nouvelles lignes.
 Vérifier sur une correction en brouillon que changer la valeur produit `confirmation_perimee`.

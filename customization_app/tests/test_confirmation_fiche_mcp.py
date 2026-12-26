@@ -71,3 +71,30 @@ class TestConfirmationMCP(unittest.TestCase):
         commentaire = self.docs[r["document"]].add_comment.call_args.kwargs["text"]
         self.assertIn("agent MCP · 2", commentaire)
         self.assertNotIn(lignes[0]["paroles"], commentaire)
+
+    def test_trois_sigles_une_rubrique_une_nouvelle_version_et_heritage(self):
+        c = dict(titre="Filtre", sections=[dict(titre="Normes", texte="Cartouche du filtre", source="Article M",
+            tableau=[["Repère", "Objet"], ["CE", "Marquage"], ["RoHS", "Substances"], ["NSF", "Cartouche"]])])
+        doc = self.outil("enregistrer_fiches", code="M", contenu=c, appliquer=1)["document"]
+        bilan = self.outil("diagnostiquer_fiche", document=doc)
+        self.assertEqual(bilan["resume"], {"conformite_absente": 3})
+        objets = {"CE": dict(objet="Définition du sigle"), "RoHS": dict(objet="Produit complet"),
+                  "NSF": dict(objet="Composant", composant="cartouche")}
+        lignes = [dict(endroit=p["endroit"], code=p["code"], valeur=p["valeur"], sigle=p["valeur"],
+                       paroles="Je confirme ces trois lignes telles que présentées.", **objets[p["valeur"]])
+                  for p in bilan["constats"]]
+        args = dict(document=doc, confirmations=lignes)
+        simulation = self.outil("confirmer_fiche", **args)
+        self.assertEqual(len(simulation["confirmations"]), 3)
+        self.assertFalse(self.preuves)
+        r = self.outil("confirmer_fiche", **args, appliquer=1)
+        self.assertFalse(r["diagnostic"]["constats"])
+        self.assertEqual({p["sigle"] for p in self.preuves}, set(objets))
+        self.assertTrue(self.outil("confirmer_fiche", **args, appliquer=1)["deja_confirme"])
+        self.assertEqual(len(self.docs), 2)
+        empreinte = self.outil("apercu_fiche", document=r["document"], modele="actuel")
+        self.outil("valider_fiches", document=r["document"], empreinte=empreinte)
+        self.assertIn("agent MCP · 1", self.docs[r["document"]].add_comment.call_args.kwargs["text"])
+        variante, = self.outil("enregistrer_fiches", code="M", variantes=[dict(code="V", specificites={})],
+                               appliquer=1)["variantes"]
+        self.assertFalse(variante["constats"])
