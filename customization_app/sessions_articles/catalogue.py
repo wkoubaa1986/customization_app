@@ -17,7 +17,7 @@ SUIVI_PDF = {"pdf_agent_demande_par", "pdf_agent_erreur", "pdf_agent_pages"}
 FILE_FIELDS = {"file_name", "file_url", "is_private", "attached_to_doctype", "attached_to_name", "attached_to_field"}
 
 
-def schema(avec_medias=True):
+def schema(avec_medias=True, attendu=None):
     result, links = {}, {}
     for dt in plan.DOCTYPES:
         if not avec_medias and dt in {"Dossier Produit", "Document Produit"}:
@@ -46,7 +46,13 @@ def schema(avec_medias=True):
         result[dt] = fields
         if dt == "File":
             links[dt]["fields"].append("attached_to_name")
-    return plan.digest(result), links
+    signature = plan.digest(result)
+    if attendu and signature != attendu and "Dossier Produit" in result:
+        # Seule différence admise pour les revues signées avant la bibliothèque de formats.
+        ancien = [df for df in result["Dossier Produit"] if df != ["format_fiche", "Link", "Format Fiche"]]
+        if plan.digest({**result, "Dossier Produit": ancien}) == attendu:
+            signature = attendu
+    return signature, links
 
 
 def document(doc):

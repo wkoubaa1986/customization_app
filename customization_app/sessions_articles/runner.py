@@ -130,6 +130,12 @@ def withdraw(identifier, saved=None):
                 doc.save()
             finally:
                 frappe.flags.articles_withdraw_image_field = previous
+        elif dt in {"Dossier Produit", "Document Produit"}:
+            frappe.flags.articles_withdraw_field = (dt, name)
+            try:
+                doc.save()
+            finally:
+                frappe.flags.articles_withdraw_field = None
         else:
             doc.save()
     if changes_in_copy(saved) != remaining:
@@ -209,6 +215,9 @@ def execute(args):
         return sanitize(args)
     sandbox.lock()
     frappe.set_user("Administrator")
+    if operation == "fiche_changes":
+        from .fiches import dans_copie
+        return dans_copie()
     if operation == "status":
         return {"etat": sandbox.state(), "snapshot_at": frappe.conf.articles_session_snapshot_at}
     if operation == "unit":
@@ -243,6 +252,9 @@ def execute(args):
             raise ValueError("Outil inconnu.")
         if M.OUTILS_COPIE[args["tool"]][2]:
             sandbox.ensure_catalogue_open()
+            from . import fiches
+            if args["tool"] in fiches.ECRITURES and fiches.copie_fermee():
+                raise ValueError("Les fiches se préparent hors copie sur la source publiée.")
         frappe.set_user(args["user"])
         if args["tool"] in M.OUTILS_MEDIAS:
             if not frappe.conf.get("articles_session_medias"):
@@ -278,7 +290,7 @@ def erreur_rpc(exc, args):
 def main():
     args = json.load(sys.stdin)
     source_read = args["operation"] == "read_tool"
-    read_only = source_read or (args["operation"] == "tool" and args.get("tool") == "detecter_erreurs_catalogue")
+    read_only = source_read or args["operation"] == "fiche_changes" or (args["operation"] == "tool" and args.get("tool") == "detecter_erreurs_catalogue")
     try:
         with contextlib.redirect_stdout(io.StringIO()):
             frappe.init(site=args["site"], sites_path=".")

@@ -90,6 +90,12 @@ def guard_document(doc, method=None, *args, **kwargs):
         return
     if doc.doctype in plan.DOCTYPES or doc.doctype == "File":
         ensure_catalogue_open()
+        if (doc.doctype in {"Dossier Produit", "Document Produit"} or
+                (doc.doctype == "File" and doc.attached_to_doctype in {"Dossier Produit", "Document Produit"})):
+            from .fiches import copie_fermee
+            if ((doc.doctype, doc.name) not in (frappe.flags.articles_withdraw_document, frappe.flags.articles_withdraw_field)
+                    and copie_fermee()):
+                frappe.throw("Les fiches se préparent sur la source publiée, hors copie.", frappe.PermissionError)
         if doc.doctype == "Dossier Produit" and doc.etat_traitement == "En attente" and doc.has_value_changed("token_traitement") and not frappe.flags.articles_document_tool:
             frappe.throw("Lancer le traitement depuis un outil Documents produit de la session.", frappe.PermissionError)
         if method == "on_trash" and frappe.flags.articles_withdraw_document != (doc.doctype, doc.name):

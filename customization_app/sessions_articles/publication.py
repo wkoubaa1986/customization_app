@@ -25,7 +25,7 @@ def _fail(message, **details):
 
 
 def _live(changes):
-    signature, links = catalogue.schema("Document Produit" in changes.get("links", {}))
+    signature, links = catalogue.schema("Document Produit" in changes.get("links", {}), changes.get("schema"))
     documents = {dt: {} for dt in plan.DOCTYPES}
     identities = {dt: {} for dt in plan.DOCTYPES}
     targets = {(o["doctype"], o["name"]) for o in changes["operations"]}
@@ -111,8 +111,15 @@ def inverse_review(session, original_hash, user):
     if units and "targets" not in audit:
         return dict(unites.unit_plan(units), obstacles=[], inverse_of=session, original_hash=original_hash,
                     source=frappe.local.site)
-    live = _live(audit["targets"])
+    live = _live(dict(audit["targets"], schema=audit["after"]["schema"]))
     errors = annulation.conflicts(audit["after"], live)
+    from . import fiches
+    if "Dossier Produit" in live["links"] and fiches.actif():
+        # Un inverse ne doit pas rendre caduque une fiche créée ou validée après le reçu,
+        # même si la publication d'origine n'avait touché que l'article.
+        depuis = frappe.db.get_value(RECEIPT, session, "creation")
+        for dossier in fiches.dossiers_plus_recents(live["documents"], depuis):
+            errors.append({"doctype": "Dossier Produit", "name": dossier, "reason": "fiche postérieure au reçu"})
     actual_files = _file_hashes(live)
     for name, expected in audit["blobs"].items():
         if actual_files.get(name) != expected:
@@ -524,7 +531,7 @@ def publish(args):
         created_files = []
         try:
             comments = {}
-            targets = {"links": changes.get("links", {}), "renames": changes["renames"], "operations": [
+            targets = {"schema": changes["schema"], "links": changes.get("links", {}), "renames": changes["renames"], "operations": [
                 {"doctype": op["doctype"], "name": op["name"]} for op in changes["operations"]]}
             # Un hook qui tente un commit intermédiaire doit faire échouer le lot, pas le publier partiellement.
             with ExitStack() as stack, \
