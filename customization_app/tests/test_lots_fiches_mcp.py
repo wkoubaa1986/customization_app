@@ -51,3 +51,22 @@ class LotsMCP(unittest.TestCase):
         self.verifier("suivre_lot_fiches", dict(lot="L"), lecture=True)
         with patch.object(fiches, "actif", return_value=False), self.assertRaises(frappe.PermissionError):
             direct.TestFichesDirectes.source("read_tool", tool="suivre_lot_fiches", arguments={}, user="auteur")
+
+    def test_parcours_direct_et_compatibilite(self):
+        for serveur, version in ((mcp_articles, "2.5.0"), (mcp_dev, "1.5.0")):
+            self.assertEqual(serveur.CATALOGUE["version"], version)
+            directes = serveur.CATALOGUE["instructions"]()
+            parcours = directes.split("Pour actualiser une gamme,")[1].split("Détails des autres opérations")[0]
+            for nom in ("dossier_redaction", "diagnostiquer_fiche", "actualiser_fiche", "enregistrer_fiches",
+                        "confirmer_fiche", "apercu_fiche", "valider_fiches(", "synchroniser_variantes",
+                        "enregistrer_fiches", "valider_fiches_lot", "jeton_lot", "regenerer_pdf_lot", "suivre_lot_fiches"):
+                self.assertIn(nom, parcours)
+                parcours = parcours.split(nom, 1)[1]
+            outils = {o["name"]: o["inputSchema"] for o in serveur.liste()}
+            for nom in ("dossier_redaction", "apercu_fiche", "enregistrer_fiches", "valider_fiches", "formats_fiche"):
+                contrat = F.OUTILS_DIRECTS.get(nom) or F.OUTILS[nom]
+                self.assertEqual(set(outils[nom]["properties"]), set(contrat[1]))
+                self.assertEqual(set(outils[nom].get("required", [])), set(contrat[3]))
+            with patch.dict(frappe.conf, articles_fiches_directes=0):
+                self.assertFalse(set(serveur.CATALOGUE["outils"]) & F.OUTILS_LOTS)
+                self.assertNotIn("valider_fiches_lot", serveur.CATALOGUE["instructions"]())

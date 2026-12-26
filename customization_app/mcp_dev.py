@@ -79,7 +79,7 @@ def appeler(nom, arguments):
     return executer(getattr(module, nom), arguments)
 
 
-CATALOGUE = {"nom": "aqua-world-erp-dev", "version": "1.4.0", "outils": LocalProxy(_outils),
+CATALOGUE = {"nom": "aqua-world-erp-dev", "version": "1.5.0", "outils": LocalProxy(_outils),
              "instructions": "Tu travailles sur le site DEV.\n" + A.INSTRUCTIONS_GPT + "\n" + R.INSTRUCTIONS + "\n" + C.INSTRUCTIONS + "\n" + W.INSTRUCTIONS + "\n" + E.INSTRUCTIONS + "\n" + S.INSTRUCTIONS + "\n" + P.INSTRUCTIONS,
              "liste": liste, "verrou": V.controler}
 INSTRUCTIONS = CATALOGUE["instructions"]

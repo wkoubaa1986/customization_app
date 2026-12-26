@@ -137,7 +137,7 @@ Les outils de tarifs et promotions utilisent le rôle Assistant Articles et les 
 
 def _catalogue():
     if T.enabled():
-        return {"nom": NOM_SERVEUR, "version": "2.4.0", "instructions": lambda: INSTRUCTIONS + "\n" + P.INSTRUCTIONS + "\n" + F.instructions(fiches.actif()) + "\n" + T.INSTRUCTIONS,
+        return {"nom": NOM_SERVEUR, "version": "2.5.0", "instructions": lambda: INSTRUCTIONS + "\n" + P.INSTRUCTIONS + "\n" + F.instructions(fiches.actif()) + "\n" + T.INSTRUCTIONS,
                 "outils": _outils_sessions(), "liste": liste, "resources": UI.resources, "read_resource": UI.read}
     if mcp_dev.actif():
         return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS,
