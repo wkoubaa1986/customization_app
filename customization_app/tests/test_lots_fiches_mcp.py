@@ -154,3 +154,33 @@ class ParcoursLots(unittest.TestCase):
         self.assertEqual(len(self.t.docs), 2)
         for interdit in self.t.interdits:
             interdit.assert_not_called()
+
+    def test_brouillon_de_presentation_a_valider_avant_la_synchronisation(self):
+        t = self.t
+        contenu = dict(titre="Filtre", sections=[dict(titre="Usage", texte="Eau", source="Article M")])
+        self.outil("enregistrer_fiches", code="M", contenu=contenu, appliquer=1)
+        t.docs["F1"].statut = "Validé"
+        self.outil("enregistrer_fiches", code="M", variantes=[dict(code="V", specificites=dict(resume="Bleu"))], appliquer=1)
+        t.d.mises_en_page = '{"fiche":{"hauteur_photo":40}}'
+        self.enterContext(patch.object(lots_fiches.V, "mere_courante", lambda d: t.docs.get("F3", t.docs["F1"])))
+        r = self.outil("actualiser_fiche", code="M", appliquer=1)
+        self.assertEqual((r["document"], r["statut"]), ("F3", "Brouillon"))
+        with patch.object(lots_fiches.V, "derniere_validee", return_value=t.docs["F1"]):
+            bilan = self.outil("diagnostiquer_fiche", document="F2")
+            self.assertEqual(bilan["resume"], {"mere_non_validee": 1})
+            self.assertEqual(bilan["suite"]["arguments"], {"document": "F3"})
+            frappe.enqueue.reset_mock()
+            for outil, args in (("synchroniser_variantes", {}), ("valider_fiches_lot", dict(toutes=1)),
+                                ("suivre_lot_fiches", {})):
+                for mode in ([{}] if outil == "suivre_lot_fiches" else [dict(appliquer=0), dict(appliquer=1)]):
+                    r = self.outil(outil, code="M", **args, **mode)
+                    self.assertEqual(r["mere_en_attente"]["document"], "F3")
+                    self.assertEqual(r["suite"], bilan["suite"])
+            frappe.enqueue.assert_not_called()
+            self.assertFalse(self.rapports)
+            self.assertEqual(len(t.docs), 3)
+        e = self.outil("apercu_fiche", document="F3", modele="actuel")
+        self.outil("valider_fiches", document="F3", empreinte=e)
+        r = self.outil("synchroniser_variantes", code="M", appliquer=1)
+        self.assertEqual(r["succes"], ["V"])
+        self.assertEqual(t.docs["F4"].version_mere, "F3")
