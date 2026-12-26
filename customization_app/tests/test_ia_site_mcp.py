@@ -40,18 +40,31 @@ class TestIAExplicite(unittest.TestCase):
                 self.assertFalse(F.lancer_document_produit("D", action, ia_du_site=1)["applique"])
             api.return_value.lancer.assert_not_called()
 
+    def test_lots_sans_action_ia_meme_avec_accord(self):
+        from customization_app.sessions_articles import fiches
+
+        with patch.object(frappe, "enqueue") as file:
+            for outil in F.OUTILS_LOTS:
+                self.assertNotIn("ia_du_site", F.OUTILS_DIRECTS[outil][1])
+                with self.assertRaisesRegex(frappe.ValidationError, "aucune IA"):
+                    fiches.accord_ia(outil, {"ia_du_site": 1})
+                with self.assertRaises(mcp_chatgpt.ArgumentsInvalides):
+                    mcp_chatgpt.executer(getattr(F, outil), {"ia_du_site": 1, "code": "M"})
+            file.assert_not_called()
+
     def test_pas_de_generation_dans_les_modules_du_redacteur_ni_la_file_pdf(self):
         import ast
         import inspect
         from aquaworld_ia.documents_produit import agent, apercu, constats, formats, gamme_agent, medias, manuel_agent, traduction_agent
         from aquaworld_ia.documents_produit import pdf_agent, redaction, validation_agent
+        from aquaworld_ia.documents_produit import actualisation, synchronisation, lots_fiches, rapports_fiches
         from customization_app.sessions_articles import fiches
 
         interdits = {"chat_json", "chat_json_image", "chat_json_differe", "chat_json_image_differe",
                      "lire_manquantes", "lire_sources", "lire_photos", "creer_fiches", "generer", "verifier_plafond"}
         fonctions = fiches.LECTURES | fiches.ECRITURES - {"generer_fiches_techniques", "lancer_document_produit"}
         for entree in [agent, apercu, constats, formats, gamme_agent, medias, manuel_agent, traduction_agent,
-                       pdf_agent, redaction, validation_agent,
+                       pdf_agent, redaction, validation_agent, actualisation, synchronisation, lots_fiches, rapports_fiches,
                        *(getattr(F, nom) for nom in fonctions)]:
             arbre = ast.parse(inspect.getsource(entree))
             for appel in (n for n in ast.walk(arbre) if isinstance(n, ast.Call)):

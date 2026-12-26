@@ -205,8 +205,10 @@ def dossiers_plus_recents(documents, depuis):
 
 
 def accord_ia(nom, arguments):
-    from customization_app.assistant_documents_produit import _accord_ia
+    from customization_app.assistant_documents_produit import _accord_ia, OUTILS_LOTS
 
+    if nom in OUTILS_LOTS:
+        _accord_ia(nom, arguments.get("ia_du_site"))
     if nom in ("lancer_document_produit", "generer_fiches_techniques"):
         action = "fiche" if nom == "generer_fiches_techniques" else arguments.get("action")
         _accord_ia(action, arguments.get("ia_du_site"))

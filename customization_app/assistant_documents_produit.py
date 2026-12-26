@@ -454,7 +454,12 @@ def confirmer_fiche(document, confirmations, appliquer=0, type_document=GENRE):
     return confirmer(document, confirmations, appliquer, **_options(type_document))
 
 
-def _lots():
+OUTILS_LOTS = frozenset({"actualiser_fiche", "synchroniser_variantes", "valider_fiches_lot",
+                         "regenerer_pdf_lot", "suivre_lot_fiches"})
+
+
+def _lots(nom):
+    _accord_ia(nom, None)
     _api()
     from aquaworld_ia.documents_produit import lots_fiches
     from customization_app.sessions_articles import fiches, sandbox
@@ -465,23 +470,24 @@ def _lots():
 
 
 def actualiser_fiche(code=None, document=None, domaines=None, appliquer=0):
-    return _lots().actualiser_fiche(code, document, domaines, appliquer)
+    return _lots("actualiser_fiche").actualiser_fiche(code, document, domaines, appliquer)
 
 
 def synchroniser_variantes(code, variantes=None, domaines=None, appliquer=0):
-    return _lots().synchroniser_variantes(code, variantes, domaines, appliquer)
+    return _lots("synchroniser_variantes").synchroniser_variantes(code, variantes, domaines, appliquer)
 
 
 def valider_fiches_lot(code=None, variantes=None, toutes=0, documents=None, appliquer=0, jeton_lot=None):
-    return _lots().valider_fiches_lot(code, variantes, toutes, documents, appliquer, jeton_lot)
+    return _lots("valider_fiches_lot").valider_fiches_lot(code, variantes, toutes, documents, appliquer, jeton_lot)
 
 
 def regenerer_pdf_lot(code=None, variantes=None, toutes=0, documents=None, appliquer=0):
-    return _lots().regenerer_pdf_lot(code, variantes, toutes, documents, appliquer)
+    return _lots("regenerer_pdf_lot").regenerer_pdf_lot(code, variantes, toutes, documents, appliquer)
 
 
 def suivre_lot_fiches(lot=None, code=None):
-    return _lots().suivre_lot_fiches(lot, code, suivi=lambda d: suivre_documents_produit([d])["dossiers"][0])
+    return _lots("suivre_lot_fiches").suivre_lot_fiches(
+        lot, code, suivi=lambda d: suivre_documents_produit([d])["dossiers"][0])
 
 
 def valider_fiches(document, empreinte, type_document=GENRE):
@@ -516,6 +522,8 @@ OPTION_IA = ["integer", "1 uniquement sur demande expresse de l’utilisateur po
 
 
 def _accord_ia(action, ia_du_site):
+    if isinstance(action, str) and action in OUTILS_LOTS and ia_du_site is not None:
+        raise frappe.ValidationError("Les outils de lot n’utilisent aucune IA du site. Omettez ia_du_site.")
     if isinstance(action, str) and action in ACTIONS_IA and (type(ia_du_site) is not int or ia_du_site != 1):
         conseil = {
             "photos": "Lire les images avec voir_media_fiche.",
