@@ -373,12 +373,12 @@ def telecharger_document_produit(document, mode="fichier", debut=0, taille=65536
     return FichierMCP(contenu=contenu, nom=nom, uri=uri, mime_type="application/pdf", informations=informations)
 
 
-def enregistrer_fiches(code, contenu, precedente=None, appliquer=0):
+def enregistrer_fiches(code, contenu=None, precedente=None, appliquer=0, variantes=None):
     _api()
     from aquaworld_ia.documents_produit import agent
     if appliquer and frappe.conf.get("articles_session_id"):
         raise ValueError("Enregistrez la fiche sur le circuit direct, hors copie Articles.")
-    return agent.enregistrer(code, contenu, precedente, appliquer)
+    return agent.enregistrer(code, contenu, precedente, appliquer, variantes)
 
 
 def corriger_document_produit(document, contenu, appliquer=0):
@@ -634,11 +634,13 @@ OUTILS = {
     "lire_document_produit": ("Lire le contenu structuré, les pages et l’alerte du PDF enregistré (pages null sans PDF lisible). Avec exemple=1, lire uniquement une fiche validée, sa présentation et son plan. " + CHOIX_FICHE, {
         "document": ["string", "Identifiant Document Produit"],
         "exemple": ["integer", "1 pour reprendre la forme d’une fiche validée", {"enum": [0, 1]}]}, False, ["document"]),
-    "enregistrer_fiches": ("Rédiger soi-même la fiche française du produit, première version ou correction, sans IA du site. Aperçu par défaut.", {
+    "enregistrer_fiches": ("Rédiger soi-même la fiche française du produit (contenu) ou ses variantes (liste), sans IA du site. Aperçu par défaut. Suivre les PDF du lot par dossier.", {
         "code": ["string", "Article simple ou modèle"],
         "contenu": ["object", "Contenu complet selon dossier_redaction.schema"],
+        "variantes": ["array", "Par variante, code, precedente si correction et contenu complet ou specificites selon dossier_redaction.regles.variante",
+                      {"items": {"type": "object"}, "minItems": 1, "maxItems": 50}],
         "precedente": ["string", "Dernière version relue, obligatoire pour la modifier"],
-        "appliquer": ["integer", "1 pour enregistrer le brouillon", {"enum": [0, 1]}]}, True, ["code", "contenu"]),
+        "appliquer": ["integer", "1 pour enregistrer le brouillon", {"enum": [0, 1]}]}, True, ["code"]),
     "corriger_document_produit": ("Corriger dans une nouvelle version. Pour la Fiche 1 page, tester le contenu complet avec essayer_fiche_une_page avant enregistrement. Conserver origine en renommant une rubrique. Une correction de variante ne guide les autres que si cette version est validée et choisie comme variante_modele. " + CHOIX_FICHE, {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
     "lancer_document_produit": ("Piloter Documents produit IA en arrière-plan : fiche, manuel, les_deux, traduire, pdf, valider, photos, variantes, valider_variantes. Les plafonds IA et les points à vérifier restent contrôlés par le service natif.", {
         "dossier": ["string", "Dossier Produit"], "action": ["string", "Action native"], "document": ["string", "Version pour traduction/pdf/validation"], "langue": ["string", "Langue cible pour traduction"], "articles": ["array", "Codes de variantes sélectionnées", {"items": {"type": "string"}}], "forcer": ["integer", "0 par défaut"], "appliquer": ["integer", "0 aperçu, 1 lancement"]}, True, ["dossier", "action"]),
