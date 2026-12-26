@@ -55,6 +55,10 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
         .cp-sous { font-size:11.5px; font-weight:700; text-transform:uppercase; color:#6b7280; margin-top:10px; }
         .cp-manque { padding:6px 0; border-top:1px solid #f1f3f6; }
         .cp-manque:first-of-type { border-top:none; }
+        .cp-ret { display:flex; gap:6px; margin-bottom:6px; }
+        .cp-ret-motif { flex:1 1 auto; min-width:0; }
+        .cp-ret .cp-ret-montant { flex:0 0 96px; width:96px; text-align:right; }
+        .cp-ret-bas { display:flex; justify-content:space-between; align-items:center; margin:2px 0 6px; }
         @media (max-width:768px) {
             .cp-table thead { display:none; }
             .cp-table tr { display:block; border-bottom:1px solid #e5e7eb; padding:6px 0; }
@@ -100,7 +104,7 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                 // L'avance a sa colonne : mêlée aux retenues, celle de Badis (CIVP, sans impôt) passait pour un impôt (26/12/2026).
                 const retenues = (l.cnss || 0) + (l.irpp || 0) + (l.css || 0);
                 const details = l.fiche ? [l.absences ? `${jr(l.absences)} ${__("j. d’absence")}` : "", l.prime ? `${__("prime")} ${dt(l.prime)}` : "",
-                    l.retenue ? `${__("retenue")} : ${l.motif_retenue}` : ""].filter(Boolean).join(" · ") : "";
+                    ...(l.retenues || []).map((r) => `${r.motif} ${dt(r.montant)}`)].filter(Boolean).join(" · ") : "";
                 return `<tr>
                     <td><b>${esc(l.nom)}</b> <span class="cp-petit">${esc(l.profil)}${l.parti ? " · " + __("parti") : ""}</span>
                         ${details ? `<div class="cp-petit">${esc(details)}</div>` : ""}</td>
@@ -325,15 +329,11 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                     { fieldtype: "Currency", fieldname: "avance", label: __("Avance saisie à la main (retirée du net)"), default: manuelle, read_only: v.decideur ? 0 : 1,
                         description: [l.avance_decidee ? __("S’y ajoutent {0} DT décidés dans « Avances sur salaire ».", [dt(l.avance_decidee)]) : "",
                             v.decideur ? "" : __("Seul {0} met une avance sur la fiche.", [esc(v.direction)])].filter(Boolean).join(" ") },
-                    { fieldtype: "Currency", fieldname: "retenue", label: __("Autre retenue (retirée du net)"), default: l.retenue || 0, read_only: v.decideur ? 0 : 1,
-                        description: v.decideur ? __("Outil ou matériel manquant, sinistre, autre dépense. Pour un sinistre, faites signer un accord avec le montant.")
-                            : __("Seul {0} met une retenue sur la fiche.", [esc(v.direction)]) },
-                    { fieldtype: "Data", fieldname: "motif_retenue", label: __("Motif de la retenue (imprimé sur la fiche)"), default: l.motif_retenue || "", read_only: v.decideur ? 0 : 1,
-                        length: 100, depends_on: "eval:doc.retenue", mandatory_depends_on: "eval:doc.retenue" },
+                    { fieldtype: "HTML", fieldname: "retenues" },
                 ],
                 primary_action_label: __("Recalculer la fiche"),
                 primary_action: (v) => {
-                    frappe.call({ method: API + ".modifier_fiche", args: { fiche, absences: v.absences || 0, prime: v.prime || 0, avance: v.avance || 0, retenue: v.retenue || 0, motif_retenue: v.motif_retenue || "" }, freeze: true })
+                    frappe.call({ method: API + ".modifier_fiche", args: { fiche, absences: v.absences || 0, prime: v.prime || 0, avance: v.avance || 0, retenues: JSON.stringify(retenues()) }, freeze: true })
                         .then((r) => {
                             d.hide();
                             frappe.show_alert({ message: __("Net à payer : {0} DT", [dt((r.message || {}).a_payer)]), indicator: "green" });
@@ -341,7 +341,34 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                         });
                 },
             });
+            const retenues = this.saisie_retenues(d.get_field("retenues").$wrapper, l.retenues || [], v);
             d.show();
+        }
+
+        // Autres retenues : une ligne par motif (sinistre, outil manquant…), sans la grille de Frappe, pénible au téléphone.
+        saisie_retenues($w, depart, v) {
+            const ligne = (r) => `<div class="cp-ret"><input type="text" class="form-control input-sm cp-ret-motif" maxlength="100" placeholder="${__("Motif (imprimé sur la fiche)")}" value="${esc(r.motif)}">
+                <input type="number" class="form-control input-sm cp-ret-montant" min="0" step="0.001" inputmode="decimal" placeholder="DT" value="${r.montant || ""}">
+                <button type="button" class="btn btn-sm btn-default cp-ret-oter" title="${__("Enlever cette ligne")}">✕</button></div>`;
+            const lire = () => (v.decideur ? $w.find(".cp-ret").get().map((e) => ({ motif: $(e).find(".cp-ret-motif").val().trim(), montant: flt($(e).find(".cp-ret-montant").val()) })) : depart);
+            if (!v.decideur) {
+                $w.html(`<label class="control-label">${__("Autres retenues (retirées du net)")}</label>
+                    ${depart.map((r) => `<div>${esc(r.motif)} : <b>${dt(r.montant)}</b></div>`).join("")}
+                    <div class="cp-petit">${__("Seul {0} met une retenue sur la fiche.", [esc(v.direction)])}</div>`);
+                return lire;
+            }
+            $w.html(`<label class="control-label">${__("Autres retenues (retirées du net)")}</label><div class="cp-rets">${depart.map(ligne).join("")}</div>
+                <div class="cp-ret-bas"><button type="button" class="btn btn-sm btn-default cp-ret-plus">➕ ${__("Ajouter une retenue")}</button><b class="cp-ret-total"></b></div>
+                <div class="cp-petit">${__("Une ligne par motif : outil manquant, sinistre, autre dépense. Pour un sinistre, faites signer un accord avec le montant.")}</div>`);
+            const total = () => {
+                const t = lire().reduce((s, r) => s + r.montant, 0);
+                $w.find(".cp-ret-total").text(t ? `${__("Total")} : ${dt(t)} DT` : "");
+            };
+            $w.on("click", ".cp-ret-plus", () => { $w.find(".cp-rets").append(ligne({ motif: "", montant: 0 })); $w.find(".cp-ret-motif").last().trigger("focus"); });
+            $w.on("click", ".cp-ret-oter", (e) => { $(e.currentTarget).closest(".cp-ret").remove(); total(); });
+            $w.on("input", ".cp-ret-montant", total);
+            total();
+            return lire;
         }
     }
     window.ControlePaie = ControlePaie;

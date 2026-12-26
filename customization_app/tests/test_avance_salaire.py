@@ -94,6 +94,15 @@ class TestAvance(unittest.TestCase):
                 mock.patch("customization_app.depart_employe.lignes_salaire_de", side_effect=lambda nom, r: r if nom == "Ali" else []):
             self.assertEqual(A.retenue_du_virement({"cle": "salaire_ali"}, "2026-12-29"), 230)
 
+    def test_autres_retenues_saisies(self):
+        from customization_app.paie import lire_retenues
+        lire = lambda *l: lire_retenues([{"motif": m, "montant": x} for m, x in l])
+        self.assertEqual(lire((" Sinistre ", "120"), ("", 0), ("Clé", 35.5)), [{"motif": "Sinistre", "montant": 120}, {"motif": "Clé", "montant": 35.5}])
+        self.assertEqual((lire_retenues(None), lire_retenues("[]")), ([], []))
+        for bancale in (("Sinistre", 0), ("", 50), ("Sinistre", -5)):
+            with mock.patch.object(frappe, "throw", side_effect=ValueError), self.assertRaises(ValueError):
+                lire(bancale)
+
     def test_au_dela_du_seuil_ce_n_est_pas_une_depense_sans_accord(self):
         ligne = {"name": "JV", "montant": 300, "especes": 300, "date": "2026-12-26", "photos": [], "type": A.TYPE}
         codes = lambda l: {s["code"] for s in R.signaux_depense(l, [], 200)}
