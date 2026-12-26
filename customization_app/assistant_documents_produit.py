@@ -454,6 +454,20 @@ def confirmer_fiche(document, confirmations, appliquer=0, type_document=GENRE):
     return confirmer(document, confirmations, appliquer, **_options(type_document))
 
 
+def _lots():
+    _api()
+    from aquaworld_ia.documents_produit import lots_fiches
+    from customization_app.sessions_articles import fiches, sandbox
+
+    if not fiches.actif() or sandbox.active():
+        raise frappe.PermissionError("Outils de fiches réservés au circuit direct, hors copie Articles.")
+    return lots_fiches
+
+
+def actualiser_fiche(code=None, document=None, domaines=None, appliquer=0):
+    return _lots().actualiser_fiche(code, document, domaines, appliquer)
+
+
 def valider_fiches(document, empreinte, type_document=GENRE):
     _api()
     from aquaworld_ia.documents_produit import validation_agent
@@ -730,7 +744,21 @@ CONSIGNE_CONFIRMATION = (
     "Une définition ne confirme aucune autre ligne. Une photo ou une consigne ne prouve aucune conformité."
 )
 
+APPLIQUER = ["integer", "0 pour simuler, 1 pour enregistrer", {"enum": [0, 1]}]
+CODE_PARENT = ["string", "Code de l’article parent du dossier publié"]
+DOMAINES = ["photos", "legendes", "presentation", "mise_en_page"]
+
+
+def _domaines(*autres):
+    return ["array", "Domaines à examiner, tous par défaut",
+            {"items": {"type": "string", "enum": [*DOMAINES, *autres]}, "uniqueItems": True}]
+
+
 OUTILS_DIRECTS = {
+    "actualiser_fiche": ("Actualiser la présentation de la fiche mère sans IA. Donner code ou document. "
+                         "Les données à réécrire restent signalées. Relire et valider avant de synchroniser.", {
+        "code": CODE_PARENT, "document": ["string", "Dernière fiche mère française"],
+        "domaines": _domaines("donnees"), "appliquer": APPLIQUER}, True, []),
     "confirmer_fiche": (CONSIGNE_CONFIRMATION + " Simuler avec appliquer=0 puis enregistrer en une version avec appliquer=1.", {
         "type_document": TYPE_DOCUMENT,
         "document": ["string", "Dernier brouillon français de la fiche ou du manuel"],
