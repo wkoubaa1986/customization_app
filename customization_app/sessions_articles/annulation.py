@@ -15,8 +15,9 @@ def conflicts(expected, live):
             fields = sorted(k for k in old.get(name, {}).keys() | now.get(name, {}).keys()
                             if old.get(name, {}).get(k) != now.get(name, {}).get(k))
             previous = old.get(name)
-            if dt == "Dossier Produit" and previous and "format_fiche" not in previous and "format_fiche" in now.get(name, {}):
-                previous = dict(previous, format_fiche=None)
+            if dt == "Dossier Produit" and previous:
+                previous = {**{k: None for k in ("format_fiche", "format_manuel") if k in now.get(name, {})},
+                            **previous}
             if previous != now.get(name) or (expected["identities"].get(dt, {}).get(name)
                                                   != live["identities"].get(dt, {}).get(name)):
                 result.append({"doctype": dt, "name": name, "champs": fields, "reason": "modified"})

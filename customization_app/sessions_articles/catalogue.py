@@ -48,10 +48,13 @@ def schema(avec_medias=True, attendu=None):
             links[dt]["fields"].append("attached_to_name")
     signature = plan.digest(result)
     if attendu and signature != attendu and "Dossier Produit" in result:
-        # Seule différence admise pour les revues signées avant la bibliothèque de formats.
-        ancien = [df for df in result["Dossier Produit"] if df != ["format_fiche", "Link", "Format Fiche"]]
-        if plan.digest({**result, "Dossier Produit": ancien}) == attendu:
-            signature = attendu
+        # Reconstituer uniquement les deux schémas historiques, dans l’ordre inverse des migrations.
+        ancien = result["Dossier Produit"]
+        for cle in ("format_manuel", "format_fiche"):
+            ancien = [df for df in ancien if df != [cle, "Link", "Format Fiche"]]
+            if plan.digest({**result, "Dossier Produit": ancien}) == attendu:
+                signature = attendu
+                break
     return signature, links
 
 

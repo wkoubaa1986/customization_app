@@ -67,12 +67,18 @@ class TestConflitsFiches(unittest.TestCase):
             meta.fields.append(frappe._dict(fieldname="format_fiche", fieldtype="Link", options="Format Fiche"))
             self.assertNotEqual(catalogue.schema()[0], ancienne)
             self.assertEqual(catalogue.schema(attendu=ancienne)[0], ancienne)
+            intermediaire = catalogue.schema()[0]
+            meta.fields.append(frappe._dict(fieldname="format_manuel", fieldtype="Link", options="Format Fiche"))
+            for version in (ancienne, intermediaire):
+                self.assertEqual(catalogue.schema(attendu=version)[0], version)
             meta.fields.append(frappe._dict(fieldname="autre", fieldtype="Data"))
             self.assertNotEqual(catalogue.schema(attendu=ancienne)[0], ancienne)
         def etat(**champs):
             return dict(schema=ancienne, documents={dt: {"D": dict(article="A", **champs)}}, identities={})
         self.assertFalse(annulation.conflicts(etat(), etat(format_fiche=None)))
         self.assertTrue(annulation.conflicts(etat(), etat(format_fiche="nouveau")))
+        self.assertFalse(annulation.conflicts(etat(format_fiche="F"), etat(format_fiche="F", format_manuel=None)))
+        self.assertTrue(annulation.conflicts(etat(), etat(format_manuel="M")))
 
     def test_copie_compare_aux_valeurs_initiales_sans_revue(self):
         from customization_app.sessions_articles import runner, unites
