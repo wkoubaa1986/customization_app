@@ -232,11 +232,16 @@ def ecrire(args):
         if action in ("valider", "valider_variantes"):
             raise ValueError("Relisez apercu_fiche puis utilisez valider_fiches avec document et empreinte.")
         if action not in ("fiche", "photos", "variantes", "pdf", "traduire"):
-            raise ValueError("Le circuit direct ne traite que les fiches techniques.")
+            raise ValueError("Utilisez enregistrer_fiches pour les fiches techniques et les manuels.")
     if nom == "corriger_document_produit" or (nom == "lancer_document_produit" and action in ("pdf", "traduire")):
         document = arguments.get("document")
-        if not isinstance(document, str) or not document or F._api().document(document, "write").type_document != F.GENRE:
-            raise ValueError("Indiquez une fiche technique publiée ou en brouillon sur la source.")
+        if not isinstance(document, str) or not document:
+            raise ValueError("Indiquez une version du document sur la source.")
+        v = F._api().document(document, "write")
+        if v.type_document not in (F.GENRE, F.MANUEL):
+            raise ValueError("Type de document inconnu.")
+        if nom == "corriger_document_produit" and v.type_document != arguments.get("type_document", F.GENRE):
+            raise ValueError("Précisez le type_document à corriger.")
     if nom == "preparer_dossier_produit":
         valeurs = arguments.get("valeurs") or {}
         if isinstance(valeurs, str):

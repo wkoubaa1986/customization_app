@@ -51,7 +51,7 @@ def schema_session(outil):
     if fiches.direct(nom):
         outil["inputSchema"]["additionalProperties"] = False
         if nom == "lancer_document_produit":
-            outil["description"] = ("Composer le PDF de fiche sans IA. Sur demande expresse avec ia_du_site=1, "
+            outil["description"] = ("Composer le PDF de fiche ou manuel sans IA. Sur demande expresse avec ia_du_site=1, "
                                     "rédaction, traduction ou lecture des photos par le site. Valider via valider_fiches.")
             outil["inputSchema"]["properties"]["action"]["enum"] = ["pdf", "fiche", "photos", "variantes", "traduire"]
             outil["inputSchema"]["properties"]["document"]["description"] = "Version pour PDF ou traduction"
@@ -59,7 +59,7 @@ def schema_session(outil):
             outil["description"] = ("Créer ou régler le dossier sur la source, aperçu avant appliquer=1. "
                                     "Fournir modifie_le si modification. Les consignes sont réservées à l’entreprise. " + F.CHOIX_FICHE)
             outil["inputSchema"]["properties"]["valeurs"]["description"] = (
-                "format_fiche seul ou modèle, plans, présentation, sélection de variantes, sources et images. "
+                "format_fiche ou format_manuel seul, ou modèle de fiche, plans, présentation, variantes, sources et images. "
                 "Les listes remplacent la sélection. Relire le dossier avant modification.")
         return
     if nom not in OUTILS_COPIE:
@@ -137,7 +137,7 @@ Les outils de tarifs et promotions utilisent le rôle Assistant Articles et les 
 
 def _catalogue():
     if T.enabled():
-        return {"nom": NOM_SERVEUR, "version": "2.1.0", "instructions": lambda: INSTRUCTIONS + "\n" + P.INSTRUCTIONS + "\n" + F.instructions(fiches.actif()) + "\n" + T.INSTRUCTIONS,
+        return {"nom": NOM_SERVEUR, "version": "2.2.0", "instructions": lambda: INSTRUCTIONS + "\n" + P.INSTRUCTIONS + "\n" + F.instructions(fiches.actif()) + "\n" + T.INSTRUCTIONS,
                 "outils": _outils_sessions(), "liste": liste, "resources": UI.resources, "read_resource": UI.read}
     if mcp_dev.actif():
         return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS,

@@ -43,14 +43,15 @@ class TestIAExplicite(unittest.TestCase):
     def test_pas_de_generation_dans_les_modules_du_redacteur_ni_la_file_pdf(self):
         import ast
         import inspect
-        from aquaworld_ia.documents_produit import agent, apercu, constats, formats, gamme_agent, medias
+        from aquaworld_ia.documents_produit import agent, apercu, constats, formats, gamme_agent, medias, manuel_agent, traduction_agent
         from aquaworld_ia.documents_produit import pdf_agent, redaction, validation_agent
         from customization_app.sessions_articles import fiches
 
         interdits = {"chat_json", "chat_json_image", "chat_json_differe", "chat_json_image_differe",
                      "lire_manquantes", "lire_sources", "lire_photos", "creer_fiches", "generer", "verifier_plafond"}
         fonctions = fiches.LECTURES | fiches.ECRITURES - {"generer_fiches_techniques", "lancer_document_produit"}
-        for entree in [agent, apercu, constats, formats, gamme_agent, medias, pdf_agent, redaction, validation_agent,
+        for entree in [agent, apercu, constats, formats, gamme_agent, medias, manuel_agent, traduction_agent,
+                       pdf_agent, redaction, validation_agent,
                        *(getattr(F, nom) for nom in fonctions)]:
             arbre = ast.parse(inspect.getsource(entree))
             for appel in (n for n in ast.walk(arbre) if isinstance(n, ast.Call)):
