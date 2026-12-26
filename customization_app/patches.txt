@@ -314,3 +314,5 @@ customization_app.patches.responsable_b2b_jamel_24_12
 customization_app.patches.avances_salaire_decembre_2026
 # Autres retenues de la fiche de paie : un motif par ligne (26/12/2026).
 customization_app.patches.retenues_motif_par_ligne
+# Récupérations de Sadok et Jamel inversées à partir de janvier 2027 (décision du 26/12/2026).
+customization_app.patches.inverser_recup_sadok_jamel_2027
