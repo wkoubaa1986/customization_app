@@ -15,7 +15,7 @@ LECTURES = frozenset({
 })
 ECRITURES = frozenset({
     "enregistrer_format_fiche", "preparer_dossier_produit", "enregistrer_fiches", "corriger_document_produit",
-    "lancer_document_produit", "generer_fiches_techniques", "valider_fiches",
+    "lancer_document_produit", "generer_fiches_techniques", "valider_fiches", "confirmer_fiche",
 })
 
 
@@ -133,7 +133,7 @@ def _cibles(nom, args):
         codes = [args.get("code")]
     elif nom == "lancer_document_produit":
         codes = [api.dossier(args.get("dossier"), "write").article]
-    elif nom in ("corriger_document_produit", "valider_fiches"):
+    elif nom in ("corriger_document_produit", "valider_fiches", "confirmer_fiche"):
         v = api.document(args.get("document"), "write")
         codes = [api.dossier(v.dossier, "write").article]
     elif nom == "enregistrer_format_fiche":

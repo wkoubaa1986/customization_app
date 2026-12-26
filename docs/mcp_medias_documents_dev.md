@@ -32,7 +32,7 @@ Le circuit direct ne donne pas accès à la validation native de l’écran par 
 
 ### Diagnostic d’une version enregistrée
 
-Les catalogues Articles avec sessions 2.3.0 et combiné DEV 1.3.0 proposent `diagnostiquer_fiche` en lecture seule.
+Les catalogues Articles avec sessions 2.4.0 et combiné DEV 1.4.0 proposent `diagnostiquer_fiche` en lecture seule.
 Donner `document` pour une version précise ou `code` pour le dernier français de l’article, du modèle ou de la
 variante. Avec `type_document="Manuel d'utilisation"`, le code désigne le manuel de gamme. Le contrôle utilise
 les droits du compte et les mêmes règles que l’écran. Il n’enregistre aucune version et n’appelle aucune IA.
@@ -46,8 +46,15 @@ Chaque constat donne l’`endroit` technique, le `libelle_endroit` lisible, la `
 la `gravite`, la `cause`, la `raison` et la `solution`. Une levée donne aussi la `source` et la `justification`.
 Corriger les points et les blocages, signaler les avertissements, puis vérifier l’aperçu final comme à l’étape 4.
 Pour les décomptes de gamme et les bornes calculées des attributs, citer `Calcul ERPNext` sur la ligne.
-Seule une personne habilitée peut confirmer une donnée dans Documents produit. Les certifications restent
-soumises à une preuve distincte. Un commentaire de validation conserve les avertissements éventuels.
+Sur le circuit direct uniquement, présenter chaque ligne et sa valeur à la personne. Ne jamais confirmer
+de sa propre initiative ou pour passer un contrôle. Un accord général vaut pour les seules lignes montrées.
+Après réponse explicite, appeler `confirmer_fiche(document, confirmations, appliquer=0)` sur le dernier
+brouillon français. Reprendre `endroit`, `code` et `valeur` du constat, ajouter `paroles` avec la citation exacte.
+La simulation donne la question, le texte et la portée. Vérifier les lignes puis envoyer le même lot avec
+`appliquer=1`. Une version est créée pour le lot. Un nouvel essai identique indique `deja_confirme`.
+Suivre `diagnostic` et `suite` sur le document retourné. Les rubriques du manuel sont admises avec son
+`type_document`, les autres champs du manuel et les traductions sont exclus. Le commentaire de validation
+dénombre les lignes par origine et conserve les avertissements. Le journal nominatif reste à l’écran.
 
 Pour la recette DEV après migration d’`aquaworld_ia`, vérifier les mêmes sous-totaux dans le bandeau, dans
 la fiche et par `diagnostiquer_fiche`. Rejouer le patch `confirmations_fiches` sans nouvelles lignes.

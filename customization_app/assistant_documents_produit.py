@@ -443,6 +443,16 @@ def enregistrer_fiches(code, contenu=None, precedente=None, appliquer=0, variant
                              **_options(type_document, source_fr, langue))
 
 
+def confirmer_fiche(document, confirmations, appliquer=0, type_document=GENRE):
+    _api()
+    from aquaworld_ia.documents_produit.confirmations import confirmer_fiche as confirmer
+    from customization_app.sessions_articles import fiches, sandbox
+
+    if not fiches.actif() or sandbox.active():
+        raise frappe.PermissionError("Confirmation réservée au circuit direct, hors copie Articles.")
+    return confirmer(document, confirmations, appliquer, **_options(type_document))
+
+
 def valider_fiches(document, empreinte, type_document=GENRE):
     _api()
     from aquaworld_ia.documents_produit import validation_agent
@@ -682,7 +692,24 @@ CHOIX_FICHE = (
     'facultatifs. Voir gabarit_fiche_une_page.'
 )
 
+CONSIGNE_CONFIRMATION = (
+    "N’appeler confirmer_fiche que si la personne qui te commande a confirmé ces lignes dans la conversation. "
+    "Lui montrer d’abord chaque ligne et sa valeur. Citer sa réponse exacte dans paroles. "
+    "Un « oui pour tout » vaut uniquement après avoir énuméré ces lignes. "
+    "Jamais de ta propre initiative, jamais pour faire passer un contrôle."
+)
+
 OUTILS_DIRECTS = {
+    "confirmer_fiche": (CONSIGNE_CONFIRMATION + " Simuler avec appliquer=0 puis enregistrer en une version avec appliquer=1.", {
+        "type_document": TYPE_DOCUMENT,
+        "document": ["string", "Dernier brouillon français de la fiche ou du manuel"],
+        "confirmations": ["array", "Une entrée par ligne confirmée dans diagnostiquer_fiche", {
+            "minItems": 1, "maxItems": 250, "items": {"type": "object", "additionalProperties": False,
+                "required": ["endroit", "code", "valeur", "paroles"], "properties": {
+                    "endroit": {"type": "string"}, "code": {"type": "string"}, "valeur": {"type": "string"},
+                    "paroles": {"type": "string", "minLength": 1, "maxLength": 2000}}}}],
+        "appliquer": ["integer", "0 pour simuler, 1 pour enregistrer", {"enum": [0, 1]}]},
+        True, ["document", "confirmations"]),
     "valider_fiches": ("Valider directement une fiche, un manuel ou leur traduction relus. Aucun constat bloquant ni point ouvert. Français avant traduction, produit avant variantes.", {
         "type_document": TYPE_DOCUMENT,
         "document": ["string", "Dernière version relue dans apercu_fiche"],
@@ -824,7 +851,8 @@ Voir le manuel ou comparer les deux présentations de fiche dans apercu_fiche(co
 Pour justifier une valeur, fournir endroit, valeur, source et raison. Une justification doit être vérifiable par le serveur.
 5. Lire diagnostiquer_fiche(document) pour les points et les constats. Suivre debut_suivant avec empreinte_attendue=empreinte_diagnostic.
 Corriger chaque bloquant et signaler les avertissements. La gamme justifie ses décomptes et bornes, citer Calcul ERPNext sur une ligne.
-Faire confirmer les données manquantes à l’écran par une personne habilitée. Aucune confirmation ne prouve une certification.
+""" + CONSIGNE_CONFIRMATION + """
+Simuler puis enregistrer les réponses groupées, reprendre le diagnostic et l’aperçu du nouveau document.
 Pour chaque version finale, relire apercu_fiche(document, modele="actuel") sans remplacement de contenu. Suivre debut_suivant avec
 empreinte_attendue=empreinte_lot. Vérifier les pages, le modèle, la conformité, les constats et les alertes.
 Pour valider, appeler valider_fiches(document, empreinte) avec l’empreinte du modèle actuel. Valider le produit avant ses variantes.
