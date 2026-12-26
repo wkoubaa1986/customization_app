@@ -4,7 +4,7 @@ Version du catalogue combiné lors de la recette de novembre : **0.8.1, 80 outil
 Développement et recette du 17 novembre 2026 sur `mysite.localhost` uniquement.
 Ces chiffres sont historiques. Le parcours du 26 décembre concerne Articles avec sessions et le combiné DEV.
 
-## Fiches sans session et sans IA du site
+## Fiches, manuels et traductions sans session ni IA du site
 
 Une fois le [circuit direct](sessions_articles.md) activé, omettre `session`. Seuls les articles publiés sont éligibles.
 Les consignes écrites par l’entreprise restent en lecture pour le rédacteur. Une photo d’article se modifie toujours
@@ -19,7 +19,7 @@ dans une copie avec revue humaine. Le choix des illustrations de la fiche se fai
 4. Lire toutes les pages de `apercu_fiche(document, modele="actuel")`. Pour paginer, utiliser
    `empreinte_attendue=empreinte_lot`. Pour valider, envoyer `valider_fiches(document, empreinte)` avec
    l’empreinte de la composition actuelle. La validation est immédiate et concerne uniquement la dernière version
-   française. Toute modification des données ou des images impose une nouvelle vérification.
+   de la langue concernée. Toute modification des données ou des images impose une nouvelle vérification.
 5. Valider la mère avant les variantes. Envoyer les variantes par lots de 1 à 50, avec le code parent et les
    `specificites` ou le `contenu` de chacune. Suivre `suivre_documents_produit(dossiers=[dossier], gamme=1)`.
    Reprendre les échecs par code. Si seul le statut de la mère a changé ou si un PDF manque, envoyer
@@ -29,9 +29,62 @@ dans une copie avec revue humaine. Le choix des illustrations de la fiche se fai
 Aucune de ces étapes ne demande de budget IA. Seule une demande expresse pour l’IA du site autorise
 `ia_du_site=1` dans `generer_fiches_techniques` ou dans `lancer_document_produit` pour les actions payantes.
 Le circuit direct ne donne pas accès à la validation native de l’écran par `lancer_document_produit`.
-Le manuel est hors du circuit direct des fiches de cette version.
 
-### Recette HTTP locale pour la relecture
+### Manuel de gamme
+
+Utiliser les mêmes outils avec `type_document="Manuel d'utilisation"`. Le défaut reste `Fiche technique`.
+Ce choix vise Document Produit. Manuel Article garde son circuit distinct.
+
+- Lire le dossier sur le code parent. Chercher des exemples avec `documents_produit(validees=1)` puis
+  `lire_document_produit(exemple=1)`, avec le type du manuel aux deux appels.
+- Choisir une version active dans `formats_fiche` ou en créer une avec `enregistrer_format_fiche`.
+  Donner à `preparer_dossier_produit` le type et `valeurs={"format_manuel":"Manuel d'utilisation · v1"}`
+  si cet identifiant est encore actif. Le format règle le plan et la présentation du manuel uniquement.
+  Le modèle 1 page et les lots de variantes restent réservés aux fiches.
+- Donner le code parent à `enregistrer_fiches`. Dans une rubrique, indiquer le modèle concerné dans `article`.
+  Utiliser `image="I1"` pour une photo du dossier ou `image="S1 p.1"` pour une page sélectionnée.
+  La légende, la position et la largeur suivent le schéma rendu par `dossier_redaction`.
+- Citer dans `source` les références exactes du dossier. Les instructions sensibles doivent se retrouver
+  dans les sources citées. Une image sans texte ne justifie aucune instruction. Sans page fournisseur
+  lisible, demander une consigne écrite de l’entreprise dans le dossier, la reprendre et citer `Consignes`.
+  Le serveur refait les contrôles à la validation. Le sens des instructions reste à vérifier.
+- Lire `apercu_fiche` puis `valider_fiches` avec le type manuel, le nom de version et l’empreinte individuelle.
+
+### Traduction par le client
+
+Lire le dernier français validé de la fiche, de la variante ou du manuel avec `lire_document_produit`.
+Transmettre à `apercu_fiche` puis à `enregistrer_fiches` le code parent, le type, `source_fr`, `langue`
+et le `contenu` complet traduit. Conserver la structure, les lignes, les sources, les références, les unités,
+les nombres et les avertissements français, y compris le texte des rubriques de sécurité.
+La langue fixe le sens de lecture et les polices. Pour corriger, fournir aussi `precedente` dans cette langue.
+Relire et valider la version enregistrée avec sa propre empreinte. La traduction ne remplace jamais le PDF
+français joint à la variante. L’action native `traduire` appelle l’IA du site et demande un accord explicite.
+
+### Recette HTTP locale du manuel et des traductions
+
+Sur le DEV jetable, après les synchronisations des n° 135, 136 et 138, vérifier le format initial du manuel,
+les droits et les prérequis locaux décrits ci-dessous. Choisir un autre modèle synthétique publié réservé
+à cet essai. Préparer son dossier dans le studio, sans version ni plan ou format de fiche, avec au moins
+une variante cochée. Ajouter une petite photo commune en première illustration et un PDF synthétique commun
+en première source. Sélectionner la page 1. Son texte doit contenir ces deux lignes exactes.
+
+```text
+Test local de 5 L.
+Attention au test.
+```
+
+Depuis `frappe-bench/sites`, remplacer MODELE par son code et exécuter hors autre activité IA.
+
+```sh
+../env/bin/python -B ../apps/customization_app/customization_app/tests/check_manuel_mcp_dev.py MODELE
+```
+
+La commande vérifie l’application du format, le refus d’une étape sans preuve, les deux illustrations,
+la correction, la recherche d’un exemple, les traductions anglaises du manuel et de la fiche, les refus
+d’altération, les aperçus et les PDF privés par le MCP Articles local. Le compteur global du Journal IA
+doit rester identique. Un brouillon refusé et quatre versions validées restent en DEV pour relecture.
+
+### Recette HTTP locale des fiches et variantes
 
 Sur le DEV jetable, synchroniser les schémas des travaux 135 et 136, charger les formats de départ et vérifier
 les droits du **compte Articles** sur la source (dont lecture et création de Format Fiche). Le compte du combiné

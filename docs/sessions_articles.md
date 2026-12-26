@@ -2,15 +2,15 @@
 
 Cette extension ajoute au MCP Articles un espace de travail isolé par session. Elle est **désactivée par défaut** : le connecteur existant conserve son fonctionnement tant que `articles_sessions.enabled` n'est pas activé.
 
-## Fiches techniques sur la source publiée
+## Fiches, manuels et traductions sur la source publiée
 
 Le réglage `articles_fiches_directes` dans `site_config.json` vaut zéro par défaut. Avec `articles_sessions.enabled`,
-le mettre à `1` sur le coordinateur et la source active uniquement les outils de fiche listés dans
+le mettre à `1` sur le coordinateur et la source active uniquement les outils de documents listés dans
 `sessions_articles/fiches.py`. Le serveur source vérifie à nouveau l’option, le catalogue, le compte actif,
 le rôle et les permissions natives. Ne jamais fournir `session` à ces outils, même pour la lecture.
-Le numéro de version des catalogues est 2.1.0 pour Articles avec sessions et 1.1.0 pour le combiné DEV.
+Le numéro de version des catalogues est 2.2.0 pour Articles avec sessions et 1.2.0 pour le combiné DEV.
 
-Les fiches exigent un article déjà publié. Avant écriture, le coordinateur examine les copies actives de la source,
+Fiches, manuels et traductions exigent un article déjà publié. Avant écriture, le coordinateur examine les copies actives de la source,
 y compris celles d’autres comptes, ainsi que les annulations en revue. Une modification du dossier, d’une version,
 d’une pièce ou d’un article de la gamme bloque l’écriture directe. Terminer la revue citée ou retirer le changement avec accord.
 Après publication, relire le dossier. Les lots de variantes peuvent lire les mêmes articles ensemble sous verrou partagé.
@@ -18,7 +18,7 @@ Une édition d’article publiée ensuite peut rendre une fiche obsolète. La re
 
 Les copies ne reçoivent plus de nouvelles écritures de fiche lorsque l’option est active. Une fiche déjà préparée
 peut encore être retirée ou publiée après revue humaine. Les créations directes passent après les numéros DPR et DOC-P
-déjà utilisés par les copies. Le contrôle de schéma sait reconnaître la signature antérieure au lien `format_fiche`.
+déjà utilisés par les copies. Le contrôle de schéma sait reconnaître les signatures antérieures aux liens `format_fiche` et `format_manuel`.
 Tout autre écart de schéma exige une vérification séparée. L’annulation contrôle les pièces et refuse de revenir
 sur un article ou dossier dont une fiche plus récente dépend depuis le reçu.
 
