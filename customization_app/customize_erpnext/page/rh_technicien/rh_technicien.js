@@ -1,6 +1,7 @@
 /**
  * « 🏖️ Mes congés et ma paie » — l'écran RH du technicien sur son téléphone (décision 10/11/2026).
- * Deux choses seulement : demander un congé (et suivre ses demandes), ouvrir ses fiches de paie.
+ * Demander un congé (et suivre ses demandes), demander une avance et confirmer l'argent reçu (26/12/2026), ouvrir ses
+ * fiches de paie.
  * Tout vient du serveur (customization_app.rh_technicien) ; la barre de navigation de l'écran simplifié reste là.
  */
 frappe.pages["rh-technicien"].on_page_load = function (wrapper) {
@@ -10,10 +11,13 @@ frappe.pages["rh-technicien"].on_page_load = function (wrapper) {
 frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
     // Raccourci « Demander un congé » de l'espace HR (24/11/2026) : /app/rh-technicien?demander=1 ouvre la demande
     // dès que la page est chargée.
+    // « Demander une avance » (26/12/2026) : ?avance=1, de la même façon.
     const demander = frappe.route_options && frappe.route_options.demander;
-    if (demander) frappe.route_options = null;
+    const avance = frappe.route_options && frappe.route_options.avance;
+    if (demander || avance) frappe.route_options = null;
     if (wrapper.rh) {
         if (demander) wrapper.rh.ouvrir_demande = true;
+        if (avance) wrapper.rh.ouvrir_avance = true;
         wrapper.rh.rafraichir();
     }
 };
@@ -45,6 +49,7 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
         .rh-pastille { font-size:11.5px; font-weight:700; padding:2px 8px; border-radius:999px; color:#fff; white-space:nowrap; }
         .rh-gros { min-height:48px; font-size:15px; font-weight:700; width:100%; }
         .rh-vide { color:#6b7280; font-size:13px; padding:6px 0; }
+        .rh-avance-ok { background:#f0fdfa; border:1px solid #0f766e; border-radius:12px; padding:10px 12px; margin-bottom:10px; }
         @media (max-width:768px) { .rh-bloc { border-radius:12px; } }`;
         document.head.appendChild(s);
     }
@@ -55,6 +60,8 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
             this.page = page;
             this.$el = $('<div class="rh"></div>').appendTo($parent);
             this.apercu = null;      // « Voir comme » : l'employé dont le responsable regarde la page
+            // La réponse du gérant s'affiche sans recharger la page.
+            frappe.realtime.on("avance_salaire", () => { if (frappe.get_route()[0] === "rh-technicien") this.rafraichir(); });
             this.rafraichir();
         }
 
@@ -89,6 +96,10 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
                 this.ouvrir_demande = false;
                 setTimeout(() => this.demander(), 0);
             }
+            if (this.ouvrir_avance && peut_demander) {
+                this.ouvrir_avance = false;
+                setTimeout(() => this.demander_avance(), 0);
+            }
             const barre = this.barre_apercu(e);
             const lier = () => this.$el.find(".rh-voir").on("change", (ev) => { this.apercu = ev.currentTarget.value || null; this.rafraichir(); });
             if (e.sans_employe) {
@@ -121,19 +132,85 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
                     <div><b>${esc(mois_fr(f.start_date))}</b><div class="text-muted" style="font-size:12px">${__("net à payer")} · PDF</div></div>
                     <div><b>${dinars(f.net_pay)}</b> <span class="text-muted">📄</span></div>
                 </a>`).join("") || `<div class="rh-vide">${__("Aucune fiche de paie disponible.")}</div>`;
+            const avances = this.bloc_avances(e);
+            const a_confirmer = (e.avances || []).some((a) => a.statut === "Accordée");
             const feries = (e.feries || []).map((f) => `<span class="text-muted" style="font-size:12px">${dt(f.date)} ${esc(f.libelle)}</span>`).join(" · ");
-            this.$el.html(`${barre}
+            this.$el.html(`${barre}${a_confirmer ? avances : ""}
                 <div class="rh-bloc">
                     <div class="rh-titre"><span>🏖️ ${__("Mes congés")}</span>${e.approbateur ? `<span class="text-muted" style="font-size:12px;font-weight:400">${__("approuvés par")} ${esc(e.approbateur)}</span>` : ""}</div>
                     ${soldes}
                     ${e.apercu ? "" : `<button class="btn btn-primary rh-gros rh-demander" style="margin-top:10px">➕ ${__("Demander un congé")}</button>`}
                 </div>
                 <div class="rh-bloc"><div class="rh-titre"><span>🗂️ ${__("Mes demandes")}</span></div>${demandes}</div>
+                ${a_confirmer ? "" : avances}
                 <div class="rh-bloc"><div class="rh-titre"><span>💵 ${__("Mes fiches de paie")}</span></div>${fiches}</div>
                 ${feries ? `<div class="rh-bloc"><div class="rh-titre"><span>📅 ${__("Prochains jours fériés")}</span></div>${feries}</div>` : ""}`);
             lier();
             this.$el.find(".rh-demander").on("click", () => this.demander());
             this.$el.find(".rh-annuler").on("click", (ev) => this.annuler($(ev.currentTarget).attr("data-name")));
+            this.$el.find(".rh-avance").on("click", () => this.demander_avance());
+            this.$el.find(".rh-avance-recue").on("click", (ev) => this.confirmer_avance($(ev.currentTarget).attr("data-name")));
+            this.$el.find(".rh-avance-retirer").on("click", (ev) => this.agir_avance("retirer", { name: $(ev.currentTarget).attr("data-name") },
+                __("Demande retirée."), __("Retirer cette demande d’avance ?")));
+        }
+
+        /** « 💶 Mes avances » : ce que j'ai demandé, ce qu'on m'accorde, et « J'ai reçu l'argent ». */
+        bloc_avances(e) {
+            const liste = e.avances || [];
+            const montant = (v) => (Math.round((v || 0) * 1000) / 1000).toLocaleString("fr-FR", { maximumFractionDigits: 3 }) + " DT";
+            const accordee = liste.find((a) => a.statut === "Accordée");
+            const en_cours = accordee || liste.find((a) => a.statut === "Demandée");
+            const accord = accordee ? `<div class="rh-avance-ok">
+                    <div style="font-size:15px">${__("{0} vous accorde", [esc(accordee.valideur)])} <b style="font-size:20px">${montant(accordee.montant)}</b></div>
+                    ${accordee.montant !== accordee.montant_demande ? `<div class="text-muted" style="font-size:12.5px">${__("Vous aviez demandé {0}.", [montant(accordee.montant_demande)])}</div>` : ""}
+                    ${accordee.reponse ? `<div style="margin-top:4px">« ${esc(accordee.reponse)} »</div>` : ""}
+                    ${e.apercu ? "" : `<button class="btn btn-primary rh-gros rh-avance-recue" data-name="${esc(accordee.name)}" style="margin-top:10px">✅ ${__("J’ai reçu l’argent")}</button>`}
+                </div>` : "";
+            const statut = { "Demandée": [__("En attente"), "#b45309"], "Reçue": [__("Reçue"), "#15803d"], "Refusée": [__("Refusée"), "#b91c1c"] };
+            const lignes = liste.filter((a) => a !== accordee).map((a) => {
+                const [lib, couleur] = statut[a.statut] || [a.statut, "#6b7280"];
+                const detail = [dt(String(a.recue_le || a.creation).slice(0, 10)), a.statut === "Demandée" ? __("réponse de {0}", [esc(a.valideur)]) : "",
+                    a.motif ? esc(a.motif) : "", a.statut === "Refusée" && a.reponse ? "« " + esc(a.reponse) + " »" : "",
+                    a.retenue_le ? __("retirée de la fiche de {0}", [esc(mois_fr(a.retenue_le))]) : ""].filter(Boolean).join(" · ");
+                return `<div class="rh-ligne"><div><b>${montant(a.statut === "Reçue" ? a.montant : a.montant_demande)}</b>
+                        <div class="text-muted" style="font-size:12px">${detail}</div></div>
+                    <div style="display:flex;gap:6px;align-items:center"><span class="rh-pastille" style="background:${couleur}">${lib}</span>
+                        ${a.statut === "Demandée" && !e.apercu ? `<button class="btn btn-xs btn-default rh-avance-retirer" data-name="${esc(a.name)}" title="${__("Retirer")}">✕</button>` : ""}</div></div>`;
+            }).join("");
+            return `<div class="rh-bloc"><div class="rh-titre"><span>💶 ${__("Mes avances sur salaire")}</span></div>
+                ${accord}${lignes || (accordee ? "" : `<div class="rh-vide">${__("Aucune avance.")}</div>`)}
+                ${en_cours || e.apercu ? "" : `<button class="btn btn-default rh-gros rh-avance" style="margin-top:10px">➕ ${__("Demander une avance")}</button>`}</div>`;
+        }
+
+        demander_avance() {
+            if ((this.etat.avances || []).some((a) => ["Demandée", "Accordée"].includes(a.statut))) {
+                frappe.msgprint(__("Vous avez déjà une avance en cours : voyez « Mes avances sur salaire »."));
+                return;
+            }
+            const d = new frappe.ui.Dialog({
+                title: __("Demander une avance"),
+                fields: [
+                    { fieldtype: "Float", fieldname: "montant", label: __("Montant (DT)"), reqd: 1, precision: 3 },
+                    { fieldtype: "Small Text", fieldname: "motif", label: __("Motif (facultatif)") },
+                ],
+                primary_action_label: __("Envoyer la demande"),
+                primary_action: (v) => this.agir_avance("demander", v, __("Demande envoyée : vous serez prévenu de la réponse.")).then(() => d.hide()),
+            });
+            d.show();
+        }
+
+        confirmer_avance(name) {
+            const a = (this.etat.avances || []).find((x) => x.name === name) || {};
+            this.agir_avance("confirmer", { name }, __("Merci, c’est noté."),
+                __("Vous avez bien reçu <b>{0}</b> en main propre ?", [dinars(a.montant).replace(",000", "")]));
+        }
+
+        agir_avance(action, args, message, question) {
+            const faire = () => frappe.call({ method: "customization_app.avance_salaire." + action, args, freeze: true }).then(() => {
+                frappe.show_alert({ message, indicator: "green" });
+                this.rafraichir();
+            });
+            return question ? new Promise((ok) => frappe.confirm(question, () => faire().then(ok))) : faire();
         }
 
         demander() {

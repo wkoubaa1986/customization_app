@@ -10,7 +10,8 @@ d'octobre 2026 du comptable).
   l'employé est prévenu. Les mois passés (historique) sont validés tout de suite.
 - Confidentialité : chacun ne lit QUE sa fiche validée ; le rôle « Responsable paie » (lui et le gérant) voit tout.
   Les User Permission sur Employee (posées pour les tâches) ne donnent plus accès à la paie des collègues.
-- Aucune écriture comptable : seulement les fiches. Paiement par virement.
+- Aucune écriture comptable : seulement les fiches (sauf l'avance sur salaire mise sur la fiche par la direction, qui se
+  solde à la validation : avance_salaire). Paiement par virement.
 """
 from datetime import date, timedelta
 
@@ -155,6 +156,8 @@ def calculer_fiche(doc, method=None):
         return
     ssa = getattr(doc, "_salary_structure_assignment", None) or {}
     base = flt(ssa.get("base"))
+    from customization_app import avance_salaire
+    avance_salaire.poser_sur_fiche(doc)          # avances que la direction a mises sur la fiche de ce mois
     emp = frappe.db.get_value("Employee", doc.employee, ["custom_paie_debut", "date_of_joining", "relieving_date"],
                               as_dict=True) or {}
     debut, fin = getdate(doc.start_date), getdate(doc.end_date)
@@ -286,6 +289,7 @@ ESPACE_RH = "HR"
 RACCOURCIS_RH = [("Mes congés et ma paie", "rh-technicien", "Green", "rhMaPaie"),
                  # Ouvre la demande de congé tout de suite (même page) — demande du 24/11/2026.
                  ("Demander un congé", "/app/rh-technicien?demander=1", "Blue", "rhDemanderConge"),
+                 ("Demander une avance", "/app/rh-technicien?avance=1", "Blue", "rhDemanderAvance"),
                  ("Contrôle de la paie", "controle-paie", "Orange", "rhControlePaie")]
 
 
@@ -376,6 +380,8 @@ def _champs():
                  options="currency", insert_after="gross_pay"),
             dict(fieldname="custom_paie_profil", label="Contrat", fieldtype="Data", read_only=1,
                  insert_after="custom_jours_payes"),
+            dict(fieldname="custom_avances_decidees", label="Avances mises sur la fiche par la direction", fieldtype="Currency",
+                 options="currency", read_only=1, hidden=1, insert_after="custom_paie_profil"),
         ],
         "Company": [
             dict(fieldname="custom_cnss_employeur", label="N° CNSS employeur", fieldtype="Data",
@@ -480,6 +486,7 @@ def _ligne_controle(doc) -> dict:
             "cnss": _montant(doc, "Retenue CNSS"), "irpp": _montant(doc, "Impôt sur le revenu"),
             "css": _montant(doc, "Contribution sociale de solidarité"),
             "prime": _montant(doc, "Prime exceptionnelle"), "avance": _montant(doc, "Avance sur salaire"),
+            "avance_decidee": flt(doc.get("custom_avances_decidees"), 3),
             "net": flt(doc.net_pay, 3), "a_payer": flt(doc.rounded_total or doc.net_pay, 3)}
 
 
@@ -516,7 +523,9 @@ def controle(mois=None) -> dict:
     avec = [l for l in lignes if l.get("fiche")]
     totaux = {k: flt(sum(flt(l.get(k)) for l in avec), 3) for k in ("brut", "cnss", "irpp", "css", "net", "a_payer")}
     validation = P.fin_du_mois(premier) - timedelta(days=P.JOURS_AVANT_FIN)
-    return {"mois": str(premier), "libelle": libelle_mois(premier), "validation_le": str(validation),
+    from customization_app import avance_salaire
+    return {"avances": avance_salaire.pour_controle(premier, fin),
+            "mois": str(premier), "libelle": libelle_mois(premier), "validation_le": str(validation),
             "passe": validation <= aujourd_hui, "brouillons": sum(1 for l in avec if l["docstatus"] == 0),
             "validees": sum(1 for l in avec if l["docstatus"] == 1), "lignes": lignes, "totaux": totaux,
             "a_parametrer": a_parametrer, "sans_contrat": sans_contrat,
@@ -525,16 +534,22 @@ def controle(mois=None) -> dict:
 
 @frappe.whitelist(methods=["POST"])
 def modifier_fiche(fiche, absences=0, prime=0, avance=0) -> dict:
-    """Brouillon seulement : jours d'absence non payés (sur 26), prime exceptionnelle (soumise), avance (après impôt)."""
+    """Brouillon seulement : jours d'absence non payés (sur 26), prime exceptionnelle (soumise), avance (après impôt).
+    `avance` : la part saisie à la main ; les avances décidées par la direction (avance_salaire) s'y ajoutent."""
     _exiger_responsable()
     doc = frappe.get_doc("Salary Slip", fiche)
     if doc.docstatus != 0:
         frappe.throw(_("Cette fiche est déjà validée : annulez-la puis modifiez la copie pour la corriger."))
+    from customization_app import avance_salaire as A
+    # Mettre ou non une avance sur la fiche : la direction seule (26/12/2026), à la main comme par le parcours.
+    if not A.est_decideur() and abs(flt(avance) - A.part_manuelle(_montant(doc, A.COMPOSANT), doc.get("custom_avances_decidees"))) > 0.0005:
+        A._exiger_decideur()
     doc.custom_jours_absence = max(0.0, min(flt(absences), P.JOURS_MOIS))
     for table, composant, montant in (("earnings", "Prime exceptionnelle", flt(prime)), ("deductions", "Avance sur salaire", flt(avance))):
         doc.set(table, [r for r in doc.get(table) if r.salary_component != composant])
         if montant > 0:
             doc.append(table, {"salary_component": composant, "amount": montant})
+    doc.custom_avances_decidees = 0
     doc.save()
     return _ligne_controle(doc)
 

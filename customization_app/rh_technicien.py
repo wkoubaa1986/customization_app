@@ -13,6 +13,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, flt, getdate, nowdate
 
+from customization_app.avance_salaire import pour_employe
 from customization_app.conges_recuperations import approbateur_de
 
 PAGE = "rh-technicien"
@@ -112,7 +113,7 @@ def _etat_de(emp) -> dict:
                                 order_by="holiday_date", limit_page_length=5)
     return {"employe": emp.name, "nom": emp.employee_name,
             "approbateur": frappe.utils.get_fullname(emp.leave_approver) if emp.leave_approver else None,
-            "soldes": soldes(emp.name),
+            "soldes": soldes(emp.name), "avances": pour_employe(emp.name),
             "demandes": [dict(d, annulable=(d.docstatus == 0 and d.status == "Open")) for d in demandes],
             "fiches": fiches, "feries": [{"date": str(f.holiday_date), "libelle": f.description} for f in feries]}
 

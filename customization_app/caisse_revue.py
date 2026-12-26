@@ -17,6 +17,8 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, flt, getdate, now_datetime, nowdate
 
+from customization_app.avance_salaire import TYPE as AVANCE
+
 SEUIL_DEFAUT = 200.0
 FENETRE_DOUBLON = 7
 COMMENTAIRE_MIN = 10
@@ -138,7 +140,8 @@ def depenses_a_revoir(caisse, date) -> list:
         l["montant"] = flt(sum(flt(x["montant"]) for x in parts), 3)
         l["especes"] = flt(sum(flt(x["montant"]) for x in parts if x.get("mode") == "Espèces"), 3)
         l["accord"] = accords.get(l["name"])
-        l["par_approbateur"] = l.get("owner") in responsables
+        # Une avance sur salaire a déjà son accord : c'est tout son parcours (avance_salaire).
+        l["par_approbateur"] = l.get("owner") in responsables or l.get("type") == AVANCE
         photos = _pieces_jointes(l["doctype"], l["name"])
         l["photos"] = [{"url": f.file_url, "nom": f.file_name} for f in photos]
         l["signaux"] = signaux_depense(l, toutes, seuil)

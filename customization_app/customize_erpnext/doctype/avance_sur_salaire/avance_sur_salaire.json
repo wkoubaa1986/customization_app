@@ -1,0 +1,243 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "autoname": "AVS-.YYYY.-.####",
+ "creation": "2026-12-26 12:40:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "employe",
+  "nom_employe",
+  "statut",
+  "col_1",
+  "montant_demande",
+  "montant",
+  "motif",
+  "sec_accord",
+  "traite_par",
+  "traite_le",
+  "reponse",
+  "col_2",
+  "caisse",
+  "recue_le",
+  "recue_par",
+  "sec_paie",
+  "decision",
+  "mois",
+  "fiche",
+  "col_3",
+  "decide_par",
+  "decide_le",
+  "sec_ecritures",
+  "ecriture",
+  "ecriture_reprise",
+  "col_4",
+  "ecriture_solde"
+ ],
+ "fields": [
+  {
+   "fieldname": "employe",
+   "label": "Employé",
+   "fieldtype": "Link",
+   "options": "Employee",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "ignore_user_permissions": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "nom_employe",
+   "label": "Nom",
+   "fieldtype": "Data",
+   "in_list_view": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "statut",
+   "label": "Statut",
+   "fieldtype": "Select",
+   "options": "Demandée\nAccordée\nReçue\nRefusée\nAnnulée",
+   "default": "Demandée",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "reqd": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_1",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "montant_demande",
+   "label": "Montant demandé",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "precision": "3",
+   "read_only": 1
+  },
+  {
+   "fieldname": "montant",
+   "label": "Montant accordé",
+   "fieldtype": "Currency",
+   "in_list_view": 1,
+   "precision": "3",
+   "read_only": 1
+  },
+  {
+   "fieldname": "motif",
+   "label": "Motif",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_accord",
+   "label": "Accord et remise",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "traite_par",
+   "label": "Traitée par",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "traite_le",
+   "label": "Traitée le",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "reponse",
+   "label": "Message à l’employé",
+   "fieldtype": "Small Text",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_2",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "caisse",
+   "label": "Argent pris dans la caisse de",
+   "fieldtype": "Data",
+   "read_only": 1
+  },
+  {
+   "fieldname": "recue_le",
+   "label": "Réception confirmée le",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "recue_par",
+   "label": "Réception confirmée par",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_paie",
+   "label": "Fiche de paie",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "decision",
+   "label": "Décision",
+   "fieldtype": "Select",
+   "options": "\nSur la fiche\nHors fiche",
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Prise par la direction seulement. Hors fiche : l’avance se déduit du complément payé en espèces.",
+   "read_only": 1
+  },
+  {
+   "fieldname": "mois",
+   "label": "Mois de la fiche",
+   "fieldtype": "Date",
+   "read_only": 1
+  },
+  {
+   "fieldname": "fiche",
+   "label": "Fiche de paie",
+   "fieldtype": "Link",
+   "options": "Salary Slip",
+   "ignore_user_permissions": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_3",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "decide_par",
+   "label": "Décidée par",
+   "fieldtype": "Link",
+   "options": "User",
+   "read_only": 1
+  },
+  {
+   "fieldname": "decide_le",
+   "label": "Décidée le",
+   "fieldtype": "Datetime",
+   "read_only": 1
+  },
+  {
+   "fieldname": "sec_ecritures",
+   "label": "Écritures",
+   "fieldtype": "Section Break"
+  },
+  {
+   "fieldname": "ecriture",
+   "label": "Sortie d’espèces",
+   "fieldtype": "Link",
+   "options": "Journal Entry",
+   "search_index": 1,
+   "read_only": 1
+  },
+  {
+   "fieldname": "ecriture_reprise",
+   "label": "Reprise en avance",
+   "fieldtype": "Link",
+   "options": "Journal Entry",
+   "search_index": 1,
+   "description": "Une dépense de caisse reconnue comme avance : Avances / Dépenses non déclarées. La caisse ne bouge pas.",
+   "read_only": 1
+  },
+  {
+   "fieldname": "col_4",
+   "fieldtype": "Column Break"
+  },
+  {
+   "fieldname": "ecriture_solde",
+   "label": "Solde de l’avance",
+   "fieldtype": "Link",
+   "options": "Journal Entry",
+   "search_index": 1,
+   "read_only": 1
+  }
+ ],
+ "index_web_pages_for_search": 0,
+ "links": [],
+ "modified": "2026-12-26 13:45:00.000000",
+ "modified_by": "Administrator",
+ "module": "Customize erpnext",
+ "name": "Avance sur Salaire",
+ "naming_rule": "Expression (old style)",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "role": "Responsable paie",
+   "read": 1,
+   "report": 1,
+   "print": 1,
+   "export": 1
+  }
+ ],
+ "sort_field": "creation",
+ "sort_order": "DESC",
+ "states": [],
+ "title_field": "nom_employe",
+ "track_changes": 1
+}

@@ -221,7 +221,10 @@ doc_events = {
                  "validate": ["customization_app.depart_employe.employee_validate",
                               "customization_app.paie.employe_validate"]},
     # Fiche de paie : règles tunisiennes (CNSS, IRPP, CSS, 26 jours) posées APRÈS le calcul HRMS (paie.py).
-    "Salary Slip": {"validate": "customization_app.paie.calculer_fiche"},
+    # Avance mise sur la fiche par la direction : soldée à la validation, de nouveau due à l'annulation (avance_salaire).
+    "Salary Slip": {"validate": "customization_app.paie.calculer_fiche",
+                    "on_submit": "customization_app.avance_salaire.fiche_validee",
+                    "on_cancel": "customization_app.avance_salaire.fiche_annulee"},
     # Vérification FINALE du stock d'un employé parti terminée → stock restant au magasin, entrepôt fermé.
     "Verification Stock": {"on_update": "customization_app.depart_employe.stock_apres_verification"},
     "Config Optimisation Tournees": {"on_update": "customization_app.domicile_employe.depuis_config"},
@@ -537,7 +540,9 @@ doc_events = {
         "validate": "customization_app.caisse_regularisations.controler_ecriture_especes",
         # L'écriture d'une traite de « Factures à payer » annulée depuis sa fiche annule son ordre de
         # paiement en attente (19/12/2026, OP-2026-02535 resté orphelin).
-        "on_cancel": "customization_app.caisse_depenses.je_annuler_ordre_traite",
+        # Sortie d'argent d'une avance sur salaire annulée depuis la caisse : l'avance suit (26/12/2026).
+        "on_cancel": ["customization_app.caisse_depenses.je_annuler_ordre_traite",
+                      "customization_app.avance_salaire.ecriture_annulee"],
     },
     "Payment Entry": {
         # Conserver la réception initiale du chèque/de la traite avant sa copie bancaire.
@@ -778,6 +783,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("reunion_barre.js"),
                   # Évaluation du trimestre à remplir (autonomie, note de la direction) : barre jaune à J-10 (09/12/2026).
                   _js("evaluation_trimestre_barre.js"),
+                  # Avance sur salaire (26/12/2026) : à accorder (gérant), à confirmer (employé), à décider (direction).
+                  _js("avance_salaire_barre.js"),
                   # Alerte du lundi : clients à relancer cette semaine, pour les responsables autres que Salma (11/12/2026).
                   _js("relance_lundi_barre.js"),
                   _js("liste_prix_documents_list.js"),  # liste des listes de prix : bouton vers l'assistant

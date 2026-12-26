@@ -623,6 +623,7 @@ def _depenses_caisse(d1, d2, noms_par_user):
     bancaire (seulement si la remarque porte « Traite N° … » du même montant, sinon
     c'est une part « pas payé » qui ne sort de rien) ; « Chq N° » -> Chèque ;
     « virement » -> Virement ; sinon carte."""
+    from customization_app.avance_salaire import accordee_par
     # UNE LIGNE PAR CRÉDIT de l'écriture — un paiement fractionné (espèces +
     # chèque) doit compter sa part espèces dans le solde théorique, pas le TTC.
     # Le découvert entre dans la lecture pour les TRAITES (16/09/2026) : la ligne
@@ -673,7 +674,8 @@ def _depenses_caisse(d1, d2, noms_par_user):
             description += " (part %s)" % mode.lower()
         if banque:
             description += " — " + banque
-        saisi_par = noms_par_user.get(r.owner, r.owner)
+        # Avance sur salaire : l'écriture naît quand l'employé confirme ; c'est celui qui l'a accordée qui l'a donnée.
+        saisi_par = accordee_par(remark) or noms_par_user.get(r.owner, r.owner)
         # « Payée de la caisse de : … » (24/11/2026) : la dépense compte dans la caisse du PAYEUR.
         payeur = _payeur_de_remarque(remark)
         lignes.append({
