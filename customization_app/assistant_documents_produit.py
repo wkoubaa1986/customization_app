@@ -94,10 +94,10 @@ def voir_media_fiche(code, media, taille=None, page=None, debut_texte=0):
     return ImagesMCP.paginer(infos, [(infos.get("source", media), image)], 0, 1)
 
 
-def dossier_redaction(code, debut=0):
+def dossier_redaction(code, debut=0, limite=50, commun=1):
     _api()
     from aquaworld_ia.documents_produit import redaction
-    return redaction.dossier_redaction(code, debut)
+    return redaction.dossier_redaction(code, debut, limite, commun)
 
 
 def documents_produit(code=None, dossier=None, validees=0, texte=None, groupe=None, format_fiche=None,
@@ -238,10 +238,16 @@ def _normaliser_contenu(v, contenu):
     return S.normaliser(contenu, json.loads(v.contexte_json))
 
 
-def apercu_fiche(document=None, code=None, contenu=None, modele="les_deux", debut=0, empreinte_attendue=None):
+def apercu_fiche(document=None, code=None, contenu=None, modele="les_deux", debut=0, empreinte_attendue=None, planche=None):
     _api()
     from aquaworld_ia.documents_produit import apercu
     from customization_app.mcp_fichiers import ImagesMCP
+    if planche is not None:
+        from aquaworld_ia.documents_produit import gamme_agent
+        if any(v is not None for v in (document, code, contenu, empreinte_attendue)) or debut or modele != "les_deux":
+            raise ValueError("Donnez la planche seule.")
+        infos, image = gamme_agent.planche(planche, _fichier_pdf)
+        return ImagesMCP.paginer(infos, [("Premières pages des fiches", image)], 0, 1)
     infos, pages, total = apercu.apercu_fiche(document, code, contenu, modele, debut, empreinte_attendue)
     return ImagesMCP.paginer(infos, pages, debut, total)
 
@@ -413,8 +419,13 @@ def lancer_document_produit(dossier, action, document=None, langue=None, article
                 dossier=dossier, action=action, applique=True)
 
 
-def suivre_documents_produit(dossiers):
+def suivre_documents_produit(dossiers, gamme=0):
     api = _api()
+    if type(gamme) is not int or gamme not in (0, 1):
+        raise ValueError("gamme doit valoir 0 ou 1.")
+    if gamme:
+        from aquaworld_ia.documents_produit import gamme_agent
+        return gamme_agent.suivi(_liste(dossiers, 1)[0])
     resultat = []
     for nom in _liste(dossiers, 50):
         etat = api.etat(nom)
@@ -606,6 +617,8 @@ OUTILS = {
         "debut_texte": ["integer", "Reprendre debut_texte_suivant sur la même page", {"minimum": 0}]}, False, ["code", "media"]),
     "dossier_redaction": ("Lire article, variantes, consignes, plan, présentation, dernières fiches, règles et schéma JSON, même avant création. Sans appel IA.", {
         "code": ["string", "Article simple, modèle ou variante"],
+        "limite": ["integer", "Nombre de variantes par paquet", {"minimum": 1, "maximum": 50}],
+        "commun": ["integer", "0 après le premier paquet pour omettre la partie commune", {"enum": [0, 1]}],
         "debut": ["integer", "Position dans les variantes, reprendre debut_suivant", {"minimum": 0}]}, False, ["code"]),
     "documents_produit": ("Lister les dossiers, ou lire la préparation et les versions avec dossier. Avec validees=1 ou un filtre de recherche, trouver des fiches validées à lire avec exemple=1.", {
         "code": ["string", "Article ou variante"], "dossier": ["string", "Identifiant Dossier Produit"],
@@ -629,6 +642,7 @@ OUTILS = {
         "code": ["string", "Article ou variante"], "valeurs": ["object", "format_fiche seul ou champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
     "gabarit_fiche_une_page": ("Lire les zones et mesures de la Fiche 1 page, les consignes de rédaction, les limites des champs, les éléments absents du PDF et les langues prises en charge.", {}, False, []),
     "apercu_fiche": ("Voir les vraies pages des deux modèles, sans écriture ni IA. Fournir document ou code + contenu. Lire compositions (pages, alerte, modele effectif et empreinte).", {
+        "planche": ["array", "Seule, premières pages des PDF enregistrés", {"items": {"type": "string"}, "minItems": 1, "maxItems": 12}],
         "document": ["string", "Version enregistrée, avec éventuel contenu de remplacement"],
         "code": ["string", "Article, modèle ou variante pour un contenu inédit"],
         "contenu": ["object", "Contenu complet selon dossier_redaction.schema"],
@@ -644,7 +658,7 @@ OUTILS = {
     "enregistrer_fiches": ("Rédiger soi-même la fiche française du produit (contenu) ou ses variantes (liste), sans IA du site. Aperçu par défaut. Suivre les PDF du lot par dossier.", {
         "code": ["string", "Article simple ou modèle"],
         "contenu": ["object", "Contenu complet selon dossier_redaction.schema"],
-        "variantes": ["array", "Par variante, code, precedente si correction et contenu complet ou specificites selon dossier_redaction.regles.variante",
+        "variantes": ["array", "Par variante, code, precedente si correction et contenu complet ou specificites selon dossier_redaction.regles.variante. Ou code et reprendre=1 pour le PDF manquant.",
                       {"items": {"type": "object"}, "minItems": 1, "maxItems": 50}],
         "justifications": ["array", "Par constat à lever, endroit, valeur, source et raison (textes). Dans chaque entrée pour les variantes.",
                             {"items": {"type": "object"}, "maxItems": 250}],
@@ -655,7 +669,9 @@ OUTILS = {
         "dossier": ["string", "Dossier Produit"], "action": ["string", "Action native"], "document": ["string", "Version pour traduction/pdf/validation"], "langue": ["string", "Langue cible pour traduction"], "articles": ["array", "Codes de variantes sélectionnées", {"items": {"type": "string"}}], "forcer": ["integer", "0 par défaut"], "appliquer": ["integer", "0 aperçu, 1 lancement"]}, True, ["dossier", "action"]),
     "generer_fiches_techniques": ("Créer les fiches de 1 à 20 articles ou variantes avec PDF et suivi. Vérifier dans l’aperçu mere.reecriture et mere.avertissement avant de lancer. Réécrire une mère corrigée exige forcer=1. La variante modèle reste protégée. Aucune validation ni publication automatique.", {
         "codes": ["array", "Sélection explicite des articles", {"items": {"type": "string"}, "minItems": 1, "maxItems": 20}], "generer_pdf": ["integer", "1 par défaut ; les variantes produisent toujours leurs PDF natifs"], "forcer": ["integer", "1 réécrit la mère et les variantes demandées même à jour, hors variante modèle"], "appliquer": ["integer", "0 aperçu, 1 lancer"]}, True, ["codes"]),
-    "suivre_documents_produit": ("Suivre jusqu’à 50 dossiers, état, progression, message, versions et liens PDF. Terminé ne signifie pas Validé. Après pdf ou valider, appeler lire_document_produit sur la version produite pour obtenir pages et alerte.", {"dossiers": ["array", "Identifiants Dossier Produit", {"items": {"type": "string"}, "minItems": 1, "maxItems": 50}]}, False, None),
+    "suivre_documents_produit": ("Suivre jusqu’à 50 dossiers, état, progression, message, versions et liens PDF. Terminé ne signifie pas Validé. Après pdf ou valider, appeler lire_document_produit sur la version produite pour obtenir pages et alerte.", {
+        "gamme": ["integer", "1 avec un seul dossier pour le suivi des variantes, les constats regroupés et les écarts", {"enum": [0, 1]}],
+        "dossiers": ["array", "Identifiants Dossier Produit", {"items": {"type": "string"}, "minItems": 1, "maxItems": 50}]}, False, ["dossiers"]),
 }
 
 INSTRUCTIONS = """Documents produit IA : articles_sans_fiche_technique donne le total et la liste paginée, avec critere fiche/pdf/validee. Une fiche parent ne compte pas pour ses variantes. Un PDF joint sans classement n'est pas une fiche identifiée. documents_produit lit la préparation et les versions ; preparer_dossier_produit crée/règle le dossier, dont consignes, sources et images. Les tables fournies remplacent les sélections : relire avant d'écrire. generer_fiches_techniques automatise une liste explicite de codes en arrière-plan ; réutilise les fiches à jour, laisse les résultats en brouillon. Suivre avec suivre_documents_produit jusqu'à Terminé ou Échec, rapporter aussi les échecs partiels. Les générations consomment le budget IA configuré. lire_document_produit/corriger_document_produit servent à la relecture. lancer_document_produit pilote aussi manuels, traductions, PDF et validation ; ne valider que sur demande, après les contrôles natifs. Ne pas confondre lancé, généré, PDF et validé."""
@@ -682,3 +698,11 @@ INSTRUCTIONS += """
 Choisir le format dans formats_fiche. Si nécessaire, préparer une création ou une révision dans enregistrer_format_fiche.
 Comparer les formats proches. Utiliser preparer_dossier_produit avec valeurs.format_fiche seul, relire les changements
 puis appliquer avec modifie_le pour un dossier existant. Vérifier format_applique et la conformité dans apercu_fiche."""
+
+INSTRUCTIONS += """
+En rédaction par l’agent, enregistrer_fiches prend le code parent et soit contenu complet, soit variantes.
+Lire les constats de l’aperçu. Citer des sources exactes (Article REF, S1 p.3, Consignes, Consignes variantes).
+Une justification exige une valeur relisible et une raison. Ne jamais fabriquer une consigne pour lever un constat.
+Lire le commun une fois, puis dossier_redaction avec limite et commun=0. Envoyer les paquets distincts en parallèle.
+Suivre avec suivre_documents_produit(gamme=1) et examiner reste et ecarts. Reprendre les PDF manquants seulement.
+Comparer les premières pages avec apercu_fiche(planche=…) puis relire chaque fiche entière."""

@@ -26,3 +26,35 @@ class TestFichesAgentMCP(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "hors copie"):
                 outils.enregistrer_fiches("M", {}, appliquer=1)
             enregistrer.assert_called_once()
+
+    def test_suivi_et_planche(self):
+        from aquaworld_ia.documents_produit import gamme_agent as gamme
+        with patch.object(gamme, "suivi", return_value={"reste": {}}) as suivi:
+            self.assertEqual(outils.suivre_documents_produit(["D"], gamme=1)["reste"], {})
+            suivi.assert_called_once_with("D")
+        with patch.object(gamme, "planche", return_value=({"planche": []}, b"\x89PNG\r\n\x1a\n")) as composer:
+            image = outils.apercu_fiche(planche=["F1", "F2"])
+            self.assertEqual(len(image.images), 1)
+            composer.assert_called_once_with(["F1", "F2"], outils._fichier_pdf)
+            with self.assertRaises(ValueError):
+                outils.apercu_fiche(document="F", planche=["F1"])
+
+    def test_suivi_pdf_local_ne_change_pas_les_copies(self):
+        import json
+        from unittest.mock import Mock
+        from customization_app.sessions_articles import catalogue as C
+
+        dt = "Document Produit"
+        meta = frappe._dict(fields=[frappe._dict(fieldname="titre", fieldtype="Data")])
+        doc = frappe._dict(doctype=dt, name="D", meta=meta, titre="Filtre")
+        db = Mock()
+        db.exists.return_value = True
+        with patch.object(C.plan, "DOCTYPES", (dt,)), patch.object(frappe, "db", db), \
+                patch.object(frappe, "get_meta", return_value=meta), patch.object(frappe, "as_json", json.dumps):
+            schema, avant = C.schema(), C.document(doc)
+            for k in C.SUIVI_PDF:
+                meta.fields.append(frappe._dict(fieldname=k, fieldtype="Data"))
+                doc[k] = "local"
+            self.assertEqual(C.schema(), schema)
+            self.assertEqual(C.document(doc), avant)
+            self.assertEqual(avant, {"name": "D", "titre": "Filtre"})

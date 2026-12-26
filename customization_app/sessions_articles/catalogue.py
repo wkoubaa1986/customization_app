@@ -10,6 +10,10 @@ PIECES = ("Item", "Document Produit", "Dossier Produit")
 SUIVI_DOSSIER = {"etat_traitement", "progression", "message_traitement", "token_traitement",
                  "debut_traitement", "utilisateur_traitement"}
 
+# La file des PDF de l’agent appartient au site. Ne pas la rejouer lors d’une publication
+# ou d’une annulation, ni invalider les signatures des copies ouvertes avant ces champs.
+SUIVI_PDF = {"pdf_agent_demande_par", "pdf_agent_erreur", "pdf_agent_pages"}
+
 FILE_FIELDS = {"file_name", "file_url", "is_private", "attached_to_doctype", "attached_to_name", "attached_to_field"}
 
 
@@ -25,6 +29,8 @@ def schema(avec_medias=True):
         fields = []
         links[dt] = {"fields": [], "tables": {}}
         for df in meta.fields:
+            if dt == "Document Produit" and df.fieldname in SUIVI_PDF:
+                continue
             if df.fieldtype == "Password" or df.get("is_virtual"):
                 continue
             if df.fieldtype in table_fields:
@@ -46,6 +52,8 @@ def schema(avec_medias=True):
 def document(doc):
     values = {"name": doc.name}
     for df in doc.meta.fields:
+        if doc.doctype == "Document Produit" and df.fieldname in SUIVI_PDF:
+            continue
         if doc.doctype == "Dossier Produit" and df.fieldname in SUIVI_DOSSIER:
             continue
         if doc.doctype == "File" and df.fieldname not in FILE_FIELDS:

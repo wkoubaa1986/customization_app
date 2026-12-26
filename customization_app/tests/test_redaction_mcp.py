@@ -35,7 +35,7 @@ class TestRedaction(unittest.TestCase):
         with patch("aquaworld_ia.documents_produit.redaction.dossier_redaction", return_value={"dossier": None}) as lire:
             r = self.appel("dossier_redaction", code="V")
             self.assertEqual(r["structuredContent"], {"environnement": "Source publiée", "resultat": {"dossier": None}})
-            lire.assert_called_once_with("V", 0)
+            lire.assert_called_once_with("V", 0, 50, 1)
 
     def test_media_page_source(self):
         with patch("aquaworld_ia.documents_produit.medias.voir", return_value=(
