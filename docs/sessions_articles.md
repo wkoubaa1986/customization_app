@@ -2,13 +2,36 @@
 
 Cette extension ajoute au MCP Articles un espace de travail isolé par session. Elle est **désactivée par défaut** : le connecteur existant conserve son fonctionnement tant que `articles_sessions.enabled` n'est pas activé.
 
+## Fiches techniques sur la source publiée
+
+Le réglage `articles_fiches_directes` dans `site_config.json` vaut zéro par défaut. Avec `articles_sessions.enabled`,
+le mettre à `1` sur le coordinateur et la source active uniquement les outils de fiche listés dans
+`sessions_articles/fiches.py`. Le serveur source vérifie à nouveau l’option, le catalogue, le compte actif,
+le rôle et les permissions natives. Ne jamais fournir `session` à ces outils, même pour la lecture.
+Le numéro de version des catalogues est 2.1.0 pour Articles avec sessions et 1.1.0 pour le combiné DEV.
+
+Les fiches exigent un article déjà publié. Avant écriture, le coordinateur examine les copies actives de la source,
+y compris celles d’autres comptes, ainsi que les annulations en revue. Une modification du dossier, d’une version,
+d’une pièce ou d’un article de la gamme bloque l’écriture directe. Terminer la revue citée ou retirer le changement avec accord.
+Après publication, relire le dossier. Les lots de variantes peuvent lire les mêmes articles ensemble sous verrou partagé.
+Une édition d’article publiée ensuite peut rendre une fiche obsolète. La relire et l’actualiser avant de la valider.
+
+Les copies ne reçoivent plus de nouvelles écritures de fiche lorsque l’option est active. Une fiche déjà préparée
+peut encore être retirée ou publiée après revue humaine. Les créations directes passent après les numéros DPR et DOC-P
+déjà utilisés par les copies. Le contrôle de schéma sait reconnaître la signature antérieure au lien `format_fiche`.
+Tout autre écart de schéma exige une vérification séparée. L’annulation contrôle les pièces et refuse de revenir
+sur un article ou dossier dont une fiche plus récente dépend depuis le reçu.
+
+Pour le parcours de rédaction et la [recette HTTP DEV](mcp_medias_documents_dev.md), voir le guide des documents.
+Les étapes ci-dessous restent applicables aux articles, prix, promotions, unités, garanties et photos d’article.
+
 ## Parcours utilisateur
 
 Pour une recherche, une fiche, un tarif, une photo ou toute autre lecture du catalogue, omettre `session`. L’outil consulte la **Source publiée** sous les droits de l’appelant, en transaction de lecture seule. Il ne crée aucune copie. Pour voir les changements en cours, fournir l’identifiant de la copie. Le champ `environnement` indique alors **Session AS-…**, y compris dans les métadonnées des PDF. Un identifiant invalide entraîne un refus.
 
 1. Avant toute ouverture, ChatGPT appelle `mes_sessions_articles`. Il continue dans la session ouverte du travail en cours. Si elle est en revue, il peut attendre la validation humaine ou la reprendre avec `reprendre_session_articles` pour la corriger. ChatGPT ouvre une copie avec `ouvrir_session_articles` uniquement pour une modification et en l’absence de session active. Rejouer la même clé `demande` retrouve la session initiale.
 2. Le worker crée une nouvelle base MariaDB et y importe les données métier et les fichiers du catalogue. L'état passe de `Preparation` à `Ouverte`. La date de copie et le nom de la source restent visibles.
-3. Les outils de modification exigent l'identifiant `session`, y compris pour un aperçu. Le renommage du code, les champs, tables, prix et promotions restent dans cette copie. Le lien « Ouvrir la copie ERPNext » donne accès au Desk avec les droits de l'utilisateur copiés depuis la source.
+3. Les modifications soumises à revue exigent l'identifiant `session`, y compris pour un aperçu. Le renommage du code, les champs, tables, prix et promotions restent dans cette copie. Le lien « Ouvrir la copie ERPNext » donne accès au Desk avec les droits de l'utilisateur copiés depuis la source.
 4. `preparer_revue_articles` fige les écritures. La page `/sessions-articles` affiche les changements avant/après et les renommages. La liste et l’état sont relus après une action, même refusée, au retour sur l’onglet et toutes les 15 secondes pendant le travail. La préparation et la publication sont suivies toutes les 6 secondes. La page conserve les cases en cours de modification si la revue est inchangée et revérifie l’état et l’empreinte avant de proposer la publication. Une carte MCP Apps fournit également l'état et les liens dans les hôtes compatibles.
 5. Un compte ERPNext humain avec le rôle `Validateur Sessions Articles` ou `System Manager` valide l’empreinte exacte du lot depuis la page de revue. Les comptes techniques ne peuvent pas approuver et le MCP ne propose aucun outil d’approbation. Après validation, seul un humain autorisé peut choisir **Abandonner** ou **Reprendre les modifications** sur cette page. La reprise annule la validation et rouvre la copie. Le MCP refuse ces deux actions, même avec une connexion ERPNext individuelle.
 6. `publier_session_articles` applique uniquement ce lot, par les méthodes natives ERPNext, sous l’identité du validateur et avec l’autorisation donnée pour ce lot. La base de production n'est jamais remplacée par la copie.
@@ -127,9 +150,9 @@ Le compte MCP Articles utilise le rôle `Assistant Articles`. Sur la source de p
 
 Une nouvelle copie reprend les droits de la source à sa création et conserve les PDF du champ `Manuel Article.pdf_source`. Les autres pièces du manuel ne sont copiées que si le catalogue les utilise aussi. Les copies déjà ouvertes gardent leurs propres droits et fichiers. En cas de refus, le MCP indique `PERMISSION_DENIED`, le nom de l’outil et le type de document quand Frappe permet de l’identifier sans divulguer de données privées.
 
-Dans une nouvelle copie, `ajouter_images_article` et `definir_image_principale` préparent les photos. `preparer_dossier_produit`, `generer_fiches_techniques`, `corriger_document_produit` et `lancer_document_produit` utilisent les droits et les validations du studio. Suivre le dossier avec `suivre_documents_produit`. La revue attend la fin des traitements et donne le nom et la taille des fichiers. Les opérations portent sur les versions, leurs tables et leurs pièces privées. `telecharger_document_produit` renvoie le PDF de la copie pour relecture. Le reçu permet de contrôler ses octets à l’annulation.
+Dans une nouvelle copie, `ajouter_images_article` et `definir_image_principale` préparent les photos. Lorsque le circuit direct est désactivé, `preparer_dossier_produit`, `generer_fiches_techniques`, `corriger_document_produit` et `lancer_document_produit` utilisent les droits et les validations du studio. Suivre le dossier avec `suivre_documents_produit`. La revue attend la fin des traitements et donne le nom et la taille des fichiers. Les opérations portent sur les versions, leurs tables et leurs pièces privées. `telecharger_document_produit` renvoie le PDF de la copie pour relecture. Le reçu permet de contrôler ses octets à l’annulation.
 
-Pour une génération IA autorisée, renseigner dans `articles_sessions` le nom DNS exact du fournisseur dans `document_ai_host` et le chemin absolu d’un fichier privé (0600) contenant uniquement la clé dédiée dans `document_ai_key_file`. Le worker sait appeler un fournisseur compatible OpenAI Chat Completions en HTTPS sur le port 443, au chemin `/v1/chat/completions`. La requête et chaque destination sont contrôlées dans le client du traitement. Seul le chemin de la clé est transmis à la copie. Le suivi de consommation natif s’effectue dans sa base. L’aperçu, la correction d’une version et la composition locale de son PDF fonctionnent sans fournisseur. La publication transfère les octets déjà relus et n’engage aucun nouvel appel IA.
+Pour une génération IA autorisée en copie (`ia_du_site=1` sur demande expresse uniquement), renseigner dans `articles_sessions` le nom DNS exact du fournisseur dans `document_ai_host` et le chemin absolu d’un fichier privé (0600) contenant uniquement la clé dédiée dans `document_ai_key_file`. Le worker sait appeler un fournisseur compatible OpenAI Chat Completions en HTTPS sur le port 443, au chemin `/v1/chat/completions`. La requête et chaque destination sont contrôlées dans le client du traitement. Seul le chemin de la clé est transmis à la copie. Le suivi de consommation natif s’effectue dans sa base. L’aperçu, la correction d’une version et la composition locale de son PDF fonctionnent sans fournisseur. La publication transfère les octets déjà relus et n’engage aucun nouvel appel IA.
 
 ### Rétention
 

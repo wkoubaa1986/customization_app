@@ -116,7 +116,7 @@ class TestMediasDocumentsDEV(unittest.TestCase):
     def test_permissions_refus_sans_contournement(self):
         frappe.set_user("Guest")
         for fn, kw in [(P.images_article, {"code": self.code}), (P.ajouter_images_article, {"code": self.code, "images": [self.image("red")], "appliquer": 1}),
-                       (F.articles_sans_fiche_technique, {}), (F.generer_fiches_techniques, {"codes": [self.code], "appliquer": 1})]:
+                       (F.articles_sans_fiche_technique, {}), (F.generer_fiches_techniques, {"ia_du_site": 1, "codes": [self.code], "appliquer": 1})]:
             with self.assertRaises(frappe.PermissionError):
                 fn(**kw)
 
@@ -144,17 +144,17 @@ class TestMediasDocumentsDEV(unittest.TestCase):
 
     def test_preparation_version_et_lot_reentrant(self):
         with patch.object(frappe, "enqueue") as queue:
-            prev = F.generer_fiches_techniques([self.code, self.autre])
+            prev = F.generer_fiches_techniques([self.code, self.autre], ia_du_site=1)
             self.assertFalse(prev["applique"])
             queue.assert_not_called()
             self.assertFalse(frappe.db.exists("Dossier Produit", {"article": self.code}))
-            r = F.generer_fiches_techniques([self.code, self.autre], appliquer=1)
+            r = F.generer_fiches_techniques([self.code, self.autre], ia_du_site=1, appliquer=1)
             self.assertEqual(queue.call_count, 2)
             for call in queue.call_args_list:
                 self.assertTrue(call.kwargs["enqueue_after_commit"])
                 self.assertEqual(call.kwargs["utilisateur"], self.user)
             noms = [t["dossier"] for t in r["travaux"]]
-            F.generer_fiches_techniques([self.code, self.autre], appliquer=1)
+            F.generer_fiches_techniques([self.code, self.autre], ia_du_site=1, appliquer=1)
             self.assertEqual(queue.call_count, 2)
             self.assertEqual(len(F.suivre_documents_produit(noms)["dossiers"]), 2)
         with self.assertRaises(frappe.ValidationError):
@@ -164,7 +164,7 @@ class TestMediasDocumentsDEV(unittest.TestCase):
         from aquaworld_ia.documents_produit import service as API, traitement as T, latex as L
         # Appel IA seulement simulé ; dossiers/versions/permissions et PDF LaTeX sont réels.
         with patch.object(frappe, "enqueue"):
-            r = F.generer_fiches_techniques([self.code], appliquer=1)["travaux"][0]
+            r = F.generer_fiches_techniques([self.code], ia_du_site=1, appliquer=1)["travaux"][0]
         def generer(d, genre, ctx):
             return {"titre": "Fiche technique de test", "resume": "Produit temporaire de recette DEV.", "points_a_verifier": []}
         with patch.object(frappe.db, "commit"), patch.object(T, "generer", side_effect=generer) as ia:
@@ -177,7 +177,7 @@ class TestMediasDocumentsDEV(unittest.TestCase):
             self.assertTrue(docs[0].pdf)
             ia.assert_called_once()
             with patch.object(frappe, "enqueue"):
-                r2 = F.generer_fiches_techniques([self.code], appliquer=1)["travaux"][0]
+                r2 = F.generer_fiches_techniques([self.code], ia_du_site=1, appliquer=1)["travaux"][0]
             F.executer_lot(r2["dossier"], r2["token"], [self.code], utilisateur=self.user)
             ia.assert_called_once()
             self.assertEqual(len(F._versions({"dossier": d.name})), 1)
@@ -204,7 +204,7 @@ class TestMediasDocumentsDEV(unittest.TestCase):
         # Ne pas déclencher d'analyse IA de cette photo pendant la recette de documents.
         from aquaworld_ia.documents_produit import observations as O
         with patch.object(frappe, "enqueue") as queue:
-            r = F.generer_fiches_techniques([parent, variante.name], appliquer=1)["travaux"]
+            r = F.generer_fiches_techniques([parent, variante.name], ia_du_site=1, appliquer=1)["travaux"]
             self.assertEqual(len(r), 1)
             queue.assert_called_once()
         def specificites(d, taches, *args):
@@ -221,7 +221,7 @@ class TestMediasDocumentsDEV(unittest.TestCase):
     def test_echec_pdf_conserve_version_et_etat_echec(self):
         from aquaworld_ia.documents_produit import service as API, traitement as T, latex as L
         with patch.object(frappe, "enqueue"):
-            r = F.generer_fiches_techniques([self.code], appliquer=1)["travaux"][0]
+            r = F.generer_fiches_techniques([self.code], ia_du_site=1, appliquer=1)["travaux"][0]
         rollback = frappe.db.rollback
         frappe.db.savepoint("recette_commit")
         with patch.object(frappe.db, "commit", side_effect=lambda: frappe.db.savepoint("recette_commit")), patch.object(frappe.db, "rollback", side_effect=lambda: rollback(save_point="recette_commit")), patch.object(T, "generer", return_value={"titre": "Fiche test", "resume": "Fixture", "points_a_verifier": []}), patch.object(L, "generer_pdf", side_effect=ValueError("PDF de test impossible")):
@@ -246,7 +246,7 @@ class TestMediasDocumentsDEV(unittest.TestCase):
         user = "mcp-doc-refus-" + self.suffix + "@example.invalid"
         frappe.get_doc({"doctype": "User", "email": user, "first_name": "Refus test", "send_welcome_email": 0}).insert()
         frappe.set_user(user)
-        for fn, kw in [(F.articles_sans_fiche_technique, {}), (F.generer_fiches_techniques, {"codes": [self.code]}), (P.images_article, {"code": self.code})]:
+        for fn, kw in [(F.articles_sans_fiche_technique, {}), (F.generer_fiches_techniques, {"ia_du_site": 1, "codes": [self.code]}), (P.images_article, {"code": self.code})]:
             with self.assertRaises(frappe.PermissionError):
                 fn(**kw)
 

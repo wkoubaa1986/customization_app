@@ -2,7 +2,58 @@
 
 Version du catalogue combiné lors de la recette de novembre : **0.8.1, 80 outils**, dont 12 ajoutés le 17 novembre.
 Développement et recette du 17 novembre 2026 sur `mysite.localhost` uniquement.
-Le catalogue du MCP principal et le serveur Articles séparé ne sont pas modifiés.
+Ces chiffres sont historiques. Le parcours du 26 décembre concerne Articles avec sessions et le combiné DEV.
+
+## Fiches sans session et sans IA du site
+
+Une fois le [circuit direct](sessions_articles.md) activé, omettre `session`. Seuls les articles publiés sont éligibles.
+Les consignes écrites par l’entreprise restent en lecture pour le rédacteur. Une photo d’article se modifie toujours
+dans une copie avec revue humaine. Le choix des illustrations de la fiche se fait dans le dossier.
+
+1. Lire `dossier_redaction(code)` et les variantes par pages. Voir images et pages sources avec `voir_media_fiche`.
+   Pour un exemple validé, appeler `documents_produit(validees=1)` puis `lire_document_produit(document, exemple=1)`.
+2. Choisir ou créer un [format](#formats-de-fiche), puis l’appliquer au dossier.
+3. Rédiger selon le schéma reçu. Comparer les modèles avec `apercu_fiche(code, contenu)` et vérifier chaque source.
+   Corriger les constats et les points. Relire le résultat de `enregistrer_fiches` avant `appliquer=1`.
+   Pour une correction, fournir le nom de la version relue dans `precedente`.
+4. Lire toutes les pages de `apercu_fiche(document, modele="actuel")`. Pour paginer, utiliser
+   `empreinte_attendue=empreinte_lot`. Pour valider, envoyer `valider_fiches(document, empreinte)` avec
+   l’empreinte de la composition actuelle. La validation est immédiate et concerne uniquement la dernière version
+   française. Toute modification des données ou des images impose une nouvelle vérification.
+5. Valider la mère avant les variantes. Envoyer les variantes par lots de 1 à 50, avec le code parent et les
+   `specificites` ou le `contenu` de chacune. Suivre `suivre_documents_produit(dossiers=[dossier], gamme=1)`.
+   Reprendre les échecs par code. Si seul le statut de la mère a changé ou si un PDF manque, envoyer
+   `{"code":"VARIANTE","reprendre":1}` dans `variantes`. Relire l’aperçu de chaque version obtenue et la valider.
+   La validation joint le PDF privé à la variante et laisse un commentaire daté avec le compte et l’empreinte.
+
+Aucune de ces étapes ne demande de budget IA. Seule une demande expresse pour l’IA du site autorise
+`ia_du_site=1` dans `generer_fiches_techniques` ou dans `lancer_document_produit` pour les actions payantes.
+Le circuit direct ne donne pas accès à la validation native de l’écran par `lancer_document_produit`.
+Le manuel est hors du circuit direct des fiches de cette version.
+
+### Recette HTTP locale pour la relecture
+
+Sur le DEV jetable, synchroniser les schémas des travaux 135 et 136, charger les formats de départ et vérifier
+les droits du **compte Articles** sur la source (dont lecture et création de Format Fiche). Le compte du combiné
+DEV est distinct. Utiliser le site local `mysite.localhost` comme coordinateur et source dans le même bench,
+avec le provisionnement des sessions opérationnel, le serveur local sur le port 8000, les workers et XeLaTeX.
+Prévoir un modèle de test publié, sans dossier, avec deux variantes actives et sans synchronisation externe.
+Le compte doit être libre d’autres sessions. Effectuer l’essai hors autres travaux IA pour comparer le Journal IA.
+
+Depuis `frappe-bench/sites`, remplacer MODELE par son code.
+
+```sh
+../env/bin/python -B ../apps/customization_app/customization_app/tests/check_fiches_directes_dev.py MODELE
+```
+
+Le script passe par le MCP Articles HTTP local pour chaque opération métier. Il vérifie le refus d’une génération
+sans accord, l’ordre, l’empreinte, la reprise partielle, les paquets concurrents, les PDF et une modification
+de l’article dans une copie ouverte. Il abandonne uniquement cette copie de test et conserve les fiches et PDF
+pour relecture. Le compteur du Journal IA doit rester identique. Pour rejouer, utiliser un autre modèle vierge.
+Pour une copie existante ayant déjà modifié le dossier du même modèle, ajouter
+`--ancienne-session IDENTIFIANT` à la commande. Ce mode contrôle uniquement le refus en indiquant
+la session concernée et laisse la copie ouverte. La publication et son annulation restent à vérifier
+séparément avec un validateur humain.
 
 ## Modèle vérifié dans la base DEV
 
@@ -27,11 +78,10 @@ comme données pour les variantes, même avec un modèle. Indiquer à quelles co
 Utiliser `consignes_variantes` pour compléter les règles sans modifier la mère.
 
 La lecture `documents_produit(dossier)` indique la cause de chaque actualisation, l’action et le recours à l’IA.
-Pour conserver une mère corrigée et actualiser les variantes déjà couvertes, utiliser
+En génération payante sur demande expresse uniquement, pour conserver une mère corrigée et actualiser les variantes déjà couvertes, utiliser
 `lancer_document_produit(action="variantes")`. Ne choisir `forcer=1` dans le lot complet qu’après accord explicite.
 
-Les nouveaux champs changent la signature du catalogue. Coordonner la migration avec les sessions ouvertes.
-Une ancienne copie restée sur un schéma différent ne peut pas publier sur la source migrée.
+La signature historique antérieure à `format_fiche` reste admise pour ce seul écart. Vérifier tout autre écart de schéma avant migration.
 
 Inventaire du 17 novembre : 1 245 articles dont 1 081 actifs ; 2 dossiers et une
 fiche technique française validée avec PDF. Le comptage MCP des actifs retourne
@@ -65,7 +115,7 @@ Exemple d'ajout sans changement de principale :
 {"code":"CODE-ARTICLE","images":[{"url":"https://exemple.fr/vue-avant.jpg"},{"fichier":"/files/vue-arriere.jpg"}],"appliquer":0}
 ```
 
-## Outils Documents produit IA
+## Outils historiques de Documents produit IA hors circuit direct
 
 | Outil | Usage |
 |---|---|
@@ -102,7 +152,7 @@ de dépense IA. Le MCP n'ajoute aucune tâche récurrente et ne publie pas de fi
 Exemple de lot :
 
 ```json
-{"codes":["CODE-PRODUIT","CODE-VARIANTE"],"generer_pdf":1,"appliquer":0}
+{"codes":["CODE-PRODUIT","CODE-VARIANTE"],"generer_pdf":1,"appliquer":0,"ia_du_site":1}
 ```
 
 Après contrôle de la sélection, `appliquer=1` lance les travaux. Utiliser les
@@ -240,5 +290,5 @@ ni la supprimer, ni choisir le format par défaut dans les Réglages.
   `apercu_fiche`. La lecture d’une version contrôle son propre format et son PDF enregistré.
 
 Le circuit de lecture reste disponible sur la source. Une copie Articles ne transporte pas la bibliothèque.
-L’écriture des formats par le connecteur dépend du routage direct des fiches du travail n° 137.
+L’écriture des formats par le connecteur exige le circuit direct des fiches.
 Ne jamais classer une écriture comme lecture pour la faire passer dans le connecteur.

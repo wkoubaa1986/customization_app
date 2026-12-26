@@ -130,7 +130,7 @@ def verifier(session, job, cibles, appels):
         return validee
 
     def lot(codes, forcer=0):
-        travail, = outil("generer_fiches_techniques", codes=codes, forcer=forcer, appliquer=1)["travaux"]
+        travail, = outil("generer_fiches_techniques", ia_du_site=1, codes=codes, forcer=forcer, appliquer=1)["travaux"]
         terminer(travail["token"])
 
     lot([PARENT, EXEMPLE], forcer=1)
@@ -178,10 +178,10 @@ def verifier(session, job, cibles, appels):
 
     regler(consignes="Réécriture de la mère à confirmer.")
     avant = appels.copy()
-    apercu, = outil("generer_fiches_techniques", codes=cibles)["travaux"]
+    apercu, = outil("generer_fiches_techniques", ia_du_site=1, codes=cibles)["travaux"]
     assert apercu["mere"]["forcer_requis"] and "forcer=1" in apercu["mere"]["avertissement"]
     requete = dict(method="tools/call", params=dict(name="generer_fiches_techniques",
-                   arguments=dict(session=session, codes=cibles, appliquer=1)))
+                   arguments=dict(session=session, codes=cibles, appliquer=1, ia_du_site=1)))
     refus = mcp.M.traiter(requete, mcp._appeler, mcp.CATALOGUE)["result"]
     assert refus["isError"] and "forcer=1" in refus["structuredContent"]["message"]
     assert appels == avant and derniere()["name"] == mere["name"]

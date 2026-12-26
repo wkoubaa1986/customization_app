@@ -170,7 +170,7 @@ def preparer(session, code, job):
         assert ligne["etat_traitement"] == etat, ligne["message_traitement"]
         return ligne["documents"]
 
-    lot = dict(codes=[code], generer_pdf=1, forcer=1)
+    lot = dict(codes=[code], generer_pdf=1, forcer=1, ia_du_site=1)
     assert not outil("generer_fiches_techniques", **lot)["applique"]
     travail, = outil("generer_fiches_techniques", appliquer=1, **lot)["travaux"]
     assert travail["dossier"] == dossier and travail["etat"] == "En attente"
@@ -182,7 +182,7 @@ def preparer(session, code, job):
 
     document = None
     for action in ("fiche", "pdf", "valider"):
-        args = dict(dossier=dossier, action=action, document=document)
+        args = dict(dossier=dossier, action=action, document=document, ia_du_site=int(action == "fiche"))
         assert not outil("lancer_document_produit", **args)["applique"]
         lancement = outil("lancer_document_produit", appliquer=1, **args)
         suivi("En attente")
