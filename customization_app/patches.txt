@@ -310,3 +310,5 @@ customization_app.patches.validateur_sessions_articles
 customization_app.patches.validateurs_sessions_articles_23_12
 # Jamel responsable B2B : il voit l'onglet « Clients Pro » (décision du 24/12/2026).
 customization_app.patches.responsable_b2b_jamel_24_12
+# Avances de décembre 2026 (Badis, Mohamed Amine) saisies en Dépenses non déclarées, reprises en avances (26/12/2026).
+customization_app.patches.avances_salaire_decembre_2026

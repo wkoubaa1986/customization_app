@@ -279,7 +279,8 @@ def _recalculer(employe, mois, enlever=0.0):
 @frappe.whitelist(methods=["POST"])
 def decider(name, decision=None, mois=None, remplace_manuel=0) -> dict:
     """`decision` : « Sur la fiche » (avec `mois`), « Hors fiche », ou vide pour remettre en attente.
-    `remplace_manuel` : l'avance déjà saisie à la main sur la fiche (✏️) est la même, ne pas la compter deux fois."""
+    `remplace_manuel` : l'avance déjà saisie à la main sur la fiche (✏️) est la même, ne pas la compter deux fois ;
+    c'est aussi le seul cas où une fiche déjà VALIDÉE est acceptée (elle ne change pas, l'avance est soldée)."""
     from customization_app import caisse_depenses as CD
     from customization_app.paie import libelle_mois
     _exiger_decideur()
@@ -287,11 +288,12 @@ def decider(name, decision=None, mois=None, remplace_manuel=0) -> dict:
         frappe.throw(_("Décision inconnue."))
     doc = _lire(name, RECUE)
     avant, mois_avant = _defaire_decision(doc)
-    montant = flt(doc.montant, 3)
+    montant, validee = flt(doc.montant, 3), None
     premier = getdate(get_first_day(getdate(mois or nowdate()))) if decision == SUR_FICHE else None
     if premier:
         fiche = _fiche_du(doc.employe, premier)
-        if fiche and fiche.docstatus == 1:
+        validee = fiche.name if fiche and fiche.docstatus == 1 else None
+        if validee and not (cint(remplace_manuel) and part_manuelle(*_avance_de_la_fiche(validee)) >= montant - 0.0005):
             frappe.throw(_("La fiche de {0} est déjà validée : choisissez le mois suivant, ou annulez-la d’abord.").format(
                 libelle_mois(premier)))
     doc.update({"decision": decision or "", "mois": premier, "decide_par": frappe.session.user if decision else None,
@@ -305,7 +307,11 @@ def decider(name, decision=None, mois=None, remplace_manuel=0) -> dict:
     if avant == SUR_FICHE and mois_avant and getdate(mois_avant) != premier:
         _recalculer(doc.employe, getdate(mois_avant))
     net = None
-    if premier:
+    if validee:
+        slip = frappe.get_doc("Salary Slip", validee)
+        slip.db_set("custom_avances_decidees", flt(flt(slip.custom_avances_decidees) + montant, 3), update_modified=False)
+        fiche_validee(slip)
+    elif premier:
         net = _recalculer(doc.employe, premier, montant if cint(remplace_manuel) else 0.0)
         if net is not None and net < 0:
             frappe.throw(_("L’avance dépasse le net de {0} : choisissez un autre mois, ou hors fiche.").format(libelle_mois(premier)))
@@ -483,7 +489,7 @@ def pour_controle(premier, fin) -> dict:
         fiche = _fiche_du(a.employe, premier)
         a["net"] = flt(frappe.db.get_value("Salary Slip", fiche.name, "net_pay"), 3) if fiche else None
         a["fiche_validee"] = bool(fiche and fiche.docstatus)
-        a["manuel"] = part_manuelle(*_avance_de_la_fiche(fiche.name)) if fiche and not fiche.docstatus else 0.0
+        a["manuel"] = part_manuelle(*_avance_de_la_fiche(fiche.name)) if fiche else 0.0
         a["en_cours"] = flt(sum(flt(b.montant) for b in lignes if b.employe == a.employe and b.statut == RECUE and not b.decision
                                 and b.name != a.name), 3)
         a["user"] = _user_de(a.employe)

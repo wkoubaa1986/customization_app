@@ -244,7 +244,8 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
             const a = this.avance(name);
             const [an, mo] = this.c.mois.split("-").map(Number);
             const suivant = mo === 12 ? `${an + 1}-01-01` : `${an}-${String(mo + 1).padStart(2, "0")}-01`;
-            const mois = (a.fiche_validee ? [] : [this.c.mois]).concat([suivant]);
+            // Une fiche validée ne change plus : elle n'est proposée que si l'avance y est déjà, saisie à la main.
+            const mois = (a.fiche_validee && a.manuel < a.montant ? [] : [this.c.mois]).concat([suivant]);
             const d = new frappe.ui.Dialog({
                 title: __("{0} : {1} DT sur la fiche de paie", [a.nom_employe, dt(a.montant)]),
                 fields: [
