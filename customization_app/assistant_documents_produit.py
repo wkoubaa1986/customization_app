@@ -86,6 +86,12 @@ def articles_sans_fiche_technique(texte=None, groupe=None, nature="tous", langue
             "definition": "Documents produit IA accessibles, de type Fiche technique, dans la langue choisie. Une variante exige sa propre fiche. Les services et ensembles sont inclus sauf filtre de nature/groupe. Un PDF joint non classé est signalé séparément."}
 
 
+def dossier_redaction(code, debut=0):
+    _api()
+    from aquaworld_ia.documents_produit import redaction
+    return redaction.dossier_redaction(code, debut)
+
+
 def documents_produit(code=None, dossier=None):
     api = _api()
     if dossier:
@@ -518,6 +524,9 @@ OUTILS = {
         "sha256_attendu": ["string", "Empreinte du premier morceau ; protège contre un PDF régénéré pendant le transfert"]}, False, ["document"]),
     "articles_sans_fiche_technique": ("Compter et lister les articles sans fiche technique Documents produit IA. Total exact du périmètre accessible, pagination ; une variante exige sa propre fiche. Les PDF joints non classés sont signalés séparément.", {
         "texte": ["string", "Code ou nom"], "groupe": ["string", "Groupe et descendants"], "nature": ["string", "tous, simples, modeles ou variantes"], "langue": ["string", "fr par défaut"], "critere": ["string", "fiche (toute version), pdf ou validee (validée avec PDF)"], "inclure_desactives": ["integer", "0 par défaut"], "limite": ["integer", "1 à 100"], "debut": ["integer", "Position initiale"]}, False, []),
+    "dossier_redaction": ("Lire article, variantes, consignes, plan, présentation, dernières fiches, règles et schéma JSON, même avant création. Sans appel IA.", {
+        "code": ["string", "Article simple, modèle ou variante"],
+        "debut": ["integer", "Position dans les variantes, reprendre debut_suivant", {"minimum": 0}]}, False, ["code"]),
     "documents_produit": ("Lister les dossiers/documents d'un article ; avec dossier, lire sa préparation, ses photos et ses coûts. Pour chaque version à actualiser, consulter raison_actualisation, actualisation et appel_ia.", {"code": ["string", "Article ou variante"], "dossier": ["string", "Identifiant Dossier Produit"]}, False, []),
     "preparer_dossier_produit": (CHOIX_FICHE + " mises_en_page remplace toute la présentation, manuel compris. Ne pas le combiner avec modele_fiche. plans impose les rubriques, consignes guide la mère et le manuel. Les variantes reçoivent les consignes figées dans la mère et le complément consignes_variantes. Les chiffres des deux champs comptent même avec modèle. Choisir dans variante_modele l’identifiant exact d’une fiche française validée du dossier pour guider la forme, titre et légendes compris. Aperçu par défaut. Les tables fournies remplacent leur sélection. Fournir modifie_le pour modifier un dossier existant.", {
         "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
@@ -546,3 +555,5 @@ Une correction de variante reste locale. Pour guider les autres, faire valider s
 Lire raison_actualisation, actualisation et appel_ia dans documents_produit. Avant un lot, demander l’aperçu et signaler toute réécriture de la mère et le risque pour ses corrections. Avec forcer=1, la mère et les variantes demandées hors modèle sont réécrites même à jour. Obtenir l’accord explicite de l’utilisateur. Pour conserver une mère qui couvre les variantes, lancer_document_produit avec action=variantes actualise ces fiches seules."""
 
 INSTRUCTIONS += """ Pour fournir le PDF, appeler telecharger_document_produit avec l'identifiant exact de la version choisie. Le mode fichier fournit les octets en ressource MCP application/pdf, pas un lien public. Présenter le fichier joint si le client le permet ; ne pas présenter l'URI aquaworld:// comme un lien de téléchargement web. Sinon utiliser mode=base64, décoder chaque morceau dans l'ordre des offsets, transmettre sha256_attendu aux appels suivants et vérifier l'empreinte du fichier assemblé avant de le joindre via les capacités du client. Ne jamais afficher le base64 dans la conversation ni prétendre qu'un fichier est joint si le client ne le permet pas. Indiquer le statut réel : un PDF de brouillon n'est pas une fiche validée. Le téléchargement ne génère, ne valide et ne publie aucun document."""
+
+INSTRUCTIONS += "\nPour préparer soi-même une fiche sans IA du site, partir de dossier_redaction et parcourir toutes les pages de variantes."
