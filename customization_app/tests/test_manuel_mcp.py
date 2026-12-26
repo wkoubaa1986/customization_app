@@ -110,8 +110,14 @@ class TestManuelMCP(unittest.TestCase):
         Image.new("RGB", (36, 36), "blue").save(photo, format="PNG")
         dossier = Path(self.enterContext(tempfile.TemporaryDirectory()))
 
+        def octets(url):
+            if url.startswith("/private/files/"):
+                return (dossier / url.split("/")[-1]).read_bytes()
+            return fichier if url.endswith("pdf") else photo.getvalue()
+
         def piece(url):
             return frappe._dict(file_url=url, file_name=url.split("/")[-1], content_hash="test",
+                                get_content=lambda: octets(url),
                                 is_private=1, get_full_path=lambda: str(dossier / url.split("/")[-1]))
 
         def enregistrer(nom, octets, *a, **k):
@@ -133,7 +139,7 @@ class TestManuelMCP(unittest.TestCase):
 
         for module, nom, valeur in (
             (C, "produit_ici", lambda url: False),          # le PDF fournisseur n'est pas une fiche composée ici
-            (C, "fichier_lisible", piece), (C, "octets", lambda url: fichier if url.endswith("pdf") else photo.getvalue()),
+            (C, "fichier_lisible", piece), (C, "octets", octets),
             (F, "_fichier_pdf", lambda doc, url: piece(url)), (latex, "save_file", enregistrer),
             (formats, "lire", Mock(return_value=fmt)), (formats, "dernier", Mock(return_value=fmt)),
             (formats, "catalogue", Mock(return_value=[fmt])), (frappe, "get_list", recherche),
