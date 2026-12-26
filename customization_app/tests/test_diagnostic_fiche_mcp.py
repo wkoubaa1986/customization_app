@@ -96,3 +96,16 @@ class TestDiagnosticMCP(unittest.TestCase):
                         self.assertFalse(set(schema["required"]) - args.keys() - set(appel.get("a_completer", [])))
                         if "appliquer" in args:
                             self.assertEqual(args["appliquer"], 0)
+
+    def test_preuve_de_tension_et_reference_ne_justifiant_pas_un_chiffre(self):
+        reference = "AP-M-AJ-8-MAUA-SM"
+        self.articles["M"].item_name = "Alimentation AC220V IP65, article " + reference
+        self.articles[reference] = frappe._dict(self.articles["V"], name=reference)
+        self.d.variantes[0].article = reference
+        c = dict(titre="Filtre", sections=[dict(titre="Alimentation", source="Article M",
+            texte="220 V et IP68. Article " + reference + " avec 8 étages.")])
+        r = self.outil("enregistrer_fiches", code="M", contenu=c, appliquer=1)
+        bilan = self.outil("diagnostiquer_fiche", document=r["document"])
+        for diagnostic in (r, bilan):
+            self.assertEqual([(p["code"], p["valeur"]) for p in diagnostic["constats"]],
+                             [("nombre_absent", "68"), ("nombre_absent", "8")])

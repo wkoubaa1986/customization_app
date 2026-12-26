@@ -53,6 +53,8 @@ Les brouillons restent enregistrables. En cas de blocage, `message_controles` ou
 résume les nombres par code et renvoie à `diagnostiquer_fiche`. Corriger les points et les blocages,
 signaler les avertissements, puis vérifier l’aperçu final comme à l’étape 4.
 Pour les décomptes de gamme et les bornes calculées des attributs, citer `Calcul ERPNext` sur la ligne.
+Les identifiants connus du dossier sont écartés des valeurs et des preuves. Les chiffres des autres termes
+restent contrôlés, y compris dans `IP65`. Une preuve portant `AC220V` peut justifier « 220 V ».
 Sur le circuit direct uniquement, présenter chaque ligne et sa valeur à la personne. Ne jamais confirmer
 de sa propre initiative ou pour passer un contrôle. Un accord général vaut pour les seules lignes montrées.
 Après réponse explicite, appeler `confirmer_fiche(document, confirmations, appliquer=0)` sur le dernier
