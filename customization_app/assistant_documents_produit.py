@@ -210,6 +210,14 @@ def _normaliser_contenu(v, contenu):
     return S.normaliser(contenu, json.loads(v.contexte_json))
 
 
+def apercu_fiche(document=None, code=None, contenu=None, modele="les_deux", debut=0, empreinte_attendue=None):
+    _api()
+    from aquaworld_ia.documents_produit import apercu
+    from customization_app.mcp_fichiers import ImagesMCP
+    infos, pages, total = apercu.apercu_fiche(document, code, contenu, modele, debut, empreinte_attendue)
+    return ImagesMCP.paginer(infos, pages, debut, total)
+
+
 def essayer_fiche_une_page(document, contenu=None):
     api = _api()
     from aquaworld_ia.documents_produit import mise_en_page as M, une_page as UP
@@ -545,6 +553,13 @@ OUTILS = {
     "preparer_dossier_produit": (CHOIX_FICHE + " mises_en_page remplace toute la présentation, manuel compris. Ne pas le combiner avec modele_fiche. plans impose les rubriques, consignes guide la mère et le manuel. Les variantes reçoivent les consignes figées dans la mère et le complément consignes_variantes. Les chiffres des deux champs comptent même avec modèle. Choisir dans variante_modele l’identifiant exact d’une fiche française validée du dossier pour guider la forme, titre et légendes compris. Aperçu par défaut. Les tables fournies remplacent leur sélection. Fournir modifie_le pour modifier un dossier existant.", {
         "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
     "gabarit_fiche_une_page": ("Lire les zones et mesures de la Fiche 1 page, les consignes de rédaction, les limites des champs, les éléments absents du PDF et les langues prises en charge.", {}, False, []),
+    "apercu_fiche": ("Voir les vraies pages des deux modèles, sans écriture ni IA. Fournir document ou code + contenu. Lire compositions (pages, alerte, modele effectif et empreinte).", {
+        "document": ["string", "Version enregistrée, avec éventuel contenu de remplacement"],
+        "code": ["string", "Article, modèle ou variante pour un contenu inédit"],
+        "contenu": ["object", "Contenu complet selon dossier_redaction.schema"],
+        "modele": ["string", "les_deux par défaut", {"enum": ["les_deux", "detaillee", "une_page", "actuel"]}],
+        "debut": ["integer", "Reprendre debut_suivant", {"minimum": 0}],
+        "empreinte_attendue": ["string", "Reprendre empreinte_lot pour les pages suivantes"]}, False, []),
     "essayer_fiche_une_page": ('Essayer la Fiche 1 page en mémoire avec la présentation actuelle du dossier, même si le modèle détaillé est sélectionné. Aucun enregistrement ni appel IA. Renvoie pages, alerte et modele effectif ("une_page" ou "" si la langue impose la fiche détaillée). Raccourcir et réessayer avant corriger_document_produit.', {
         "document": ["string", "Identifiant exact d’une version de fiche technique"],
         "contenu": ["object", "Contenu complet à essayer, issu de lire_document_produit. Omettre pour composer la version enregistrée."]}, False, ["document"]),
@@ -573,3 +588,5 @@ INSTRUCTIONS += """ Pour fournir le PDF, appeler telecharger_document_produit av
 INSTRUCTIONS += "\nPour préparer soi-même une fiche sans IA du site, partir de dossier_redaction et parcourir toutes les pages de variantes."
 
 INSTRUCTIONS += " Consulter les photos et sources avec voir_media_fiche. Lire les scans sur l’image et citer la référence source exacte."
+
+INSTRUCTIONS += " Comparer les deux présentations avec apercu_fiche. Suivre debut_suivant avec empreinte_attendue=empreinte_lot. Vérifier les alertes et le modèle effectif (chaîne vide pour la fiche détaillée)."

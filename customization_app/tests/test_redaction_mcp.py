@@ -43,3 +43,18 @@ class TestRedaction(unittest.TestCase):
             r = self.appel("voir_media_fiche", code="V", media="S1", page=3)
             self.assertEqual(r["structuredContent"]["images"], ["S1 p.3"])
             self.assertEqual(r["content"][1]["type"], "image")
+
+    def test_apercu_traverse_les_deux_processus(self):
+        image = b"\x89PNG\r\n\x1a\n"
+        doc = frappe._dict(name="S", etat="Ouverte")
+        with patch("aquaworld_ia.documents_produit.apercu.apercu_fiche",
+                   return_value=({"empreinte": "vue"}, [("Fiche p.1", image)], 1)), \
+                patch.object(mcp.T, "load", return_value=doc), patch.object(mcp.T, "call_worker") as worker_session, \
+                patch.object(frappe, "conf", frappe._dict(articles_session_medias=True, articles_session_id="S")):
+            source = self.appel("apercu_fiche", document="F")
+            self.assertEqual(source["structuredContent"]["environnement"], "Source publiée")
+            worker_session.side_effect = lambda doc, op, **args: self.source(op, session=doc.name, **args)
+            with patch.object(sandbox, "active", return_value=True), patch.object(sandbox, "isolate_http"), patch.object(sandbox, "lock"):
+                copie = self.appel("apercu_fiche", document="F", session="S")
+            self.assertEqual(copie["structuredContent"]["environnement"], "Session S")
+            self.assertEqual(copie["content"][1], source["content"][1])
