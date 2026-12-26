@@ -121,6 +121,7 @@ et à un administrateur. Elle attribue `Assistant Articles` et le rôle dédié
 
 - Item : lecture et écriture au niveau 0, sans création ni suppression.
 - Brand : lecture seule.
+- Format Fiche en lecture et création uniquement.
 - Dossier Produit et Document Produit : lecture, création, écriture, sans suppression.
 
 Les droits File préexistants sont conservés. Ces permissions donnent également
@@ -223,3 +224,21 @@ blocs `image` PNG ou JPEG dans l’ordre des légendes `images`. Il conserve ces
 sur la source publiée et dans la copie. Le budget de 7 Mio comprend le base64 et
 le résumé. Tant que `debut_suivant` est renseigné, reprendre les mêmes arguments
 avec cette valeur dans `debut` (première image à zéro).
+
+## Formats de fiche
+
+Après migration DEV, refaire la configuration DEV des médias pour ajouter la lecture et la création de
+`Format Fiche`. Chaque révision est une insertion. Le compte ne peut ni modifier une version en place,
+ni la supprimer, ni choisir le format par défaut dans les Réglages.
+
+- `formats_fiche` liste les dernières versions actives. Donner `identifiant` pour une révision précise,
+  puis `anciennes_versions=1` pour retrouver les fiches à revoir. Suivre `debut_suivant`.
+- `enregistrer_format_fiche` prépare un format neuf ou dérivé de `document` validé. Pour le modifier, passer
+  `precedente` et les nouvelles valeurs. Comparer les voisins signalés avant `appliquer=1`.
+- `preparer_dossier_produit` accepte `valeurs.format_fiche` seul. Relire le détail, puis reprendre `modifie_le`
+  avec `appliquer=1`. Contrôler `dossier_redaction.format_applique` et la conformité de chaque composition dans
+  `apercu_fiche`. La lecture d’une version contrôle son propre format et son PDF enregistré.
+
+Le circuit de lecture reste disponible sur la source. Une copie Articles ne transporte pas la bibliothèque.
+L’écriture des formats par le connecteur dépend du routage direct des fiches du travail n° 137.
+Ne jamais classer une écriture comme lecture pour la faire passer dans le connecteur.

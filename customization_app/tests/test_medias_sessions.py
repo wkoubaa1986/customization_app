@@ -38,6 +38,8 @@ class MediasSessions(unittest.TestCase):
         def liste(dt, **options):
             self.assertIn("read", DROITS[dt])
             lus.add(dt)
+            if dt == "Format Fiche":
+                return [frappe._dict(name="Test · v1", nom="Test", actif=1)]
             if dt == "Manuel Article":
                 self.assertEqual(options["filters"], {"article": ["in", ["A"]]})
                 return [frappe._dict(article="A", titre=t, pdf_source="/private/files/" + t + ".pdf")
@@ -52,7 +54,8 @@ class MediasSessions(unittest.TestCase):
                 patch.object(api.C, "lien_woocommerce", return_value={}), patch.object(couts, "bilan", return_value={}), \
                 patch.object(api.C, "fichier_lisible", side_effect=[True, frappe.PermissionError()]) as verifier:
             resultat = medias.appeler("documents_produit", {"dossier": "D"})
-        self.assertEqual(lus, {"Item", "Document Produit", "Manuel Article", "Letter Head", "Brand"})
+        self.assertEqual(lus, {"Item", "Document Produit", "Manuel Article", "Letter Head", "Brand", "Format Fiche"})
+        self.assertEqual(resultat["formats"][0]["id"], "Test · v1")
         self.assertEqual(verifier.call_count, 2)
         self.assertEqual([s["nom"] for s in resultat["sources_disponibles"]], ["lisible"])
         self.assertFalse(resultat["peut_creer_entete"] or resultat["peut_creer_marque"])

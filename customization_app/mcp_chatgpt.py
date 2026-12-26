@@ -65,7 +65,7 @@ def diagnostic(exc, action):
     indication = getattr(frappe.local, "flags", {}).get("error_message")
     if indication:
         modele = frappe._("No permission for {0}")
-        for dt in ("Manuel Article", "Letter Head", "Dossier Produit", "Document Produit", "Item", "Brand", "File"):
+        for dt in ("Manuel Article", "Letter Head", "Dossier Produit", "Document Produit", "Format Fiche", "Item", "Brand", "File"):
             if indication == modele.format(frappe._(dt)):
                 cible = f" sur « {dt} »"
                 break

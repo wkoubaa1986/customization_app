@@ -113,6 +113,23 @@ def documents_produit(code=None, dossier=None, validees=0, texte=None, groupe=No
     return {"dossiers": api.lister(article=code)}
 
 
+DESSIN = "Un format règle un modèle existant. Un nouveau dessin de page nécessite du code."
+
+
+def formats_fiche(identifiant=None, anciennes_versions=0, inactifs=0, debut=0):
+    _api()
+    from aquaworld_ia.documents_produit import formats
+    return dict(formats.consulter(identifiant, anciennes_versions, inactifs, debut), dessin=DESSIN)
+
+
+def enregistrer_format_fiche(valeurs, precedente=None, document=None, appliquer=0, distinct_de=None):
+    _api()
+    from aquaworld_ia.documents_produit import formats
+    if appliquer and frappe.conf.get("articles_session_id"):
+        raise ValueError("Un format ne se publie pas depuis une copie Articles. Utilisez le circuit direct des fiches.")
+    return dict(formats.enregistrer(valeurs, precedente, document, appliquer, distinct_de), dessin=DESSIN)
+
+
 CHAMPS_DOSSIER = {"consignes", "consignes_variantes", "variante_modele", "entete", "marque_document", "logo_marque_avec_entete", "connaissances_generales",
                   "categories_caracteristiques", "mises_en_page", "modele_fiche", "plans", "variantes", "sources", "images"}
 
@@ -122,6 +139,11 @@ def preparer_dossier_produit(code, valeurs=None, appliquer=0, modifie_le=None):
     from aquaworld_ia.documents_produit import contexte as C, mise_en_page as M
     a = C.article_lisible(code)
     valeurs = frappe.parse_json(valeurs) if isinstance(valeurs, str) else (valeurs or {})
+    if isinstance(valeurs, dict) and "format_fiche" in valeurs:
+        from aquaworld_ia.documents_produit import formats
+        if len(valeurs) != 1:
+            raise ValueError("Appliquer format_fiche seul, puis régler les autres champs séparément.")
+        return dict(formats.appliquer_au_code(code, valeurs["format_fiche"], appliquer, modifie_le), dessin=DESSIN)
     if not isinstance(valeurs, dict) or set(valeurs) - CHAMPS_DOSSIER:
         frappe.throw("Champs de dossier autorisés : " + ", ".join(sorted(CHAMPS_DOSSIER)))
     if appliquer not in (0, 1):
@@ -252,8 +274,17 @@ def lire_document_produit(document, exemple=0):
         return redaction.exemple(document)
     resultat = api.lire_document(document)
     doc = resultat["doc"]
+
+    def avec_pages(pages, alerte):
+        ref = resultat.get("contexte", {}).get("format_fiche")
+        if ref:
+            from aquaworld_ia.documents_produit import formats
+            resultat["conformite"] = formats.conformite(formats.lire(ref["id"]), resultat["contenu"],
+                                                        resultat["contexte"], pages, doc["langue"], doc.get("rtl"))
+        return dict(resultat, pages=pages, alerte=alerte)
+
     if not doc.get("pdf"):
-        return dict(resultat, pages=None, alerte="")
+        return avec_pages(None, "")
 
     import pymupdf
     from aquaworld_ia.documents_produit import une_page as UP
@@ -266,9 +297,9 @@ def lire_document_produit(document, exemple=0):
                 raise ValueError("PDF illisible")
             pages = len(pdf)
     except (frappe.PermissionError, frappe.ValidationError, frappe.DoesNotExistError, OSError, ValueError, RuntimeError):
-        return dict(resultat, pages=None, alerte="PDF absent, inaccessible ou illisible. Nombre de pages inconnu.")
+        return avec_pages(None, "PDF absent, inaccessible ou illisible. Nombre de pages inconnu.")
     alerte = UP.alerte(resultat["contexte"].get("mise_en_page"), doc["langue"], doc.get("rtl"), pages)
-    return dict(resultat, pages=pages, alerte=alerte)
+    return avec_pages(pages, alerte)
 
 
 def _fichier_pdf(document, url):
@@ -568,8 +599,19 @@ OUTILS = {
         "format_fiche": ["string", "Modèle effectif", {"enum": ["detaillee", "une_page"]}],
         "debut": ["integer", "Reprendre debut_suivant", {"minimum": 0}],
         "limite": ["integer", "20 par défaut", {"minimum": 1, "maximum": 50}]}, False, []),
-    "preparer_dossier_produit": (CHOIX_FICHE + " mises_en_page remplace toute la présentation, manuel compris. Ne pas le combiner avec modele_fiche. plans impose les rubriques, consignes guide la mère et le manuel. Les variantes reçoivent les consignes figées dans la mère et le complément consignes_variantes. Les chiffres des deux champs comptent même avec modèle. Choisir dans variante_modele l’identifiant exact d’une fiche française validée du dossier pour guider la forme, titre et légendes compris. Aperçu par défaut. Les tables fournies remplacent leur sélection. Fournir modifie_le pour modifier un dossier existant.", {
-        "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
+    "formats_fiche": ("Lister les formats de fiche ou lire une version. Avec identifiant et anciennes_versions=1, lister les fiches restées sur une révision antérieure.", {
+        "identifiant": ["string", "Identifiant exact, version comprise"],
+        "anciennes_versions": ["integer", "1 pour les fiches à revoir", {"enum": [0, 1]}],
+        "inactifs": ["integer", "1 pour inclure les formats inactifs", {"enum": [0, 1]}],
+        "debut": ["integer", "Reprendre debut_suivant", {"minimum": 0}]}, False, []),
+    "enregistrer_format_fiche": ("Créer un format ou réviser la dernière version, sans IA. Aperçu par défaut, consulter proches. Aucun choix du format par défaut.", {
+        "valeurs": ["object", "nom à la création, description, actif (0/1), modele (vide ou une_page), mise_en_page complète, plan [{titre,sous}], categories, regles, entete"],
+        "precedente": ["string", "Identifiant de la dernière version à modifier"],
+        "document": ["string", "Fiche validée à reprendre à la création"],
+        "distinct_de": ["string", "Voisin signalé dont la différence est voulue"],
+        "appliquer": ["integer", "1 pour enregistrer", {"enum": [0, 1]}]}, True, ["valeurs"]),
+    "preparer_dossier_produit": ("Créer ou régler le dossier. Aperçu par défaut, modifie_le requis pour modifier. Fournir valeurs.format_fiche seul pour appliquer la version choisie à la gamme. Pour un modèle seul, voir ci-dessous. " + CHOIX_FICHE + " Autres réglages possibles, mises_en_page complète, plans, consignes, consignes_variantes, variante_modele validée. Les listes fournies remplacent la sélection.", {
+        "code": ["string", "Article ou variante"], "valeurs": ["object", "format_fiche seul ou champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
     "gabarit_fiche_une_page": ("Lire les zones et mesures de la Fiche 1 page, les consignes de rédaction, les limites des champs, les éléments absents du PDF et les langues prises en charge.", {}, False, []),
     "apercu_fiche": ("Voir les vraies pages des deux modèles, sans écriture ni IA. Fournir document ou code + contenu. Lire compositions (pages, alerte, modele effectif et empreinte).", {
         "document": ["string", "Version enregistrée, avec éventuel contenu de remplacement"],
@@ -610,3 +652,9 @@ Pour préparer soi-même une fiche sans IA du site, partir de dossier_redaction 
 Consulter les photos et sources avec voir_media_fiche. Lire les scans sur l’image et citer la référence source exacte.
 Comparer les deux présentations avec apercu_fiche. Suivre debut_suivant avec empreinte_attendue=empreinte_lot. Vérifier les alertes et le modèle effectif (chaîne vide pour la fiche détaillée).
 Pour reprendre une forme, documents_produit(validees=1) puis lire_document_produit(document, exemple=1). Les valeurs et preuves d’un autre produit ne sont jamais transposables."""
+
+
+INSTRUCTIONS += """
+Choisir le format dans formats_fiche. Si nécessaire, préparer une création ou une révision dans enregistrer_format_fiche.
+Comparer les formats proches. Utiliser preparer_dossier_produit avec valeurs.format_fiche seul, relire les changements
+puis appliquer avec modifie_le pour un dossier existant. Vérifier format_applique et la conformité dans apercu_fiche."""

@@ -9,6 +9,7 @@ DROITS = {
     # Le studio liste les manuels et les en-têtes même si le dossier n’en utilise aucun.
     "Manuel Article": ("read",),
     "Letter Head": ("read",),
+    "Format Fiche": ("read", "create"),
     "Dossier Produit": ("read", "write", "create"),
     "Document Produit": ("read", "write", "create"),
 }
