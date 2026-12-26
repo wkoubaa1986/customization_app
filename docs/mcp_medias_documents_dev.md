@@ -44,7 +44,14 @@ Si le diagnostic change, recommencer. Cette empreinte ne sert pas à valider une
 
 Chaque constat donne l’`endroit` technique, le `libelle_endroit` lisible, la `valeur`, la `source_citee`,
 la `gravite`, la `cause`, la `raison` et la `solution`. Une levée donne aussi la `source` et la `justification`.
-Corriger les points et les blocages, signaler les avertissements, puis vérifier l’aperçu final comme à l’étape 4.
+Les constats ouverts donnent dans `issues` les appels possibles dans l’ordre, avec `outil`, `arguments` et
+les éventuels champs `a_completer`. Utiliser `issues_points` pour les points saisis. Choisir la démarche
+adaptée, relire la version complète pour toute correction et conserver ses justifications applicables.
+Une proposition `confirmer_fiche` fournit la `question` à poser. Ajouter les champs demandés dans l’entrée
+de `confirmations`, après réponse uniquement. Ne pas exécuter toutes les propositions à la suite.
+Les brouillons restent enregistrables. En cas de blocage, `message_controles` ou l’erreur de validation
+résume les nombres par code et renvoie à `diagnostiquer_fiche`. Corriger les points et les blocages,
+signaler les avertissements, puis vérifier l’aperçu final comme à l’étape 4.
 Pour les décomptes de gamme et les bornes calculées des attributs, citer `Calcul ERPNext` sur la ligne.
 Sur le circuit direct uniquement, présenter chaque ligne et sa valeur à la personne. Ne jamais confirmer
 de sa propre initiative ou pour passer un contrôle. Un accord général vaut pour les seules lignes montrées.

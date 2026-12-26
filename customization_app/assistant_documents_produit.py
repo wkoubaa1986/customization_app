@@ -740,7 +740,7 @@ OUTILS = {
         "page": ["integer", "Page PDF d’origine, première sélectionnée par défaut", {"minimum": 1}],
         "debut_texte": ["integer", "Reprendre debut_texte_suivant sur la même page", {"minimum": 0}]}, False, ["code", "media"]),
     "diagnostiquer_fiche": ("Lire les contrôles de la version enregistrée, comme à l’écran. Donner document ou code. "
-        "Résumé global, points, constats ouverts puis levés et corrections proposées. Sans IA.", {
+        "Résumé global, points, constats ouverts puis levés, issues avec appels MCP et questions à poser. Sans IA.", {
         "type_document": TYPE_DOCUMENT,
         "document": ["string", "Version exacte, y compris pour une traduction"],
         "code": ["string", "Dernier français du modèle, article ou variante"],
@@ -857,7 +857,8 @@ Voir le manuel ou comparer les deux présentations de fiche dans apercu_fiche(co
 4. Appeler enregistrer_fiches(code, contenu), relire, puis appliquer=1. Corriger avec precedente et le contenu complet.
 Pour justifier une valeur, fournir endroit, valeur, source et raison. Une justification doit être vérifiable par le serveur.
 5. Lire diagnostiquer_fiche(document) pour les points et les constats. Suivre debut_suivant avec empreinte_attendue=empreinte_diagnostic.
-Corriger chaque bloquant et signaler les avertissements. La gamme justifie ses décomptes et bornes, citer Calcul ERPNext sur une ligne.
+Lire issues et issues_points. Choisir les appels adaptés et compléter a_completer, sans inventer de réponse.
+Poser la question proposée avant toute confirmation. Corriger chaque bloquant et signaler les avertissements. La gamme justifie ses décomptes et bornes, citer Calcul ERPNext sur une ligne.
 """ + CONSIGNE_CONFIRMATION + """
 Simuler puis enregistrer les réponses groupées, reprendre le diagnostic et l’aperçu du nouveau document.
 Pour chaque version finale, relire apercu_fiche(document, modele="actuel") sans remplacement de contenu. Suivre debut_suivant avec

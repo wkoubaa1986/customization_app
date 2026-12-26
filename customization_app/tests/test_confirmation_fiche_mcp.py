@@ -80,9 +80,15 @@ class TestConfirmationMCP(unittest.TestCase):
         self.assertEqual(bilan["resume"], {"conformite_absente": 3})
         objets = {"CE": dict(objet="Définition du sigle"), "RoHS": dict(objet="Produit complet"),
                   "NSF": dict(objet="Composant", composant="cartouche")}
-        lignes = [dict(endroit=p["endroit"], code=p["code"], valeur=p["valeur"], sigle=p["valeur"],
-                       paroles="Je confirme ces trois lignes telles que présentées.", **objets[p["valeur"]])
-                  for p in bilan["constats"]]
+        lignes = []
+        for point in bilan["constats"]:
+            action, = [a for a in point["issues"] if a["outil"] == "confirmer_fiche"]
+            ligne, = action["arguments"]["confirmations"]
+            self.assertIn(ligne["sigle"], action["question"])
+            self.assertNotIn("paroles", ligne)
+            self.assertNotIn("objet", ligne)
+            lignes.append(dict(ligne, paroles="Je confirme ces trois lignes telles que présentées.",
+                               **objets[ligne["sigle"]]))
         args = dict(document=doc, confirmations=lignes)
         simulation = self.outil("confirmer_fiche", **args)
         self.assertEqual(len(simulation["confirmations"]), 3)

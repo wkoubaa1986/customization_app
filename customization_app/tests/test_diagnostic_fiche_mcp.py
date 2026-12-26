@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 
 import frappe
-from aquaworld_ia.documents_produit import diagnostic, service
+from aquaworld_ia.documents_produit import constats, diagnostic, service
 from customization_app import assistant_documents_produit as F, mcp_articles as M, mcp_dev
 from customization_app.sessions_articles import fiches
 from customization_app.tests import test_validation_fiches_mcp as base
@@ -38,6 +38,8 @@ class TestDiagnosticMCP(unittest.TestCase):
     def test_memes_constats_que_lecran_et_aucune_ecriture(self):
         c = dict(titre="Filtre", sections=[dict(titre="Pression", texte="7 bar. NSF", source="Article M")])
         r = self.outil("enregistrer_fiches", code="M", contenu=c, appliquer=1)
+        for mot in ("nombre_absent × 1", "conformite_absente × 1", "appelez diagnostiquer_fiche"):
+            self.assertIn(mot, r["message_controles"])
         v = self.docs[r["document"]]
         v.as_dict = lambda: dict(name=v.name)
         v.has_permission = lambda droit: False
@@ -78,3 +80,19 @@ class TestDiagnosticMCP(unittest.TestCase):
             for limite in (0, 101, False):
                 with self.assertRaises(ValueError):
                     F.diagnostiquer_fiche(code="M", limite=limite)
+
+    def test_tous_les_appels_proposes_existent_dans_les_deux_catalogues(self):
+        for serveur in (M, mcp_dev):
+            outils = {o["name"]: o["inputSchema"] for o in serveur.liste()}
+            v = frappe._dict(name="V1", type_document=F.GENRE, langue="fr", variante="V")
+            ctx = dict(article=dict(name="M"))
+            for code in constats.REGLES:
+                p = dict(code=code, endroit="sections.0", valeur="CE", titre="Filtre", texte="CE", article="V")
+                with self.subTest(code=code):
+                    for appel in diagnostic.issues(v, ctx, p, p):
+                        schema = outils[appel["outil"]]
+                        args = appel["arguments"]
+                        self.assertLessEqual(args.keys(), schema["properties"].keys())
+                        self.assertFalse(set(schema["required"]) - args.keys() - set(appel.get("a_completer", [])))
+                        if "appliquer" in args:
+                            self.assertEqual(args["appliquer"], 0)
