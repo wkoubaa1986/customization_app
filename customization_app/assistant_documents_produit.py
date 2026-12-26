@@ -480,6 +480,10 @@ def regenerer_pdf_lot(code=None, variantes=None, toutes=0, documents=None, appli
     return _lots().regenerer_pdf_lot(code, variantes, toutes, documents, appliquer)
 
 
+def suivre_lot_fiches(lot=None, code=None):
+    return _lots().suivre_lot_fiches(lot, code, suivi=lambda d: suivre_documents_produit([d])["dossiers"][0])
+
+
 def valider_fiches(document, empreinte, type_document=GENRE):
     _api()
     from aquaworld_ia.documents_produit import validation_agent
@@ -774,6 +778,9 @@ def _domaines(*autres):
 
 
 OUTILS_DIRECTS = {
+    "suivre_lot_fiches": ("Lire la progression, les résultats individuels, PDF et suite du lot. "
+                          "Donner lot ou code pour le dernier lot du compte sur ce produit.", {
+        "lot": ["string", "Identifiant du rapport"], "code": CODE_PARENT}, False, []),
     "regenerer_pdf_lot": ("Recomposer les PDF en arrière-plan sans IA, à statut et contenu constants. "
                           "Donner documents, code avec variantes, ou code et toutes=1 pour inclure aussi la mère. "
                           "Un rendu identique conserve le fichier.", SELECTION_LOT, True, []),

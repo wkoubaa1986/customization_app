@@ -181,15 +181,22 @@ LECTURE_SEULE = "Seuls les outils de lecture du catalogue sont admis sur la sour
 
 
 def _read_tool(args):
+    from customization_app.mcp_chatgpt import executer
     from customization_app import mcp_articles as M
+    from . import fiches
 
     # La source vérifie son propre catalogue, jamais un indicateur envoyé par l'appelant.
     tool = args.get("tool")
-    if tool not in M.OUTILS_COPIE or M.OUTILS_COPIE[tool][2] is not False:
+    direct = tool in M.F.OUTILS_DIRECTS and tool in fiches.LECTURES and fiches.actif()
+    catalogue = M.F.OUTILS_DIRECTS if direct else M.OUTILS_COPIE
+    if tool not in catalogue or catalogue[tool][2] is not False:
         raise frappe.PermissionError(LECTURE_SEULE)
     if sandbox.active() or args["user"] == "Guest" or not frappe.db.get_value("User", args["user"], "enabled"):
         raise frappe.PermissionError("Lecture de la source publiée refusée.")
     frappe.set_user(args["user"])
+    if direct:
+        frappe.only_for(("Assistant Articles", "Item Manager", "System Manager"))
+        return executer(getattr(M.F, tool), args["arguments"])
     if tool in M.OUTILS_GARANTIES:
         return _warranty_tool(tool, args["arguments"])
     if tool in M.OUTILS_MEDIAS:

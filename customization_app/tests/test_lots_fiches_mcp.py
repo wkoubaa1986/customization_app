@@ -46,3 +46,8 @@ class LotsMCP(unittest.TestCase):
     def test_regenerer_pdf_lot(self):
         self.verifier("regenerer_pdf_lot", dict(documents=["V1"]))
         self.verifier("regenerer_pdf_lot", dict(code="M", toutes=1, appliquer=1))
+
+    def test_suivre_lot_fiches(self):
+        self.verifier("suivre_lot_fiches", dict(lot="L"), lecture=True)
+        with patch.object(fiches, "actif", return_value=False), self.assertRaises(frappe.PermissionError):
+            direct.TestFichesDirectes.source("read_tool", tool="suivre_lot_fiches", arguments={}, user="auteur")

@@ -9,6 +9,7 @@ from . import catalogue, plan
 INTERRUPTEUR = "articles_fiches_directes"
 DOSSIER, DOCUMENT = "Dossier Produit", "Document Produit"
 LECTURES = frozenset({
+    "suivre_lot_fiches",
     "articles_sans_fiche_technique", "documents_produit", "dossier_redaction", "diagnostiquer_fiche", "voir_media_fiche",
     "formats_fiche", "lire_document_produit", "gabarit_fiche_une_page", "essayer_fiche_une_page",
     "apercu_fiche", "telecharger_document_produit", "suivre_documents_produit",

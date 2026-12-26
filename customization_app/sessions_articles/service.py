@@ -509,6 +509,11 @@ def _dispatch(nom, arguments):
             actives = fiches.sessions_actives() if modifier and nom != "enregistrer_format_fiche" else {}
             return _resultat(nom, source_rpc("write_fiche", tool=nom, user=frappe.session.user,
                                               arguments=arguments, sessions_actives=actives))
+        if nom in R.F.OUTILS_DIRECTS and nom in fiches.LECTURES:
+            from .worker import source_rpc
+
+            access()
+            return _resultat(nom, source_rpc("read_tool", tool=nom, user=frappe.session.user, arguments=arguments))
     if nom not in R.OUTILS_COPIE:
         frappe.throw("Outil absent du catalogue Articles isolé.")
     writing = R.OUTILS_COPIE[nom][2]
