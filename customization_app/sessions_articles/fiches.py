@@ -14,7 +14,7 @@ LECTURES = frozenset({
     "apercu_fiche", "telecharger_document_produit", "suivre_documents_produit",
 })
 ECRITURES = frozenset({
-    "actualiser_fiche",
+    "actualiser_fiche", "synchroniser_variantes",
     "enregistrer_format_fiche", "preparer_dossier_produit", "enregistrer_fiches", "corriger_document_produit",
     "lancer_document_produit", "generer_fiches_techniques", "valider_fiches", "confirmer_fiche",
 })
@@ -130,7 +130,8 @@ def _cibles(nom, args):
             raise ValueError("Identifiant de document invalide.")
     if nom == "generer_fiches_techniques":
         codes = _liste(args.get("codes"))
-    elif nom in ("preparer_dossier_produit", "enregistrer_fiches") or (nom == "actualiser_fiche" and "document" not in args):
+    elif nom in ("preparer_dossier_produit", "enregistrer_fiches", "synchroniser_variantes") or (
+            nom == "actualiser_fiche" and "document" not in args):
         codes = [args.get("code")]
     elif nom == "lancer_document_produit":
         codes = [api.dossier(args.get("dossier"), "write").article]

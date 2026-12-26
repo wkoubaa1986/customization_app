@@ -35,3 +35,6 @@ class LotsMCP(unittest.TestCase):
         self.verifier("actualiser_fiche", dict(document="D", appliquer=1))
         with patch.object(fiches, "actif", return_value=False), self.assertRaises(frappe.PermissionError):
             F.actualiser_fiche("M")
+
+    def test_synchroniser_variantes(self):
+        self.verifier("synchroniser_variantes", dict(code="M", variantes=[], appliquer=1))

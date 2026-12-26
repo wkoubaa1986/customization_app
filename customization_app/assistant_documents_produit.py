@@ -468,6 +468,10 @@ def actualiser_fiche(code=None, document=None, domaines=None, appliquer=0):
     return _lots().actualiser_fiche(code, document, domaines, appliquer)
 
 
+def synchroniser_variantes(code, variantes=None, domaines=None, appliquer=0):
+    return _lots().synchroniser_variantes(code, variantes, domaines, appliquer)
+
+
 def valider_fiches(document, empreinte, type_document=GENRE):
     _api()
     from aquaworld_ia.documents_produit import validation_agent
@@ -747,6 +751,7 @@ CONSIGNE_CONFIRMATION = (
 APPLIQUER = ["integer", "0 pour simuler, 1 pour enregistrer", {"enum": [0, 1]}]
 CODE_PARENT = ["string", "Code de l’article parent du dossier publié"]
 DOMAINES = ["photos", "legendes", "presentation", "mise_en_page"]
+REFERENCES = {"items": {"type": "string", "minLength": 1}, "uniqueItems": True, "maxItems": 250}
 
 
 def _domaines(*autres):
@@ -755,6 +760,10 @@ def _domaines(*autres):
 
 
 OUTILS_DIRECTS = {
+    "synchroniser_variantes": ("Reprendre la dernière mère validée en préservant les adaptations. "
+                               "Sans IA. Suivre le lot au-delà de 50 variantes en écriture.", {
+        "code": CODE_PARENT, "variantes": ["array", "Codes du dossier, vide pour toutes", REFERENCES],
+        "domaines": _domaines("rattachement", "commune", "specificites"), "appliquer": APPLIQUER}, True, ["code"]),
     "actualiser_fiche": ("Actualiser la présentation de la fiche mère sans IA. Donner code ou document. "
                          "Les données à réécrire restent signalées. Relire et valider avant de synchroniser.", {
         "code": CODE_PARENT, "document": ["string", "Dernière fiche mère française"],
