@@ -276,6 +276,13 @@ def lire_document_produit(document, exemple=0):
     doc = resultat["doc"]
 
     def avec_pages(pages, alerte):
+        if resultat.get("contexte", {}).get("redaction_agent") and doc["langue"] == "fr":
+            from aquaworld_ia.documents_produit import constats
+            try:
+                resultat.update(constats.recalculer(frappe._dict(doc), pages))
+            except ValueError as exc:
+                resultat["constats"] = [constats.constat("actualisation", "document", document, str(exc),
+                                                        "Relisez dossier_redaction et actualisez la fiche.")]
         ref = resultat.get("contexte", {}).get("format_fiche")
         if ref:
             from aquaworld_ia.documents_produit import formats
@@ -373,12 +380,12 @@ def telecharger_document_produit(document, mode="fichier", debut=0, taille=65536
     return FichierMCP(contenu=contenu, nom=nom, uri=uri, mime_type="application/pdf", informations=informations)
 
 
-def enregistrer_fiches(code, contenu=None, precedente=None, appliquer=0, variantes=None):
+def enregistrer_fiches(code, contenu=None, precedente=None, appliquer=0, variantes=None, justifications=None):
     _api()
     from aquaworld_ia.documents_produit import agent
     if appliquer and frappe.conf.get("articles_session_id"):
         raise ValueError("Enregistrez la fiche sur le circuit direct, hors copie Articles.")
-    return agent.enregistrer(code, contenu, precedente, appliquer, variantes)
+    return agent.enregistrer(code, contenu, precedente, appliquer, variantes, justifications)
 
 
 def corriger_document_produit(document, contenu, appliquer=0):
@@ -639,6 +646,8 @@ OUTILS = {
         "contenu": ["object", "Contenu complet selon dossier_redaction.schema"],
         "variantes": ["array", "Par variante, code, precedente si correction et contenu complet ou specificites selon dossier_redaction.regles.variante",
                       {"items": {"type": "object"}, "minItems": 1, "maxItems": 50}],
+        "justifications": ["array", "Par constat à lever, endroit, valeur, source et raison (textes). Dans chaque entrée pour les variantes.",
+                            {"items": {"type": "object"}, "maxItems": 250}],
         "precedente": ["string", "Dernière version relue, obligatoire pour la modifier"],
         "appliquer": ["integer", "1 pour enregistrer le brouillon", {"enum": [0, 1]}]}, True, ["code"]),
     "corriger_document_produit": ("Corriger dans une nouvelle version. Pour la Fiche 1 page, tester le contenu complet avec essayer_fiche_une_page avant enregistrement. Conserver origine en renommant une rubrique. Une correction de variante ne guide les autres que si cette version est validée et choisie comme variante_modele. " + CHOIX_FICHE, {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
