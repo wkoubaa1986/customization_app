@@ -38,3 +38,7 @@ class LotsMCP(unittest.TestCase):
 
     def test_synchroniser_variantes(self):
         self.verifier("synchroniser_variantes", dict(code="M", variantes=[], appliquer=1))
+
+    def test_valider_fiches_lot(self):
+        self.verifier("valider_fiches_lot", dict(code="M", toutes=1))
+        self.verifier("valider_fiches_lot", dict(documents=["V1"], appliquer=1, jeton_lot="a" * 64))

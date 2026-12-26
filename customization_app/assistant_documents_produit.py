@@ -472,6 +472,10 @@ def synchroniser_variantes(code, variantes=None, domaines=None, appliquer=0):
     return _lots().synchroniser_variantes(code, variantes, domaines, appliquer)
 
 
+def valider_fiches_lot(code=None, variantes=None, toutes=0, documents=None, appliquer=0, jeton_lot=None):
+    return _lots().valider_fiches_lot(code, variantes, toutes, documents, appliquer, jeton_lot)
+
+
 def valider_fiches(document, empreinte, type_document=GENRE):
     _api()
     from aquaworld_ia.documents_produit import validation_agent
@@ -752,6 +756,12 @@ APPLIQUER = ["integer", "0 pour simuler, 1 pour enregistrer", {"enum": [0, 1]}]
 CODE_PARENT = ["string", "Code de l’article parent du dossier publié"]
 DOMAINES = ["photos", "legendes", "presentation", "mise_en_page"]
 REFERENCES = {"items": {"type": "string", "minLength": 1}, "uniqueItems": True, "maxItems": 250}
+SELECTION_LOT = {
+    "code": CODE_PARENT, "variantes": ["array", "Codes des variantes sélectionnées", {**REFERENCES, "minItems": 1}],
+    "toutes": ["integer", "1 pour toute la sélection du dossier", {"enum": [0, 1]}],
+    "documents": ["array", "Versions françaises d’un même dossier, sans code", {**REFERENCES, "minItems": 1}],
+    "appliquer": APPLIQUER,
+}
 
 
 def _domaines(*autres):
@@ -760,6 +770,10 @@ def _domaines(*autres):
 
 
 OUTILS_DIRECTS = {
+    "valider_fiches_lot": ("Contrôler chaque fiche et composer ses PDF sans IA en arrière-plan. "
+                           "Donner code avec variantes ou toutes=1, ou documents seuls. Simuler, suivre le lot, "
+                           "puis reprendre la sélection avec appliquer=1 et jeton_lot.", {
+        **SELECTION_LOT, "jeton_lot": ["string", "Jeton de la simulation", {"pattern": "^[0-9a-f]{64}$"}]}, True, []),
     "synchroniser_variantes": ("Reprendre la dernière mère validée en préservant les adaptations. "
                                "Sans IA. Suivre le lot au-delà de 50 variantes en écriture.", {
         "code": CODE_PARENT, "variantes": ["array", "Codes du dossier, vide pour toutes", REFERENCES],
