@@ -790,6 +790,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   _js("avance_salaire_barre.js"),
                   # Alerte du lundi : clients à relancer cette semaine, pour les responsables autres que Salma (11/12/2026).
                   _js("relance_lundi_barre.js"),
+                  # Fenêtre de discussion Raven en bas de l’écran (ordinateur) : Raven 3 n’a plus la sienne (26/12/2026).
+                  _js("raven_fenetre.js"),
                   _js("liste_prix_documents_list.js"),  # liste des listes de prix : bouton vers l'assistant
                   # 📨 SMS / e-mail au client depuis la fiche tâche, avec modèles prédéfinis
                   # (technicien + téléphone injectés automatiquement, commande liée si présente).
