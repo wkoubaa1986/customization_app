@@ -30,6 +30,27 @@ Aucune de ces étapes ne demande de budget IA. Seule une demande expresse pour l
 `ia_du_site=1` dans `generer_fiches_techniques` ou dans `lancer_document_produit` pour les actions payantes.
 Le circuit direct ne donne pas accès à la validation native de l’écran par `lancer_document_produit`.
 
+### Reprendre les fiches après modification du dossier
+
+Dans `dossier_redaction`, `documents_produit` et `suivre_documents_produit`, lire `domaines_modifies` et
+`actualisation` pour les fiches françaises. Une modification de mise en page ou de photos seule permet de
+conserver le texte. Pour les données techniques, sources ou variantes cochées, vérifier `lignes_touchees` et
+`nombres_gamme`. La lecture individuelle expose les cinq `empreintes_domaines`, y compris sur les anciennes
+versions. L’empreinte de l’aperçu reste obligatoire pour valider.
+
+Avec `gamme=1`, distinguer la reprise de la partie commune, les spécificités, les photos, la mise en page
+et le rattachement. Un nouveau numéro de mère seul n’impose aucune rédaction. Après validation de la mère,
+simuler `enregistrer_fiches(code="MODELE", variantes=[{"code":"VAR","reprendre":1}], appliquer=0)` sur les
+brouillons de l’agent. Relancer avec `appliquer=1` après relecture. Le serveur compare les lignes à la mère
+d’origine et conserve les ajouts, adaptations et retraits. Si le serveur indique que les spécificités ont
+changé ou que la mère d’origine est inaccessible, relire la fiche, ses corrections et les données de l’article
+avant de préparer une nouvelle version. La variante modèle reste protégée.
+
+Une ligne reprise à l’identique conserve les justifications et les confirmations applicables. Pour
+`contradiction_mere`, lire la ligne d’origine avec l’issue `ligne_mere`, puis citer les données de la variante,
+obtenir une confirmation pour cette seule référence ou remettre le texte et la source de la mère.
+Contrôler la nouvelle version avec `diagnostiquer_fiche` et relire le PDF avant validation.
+
 ### Diagnostic d’une version enregistrée
 
 Les catalogues Articles avec sessions 2.4.0 et combiné DEV 1.4.0 proposent `diagnostiquer_fiche` en lecture seule.

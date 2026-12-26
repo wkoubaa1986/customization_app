@@ -14,6 +14,10 @@ SUIVI_DOSSIER = {"etat_traitement", "progression", "message_traitement", "token_
 # ou d’une annulation, ni invalider les signatures des copies ouvertes avant ces champs.
 SUIVI_PDF = {"pdf_agent_demande_par", "pdf_agent_erreur", "pdf_agent_pages"}
 
+# Recalculé depuis les deux JSON immuables. Ce cache ne modifie ni une copie
+# déjà ouverte ni le reçu utilisé pour son annulation.
+CHAMPS_LOCAUX_DOCUMENT = SUIVI_PDF | {"empreintes_domaines"}
+
 FILE_FIELDS = {"file_name", "file_url", "is_private", "attached_to_doctype", "attached_to_name", "attached_to_field"}
 
 
@@ -29,7 +33,7 @@ def schema(avec_medias=True, attendu=None):
         fields = []
         links[dt] = {"fields": [], "tables": {}}
         for df in meta.fields:
-            if dt == "Document Produit" and df.fieldname in SUIVI_PDF:
+            if dt == "Document Produit" and df.fieldname in CHAMPS_LOCAUX_DOCUMENT:
                 continue
             if df.fieldtype == "Password" or df.get("is_virtual"):
                 continue
@@ -61,7 +65,7 @@ def schema(avec_medias=True, attendu=None):
 def document(doc):
     values = {"name": doc.name}
     for df in doc.meta.fields:
-        if doc.doctype == "Document Produit" and df.fieldname in SUIVI_PDF:
+        if doc.doctype == "Document Produit" and df.fieldname in CHAMPS_LOCAUX_DOCUMENT:
             continue
         if doc.doctype == "Dossier Produit" and df.fieldname in SUIVI_DOSSIER:
             continue

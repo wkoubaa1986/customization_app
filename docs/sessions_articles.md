@@ -19,6 +19,8 @@ Une édition d’article publiée ensuite peut rendre une fiche obsolète. La re
 Les copies ne reçoivent plus de nouvelles écritures de fiche lorsque l’option est active. Une fiche déjà préparée
 peut encore être retirée ou publiée après revue humaine. Les créations directes passent après les numéros DPR et DOC-P
 déjà utilisés par les copies. Le contrôle de schéma sait reconnaître les signatures antérieures aux liens `format_fiche` et `format_manuel`.
+Le champ calculable `Document Produit.empreintes_domaines` reste local, comme les champs du suivi PDF.
+Une copie ouverte avant son ajout conserve sa signature. Les deux JSON de chaque fiche restent comparés.
 Tout autre écart de schéma exige une vérification séparée. L’annulation contrôle les pièces et refuse de revenir
 sur un article ou dossier dont une fiche plus récente dépend depuis le reçu.
 

@@ -37,9 +37,10 @@ def _liste(value, maximum=20):
     return list(dict.fromkeys(value))
 
 
-def _versions(filters=None):
+def _versions(filters=None, *, suivi=False):
     return frappe.get_list("Document Produit", filters=filters or {},
-                           fields=["name", "dossier", "variante", "type_document", "langue", "statut", "pdf", "numero", "modified"],
+                           fields=["name", "dossier", "variante", "type_document", "langue", "statut", "pdf", "numero", "modified"]
+                           + (["source_fr", "empreinte_context", "empreinte_variante"] if suivi else []),
                            order_by="creation desc, name desc", limit_page_length=0)
 
 
@@ -517,10 +518,23 @@ def suivre_documents_produit(dossiers, gamme=0):
     if gamme:
         from aquaworld_ia.documents_produit import gamme_agent
         return gamme_agent.suivi(_liste(dossiers, 1)[0])
+    from aquaworld_ia.documents_produit import redaction, traitement
     resultat = []
     for nom in _liste(dossiers, 50):
         etat = api.etat(nom)
-        resultat.append(dict(etat, dossier=nom, documents=_versions({"dossier": nom}),
+        versions = _versions({"dossier": nom}, suivi=True)
+        fiches = [v for v in versions if v.type_document == GENRE and v.langue == "fr"]
+        if fiches:
+            try:
+                d = api.dossier(nom)
+                api.actualisations(d, fiches, {GENRE: redaction.contexte_fiche(d)})
+            except (frappe.PermissionError, frappe.DoesNotExistError, frappe.ValidationError, ValueError, OSError) as exc:
+                # Le suivi d’un traitement reste consultable si une ressource du dossier est devenue illisible.
+                etat["erreur_actualisation"] = traitement.message_echec(exc, "diagnostic des fiches")
+        for v in versions:
+            for champ in ("empreinte_context", "empreinte_variante", "source_fr"):
+                v.pop(champ, None)
+        resultat.append(dict(etat, dossier=nom, documents=versions,
                             url=get_url("/app/documents-produit?dossier=" + nom)))
     return {"dossiers": resultat}
 
@@ -532,7 +546,7 @@ def _occupe(d):
 def _decision_mere(d, codes, forcer, ctx=None):
     """Même prévision à l'aperçu, au lancement et dans le worker, avant tout appel IA."""
     from aquaworld_ia.documents_produit import contexte as C, variantes as V, service as api
-    from aquaworld_ia.documents_produit import structure as S, mise_en_page as M, plan as PL
+    from aquaworld_ia.documents_produit import domaines, mise_en_page as M, plan as PL
 
     mere = V.mere_courante(d.name) if d else None
     if not mere:
@@ -542,15 +556,19 @@ def _decision_mere(d, codes, forcer, ctx=None):
     couvertes = {a["name"] for a in avant.get("variantes", [])}
     actuel = M.appliquer(PL.appliquer(ctx if ctx is not None else C.contexte(d), d, GENRE), d, GENRE)
     raisons = []
-    if v.empreinte_context != S.empreinte(actuel):
-        raisons.append(api.changements_contexte(avant, actuel))
+    ecarts = []
+    if not api.contexte_a_jour(v, actuel):
+        ecarts = domaines.modifications(C.comparer_fichiers(avant, actuel, not v.get("empreintes_domaines")), actuel)
+        if not ecarts or set(ecarts).difference(domaines.PRESENTATION):
+            raisons.append(api.changements_contexte(avant, actuel))
     if any(c != d.article and c not in couvertes for c in codes):
         raisons.append("variante demandée absente de la fiche mère")
     if forcer:
         raisons.append("réécriture forcée")
     corrigee = api.mere_corrigee(v)
     decision = dict(document=v.name, version=v.numero, corrigee=corrigee, reecriture=bool(raisons),
-                    raison=", ".join(raisons) or "Fiche mère à jour", forcer_requis=bool(raisons and corrigee))
+                    raison=", ".join(raisons) or ("Présentation à actualiser" if ecarts else "Fiche mère à jour"),
+                    domaines_modifies=ecarts, forcer_requis=bool(raisons and corrigee))
     if decision["forcer_requis"]:
         decision["avertissement"] = (
             f"La fiche mère {v.name} (v{v.numero}) est protégée car elle peut porter des corrections humaines. "
@@ -659,6 +677,9 @@ def executer_lot(dossier, token, codes, generer_pdf=1, forcer=0, utilisateur=Non
                 if actuel.token_traitement != token or S.empreinte(C.contexte(actuel)) != empreinte:
                     frappe.throw("Le dossier ou ses sources ont changé. Relancer le lot.")
                 v = API.nouvelle_version(dossier, GENRE, contenu, M.appliquer(PL.appliquer(ctx, d, GENRE), d, GENRE))
+                frappe.db.commit()
+            elif decision.get("domaines_modifies"):
+                v = API.appliquer_entete(v, d)
                 frappe.db.commit()
             resultats.append(v.name)
             if generer_pdf and (refaire or not v.pdf):
@@ -874,7 +895,8 @@ empreinte_attendue=empreinte_lot. Vérifier les pages, le modèle, la conformit�
 Pour valider, appeler valider_fiches(document, empreinte) avec l’empreinte du modèle actuel. Valider le produit avant ses variantes.
 6. Pour les variantes, enregistrer_fiches(code parent, variantes) par paquets distincts, avec code et specificites ou contenu par entrée.
 Suivre avec suivre_documents_produit(dossiers=[dossier], gamme=1). Examiner reste et ecarts. Reprendre uniquement les échecs.
-Après validation de la même mère ou pour un PDF manquant, renvoyer code et reprendre=1 par variante. Relire la version retournée.
+Lire domaines_modifies et actualisation. Après validation de la mère, même nouvelle, ou pour un PDF manquant, essayer code et reprendre=1 par variante avant toute rédaction. Relire la version retournée.
+Pour contradiction_mere, citer l’article de cette variante, faire confirmer cette ligne pour elle ou reprendre la ligne de la mère.
 Comparer les premières pages avec apercu_fiche(planche=…), puis relire et valider séparément chaque variante comme à l’étape 5.
 7. Pour traduire soi-même, lire_document_produit sur le dernier français validé. Traduire son contenu complet dans la même structure.
 Garder les lignes, nombres, unités, références, sources, avertissements et textes de sécurité à l’identique. Ne changer que les textes libres.
