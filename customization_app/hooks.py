@@ -862,6 +862,8 @@ jinja = {"methods": ["customization_app.jinja_methods.bl_sous_garantie",
 
 override_whitelisted_methods = {
     "erpnext.stock.get_item_details.get_item_details": "customization_app.get_item_details.get_item_details",
+    # Application Raven du téléphone : après la connexion, revenir sur « Autoriser » et non sur /apps (oauth_retour).
+    "frappe.integrations.oauth2.authorize": "customization_app.oauth_retour.authorize",
     "erpnext.selling.page.point_of_sale.point_of_sale.get_items": "customization_app.pos_items.get_items",
     # Le Client Script de la Tache de travail appelle « get_customer_booking_info »
     # au chargement de la fiche. Ce nom nu désignait un Server Script API en base,
