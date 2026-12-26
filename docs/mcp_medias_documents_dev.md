@@ -23,12 +23,86 @@ dans une copie avec revue humaine. Le choix des illustrations de la fiche se fai
 5. Valider la mère avant les variantes. Envoyer les variantes par lots de 1 à 50, avec le code parent et les
    `specificites` ou le `contenu` de chacune. Suivre `suivre_documents_produit(dossiers=[dossier], gamme=1)`.
    Reprendre les échecs par code. Si seul le statut de la mère a changé ou si un PDF manque, envoyer
-   `{"code":"VARIANTE","reprendre":1}` dans `variantes`. Relire l’aperçu de chaque version obtenue et la valider.
+   `{"code":"VARIANTE","reprendre":1}` dans `variantes`. Pour un lot de fiches françaises, suivre le parcours ci-dessous.
    La validation joint le PDF privé à la variante et laisse un commentaire daté avec le compte et l’empreinte.
 
 Aucune de ces étapes ne demande de budget IA. Seule une demande expresse pour l’IA du site autorise
 `ia_du_site=1` dans `generer_fiches_techniques` ou dans `lancer_document_produit` pour les actions payantes.
 Le circuit direct ne donne pas accès à la validation native de l’écran par `lancer_document_produit`.
+
+### Traiter les fiches françaises d’une gamme
+
+Articles avec sessions **2.5.0** et combiné DEV **1.5.0**, circuit direct activé sur la source et le
+coordinateur. Les outils de lot n’acceptent ni `session` ni `ia_du_site`. Le serveur vérifie les droits du
+compte sur le dossier, les versions et les articles concernés. Les exemples ci-dessous abrègent le champ
+`resultat` de la réponse MCP. Les noms de version, de lot et les empreintes sont illustratifs.
+
+**Parcours pour une demande complète**
+
+1. Lire `dossier_redaction(code="AP-M")` et les pages suivantes, puis `diagnostiquer_fiche(code="AP-M")`.
+   Inspecter les photos et sources avec `voir_media_fiche`. Vérifier les sigles, leur objet et leur portée.
+2. Simuler puis appliquer `actualiser_fiche` pour la présentation. Pour une modification technique, rédiger
+   les lignes touchées et appeler `enregistrer_fiches` avec la version précédente et le contenu complet.
+   Relire le diagnostic. Grouper toutes les questions de confirmation en une demande à la personne.
+   Après sa réponse seulement, simuler puis appliquer `confirmer_fiche` avec ses paroles exactes.
+3. Relire `apercu_fiche(document="M2", modele="actuel")` en entier puis appeler
+   `valider_fiches(document="M2", empreinte=empreinte)` pour la mère si sa validation est demandée.
+   Toute actualisation qui crée une version, même graphique, crée un brouillon. Une synchronisation anticipée
+   prendrait encore pour référence la précédente mère validée.
+4. Appeler `synchroniser_variantes` en simulation puis en écriture. Contrôler les lignes gardées et les écarts.
+   Rédiger avec `enregistrer_fiches` uniquement les variantes absentes ou à réécrire, par groupes de 50 au plus.
+   Une variante précédemment validée peut maintenant avoir un nouveau brouillon.
+5. Pour valider les variantes sélectionnées, appeler `valider_fiches_lot(code="AP-M", toutes=1, appliquer=0)`,
+   puis `suivre_lot_fiches(lot=lot)` jusqu’à la fin de la simulation. Lire les refus et les avertissements.
+   Reprendre les arguments de `suite` avec `appliquer=1` et le `jeton_lot` rendu. Suivre ce nouveau lot.
+6. La validation produit déjà les PDF. Pour les recomposer seuls si nécessaire, utiliser `regenerer_pdf_lot`
+   et `suivre_lot_fiches`. Rapporter les validations, les versions déjà validées, les refus et leur raison,
+   les avertissements, les pages et les liens privés. Utiliser `telecharger_document_produit` pour les fichiers.
+
+**Paramètres et réponses**
+
+- `actualiser_fiche(code="AP-M", domaines=["photos","legendes","presentation"], appliquer=0)`
+  accepte aussi `document` à la place du code, `mise_en_page` pour la présentation et `donnees` pour le diagnostic.
+  Domaine omis ou liste vide pour tout examiner. Par exemple
+  `{"document":"M1","domaines_repris":["photos"],"lignes_touchees":[],"suite":{"outil":"actualiser_fiche","arguments":{"document":"M1","domaines":["photos","legendes","mise_en_page"],"appliquer":1}}}`.
+  Relire la dernière mère en cas de version périmée. Les données, sources ou sélections modifiées restent
+  dans `domaines_restants` jusqu’à une reprise par le rédacteur.
+- `synchroniser_variantes(code="AP-M", variantes=[], appliquer=0)` prend toutes les variantes cochées.
+  `variantes` peut aussi désigner une liste de codes distincts. Restreindre `domaines` si nécessaire à
+  `rattachement`, `commune`, `specificites`, `photos`, `legendes`, `presentation` ou `mise_en_page`.
+  Exemple de réponse après application
+  `{"lot":"L1","classes":{"commune":44,"specificites":1},"a_rediger":["V1"],"suivant":"dossier_redaction"}`.
+  Les autres classes sont `a_jour`, `rattachement`, `presentation` et `echec`. Lire les corrections
+  `gardees`, les `contradictions` et `a_revoir` par variante. Une mère validée est indispensable. Les variantes
+  absentes ou hors sélection sont signalées individuellement. Au-delà de 50 variantes en écriture, suivre le lot.
+- `valider_fiches_lot(code="AP-M", variantes=["V1","V2"], appliquer=0)` renvoie par exemple
+  `{"lot":"L2","etat":"En attente","total":2,"suite":{"outil":"suivre_lot_fiches","arguments":{"lot":"L2"}}}`.
+  Remplacer `variantes` par `toutes=1` pour les dernières variantes cochées, ou fournir uniquement
+  `documents=["M2","F1","F2"]` comme sélection pour inclure une mère, traitée en premier.
+  Le rapport de simulation contient par version `admissible`, `empreinte`, `pages`, `resume`, et en cas de refus
+  `raison` et `issue`. En application, le serveur exige la même sélection et le `jeton_lot` de la simulation
+  terminée du compte. Ni `empreinte_lot` de pagination ni l’empreinte d’un document ne conviennent.
+  Une version remplacée, une image modifiée, une preuve manquante ou un point ouvert bloque seulement la fiche
+  concernée. Une variante attachée à un brouillon exige une reprise après validation de la mère.
+- `regenerer_pdf_lot(code="AP-M", toutes=1, appliquer=0)` inclut la dernière mère et les dernières variantes.
+  Pour les seules variantes, fournir `code` et `variantes`. Pour des versions précises, même anciennes,
+  fournir `documents` seuls comme sélection. Exemple après `appliquer=1` et suivi
+  `{"lot":"L4","totaux":{"régénéré":1,"inchangé":44},"suivant":"suivre_documents_produit"}`.
+  Le moteur actuel utilise le contenu et le contexte archivés. Le statut est conservé. Un rendu identique
+  (pages, texte et liens) garde le PDF existant. Une image illisible ou une erreur de composition figure
+  dans les refus. Corriger la cause et relancer.
+- `suivre_lot_fiches(lot="L3")` ou `suivre_lot_fiches(code="AP-M")` pour le dernier lot du compte.
+  Exemple de rapport final
+  `{"etat":"Terminé","progression":100,"traites":2,"total":2,"totaux":{"validé":1,"refusé":1},"documents":[{"document":"F1","statut":"validé","pages":5,"pdf":"/private/files/F1.pdf"},{"document":"F2","statut":"refusé","resume":{"contradiction_mere":1}}],"suite":{"outil":"diagnostiquer_fiche","arguments":{"document":"F2"}}}`.
+  Un lot inconnu ou appartenant à un autre compte reste inaccessible. Un traitement interrompu donne
+  l’appel de reprise. Après un autre lancement, utiliser l’identifiant du lot pour retrouver son rapport.
+
+Les réponses donnent `suivant` et l’appel `suite` avec ses arguments. Lire `resume`, `bloquants`,
+`avertissements` et `pret_a_valider` une fois le traitement terminé. Les sélections explicites sont limitées
+à 250 entrées distinctes dans un seul dossier. Les simulations ne changent aucune version, pièce jointe
+ou validation. Les compositions longues, même simulées, enregistrent le suivi technique et le rapport privé.
+Un seul traitement occupe le dossier. Un rejeu réutilise les validations réussies et retente les échecs
+d’exécution. Après correction d’une version refusée par le diagnostic, refaire la simulation.
 
 ### Reprendre les fiches après modification du dossier
 
@@ -59,7 +133,7 @@ Contrôler la nouvelle version avec `diagnostiquer_fiche` et relire le PDF avant
 
 ### Diagnostic d’une version enregistrée
 
-Les catalogues Articles avec sessions 2.4.0 et combiné DEV 1.4.0 proposent `diagnostiquer_fiche` en lecture seule.
+Les catalogues Articles avec sessions 2.5.0 et combiné DEV 1.5.0 proposent `diagnostiquer_fiche` en lecture seule.
 Donner `document` pour une version précise ou `code` pour le dernier français de l’article, du modèle ou de la
 variante. Avec `type_document="Manuel d'utilisation"`, le code désigne le manuel de gamme. Le contrôle utilise
 les droits du compte et les mêmes règles que l’écran. Il n’enregistre aucune version et n’appelle aucune IA.

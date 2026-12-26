@@ -8,7 +8,7 @@ Le réglage `articles_fiches_directes` dans `site_config.json` vaut zéro par d�
 le mettre à `1` sur le coordinateur et la source active uniquement les outils de documents listés dans
 `sessions_articles/fiches.py`. Le serveur source vérifie à nouveau l’option, le catalogue, le compte actif,
 le rôle et les permissions natives. Ne jamais fournir `session` à ces outils, même pour la lecture.
-Le numéro de version des catalogues est 2.2.0 pour Articles avec sessions et 1.2.0 pour le combiné DEV.
+Le numéro de version des catalogues est 2.5.0 pour Articles avec sessions et 1.5.0 pour le combiné DEV.
 
 Fiches, manuels et traductions exigent un article déjà publié. Avant écriture, le coordinateur examine les copies actives de la source,
 y compris celles d’autres comptes, ainsi que les annulations en revue. Une modification du dossier, d’une version,
@@ -23,6 +23,35 @@ Le champ calculable `Document Produit.empreintes_domaines` reste local, comme le
 Une copie ouverte avant son ajout conserve sa signature. Les deux JSON de chaque fiche restent comparés.
 Tout autre écart de schéma exige une vérification séparée. L’annulation contrôle les pièces et refuse de revenir
 sur un article ou dossier dont une fiche plus récente dépend depuis le reçu.
+
+### Lots de fiches sur la source
+
+Sur le circuit direct uniquement, les quatre opérations acceptent `appliquer=0` pour simuler et `1` pour
+enregistrer. Les [exemples complets, réponses et erreurs](mcp_medias_documents_dev.md#traiter-les-fiches-françaises-dune-gamme)
+décrivent la sélection des domaines et des versions. Pour une gamme, lire `dossier_redaction` et
+`diagnostiquer_fiche`, vérifier les images et les preuves puis suivre cet ordre.
+
+1. `actualiser_fiche(code="AP-M", domaines=["photos"])` indique `domaines_repris` et `lignes_touchees`.
+   On peut donner `document` seul pour cibler la dernière mère. Pour les changements techniques, utiliser
+   `enregistrer_fiches`. Grouper les questions et utiliser `confirmer_fiche` après réponse seulement.
+   Relire `apercu_fiche` et valider la mère avec `valider_fiches`, même après une modification graphique.
+2. `synchroniser_variantes(code="AP-M", variantes=[])` renvoie les `classes` et les variantes `a_rediger`.
+   Restreindre les domaines si nécessaire. Une mère sans version validée bloque le rattachement. Traiter les
+   variantes manquantes ou à réécrire avec `enregistrer_fiches`.
+3. `valider_fiches_lot(code="AP-M", toutes=1)` rend un `lot`. Lire son rapport, puis relancer avec la même
+   sélection, `appliquer=1` et le `jeton_lot` reçu. Une version modifiée est refusée individuellement.
+4. Si nécessaire, `regenerer_pdf_lot(documents=["F1"])` recompose le rendu sans changer le statut.
+   Un PDF identique reste `inchangé`. Les deux outils acceptent aussi `code` et `variantes`, ou `documents`
+   d’un même dossier. Avec `toutes=1`, seule la régénération inclut aussi la mère.
+5. À chaque `lot` reçu, `suivre_lot_fiches(lot="L1")` rend `progression`, `documents`, `echecs` et `suite`.
+   Le code seul retrouve le dernier lot de ce compte. Communiquer les refus et leurs motifs, les validations et
+   les liens privés. Le rapport reste sur la source. Une autre session ou un autre compte ne donne aucun droit
+   de lecture supplémentaire.
+
+La migration de la source crée `Rapport Lot Fiches` dans `aquaworld_ia`. Le service utilise la file longue,
+l’état et le verrou de Dossier Produit pour les traitements différés. Même en simulation, il conserve ces
+métadonnées techniques. Les sessions ne transfèrent aucun rapport. En cas de conflit, reprendre après la
+revue. Une sélection refusée ou un jeton périmé demandent une nouvelle simulation.
 
 Pour le parcours de rédaction et la [recette HTTP DEV](mcp_medias_documents_dev.md), voir le guide des documents.
 Les étapes ci-dessous restent applicables aux articles, prix, promotions, unités, garanties et photos d’article.
