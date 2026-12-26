@@ -65,6 +65,9 @@ def traiter(traitement, session, **kwargs):
     ia = traitement == LOT or action in {"fiche", "manuel", "les_deux", "traduire", "photos", "variantes"}
     frappe.flags.articles_document_job = True
     try:
+        from .fiches import copie_fermee
+        if copie_fermee():
+            raise ValueError("Écriture de fiche désactivée dans la copie.")
         with fournisseur.client_document(frappe.conf.get("articles_document_ai") or {}) if ia else nullcontext():
             return frappe.get_attr(traitement)(**kwargs)
     except Exception as exc:

@@ -144,7 +144,10 @@ def _cibles(nom, args):
     for code in codes:
         if not isinstance(code, str) or not code.strip():
             raise ValueError("Indiquez le code d’un article déjà publié.")
-        a = C.article_lisible(code)
+        try:
+            a = C.article_lisible(code)
+        except frappe.DoesNotExistError:
+            raise ValueError("Article absent de la source. Publiez d’abord l’article après revue humaine.") from None
         parents.add(C.article_lisible(a.variant_of).name if a.variant_of else a.name)
     dossiers = frappe.get_all(DOSSIER, filters={"article": ["in", sorted(parents)]}, pluck="name")
     variantes = frappe.get_all("Item", filters={"variant_of": ["in", sorted(parents)]}, pluck="name")
@@ -191,3 +194,58 @@ def dossiers_plus_recents(documents, depuis):
         recents.update(frappe.get_all(dt, filters={champ: ["in", sorted(dossiers)], "modified": [">", depuis]},
                                       pluck=champ))
     return sorted(recents)
+
+
+def accord_ia(nom, arguments):
+    from customization_app.assistant_documents_produit import _accord_ia
+
+    if nom in ("lancer_document_produit", "generer_fiches_techniques"):
+        action = "fiche" if nom == "generer_fiches_techniques" else arguments.get("action")
+        _accord_ia(action, arguments.get("ia_du_site"))
+
+
+def modification(nom, arguments):
+    appliquer = arguments.get("appliquer", 0)
+    if type(appliquer) is not int or appliquer not in (0, 1):
+        raise ValueError("appliquer doit valoir 0 ou 1.")
+    return nom == "valider_fiches" or bool(appliquer)
+
+
+def ecrire(args):
+    """Entrée du processus source. Ne jamais se fier au drapeau writing du coordinateur."""
+    from customization_app import assistant_documents_produit as F, mcp_chatgpt as transport
+    from . import sandbox
+
+    nom = args.get("tool")
+    spec = F.OUTILS.get(nom) or F.OUTILS_DIRECTS.get(nom)
+    if not actif() or sandbox.active() or nom not in ECRITURES or not spec or spec[2] is not True:
+        raise frappe.PermissionError("Écriture directe de fiche désactivée ou outil non autorisé.")
+    arguments, user = args["arguments"], args["user"]
+    if "session" in arguments or "session" in args or not user or user == "Guest" or not frappe.db.get_value(
+            "User", user, "enabled"):
+        raise frappe.PermissionError("Écriture directe de fiche refusée.")
+    frappe.set_user(user)
+    frappe.only_for(("Assistant Articles", "Item Manager", "System Manager"))
+    accord_ia(nom, arguments)
+    action = arguments.get("action")
+    if nom == "lancer_document_produit":
+        if action in ("valider", "valider_variantes"):
+            raise ValueError("Relisez apercu_fiche puis utilisez valider_fiches avec document et empreinte.")
+        if action not in ("fiche", "photos", "variantes", "pdf", "traduire"):
+            raise ValueError("Le circuit direct ne traite que les fiches techniques.")
+    if nom == "corriger_document_produit" or (nom == "lancer_document_produit" and action in ("pdf", "traduire")):
+        document = arguments.get("document")
+        if not isinstance(document, str) or not document or F._api().document(document, "write").type_document != F.GENRE:
+            raise ValueError("Indiquez une fiche technique publiée ou en brouillon sur la source.")
+    if nom == "preparer_dossier_produit":
+        valeurs = arguments.get("valeurs") or {}
+        if isinstance(valeurs, str):
+            valeurs = json.loads(valeurs)
+        if not isinstance(valeurs, dict) or {"consignes", "consignes_variantes"} & valeurs.keys():
+            raise ValueError("Seule l’entreprise fournit les consignes dans le dossier. Demandez sa confirmation écrite.")
+    if modification(nom, arguments):
+        if not isinstance(args.get("sessions_actives"), dict):
+            raise frappe.PermissionError("Contrôle des sessions manquant.")
+        verifier_sessions(nom, arguments, args["sessions_actives"])
+    # L'envoi en file utilise les workers natifs du site, jamais le fournisseur configuré dans une copie.
+    return transport.executer(getattr(F, nom), arguments)

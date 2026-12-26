@@ -12,7 +12,7 @@ from customization_app import assistant_editeur_articles as E
 from customization_app import assistant_structure_articles as S
 from customization_app import assistant_medias as P
 from customization_app import assistant_documents_produit as F
-from customization_app.sessions_articles import service as T
+from customization_app.sessions_articles import fiches, service as T
 from customization_app.sessions_articles import interface as UI
 
 OUTILS = {**A.OUTILS, **R.OUTILS, **C.OUTILS, **W.OUTILS, **E.OUTILS, **S.OUTILS, **P.OUTILS, **F.OUTILS, **T.OUTILS, **D.OUTILS}
@@ -26,9 +26,12 @@ def actif():
 def _outils():
     if not T.enabled():
         return OUTILS
+    outils = OUTILS
+    if fiches.actif():
+        outils = {**outils, **F.OUTILS_DIRECTS}
     # Inclure toutes les lectures Articles (dont voir_garantie) sans élargir les écritures du combiné.
     from customization_app.mcp_articles import OUTILS_COPIE
-    return {**OUTILS, **{nom: spec for nom, spec in OUTILS_COPIE.items() if not spec[2]}}
+    return {**outils, **{nom: spec for nom, spec in OUTILS_COPIE.items() if not spec[2]}}
 
 
 def liste():
@@ -61,9 +64,12 @@ def appeler(nom, arguments):
         if mode_sessions:
             return dict(identite, site=frappe.local.site, actions=list(outils), **T.dispatch(nom, arguments))
         identite.update(executer(R.moi, arguments))
-        return dict(identite, environnement="DEV", site=frappe.local.site, actions=list(OUTILS))
-    if nom in T.OUTILS or (mode_sessions and nom in OUTILS_COPIE):
+        return dict(identite, environnement="DEV", site=frappe.local.site, actions=list(outils))
+    if nom in T.OUTILS or (mode_sessions and (nom in OUTILS_COPIE or nom in F.OUTILS_DIRECTS)):
         return T.dispatch(nom, arguments)
+    if not mode_sessions and nom in fiches.ECRITURES and (
+            fiches.actif() or nom in ("enregistrer_format_fiche", "enregistrer_fiches")):
+        frappe.throw("Utilisez le serveur Articles configuré pour les fiches directes.")
     if nom in D.OUTILS:
         return executer(D.detecter_erreurs_catalogue, arguments)
     if mode_sessions and nom in C.OUTILS and OUTILS[nom][2]:
@@ -73,9 +79,10 @@ def appeler(nom, arguments):
     return executer(getattr(module, nom), arguments)
 
 
-CATALOGUE = {"nom": "aqua-world-erp-dev", "version": "1.0.0", "outils": LocalProxy(_outils),
-             "instructions": "Tu travailles sur le site DEV.\n" + A.INSTRUCTIONS_GPT + "\n" + R.INSTRUCTIONS + "\n" + C.INSTRUCTIONS + "\n" + W.INSTRUCTIONS + "\n" + E.INSTRUCTIONS + "\n" + S.INSTRUCTIONS + "\n" + P.INSTRUCTIONS + "\n" + F.INSTRUCTIONS,
+CATALOGUE = {"nom": "aqua-world-erp-dev", "version": "1.1.0", "outils": LocalProxy(_outils),
+             "instructions": "Tu travailles sur le site DEV.\n" + A.INSTRUCTIONS_GPT + "\n" + R.INSTRUCTIONS + "\n" + C.INSTRUCTIONS + "\n" + W.INSTRUCTIONS + "\n" + E.INSTRUCTIONS + "\n" + S.INSTRUCTIONS + "\n" + P.INSTRUCTIONS,
              "liste": liste, "verrou": V.controler}
 INSTRUCTIONS = CATALOGUE["instructions"]
-CATALOGUE["instructions"] = lambda: INSTRUCTIONS + ("\n" + T.INSTRUCTIONS if T.enabled() else "")
+CATALOGUE["instructions"] = lambda: (INSTRUCTIONS + "\n" + F.instructions(T.enabled() and fiches.actif())
+                                    + ("\n" + T.INSTRUCTIONS if T.enabled() else ""))
 CATALOGUE.update(resources=UI.resources, read_resource=UI.read)

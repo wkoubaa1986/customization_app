@@ -488,11 +488,27 @@ def dispatch(nom, arguments):
 
 
 def _dispatch(nom, arguments):
-    """Seule l'absence de session sur une lecture désigne la source publiée."""
+    """Consultation publiée, fiche directe si activée ou travail dans la copie explicite."""
     from customization_app import mcp_chatgpt as M
     from customization_app import mcp_articles as R
     if nom in OUTILS:
         return M.executer(globals()[nom], arguments)
+    from . import fiches
+    if fiches.direct(nom):
+        if "session" in arguments:
+            frappe.throw("Omettez session. Cette fiche porte sur un article déjà publié.")
+        if nom in fiches.ECRITURES:
+            from .worker import source_rpc
+
+            access()
+            try:
+                fiches.accord_ia(nom, arguments)
+                modifier = fiches.modification(nom, arguments)
+            except ValueError as exc:
+                raise frappe.ValidationError(str(exc)) from exc
+            actives = fiches.sessions_actives() if modifier and nom != "enregistrer_format_fiche" else {}
+            return _resultat(nom, source_rpc("write_fiche", tool=nom, user=frappe.session.user,
+                                              arguments=arguments, sessions_actives=actives))
     if nom not in R.OUTILS_COPIE:
         frappe.throw("Outil absent du catalogue Articles isolé.")
     writing = R.OUTILS_COPIE[nom][2]
@@ -559,7 +575,7 @@ En revue, utiliser reprendre_session_articles pour la corriger ou attendre la va
 Pour modifier une session approuvée, demander à l’utilisateur de cliquer sur « Reprendre les modifications » dans la revue.
 Appeler preparer_changement_unite pour chaque article dans la même session. Une seule conversion par article à la fois.
 Si elle concerne un autre travail, demander à l’utilisateur comment le terminer avant de poursuivre.
-En l’absence de session active, appeler ouvrir_session_articles et attendre l’état Ouverte. Fournir session à chaque écriture.
+Uniquement pour les opérations dont le schéma exige session, en l’absence de session active, appeler ouvrir_session_articles et attendre l’état Ouverte.
 Les modifications restent dans cette copie. Fournir le lien url_revue pour voir la copie et la liste avant/après.
 voir_changements_session liste les identifiants ; retirer_changement_session remet une valeur à son état de départ dans la copie ouverte.
 preparer_annulation_publication prépare un lot inverse pour une nouvelle validation humaine.

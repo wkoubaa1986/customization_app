@@ -19,7 +19,7 @@ from customization_app import assistant_editeur_articles as E
 from customization_app import assistant_structure_articles as S
 from customization_app import assistant_catalogue as C
 from customization_app import detecteur_catalogue as D
-from customization_app.sessions_articles import service as T
+from customization_app.sessions_articles import fiches, service as T
 from customization_app.sessions_articles import interface as UI
 
 NOM_SERVEUR = "aqua-world-articles"
@@ -48,6 +48,20 @@ OUTILS = {**OUTILS_COPIE, **T.OUTILS}
 def schema_session(outil):
     """Les deux serveurs partagent le même contrat pour les outils du catalogue Articles."""
     nom = outil["name"]
+    if fiches.direct(nom):
+        outil["inputSchema"]["additionalProperties"] = False
+        if nom == "lancer_document_produit":
+            outil["description"] = ("Composer le PDF de fiche sans IA. Sur demande expresse avec ia_du_site=1, "
+                                    "rédaction, traduction ou lecture des photos par le site. Valider via valider_fiches.")
+            outil["inputSchema"]["properties"]["action"]["enum"] = ["pdf", "fiche", "photos", "variantes", "traduire"]
+            outil["inputSchema"]["properties"]["document"]["description"] = "Version pour PDF ou traduction"
+        elif nom == "preparer_dossier_produit":
+            outil["description"] = ("Créer ou régler le dossier sur la source, aperçu avant appliquer=1. "
+                                    "Fournir modifie_le si modification. Les consignes sont réservées à l’entreprise. " + F.CHOIX_FICHE)
+            outil["inputSchema"]["properties"]["valeurs"]["description"] = (
+                "format_fiche seul ou modèle, plans, présentation, sélection de variantes, sources et images. "
+                "Les listes remplacent la sélection. Relire le dossier avant modification.")
+        return
     if nom not in OUTILS_COPIE:
         return
     ecriture = OUTILS_COPIE[nom][2]
@@ -61,14 +75,18 @@ def schema_session(outil):
         schema["required"] = [*schema["required"], "session"]
 
 
+def _outils_sessions():
+    return {**OUTILS, **F.OUTILS_DIRECTS} if fiches.actif() else OUTILS
+
+
 def liste():
     mode_sessions = T.enabled()
     if not mode_sessions and not mcp_dev.actif():
         return R.outils_mcp()
-    catalogue = OUTILS if mode_sessions else OUTILS_METIER
+    catalogue = _outils_sessions() if mode_sessions else OUTILS_METIER
     outils = R.A.outils_mcp(catalogue)
     for outil in outils:
-        ecriture = OUTILS[outil["name"]][2]
+        ecriture = catalogue[outil["name"]][2]
         outil["annotations"] = {"readOnlyHint": not ecriture, "destructiveHint": bool(ecriture),
                                 "openWorldHint": outil["name"] in {"image_article", "ajouter_images_article", "generer_fiches_techniques", "lancer_document_produit"}}
         if mode_sessions and outil["name"] in T.OUTILS_NON_TRANSFERABLES:
@@ -119,8 +137,8 @@ Les outils de tarifs et promotions utilisent le rôle Assistant Articles et les 
 
 def _catalogue():
     if T.enabled():
-        return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS + "\n" + P.INSTRUCTIONS + "\n" + F.INSTRUCTIONS + "\n" + T.INSTRUCTIONS,
-                "outils": OUTILS, "liste": liste, "resources": UI.resources, "read_resource": UI.read}
+        return {"nom": NOM_SERVEUR, "version": "2.1.0", "instructions": lambda: INSTRUCTIONS + "\n" + P.INSTRUCTIONS + "\n" + F.instructions(fiches.actif()) + "\n" + T.INSTRUCTIONS,
+                "outils": _outils_sessions(), "liste": liste, "resources": UI.resources, "read_resource": UI.read}
     if mcp_dev.actif():
         return {"nom": NOM_SERVEUR, "version": "2.0.0", "instructions": lambda: INSTRUCTIONS,
                 "outils": OUTILS_METIER, "liste": liste}

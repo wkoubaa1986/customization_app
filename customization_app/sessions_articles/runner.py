@@ -202,6 +202,9 @@ def execute(args):
     operation = args["operation"]
     if operation == "read_tool":
         return _read_tool(args)
+    if operation == "write_fiche":
+        from .fiches import ecrire
+        return ecrire(args)
     if operation == "inverse_review":
         from .publication import inverse_review
         return inverse_review(args["session"], args["original_hash"], args["user"])
@@ -271,7 +274,9 @@ def erreur_rpc(exc, args):
     from customization_app.mcp_chatgpt import diagnostic
 
     action = args["operation"]
-    if action in ("read_tool", "tool") and args.get("tool") in M.OUTILS_COPIE:
+    if action == "write_fiche" and args.get("tool") in M.F.OUTILS_DIRECTS:
+        action = args["tool"]
+    if action in ("read_tool", "tool", "write_fiche") and args.get("tool") in M.OUTILS_COPIE:
         action = args["tool"]
     detail = dict(getattr(exc, "mcp_detail", None) or {})
     code = detail.pop("error_code", "SESSION_ERROR")
@@ -295,6 +300,9 @@ def main():
         with contextlib.redirect_stdout(io.StringIO()):
             frappe.init(site=args["site"], sites_path=".")
             frappe.connect()
+            if args["operation"] == "write_fiche":
+                # Relire les versions commitées pendant l’attente du verrou de dossier ou de variante.
+                frappe.db.sql("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             if read_only:
                 frappe.flags.read_only = True
                 frappe.db.begin(read_only=True)
