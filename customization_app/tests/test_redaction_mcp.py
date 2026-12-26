@@ -58,3 +58,17 @@ class TestRedaction(unittest.TestCase):
                 copie = self.appel("apercu_fiche", document="F", session="S")
             self.assertEqual(copie["structuredContent"]["environnement"], "Session S")
             self.assertEqual(copie["content"][1], source["content"][1])
+
+    def test_recherche_et_exemple_conservent_les_lectures_historiques(self):
+        with patch("aquaworld_ia.documents_produit.redaction.fiches_validees", return_value={"fiches": []}) as chercher, \
+                patch("aquaworld_ia.documents_produit.redaction.exemple", return_value={"plan": []}) as exemple, \
+                patch("aquaworld_ia.documents_produit.service.lister", return_value=[]), \
+                patch("aquaworld_ia.documents_produit.service.lire_document", return_value={"doc": {}}):
+            self.assertIn("dossiers", self.appel("documents_produit", code="A")["structuredContent"]["resultat"])
+            self.assertIn("pages", self.appel("lire_document_produit", document="F")["structuredContent"]["resultat"])
+            chercher.assert_not_called()
+            exemple.assert_not_called()
+            self.appel("documents_produit", validees=1, groupe="G", format_fiche="une_page")
+            chercher.assert_called_once_with(None, None, None, "G", "une_page", 0, 20)
+            self.appel("lire_document_produit", document="F", exemple=1)
+            exemple.assert_called_once_with("F")

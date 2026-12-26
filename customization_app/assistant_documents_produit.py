@@ -100,8 +100,14 @@ def dossier_redaction(code, debut=0):
     return redaction.dossier_redaction(code, debut)
 
 
-def documents_produit(code=None, dossier=None):
+def documents_produit(code=None, dossier=None, validees=0, texte=None, groupe=None, format_fiche=None,
+                      debut=0, limite=20):
     api = _api()
+    if type(validees) is not int or validees not in (0, 1):
+        raise ValueError("validees doit valoir 0 ou 1.")
+    if validees or texte or groupe or format_fiche:
+        from aquaworld_ia.documents_produit import redaction
+        return redaction.fiches_validees(code, dossier, texte, groupe, format_fiche, debut, limite)
     if dossier:
         return api.charger(dossier)
     return {"dossiers": api.lister(article=code)}
@@ -237,8 +243,14 @@ def essayer_fiche_une_page(document, contenu=None):
             "modele": UP.CLE if UP.compose(disposition, v.langue, v.rtl) else ""}
 
 
-def lire_document_produit(document):
-    resultat = _api().lire_document(document)
+def lire_document_produit(document, exemple=0):
+    api = _api()
+    if type(exemple) is not int or exemple not in (0, 1):
+        raise ValueError("exemple doit valoir 0 ou 1.")
+    if exemple:
+        from aquaworld_ia.documents_produit import redaction
+        return redaction.exemple(document)
+    resultat = api.lire_document(document)
     doc = resultat["doc"]
     if not doc.get("pdf"):
         return dict(resultat, pages=None, alerte="")
@@ -549,7 +561,13 @@ OUTILS = {
     "dossier_redaction": ("Lire article, variantes, consignes, plan, présentation, dernières fiches, règles et schéma JSON, même avant création. Sans appel IA.", {
         "code": ["string", "Article simple, modèle ou variante"],
         "debut": ["integer", "Position dans les variantes, reprendre debut_suivant", {"minimum": 0}]}, False, ["code"]),
-    "documents_produit": ("Lister les dossiers/documents d'un article ; avec dossier, lire sa préparation, ses photos et ses coûts. Pour chaque version à actualiser, consulter raison_actualisation, actualisation et appel_ia.", {"code": ["string", "Article ou variante"], "dossier": ["string", "Identifiant Dossier Produit"]}, False, []),
+    "documents_produit": ("Lister les dossiers, ou lire la préparation et les versions avec dossier. Avec validees=1 ou un filtre de recherche, trouver des fiches validées à lire avec exemple=1.", {
+        "code": ["string", "Article ou variante"], "dossier": ["string", "Identifiant Dossier Produit"],
+        "validees": ["integer", "1 pour rechercher des fiches validées", {"enum": [0, 1]}],
+        "texte": ["string", "Référence, nom, titre ou contenu"], "groupe": ["string", "Groupe exact"],
+        "format_fiche": ["string", "Modèle effectif", {"enum": ["detaillee", "une_page"]}],
+        "debut": ["integer", "Reprendre debut_suivant", {"minimum": 0}],
+        "limite": ["integer", "20 par défaut", {"minimum": 1, "maximum": 50}]}, False, []),
     "preparer_dossier_produit": (CHOIX_FICHE + " mises_en_page remplace toute la présentation, manuel compris. Ne pas le combiner avec modele_fiche. plans impose les rubriques, consignes guide la mère et le manuel. Les variantes reçoivent les consignes figées dans la mère et le complément consignes_variantes. Les chiffres des deux champs comptent même avec modèle. Choisir dans variante_modele l’identifiant exact d’une fiche française validée du dossier pour guider la forme, titre et légendes compris. Aperçu par défaut. Les tables fournies remplacent leur sélection. Fournir modifie_le pour modifier un dossier existant.", {
         "code": ["string", "Article ou variante"], "valeurs": ["object", "Champs autorisés modele_fiche, consignes, consignes_variantes, variante_modele (nom de Document Produit ou chaîne vide pour désactiver), entete, marque_document, logo_marque_avec_entete, connaissances_generales, categories_caracteristiques, mises_en_page, plans, variantes [{article}], sources [{fichier,pages,article}], images [{image,legende,article}]"], "appliquer": ["integer", "0 aperçu, 1 enregistrer"], "modifie_le": ["string", "Version du dossier"]}, True, ["code"]),
     "gabarit_fiche_une_page": ("Lire les zones et mesures de la Fiche 1 page, les consignes de rédaction, les limites des champs, les éléments absents du PDF et les langues prises en charge.", {}, False, []),
@@ -563,7 +581,9 @@ OUTILS = {
     "essayer_fiche_une_page": ('Essayer la Fiche 1 page en mémoire avec la présentation actuelle du dossier, même si le modèle détaillé est sélectionné. Aucun enregistrement ni appel IA. Renvoie pages, alerte et modele effectif ("une_page" ou "" si la langue impose la fiche détaillée). Raccourcir et réessayer avant corriger_document_produit.', {
         "document": ["string", "Identifiant exact d’une version de fiche technique"],
         "contenu": ["object", "Contenu complet à essayer, issu de lire_document_produit. Omettre pour composer la version enregistrée."]}, False, ["document"]),
-    "lire_document_produit": ("Lire le contenu structuré d’une fiche technique ou d’un manuel. Après pdf ou valider, lire la version produite pour connaître pages et alerte du PDF enregistré. pages vaut null sans PDF lisible. " + CHOIX_FICHE, {"document": ["string", "Identifiant Document Produit"]}, False, None),
+    "lire_document_produit": ("Lire le contenu structuré, les pages et l’alerte du PDF enregistré (pages null sans PDF lisible). Avec exemple=1, lire uniquement une fiche validée, sa présentation et son plan. " + CHOIX_FICHE, {
+        "document": ["string", "Identifiant Document Produit"],
+        "exemple": ["integer", "1 pour reprendre la forme d’une fiche validée", {"enum": [0, 1]}]}, False, ["document"]),
     "corriger_document_produit": ("Corriger dans une nouvelle version. Pour la Fiche 1 page, tester le contenu complet avec essayer_fiche_une_page avant enregistrement. Conserver origine en renommant une rubrique. Une correction de variante ne guide les autres que si cette version est validée et choisie comme variante_modele. " + CHOIX_FICHE, {"document": ["string", "Version source"], "contenu": ["object", "Contenu complet relu via lire_document_produit"], "appliquer": ["integer", "0 aperçu, 1 nouvelle version"]}, True, ["document", "contenu"]),
     "lancer_document_produit": ("Piloter Documents produit IA en arrière-plan : fiche, manuel, les_deux, traduire, pdf, valider, photos, variantes, valider_variantes. Les plafonds IA et les points à vérifier restent contrôlés par le service natif.", {
         "dossier": ["string", "Dossier Produit"], "action": ["string", "Action native"], "document": ["string", "Version pour traduction/pdf/validation"], "langue": ["string", "Langue cible pour traduction"], "articles": ["array", "Codes de variantes sélectionnées", {"items": {"type": "string"}}], "forcer": ["integer", "0 par défaut"], "appliquer": ["integer", "0 aperçu, 1 lancement"]}, True, ["dossier", "action"]),
@@ -585,8 +605,8 @@ Lire raison_actualisation, actualisation et appel_ia dans documents_produit. Ava
 
 INSTRUCTIONS += """ Pour fournir le PDF, appeler telecharger_document_produit avec l'identifiant exact de la version choisie. Le mode fichier fournit les octets en ressource MCP application/pdf, pas un lien public. Présenter le fichier joint si le client le permet ; ne pas présenter l'URI aquaworld:// comme un lien de téléchargement web. Sinon utiliser mode=base64, décoder chaque morceau dans l'ordre des offsets, transmettre sha256_attendu aux appels suivants et vérifier l'empreinte du fichier assemblé avant de le joindre via les capacités du client. Ne jamais afficher le base64 dans la conversation ni prétendre qu'un fichier est joint si le client ne le permet pas. Indiquer le statut réel : un PDF de brouillon n'est pas une fiche validée. Le téléchargement ne génère, ne valide et ne publie aucun document."""
 
-INSTRUCTIONS += "\nPour préparer soi-même une fiche sans IA du site, partir de dossier_redaction et parcourir toutes les pages de variantes."
-
-INSTRUCTIONS += " Consulter les photos et sources avec voir_media_fiche. Lire les scans sur l’image et citer la référence source exacte."
-
-INSTRUCTIONS += " Comparer les deux présentations avec apercu_fiche. Suivre debut_suivant avec empreinte_attendue=empreinte_lot. Vérifier les alertes et le modèle effectif (chaîne vide pour la fiche détaillée)."
+INSTRUCTIONS += """
+Pour préparer soi-même une fiche sans IA du site, partir de dossier_redaction et parcourir toutes les pages de variantes.
+Consulter les photos et sources avec voir_media_fiche. Lire les scans sur l’image et citer la référence source exacte.
+Comparer les deux présentations avec apercu_fiche. Suivre debut_suivant avec empreinte_attendue=empreinte_lot. Vérifier les alertes et le modèle effectif (chaîne vide pour la fiche détaillée).
+Pour reprendre une forme, documents_produit(validees=1) puis lire_document_produit(document, exemple=1). Les valeurs et preuves d’un autre produit ne sont jamais transposables."""
