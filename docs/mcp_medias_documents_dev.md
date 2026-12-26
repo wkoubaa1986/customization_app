@@ -47,8 +47,14 @@ compte sur le dossier, les versions et les articles concernés. Les exemples ci-
    Après sa réponse seulement, simuler puis appliquer `confirmer_fiche` avec ses paroles exactes.
 3. Relire `apercu_fiche(document="M2", modele="actuel")` en entier puis appeler
    `valider_fiches(document="M2", empreinte=empreinte)` pour la mère si sa validation est demandée.
-   Toute actualisation qui crée une version, même graphique, crée un brouillon. Une synchronisation anticipée
-   prendrait encore pour référence la précédente mère validée.
+   Toute actualisation qui crée une version, même graphique, crée un brouillon. Les variantes conservent
+   leur rattachement à la précédente mère validée jusqu’à la prochaine synchronisation.
+   Si une variante répond `mere_non_validee` pour une mère plus récente, ne corrigez pas ses lignes.
+   Suivez `suite` vers `diagnostiquer_fiche(document="M2")`, résolvez les blocages de la mère, validez-la
+   puis synchronisez. La synchronisation, la validation de la gamme et le suivi signalent par exemple
+   `{"mere_en_attente":{"document":"M2","numero":2,"bloquants":1,"resume":{"conformite_absente":1}},"suivant":"diagnostiquer_fiche"}`.
+   Même avec `appliquer=1`, aucune variante rattachée à l’ancienne mère n’est alors traitée.
+   Le suivi d’un ancien lot conserve les totaux de l’époque et dirige la suite vers le nouveau brouillon.
 4. Appeler `synchroniser_variantes` en simulation puis en écriture. Contrôler les lignes gardées et les écarts.
    Rédiger avec `enregistrer_fiches` uniquement les variantes absentes ou à réécrire, par groupes de 50 au plus.
    Une variante précédemment validée peut maintenant avoir un nouveau brouillon.

@@ -954,6 +954,8 @@ rédiger soi-même puis utiliser enregistrer_fiches avec le contenu complet et p
 Simuler puis enregistrer les réponses groupées avec confirmer_fiche et reprendre la nouvelle version.
 4. Si la validation est demandée, relire apercu_fiche(document, modele="actuel") de la mère puis appeler valider_fiches(document, empreinte).
 Une actualisation graphique crée aussi un brouillon. Toujours valider la mère AVANT de synchroniser les variantes.
+Si une variante répond mere_non_validee, ne corrigez pas ses lignes. Diagnostiquez et validez la mère puis synchronisez.
+Si mere_en_attente est présent, suivre suite vers la mère. Attendre sa validation avant de reprendre le lot.
 5. Simuler synchroniser_variantes(code, appliquer=0), relire les écarts puis appliquer=1. Les nouvelles versions sont des brouillons.
 Rédiger avec enregistrer_fiches seulement les variantes absentes ou à réécrire, par paquets de 1 à 50. Préserver les corrections.
 6. Simuler valider_fiches_lot(code, toutes=1, appliquer=0), suivre le lot et lire chaque refus et avertissement.

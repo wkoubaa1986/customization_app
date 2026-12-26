@@ -35,6 +35,8 @@ décrivent la sélection des domaines et des versions. Pour une gamme, lire `dos
    On peut donner `document` seul pour cibler la dernière mère. Pour les changements techniques, utiliser
    `enregistrer_fiches`. Grouper les questions et utiliser `confirmer_fiche` après réponse seulement.
    Relire `apercu_fiche` et valider la mère avec `valider_fiches`, même après une modification graphique.
+   Si une variante répond `mere_non_validee`, laissez ses lignes en place. Suivez `suite` vers la mère,
+   validez-la puis synchronisez. En présence de `mere_en_attente`, aucun lot de variantes n’est lancé.
 2. `synchroniser_variantes(code="AP-M", variantes=[])` renvoie les `classes` et les variantes `a_rediger`.
    Restreindre les domaines si nécessaire. Une mère sans version validée bloque le rattachement. Traiter les
    variantes manquantes ou à réécrire avec `enregistrer_fiches`.
