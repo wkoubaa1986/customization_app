@@ -316,3 +316,5 @@ customization_app.patches.avances_salaire_decembre_2026
 customization_app.patches.retenues_motif_par_ligne
 # Récupérations de Sadok et Jamel inversées à partir de janvier 2027 (décision du 26/12/2026).
 customization_app.patches.inverser_recup_sadok_jamel_2027
+# AQUA SERVICE n° 2605687 : livraison entrée deux fois en stock, facture rattachée à sa réception (28/12/2026).
+customization_app.patches.facture_aqua_service_2605687_sur_reception
