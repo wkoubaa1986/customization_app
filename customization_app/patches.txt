@@ -322,3 +322,5 @@ customization_app.patches.facture_aqua_service_2605687_sur_reception
 customization_app.patches.supprimer_facture_voda_annulee_00147
 # Page Caisse Espèces : paiements annulés et TVA retenue à la source ne comptent plus dans les espèces (28/12/2026).
 customization_app.patches.caisse_especes_paiements_annules
+# SOGEC BL n° 266834 : facture d'achat ACC-PINV-2026-00034 déjà payée par la facture n° 37835, saisie en dépense (28/12/2026).
+customization_app.patches.facture_sogec_bl_266834_payee_par_37835
