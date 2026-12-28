@@ -320,3 +320,5 @@ customization_app.patches.inverser_recup_sadok_jamel_2027
 customization_app.patches.facture_aqua_service_2605687_sur_reception
 # VODA n° 01/2027 : la pièce annulée ACC-PINV-2026-00147, refaite à l'identique en 00147-1, est supprimée (28/12/2026).
 customization_app.patches.supprimer_facture_voda_annulee_00147
+# Page Caisse Espèces : paiements annulés et TVA retenue à la source ne comptent plus dans les espèces (28/12/2026).
+customization_app.patches.caisse_especes_paiements_annules
