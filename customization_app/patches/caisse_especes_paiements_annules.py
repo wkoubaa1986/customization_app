@@ -12,7 +12,12 @@ mesurés en comparant la page au Bilan annuel :
 2. La TVA retenue à la source par un organisme public est soldée par une ÉCRITURE (bank_retenue_sync.tej.retenue_tva),
    pas par un paiement : elle tombait dans « la part sans paiement » et passait pour des espèces (R.N.T.A, 227,608).
 
-Le script garde des fins de ligne mixtes : on n'y remplace que des fragments, dans son style. Idempotent.
+3. Règle du propriétaire (28/12/2026) : des espèces encaissées par le partenaire (mode « Espèces », compte
+   « Economiq Aqua Solution - A&S ») sont des espèces, dans cette page comme dans le Bilan annuel (2026 : Fac-1467
+   Ben Slama Adel 685, Fac-1614 STE JEMMEL FLOWERS NEW 211).
+
+Le script garde des fins de ligne mixtes : on n'y remplace que des fragments, dans son style. Idempotent, correction
+par correction.
 """
 import re
 
@@ -23,6 +28,17 @@ FAIT = "AS retenue_ecriture"
 MOTIF = re.compile(r"(WHERE per\.reference_name = si\.name)(\r?\n)(\s*)(\), 0\) AS total_allocated,)")
 ANCIEN_CALCUL = "allocated = float(r.total_allocated or 0)"
 NOUVEAU_CALCUL = "allocated = float(r.total_allocated or 0) + float(r.retenue_ecriture or 0)"
+
+
+ANCIEN_COMPTE = "AND pm.paid_to IN %(esp_vente)s"
+NOUVEAU_COMPTE = ("AND (pm.paid_to IN %(esp_vente)s"
+                  " OR (pm.paid_to = 'Economiq Aqua Solution - A&S' AND pm.mode_of_payment = 'Espèces'))")
+FAIT_PARTENAIRE = "pm.paid_to = 'Economiq Aqua Solution - A&S'"
+
+
+def compter_partenaire(s: str):
+    """Les espèces encaissées par le partenaire comptent ; None si le fragment attendu n'y est pas (exactement une fois)."""
+    return s.replace(ANCIEN_COMPTE, NOUVEAU_COMPTE) if s.count(ANCIEN_COMPTE) == 1 else None
 
 
 def corriger(s: str):
@@ -52,13 +68,20 @@ def execute():
     if not frappe.db.exists("Server Script", SCRIPT):
         return "script absent"
     s = frappe.db.get_value("Server Script", SCRIPT, "script") or ""
-    if FAIT in s:
+    faits = []
+    for nom, deja, fonction in (("paiements annulés et TVA retenue", FAIT, corriger),
+                                ("espèces du partenaire", FAIT_PARTENAIRE, compter_partenaire)):
+        if deja in s:
+            continue
+        nouveau = fonction(s)
+        if not nouveau:
+            frappe.log_error(s[:3000], "caisse_especes_paiements_annules : fragments introuvables (%s)" % nom)
+            return "fragments introuvables (%s) : script laissé tel quel" % nom
+        s = nouveau
+        faits.append(nom)
+    if not faits:
         return "déjà fait"
-    nouveau = corriger(s)
-    if not nouveau:
-        frappe.log_error(s[:3000], "caisse_especes_paiements_annules : fragments introuvables")
-        return "fragments introuvables : script laissé tel quel"
-    frappe.db.set_value("Server Script", SCRIPT, "script", nouveau, update_modified=False)
+    frappe.db.set_value("Server Script", SCRIPT, "script", s, update_modified=False)
     frappe.db.commit()
     frappe.cache().delete_value("server_script_map")
-    return "modifié"
+    return "modifié : " + ", ".join(faits)
