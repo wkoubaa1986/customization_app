@@ -318,10 +318,26 @@ class TestSaisies(SansBase):
         self.assertEqual((l["compte_le"], len(l["saisies"])), ("2026-12-23 09:40:00", 1))
         self.stock.assert_called_once()
 
+    def test_avancement_en_valeur_attendue_de_toute_la_fiche(self):
+        a = dict(self.a, attendu=5, taux=2)
+        b = dict(self.a, attendu=10, taux=3, entrepot="Hall")
+        negatif = dict(self.a, attendu=-4, taux=10, zone="A2", compte=2)
+        casse = dict(self.a, attendu=10, taux=100, entrepot="D", defectueux=True, compte=10)
+        for role in ("direction", "validateur"):
+            self.droits.update(compteur=False, direction=role == "direction", validateur=role == "validateur")
+            for compte_a, compte_b, valeur, pct in [(None, None, 0, 0), (0, None, 10, 25), (0, 50, 40, 100)]:
+                self.fiche(dict(a, compte=compte_a), dict(b, compte=compte_b), negatif, casse)
+                self.assertEqual(C.detail("fiche")["avancement_valeur"],
+                                 dict(saisie=valeur, total=40, pourcentage=pct))
+        self.assertEqual(C._avancement_valeur([negatif, casse]), dict(saisie=0, total=0, pourcentage=None))
+        self.assertEqual(C._avancement_valeur([a, b])["pourcentage"], 0)
+        self.assertEqual(C._avancement_valeur([dict(a, compte=0), dict(b, taux=2)])["pourcentage"], 33.3)
+        self.doc.save.assert_not_called()
+
     def test_aveugle_meme_en_cas_de_cumul_des_roles(self):
         self.fiche(dict(self.a, negatif=dict(depot=-12, zone=-13, piece={"numero": "piece-privee"})))
         self.saisir(5, observations={"0": "remarque"}, id_envoi="envoi-prive")
-        self.droits["direction"] = True
+        self.droits.update(direction=True, validateur=True)
         for statut in (C.OUVERT, C.SOUMIS):
             self.doc.statut = statut
             detail = C.detail("fiche")
@@ -330,7 +346,7 @@ class TestSaisies(SansBase):
             self.assertEqual((l["compte"], l["observation"]), (5, "remarque"))
             for champ in ("attendu", "taux", "solde_depot", "ecart", "saisies", "observations"):
                 self.assertNotIn(champ, l)
-            for champ in ("suivi_articles", "dernier_envoi", "couverture", "valeur"):
+            for champ in ("suivi_articles", "dernier_envoi", "couverture", "valeur", "avancement_valeur"):
                 self.assertNotIn(champ, detail)
             self.assertNotIn("piece-privee", json.dumps(detail))
         frappe.db.sql.assert_not_called()

@@ -4,8 +4,46 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
-const domino = require(require.resolve("@mixmark-io/domino", {paths:[path.resolve(__dirname, "../../../raven")]}));
-const window = domino.createWindow("<!doctype html><body></body>", "http://localhost/");
+function fenetreLocale() {
+  const paths = [path.resolve(__dirname, "../../../raven")];
+  try {
+    const domino = require(require.resolve("@mixmark-io/domino", {paths}));
+    return domino.createWindow("<!doctype html><body></body>", "http://localhost/");
+  } catch (e) {
+    if (e.code !== "MODULE_NOT_FOUND") throw e;
+  }
+  // Les versions récentes de Raven fournissent xmldom sans Domino. Compléter
+  // les quelques interfaces de navigateur utilisées par jQuery dans ce parcours.
+  const {DOMParser, Element, Node} = require(require.resolve("@xmldom/xmldom", {paths}));
+  function page(html = "") {
+    const doc = new DOMParser().parseFromString("<html><body>" + html + "</body></html>", "text/html");
+    doc.body = doc.getElementsByTagName("body")[0];
+    return doc;
+  }
+  const document = page();
+  document.implementation.createHTMLDocument = () => page();
+  const evenements = new WeakMap();
+  for (const methode of ["addEventListener", "removeEventListener", "dispatchEvent"]) {
+    Node.prototype[methode] = function (...args) {
+      if (!evenements.has(this)) evenements.set(this, new EventTarget());
+      return evenements.get(this)[methode](...args);
+    };
+  }
+  Object.defineProperties(Element.prototype, {
+    style: {get() { return this._style ??= {display:""}; }},
+    innerHTML: {set(html) {
+      this.textContent = "";
+      // jQuery accepte aussi une balise ouvrante isolée.
+      const body = page(html.replace(/^<([^>]+)>$/, "<$1/>")).body;
+      for (const n of Array.from(body.childNodes)) this.appendChild(document.importNode(n, true));
+    }}
+  });
+  return document.defaultView = Object.assign(new EventTarget(), {
+    document, Event, HTMLElement:Element, setTimeout, clearTimeout, location:{href:"http://localhost/"},
+    getComputedStyle:node => ({getPropertyValue:k => node.style[k] || ""})
+  });
+}
+const window = fenetreLocale();
 const $ = require("../../../frappe/node_modules/jquery")(window);
 const attendre = () => new Promise(resolve => setImmediate(resolve));
 const source = fs.readFileSync(path.join(__dirname, "../customize_erpnext/page/comptage_mensuel/comptage_mensuel.js"), "utf8");
@@ -20,7 +58,7 @@ const donnees = {
     {code:"Y", libelle:"Tube", zone:"Cassé", entrepot:"Cassé", unite:"m", defectueux:true},
   ],
 };
-// Domino ne simule ni la sélection native du navigateur ni le défilement.
+// Les DOM locaux ne simulent ni la sélection native du navigateur ni le défilement.
 $.valHooks.select = {set: (el, value) => Object.defineProperty(el, "value", {value, configurable:true})};
 window.HTMLElement.prototype.scrollIntoView = () => {};
 let suspendre, liberer, coupure;
@@ -68,7 +106,7 @@ function cliquer(titre) {
 function saisir(input, texte, entree = false) {
   input.val(texte).trigger("input");
   if (entree) {
-    // Domino n'émet pas blur spontanément.
+    // Le DOM local n’émet pas blur spontanément.
     Object.defineProperty(input[0], "blur", {configurable:true, value() {this.dispatchEvent(new window.Event("blur"));}});
     input.trigger($.Event("keydown", {key:"Enter"}));
   } else input.triggerHandler("blur");
@@ -76,6 +114,7 @@ function saisir(input, texte, entree = false) {
 
 async function compteur() {
   await ouvrir();
+  assert.doesNotMatch($(".cm-progress").text(), /valeur|%|DT/);
   assert.equal(bouton("Enregistrer la saisie").length + bouton("A bougé depuis le comptage").length, 0);
   assert.ok(!$("body").text().includes("NaN"));
   const q = i => $(".cm-qty input").eq(i);
@@ -157,6 +196,7 @@ async function compteur() {
 
 async function validateur() {
   donnees.droits = {validateur:true};
+  donnees.avancement_valeur = {saisie:121114.028, total:271498.943, pourcentage:44.6};
   const debut = "2026-12-23 09:40:00", fin = "2026-12-23 09:52:00";
   Object.assign(donnees.lignes[0], {compte:6, compte_le:fin, negatif:{depot:-1, zone:-1, le:"2026-12-20"},
     saisies:[{le:debut, compte:12, par:"test"}, {le:fin, compte:6, par:"test"}]});
@@ -170,6 +210,8 @@ async function validateur() {
   ];
   await ouvrir();
   assert.equal($(".cm-qty input").length, 0);
+  assert.equal($(".cm-progress strong").text().replace(/\s/g," "),
+    "3 / 3 emplacements saisis · 44,6 % de la valeur (121 114 sur 271 499 DT)");
   cliquer("A bougé depuis le comptage");
   assert.equal($(".cm-row").length, 2);
   assert.equal($(".cm-historique summary").text(), "12 · 2026-12-23 à 09:40:00 → 6 · 2026-12-23 à 09:52:00");

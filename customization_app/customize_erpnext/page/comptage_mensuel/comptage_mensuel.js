@@ -110,6 +110,12 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
     function avancement() {
       const n = f.lignes.filter((l, i) => valeurCase(i) !== "").length;
       progression.text(n + " / " + total + " emplacements saisis");
+      const v = f.avancement_valeur;
+      if (revue && v) {
+        const valeur = v.pourcentage == null ? "Aucune valeur attendue" :
+          dt(v.pourcentage) + " % de la valeur (" + dt(Math.round(v.saisie)) + " sur " + dt(Math.round(v.total)) + " DT)";
+        el("span", "", " · " + valeur).attr("title", "Valeur attendue des emplacements saisis, hors défectueux").appendTo(progression);
+      }
       progress.val(n);
     }
     avancement();

@@ -461,6 +461,20 @@ def _saisies(ligne):
     return [dict(compte=ligne["compte"], le=ligne.get("compte_le"), par=None, attendu=ligne["attendu"])]
 
 
+def _avancement_valeur(lignes):
+    """Part de la valeur attendue déjà couverte, indépendante des quantités trouvées."""
+    saisie = total = 0.0
+    for ligne in lignes:
+        if ligne.get("defectueux"):
+            continue
+        valeur = max(0, ligne["attendu"]) * ligne["taux"]
+        total += valeur
+        if ligne.get("compte") is not None:
+            saisie += valeur
+    return dict(saisie=flt(saisie, 3), total=flt(total, 3),
+                pourcentage=flt(100 * saisie / total, 1) if total > 0 else None)
+
+
 def _detail(doc, droits, feuille):
     aveugle = droits["compteur"] and doc.statut != VALIDE
     revue = not aveugle and (droits["validateur"] or droits["direction"])
@@ -474,6 +488,7 @@ def _detail(doc, droits, feuille):
         feuille["lignes"] = [dict({k: l[k] for k in champs if k in l}, negatif=bool(l.get("negatif")))
                              for l in feuille["lignes"]]
     elif revue:
+        feuille["avancement_valeur"] = _avancement_valeur(feuille["lignes"])
         feuille["suivi_articles"] = _suivi_articles(feuille)
     codes = {l["code"] for l in feuille["lignes"]}
     photos = dict(frappe.get_all("Item", filters={"name": ["in", list(codes)]},
