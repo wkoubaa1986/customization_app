@@ -47,7 +47,9 @@
 .cm-negative small {display:block}
 .cm-mouvements {padding:6px 9px;border-left:3px solid var(--border-color)}
 .cm-bouge {grid-column:2/-1;min-width:0;overflow-wrap:anywhere;background:var(--control-bg);border-color:#287c77}
-.cm-calcul > * + * {margin-top:5px}
+.cm-calcul > * + *,.cm-inventaire > * + * {margin-top:5px}
+.cm-inventaire {border-top:1px solid var(--border-color);padding-top:5px}
+.cm-inventaire .btn {max-width:100%;height:auto;white-space:normal;overflow-wrap:anywhere}
 .cm-calcul .cm-attention {display:block}
 .cm-bouge .cm-verdict {border-top:1px solid var(--border-color);padding-top:5px}
 .cm-attention {color:var(--orange-700,#965114);font-weight:600}

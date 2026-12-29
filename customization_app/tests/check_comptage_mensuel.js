@@ -115,7 +115,7 @@ function saisir(input, texte, entree = false) {
 async function compteur() {
   await ouvrir();
   assert.doesNotMatch($(".cm-progress").text(), /valeur|%|DT/);
-  assert.equal(bouton("Enregistrer la saisie").length + bouton("A bougé depuis le comptage").length, 0);
+  assert.equal(bouton("Enregistrer la saisie").length + bouton("Mouvements ou inventaires").length, 0);
   assert.ok(!$("body").text().includes("NaN"));
   const q = i => $(".cm-qty input").eq(i);
   suspendre = true;
@@ -196,7 +196,15 @@ async function compteur() {
 
 async function validateur() {
   donnees.droits = {validateur:true};
+  donnees.statut = "À compter";
+  donnees.suivi_articles = [];
   donnees.avancement_valeur = {saisie:121114.028, total:271498.943, pourcentage:44.6};
+  donnees.lignes[1].compte = null;
+  await ouvrir();
+  assert.equal($(".cm-progress strong").text().replace(/\s/g," "),
+    "2 / 3 emplacements saisis · 44,6 % de la valeur (121 114 sur 271 499 DT)");
+  donnees.statut = "À valider";
+  donnees.avancement_valeur = {saisie:271498.943, total:271498.943, pourcentage:100};
   const debut = "2026-12-23 09:40:00", fin = "2026-12-23 09:52:00";
   Object.assign(donnees.lignes[0], {compte:6, compte_le:fin, negatif:{depot:-1, zone:-1, le:"2026-12-20"},
     saisies:[{le:debut, compte:12, par:"test"}, {le:fin, compte:6, par:"test"}]});
@@ -212,9 +220,8 @@ async function validateur() {
   ];
   await ouvrir();
   assert.equal($(".cm-qty input").length, 0);
-  assert.equal($(".cm-progress strong").text().replace(/\s/g," "),
-    "3 / 3 emplacements saisis · 44,6 % de la valeur (121 114 sur 271 499 DT)");
-  cliquer("A bougé depuis le comptage");
+  assert.match($(".cm-progress strong").text(), /3 \/ 3 emplacements saisis · 100 % de la valeur/);
+  cliquer("Mouvements ou inventaires");
   assert.equal($(".cm-row").length, 2);
   assert.equal($(".cm-historique summary").text(), "12 · 2026-12-23 à 09:40:00 → 6 · 2026-12-23 à 09:52:00");
   const suivi = $(".cm-mouvements");
@@ -237,4 +244,44 @@ async function validateur() {
   assert.ok($(".cm-mouvements").text().includes("À trouver maintenant au dépôt · 8 u"));
 }
 
-compteur().then(validateur).then(() => console.log("Comptage · parcours compteur et validateur réussis hors ligne"));
+async function inventaires() {
+  const s = donnees.suivi_articles[0];
+  const correction = {numero:"REC-1", le:"2026-12-23 09:44:00", par:"Test", avant:11, apres:10,
+    pendant:true, inventaire:"INV-1", recomptage:true, minimum:10, maximum:10, concorde:true};
+  Object.assign(s, {mouvements:[], variation:0, a_trouver:10, minimum:10, maximum:10, inventaires:[correction]});
+  donnees.acces_inventaires = true;
+  await ouvrir();
+  cliquer("Mouvements ou inventaires");
+  assert.equal($(".cm-row").length, 2);
+  assert.equal($(".cm-calcul, .cm-inventaire[open]").length, 0);
+  assert.equal($(".cm-verdict").text(), "= À trouver maintenant au dépôt · 10 u");
+  assert.match($(".cm-inventaire").text(), /pendant le comptage.*fixé à 10 \(il était à 11\).*09:44:00 · par Test.*concorde/);
+  assert.equal($(".cm-inventaire a").attr("href"), "/app/Stock Reconciliation/REC-1");
+  let route;
+  frappe.set_route = (...args) => {route = args;};
+  cliquer("Inventaire Magasin INV-1 · Recomptage des écarts");
+  assert.equal(route[0], "stock-entrepots");
+  assert.equal(route[1].inventaire, "INV-1");
+  donnees.acces_inventaires = false;
+  Object.assign(correction, {pendant:false, le:"2026-12-23 10:00:00", apres:0, concorde:false});
+  await ouvrir();
+  assert.equal($(".cm-inventaire button").length, 0);
+  assert.match($(".cm-inventaire").text(), /après le comptage.*fixé à 0.*À vérifier.*ne concorde pas/);
+  assert.equal($(".cm-inventaire .cm-piece strong").length, 0);
+  assert.doesNotMatch($(".cm-inventaire").text(), /Stock Reconciliation/);
+  assert.equal($(".cm-verdict").first().text(), "= À trouver maintenant au dépôt · 10 u");
+  Object.assign(correction, {apres:9, minimum:7, maximum:10, concorde:null});
+  s.pendant = [-2, -1].map((quantite, i) => ({quantite, type:"Stock Entry", libelle:"Mouvement de stock",
+    numero:"STE-" + i, le:"2026-12-23 09:45:00", zones_avant:["B"], zones_apres:["A"]}));
+  s.minimum = 7;
+  await ouvrir();
+  assert.match($(".cm-inventaire").text(), /dans la fourchette.*entre 7 et 10 u/);
+  assert.equal($(".cm-calcul .cm-piece").length, 2);
+  assert.match($(".cm-verdict").first().text(), /entre 7 et 10 u/);
+  assert.doesNotMatch($(".cm-inventaire").text(), /concorde/);
+  donnees.avancement_valeur = {saisie:0, total:0, pourcentage:null};
+  await ouvrir();
+  assert.match($(".cm-progress").text(), /Aucune valeur attendue/);
+}
+
+compteur().then(validateur).then(inventaires).then(() => console.log("Comptage · parcours compteur et validateur réussis hors ligne"));

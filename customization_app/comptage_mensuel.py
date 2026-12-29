@@ -441,13 +441,50 @@ def _libelle_piece(r):
     return libelle
 
 
-def _bornes(total, pendant):
+def _bornes(total, pendant, le=None):
     # Chaque mouvement entre deux saisies peut être déjà compris dans la zone comptée ensuite.
     bas = haut = total
     for m in pendant:
-        bas += min(0, m["quantite"])
-        haut += max(0, m["quantite"])
+        # Pour revenir à l'instant d'un inventaire, une sortie ultérieure peut
+        # avoir réduit une zone comptée ensuite. On remonte alors le mouvement.
+        delta = -m["quantite"] if le and m["le"] > le else m["quantite"]
+        bas += min(0, delta)
+        haut += max(0, delta)
     return flt(bas, 6), flt(haut, 6)
+
+
+def _inventaires_magasin(ecritures):
+    numeros = {r.voucher_no for r in ecritures if r.voucher_type == "Stock Reconciliation"}
+    if not numeros:
+        return {}
+    return {(v.rapprochement, v.entrepot): v for v in frappe.get_all(
+        inventaire.INV, filters={"rapprochement": ["in", list(numeros)]},
+        fields=["name", "entrepot", "rapprochement", "controle_stock"])}
+
+
+def _correction(r, le, s, origine):
+    # La ligne de la pièce garde les deux quantités. Sans elle, seul le solde
+    # après l'écriture est connu. actual_qty ne mesure pas cette correction.
+    apres = r.qty if r.qty is not None else r.qty_after_transaction
+    return dict(numero=r.voucher_no, le=str(le), par=r.auteur,
+                pendant=le <= s["depuis"] or s["total"] is None,
+                avant=flt(r.current_qty, 6) if r.current_qty is not None else None,
+                apres=flt(apres, 6) if apres is not None else None,
+                inventaire=origine.name if origine else None,
+                recomptage=bool(origine and origine.controle_stock))
+
+
+def _comparer_inventaire(inv, s):
+    le = inv["le"]
+    total = s["total"] + sum(m["quantite"] for m in s["mouvements"] if m["le"] <= le)
+    bas, haut = _bornes(total, s["pendant"], le)
+    concorde = None
+    if inv["apres"] is not None:
+        if bas == haut:
+            concorde = inv["apres"] == bas
+        elif not bas <= inv["apres"] <= haut:
+            concorde = False
+    inv.update(minimum=bas, maximum=haut, concorde=concorde)
 
 
 def _suivi_articles(feuille):
@@ -464,26 +501,38 @@ def _suivi_articles(feuille):
         complet = len(dates) == len(cases) and (feuille.get("emplacements_complets") or cases[0].get("defectueux"))
         suivi[cle] = dict(entrepot=cle[0], code=cle[1], debut=min(dates), depuis=max(dates),
                           total=flt(sum(l["compte"] for l in cases), 6) if complet else None,
-                          pendant=[], mouvements=[])
+                          pendant=[], mouvements=[], inventaires=[])
     if not suivi:
         return []
     # Une lecture pour toute la fiche, puis borne stricte propre à chaque article (microsecondes incluses).
     ecritures = frappe.db.sql("""
         select s.warehouse, s.item_code, s.creation, s.voucher_type, s.voucher_no, s.actual_qty,
-               bl.customer_name, e.stock_entry_type, d.s_warehouse, d.t_warehouse
+               bl.customer_name, e.stock_entry_type, d.s_warehouse, d.t_warehouse,
+               i.current_qty, i.qty, s.qty_after_transaction, u.full_name auteur
         from `tabStock Ledger Entry` s
         left join `tabDelivery Note` bl on s.voucher_type='Delivery Note' and bl.name=s.voucher_no
         left join `tabStock Entry` e on s.voucher_type='Stock Entry' and e.name=s.voucher_no
         left join `tabStock Entry Detail` d on d.parent=e.name and d.name=s.voucher_detail_no
+        left join `tabStock Reconciliation Item` i on s.voucher_type='Stock Reconciliation'
+            and i.name=s.voucher_detail_no and i.parent=s.voucher_no
+            and i.item_code=s.item_code and i.warehouse=s.warehouse
+        left join `tabUser` u on s.voucher_type='Stock Reconciliation' and u.name=s.owner
         where s.is_cancelled=0 and s.docstatus=1 and s.creation > %s
           and s.warehouse in %s and s.item_code in %s
         order by s.creation, s.name""", (min(s["debut"] for s in suivi.values()),
                                         tuple({d for d, _ in suivi}), tuple({c for _, c in suivi})), as_dict=True)
+    origines = _inventaires_magasin(ecritures)
     for r in ecritures:
         cle = (r.warehouse, r.item_code)
         s = suivi.get(cle)
         le = get_datetime(r.creation)
         if not s or le <= s["debut"]:
+            continue
+        if r.voucher_type == "Stock Reconciliation":
+            origine = origines.get((r.voucher_no, r.warehouse))
+            s["inventaires"].append(_correction(r, le, s, origine))
+            continue
+        if not r.actual_qty:
             continue
         m = dict(le=str(le), type=r.voucher_type, numero=r.voucher_no, libelle=_libelle_piece(r),
                  quantite=flt(r.actual_qty, 6))
@@ -503,6 +552,8 @@ def _suivi_articles(feuille):
         s["a_trouver"] = flt(s["total"] + s["variation"], 6) if s["total"] is not None else None
         if s["a_trouver"] is not None:
             s["minimum"], s["maximum"] = _bornes(s["a_trouver"], s["pendant"])
+            for inv in s["inventaires"]:
+                _comparer_inventaire(inv, s)
     return list(suivi.values())
 
 

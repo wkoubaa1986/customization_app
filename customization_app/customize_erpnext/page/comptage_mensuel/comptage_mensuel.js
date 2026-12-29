@@ -55,7 +55,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
     const revue = Array.isArray(f.suivi_articles);
     const cleArticle = l => JSON.stringify([l.entrepot, l.code]);
     const mouvements = new Map((f.suivi_articles || []).map(s => [cleArticle(s), s]));
-    const filtreMouvements = "A bougé depuis le comptage";
+    const filtreMouvements = "Mouvements ou inventaires";
     const brouillons = new Map(), file = [], champs = new Map();
     let traitement = null, echec = false, actionEnCours = false;
     enAttente = () => brouillons.size > 0;
@@ -435,7 +435,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       return d;
     }
     const signe = n => (n > 0 ? "+" : "") + qte.format(n);
-    const aBouge = s => s && (s.mouvements.length || s.pendant.length);
+    const aBouge = s => s && (s.mouvements.length || s.pendant.length || s.inventaires?.length);
     function historique(item, l) {
       if (!l.saisies?.length) return;
       const valeur = s => s.compte == null ? "Effacé" : qte.format(s.compte);
@@ -475,6 +475,41 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         el("div", "", "Seuls les mouvements des zones déjà comptées sont à ajouter ou à retirer. Les autres sont déjà inclus.").appendTo(parent);
       }
     }
+    function quantitePrevue(s, unite) {
+      const valeur = s.minimum !== s.maximum ? "entre " + qte.format(s.minimum) + " et " +
+        qte.format(s.maximum) : qte.format(s.minimum ?? s.a_trouver);
+      return valeur + " " + unite;
+    }
+    function correctionStock(bloc, inv, unite) {
+      const d = el("details", "cm-inventaire").appendTo(bloc);
+      const quand = inv.pendant ? "pendant" : "après";
+      const fixe = inv.apres == null ? "quantité indisponible" : "stock du système fixé à " + qte.format(inv.apres);
+      const avant = inv.avant == null ? "" : " (il était à " + qte.format(inv.avant) + ")";
+      const alerte = inv.concorde === false;
+      el("summary", alerte ? "cm-attention" : "",
+        "Inventaire " + quand + " le comptage · " + fixe + avant + (alerte ? " · À vérifier" : "")).appendTo(d);
+      const ligne = el("div", "cm-piece").appendTo(d);
+      el("a", "", "Inventaire " + inv.numero).attr("href",
+        frappe.utils.get_form_link("Stock Reconciliation", inv.numero)).appendTo(ligne);
+      el("span", "cm-muted", instant(inv.le) + (inv.par ? " · par " + inv.par : "")).appendTo(ligne);
+      if (inv.inventaire) {
+        const label = "Inventaire Magasin " + inv.inventaire + (inv.recomptage ? " · Recomptage des écarts" : "");
+        if (f.acces_inventaires) btn(label, () => frappe.set_route("stock-entrepots", {inventaire:inv.inventaire}), d);
+        else el("div", "", label).appendTo(d);
+      }
+      let bilan;
+      if (inv.minimum == null || inv.apres == null) {
+        bilan = inv.minimum == null ? "Comparaison impossible, comptage incomplet ou non daté." : "Quantité à vérifier sur la pièce.";
+      } else if (inv.concorde == null) {
+        bilan = "Le stock corrigé est dans la fourchette à cet instant (" + quantitePrevue(inv, unite) +
+          "). Vérifiez les zones concernées.";
+      } else {
+        const accord = inv.concorde ? "concorde" : "ne concorde pas";
+        bilan = "Le stock corrigé " + accord + " avec le comptage ajusté des mouvements à cet instant (" +
+          quantitePrevue(inv, unite) + ").";
+      }
+      el("div", "", bilan + " L’inventaire seul ne change pas la quantité à trouver.").appendTo(d);
+    }
     function suiviDepot(parent, s, unite) {
       const bloc = el("div", "cm-mouvements").toggleClass("cm-bouge", !!aBouge(s)).appendTo(parent);
       const complet = s.total != null;
@@ -493,10 +528,9 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       if (s.a_trouver == null) {
         el("span", "", "Total indisponible · comptage incomplet ou non daté").appendTo(bloc);
       } else {
-        const verdict = s.minimum !== s.maximum ? "entre " + qte.format(s.minimum) + " et " +
-          qte.format(s.maximum) : qte.format(s.a_trouver);
-        el("strong", "cm-verdict", "= À trouver maintenant au dépôt · " + verdict + " " + unite).appendTo(bloc);
+        el("strong", "cm-verdict", "= À trouver maintenant au dépôt · " + quantitePrevue(s, unite)).appendTo(bloc);
       }
+      for (const inv of s.inventaires || []) correctionStock(bloc, inv, unite);
       return bloc;
     }
     function afficher() {

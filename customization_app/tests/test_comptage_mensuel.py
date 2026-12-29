@@ -431,6 +431,73 @@ class TestSaisies(SansBase):
             "Mouvement de stock · Transfert interne vers Hall",
             "Mouvement de stock · Transfert interne depuis Hall", "Facture d’achat"])
 
+    def inventaire(self, heure, avant, apres, **champs):
+        r = self.mouvement("Mag", heure, 0)
+        r.update(voucher_type="Stock Reconciliation", current_qty=avant, qty=apres, auteur="Test")
+        r.update(champs)
+        return r
+
+    def test_inventaires_apres_comptage_comparaison_a_chaque_instant_et_origine(self):
+        self.fiche(dict(self.a, compte=10, compte_le="2026-12-23 09:00:00"))
+        premiere = self.inventaire("09:10:00", 11, 8)
+        seconde = self.inventaire("09:30:00", 9, 0, actual_qty=-9)
+        frappe.db.sql.return_value = [self.mouvement("Mag", "09:02:00", -2), premiere,
+                                      self.mouvement("Mag", "09:20:00", 1), seconde,
+                                      self.mouvement("Mag", "09:40:00", 2)]
+        lien = frappe._dict(name="INV", rapprochement=premiere.voucher_no, entrepot="Mag", controle_stock="fiche")
+        with patch.object(frappe, "get_all", return_value=[lien]) as origines:
+            s, = C._suivi_articles(json.loads(self.doc.feuille))
+        origines.assert_called_once()
+        self.assertCountEqual(origines.call_args.kwargs["filters"]["rapprochement"][1],
+                              [premiere.voucher_no, seconde.voucher_no])
+        self.assertEqual((s["variation"], s["a_trouver"], s["pendant"]), (1, 11, []))
+        self.assertEqual([m["quantite"] for m in s["mouvements"]], [-2, 1, 2])
+        a, b = s["inventaires"]
+        self.assertEqual((a["pendant"], a["avant"], a["apres"], a["minimum"], a["concorde"]),
+                         (False, 11, 8, 8, True))
+        self.assertEqual((a["par"], a["inventaire"], a["recomptage"]), ("Test", "INV", True))
+        self.assertEqual((b["avant"], b["apres"], b["maximum"], b["concorde"], b["inventaire"]),
+                         (9, 0, 9, False, None))
+
+    def test_inventaire_pendant_sans_mouvement_ni_changement_des_attendus(self):
+        a = dict(self.a, compte=2, attendu=2, compte_le="2026-12-23 09:00:00")
+        self.fiche(a, dict(a, zone="A2", compte=0, attendu=0, compte_le="2026-12-23 10:00:00"))
+        avant = self.doc.feuille
+        self.droits.update(compteur=False, validateur=True)
+        for fixe in (2, 5):
+            frappe.db.sql.return_value = [self.inventaire("09:30:00", 5, fixe)]
+            s, = C.detail("fiche")["suivi_articles"]
+            self.assertEqual((s["mouvements"], s["pendant"], s["a_trouver"]), ([], [], 2))
+            inv, = s["inventaires"]
+            self.assertTrue(inv["pendant"])
+            self.assertEqual((inv["minimum"], inv["maximum"], inv["concorde"]), (2, 2, fixe == 2))
+        self.assertEqual(self.doc.feuille, avant)
+        self.doc.save.assert_not_called()
+
+    def test_inventaire_entre_deux_sorties_pendant_le_comptage(self):
+        a = dict(self.a, compte=6, compte_le="2026-12-23 09:00:00")
+        self.fiche(a, dict(a, zone="A2", compte=4, compte_le="2026-12-23 10:00:00"))
+        frappe.db.sql.return_value = [self.mouvement("Mag", "09:05:00", -3),
+                                      self.inventaire("09:10:00", 10, 12),
+                                      self.inventaire("09:11:00", 12, 4),
+                                      self.mouvement("Mag", "09:30:00", -2)]
+        s, = C._suivi_articles(json.loads(self.doc.feuille))
+        self.assertEqual((s["minimum"], s["maximum"]), (5, 10))
+        # La deuxième sortie a pu réduire la zone comptée à 10 h. À 9 h 10,
+        # les deux pièces étaient alors encore présentes.
+        a, b = s["inventaires"]
+        self.assertEqual((a["minimum"], a["maximum"], a["concorde"]), (7, 12, None))
+        self.assertIs(b["concorde"], False)
+
+    def test_inventaire_sans_ligne_source_et_comptage_incomplet(self):
+        self.fiche(dict(self.a, compte=4, compte_le="2026-12-23 09:00:00"), dict(self.a, zone="A2"))
+        frappe.db.sql.return_value = [self.inventaire("09:02:00", None, None, qty_after_transaction=0)]
+        s, = C._suivi_articles(json.loads(self.doc.feuille))
+        self.assertIsNone(s["a_trouver"])
+        inv, = s["inventaires"]
+        self.assertEqual((inv["avant"], inv["apres"]), (None, 0))
+        self.assertNotIn("minimum", inv)
+
     def test_defectueux_meme_trace_et_mouvements(self):
         self.fiche(dict(self.a, defectueux=True, entrepot="D", zone="D"))
         with patch.object(C.defectueux, "references", return_value=[frappe._dict(code="A", attendu=3, taux=1)]):
