@@ -73,6 +73,8 @@ def apports(debut, fin):
     −3 289 DT et la chaîne des clôtures a sauté. Depuis `apports_depuis`, l'apport est une entrée de la journée de CETTE
     caisse (au plus tard des deux : sa date, ou le jour où il a été saisi) et n'est plus compté chez le collecteur.
     -> [{name, date, montant, caisse, depuis, saisie_par}]"""
+    from customization_app import caisse_sans_client
+
     depuis = apports_depuis()
     if not depuis or getdate(fin) < depuis:
         return []
@@ -89,11 +91,14 @@ def apports(debut, fin):
              AND IFNULL(je.cheque_no, '') NOT LIKE 'Dépense caisse%%'
            GROUP BY je.name HAVING montant > 0 ORDER BY jour, je.creation""",
         {"esp": COMPTE_ESPECES, "depuis": depuis, "d": max(getdate(debut), depuis), "f": fin}, as_dict=True)
+    # Le compte temporaire reste « Autres ». Seules les écritures de l'outil entrent ici,
+    # au jour de réception et non à la date d'exécution d'un patch.
+    out = caisse_sans_client.apports(max(getdate(debut), depuis), fin)
     if not lignes:
-        return []
+        return out
     # La liste interne du rapport suffit. L'API du formulaire de réglages exige Accounts Manager.
     valides = set(noms_caisses()) - {CAISSE_GLOBALE} - set(CC.caisses_partenaires())
-    caisse_de, out = {}, []
+    caisse_de = {}
     for l in lignes:
         comptes = [c for c in (l.contre or "").split(",") if c]
         if not comptes or any(categorie(c) not in ("Sabah Espèces", "Banque") for c in comptes):

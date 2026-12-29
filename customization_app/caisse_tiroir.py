@@ -531,7 +531,7 @@ def paiements_rattaches(caisse, fin=None) -> dict:
     from customization_app import caisse_regularisations as REG
     if not frappe.db.table_exists(REG.DOCTYPE):
         return {}
-    filtres = {"nature": PAIEMENT_RATTACHE, "caisse": caisse}
+    filtres = {"nature": PAIEMENT_RATTACHE, "caisse": caisse, "poche": "Collecte"}
     if fin:
         filtres["decide_le"] = ["<=", fin]
     return {r.document: _m(r.montant) for r in frappe.get_all(REG.DOCTYPE, filters=filtres, fields=["document", "montant"])}

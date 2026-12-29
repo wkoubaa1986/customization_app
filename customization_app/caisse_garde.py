@@ -38,7 +38,9 @@ def prevoir(source, commandes, ventes, taches, auteurs, fermetures, *, transfert
                   and get_datetime(vente["creation"]) <= entree)
     auteur = auteurs.get(source.get("owner"))
     caisse, motif = auteur, "encaisseur"
-    if compte_propre:
+    if source.get("caisse_reception"):
+        caisse, motif = source["caisse_reception"], "encaisseur rectifié"
+    elif compte_propre:
         caisse, motif = compte_propre, "compte du sous-traitant"
     elif transfert or source.get("payment_type") == "Internal Transfer" or "Aramex" in (source.get("reference_no") or ""):
         motif = "réception"
@@ -195,11 +197,17 @@ def _receptions(debut=None, *, noms=None):
                pe.paid_amount, pe.received_amount, pe.paid_from_account_currency, pe.paid_to_account_currency,
                pe.amended_from, pe.custom_source_sales_order, pe.custom_source_row_uid, pe.custom_impaye_origine,
                pe.custom_reception_reglement_le, pe.custom_reception_reglement_origine,
-               COALESCE(i.party, pe.party) AS client, i.reference_no AS numero_impaye
+               COALESCE(i.party, pe.party) AS client, i.reference_no AS numero_impaye,
+               reg.caisse AS caisse_reception
         FROM `tabPayment Entry` pe
         LEFT JOIN `tabPayment Entry` i ON pe.payment_type='Internal Transfer' AND pe.paid_from IN %s
               AND i.name=COALESCE(NULLIF(pe.custom_impaye_origine,''),pe.reference_no)
               AND i.docstatus=1 AND i.party_type='Customer' AND i.company=pe.company
+        LEFT JOIN `tabRegularisation Caisse` reg ON reg.cle=CONCAT('paiement:', pe.name)
+              AND reg.nature='Paiement rattaché' AND reg.poche='Caisse'
+              AND reg.document_type='Payment Entry' AND reg.document=pe.name
+              AND reg.montant=pe.paid_amount AND reg.date_anomalie=DATE(pe.creation)
+              AND pe.payment_type='Receive' AND pe.mode_of_payment='Espèces' AND pe.paid_to='Espèces - A&S'
         WHERE pe.docstatus=1 AND pe.company=%s AND pe.mode_of_payment IN %s AND IFNULL(pe.custom_exclu_caisse,0)=0
           AND {filtre}
           AND (pe.payment_type='Receive' OR i.name IS NOT NULL)

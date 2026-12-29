@@ -1610,7 +1610,7 @@ def _html_instantane(doc, data, rap=None):
         "<tr class='fort'><td>Écart</td><td class='n'>%s</td></tr>"
         "</table></div>" % (
             dt_(doc.solde_ouverture), dt_(doc.encaissements_especes),
-            ("<tr><td>+ Apports du coffre ou de la banque</td><td class='n'>%s</td></tr>" % dt_(doc.get("apports_especes"))
+            ("<tr><td>+ Apports en espèces</td><td class='n'>%s</td></tr>" % dt_(doc.get("apports_especes"))
              if flt(doc.get("apports_especes")) else ""),
             dt_(doc.depenses_especes),
             dt_(doc.solde_theorique), (dt_(comptees) if comptees is not None else "—"),
@@ -1948,7 +1948,7 @@ def cloture_info(caisse, date):
     if (not CC.peut_voir_toutes_les_caisses() and caisse != CC._caisse_de(frappe.session.user)
             and caisse not in CC.perimetre_sous_traitants()):
         return None
-    champs = ["name", "valide_par", "solde_theorique", "especes_comptees", "ecart", "statut",
+    champs = ["name", "valide_par", "solde_theorique", "apports_especes", "especes_comptees", "ecart", "statut",
               "especes_remises", "especes_recues", "ecart_remise", "collecte_par", "collecte_le",
               "validation_seule", "par_delegation", "passation", "tours_ecart", "echanges", "docstatus"]
     row = frappe.db.get_value(

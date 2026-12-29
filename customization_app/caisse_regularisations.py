@@ -333,6 +333,9 @@ def controler_ecriture_especes(doc, method=None):
     l'argent), un encaissement par un paiement client. La direction (System Manager) garde la main."""
     from customization_app import argent_liquide as A
 
+    from customization_app.caisse_sans_client import verifier_origine
+
+    verifier_origine(doc)
     cmd = (getattr(frappe.local, "form_dict", None) or {}).get("cmd") or ""
     if cmd not in SAISIES_MANUELLES or peut_regulariser():
         return

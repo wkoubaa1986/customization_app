@@ -324,3 +324,6 @@ customization_app.patches.supprimer_facture_voda_annulee_00147
 customization_app.patches.caisse_especes_paiements_annules
 # SOGEC BL n° 266834 : facture d'achat ACC-PINV-2026-00034 déjà payée par la facture n° 37835, saisie en dépense (28/12/2026).
 customization_app.patches.facture_sogec_bl_266834_payee_par_37835
+# Caisse du 29/12/2026 · espèces déjà collectées et paiement reçu par le technicien.
+customization_app.patches.caisse_scps_29_12
+customization_app.patches.caisse_al_buhaira_29_12

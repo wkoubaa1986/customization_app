@@ -112,14 +112,12 @@ class RapportCaisseJournaliere {
     else if (simple && simple.sous_traitant === false) this._ecran_technicien();
   }
 
-  /** Technicien interne en écran simplifié (demande du 18/11/2026) : dans SA caisse, ni le suivi des dépenses
-   *  facturées, ni le suivi des achats fournisseurs, ni les boutons du bureau — chèque impayé, encaissement
-   *  des dettes, encaissement Aramex, état des caisses, réglages. Il garde ce qui est à lui : sa dépense,
-   *  compter / remettre sa caisse, et les bordereaux de remise (remis le 18/11/2026 au soir, à sa demande). Retirés du document (pas seulement cachés) : rien ne
-   *  peut les réafficher ensuite. */
+  /** Technicien interne : même entrée « Ma caisse », avec un encaissement en espèces seulement. */
   _ecran_technicien() {
-    $("#rcj-suivi-depenses, #rcj-suivi-achats, #rcj-btn-impayes, #rcj-btn-dettes, #rcj-btn-aramex, "
+    $("#rcj-suivi-depenses, #rcj-suivi-achats, #rcj-btn-impayes, #rcj-btn-aramex, "
       + "#rcj-btn-etat, #rcj-btn-argent, #rcj-btn-config").remove();
+    this._dette_especes = true;
+    $("#rcj-btn-dettes").text(__("Encaisser une dette en espèces"));
   }
 
   /** Sous-traitant (décision utilisateur 31/10/2026) : SA caisse, rien d'autre — ni suivi des dépenses
@@ -151,7 +149,7 @@ class RapportCaisseJournaliere {
     // Paiement » et laisse les scripts maison faire (allocation FIFO, échéanciers,
     // reliquat de dette, création du paiement).
     $("#rcj-btn-impayes").on("click", () => customization_app.encaisser_impaye({on_success: () => this._fetch()}));
-    $("#rcj-btn-dettes").on("click", () => rcj_encaissement_dettes(this));
+    $("#rcj-btn-dettes").on("click", () => this._dette_especes ? rcj_dette_especes(this) : rcj_encaissement_dettes(this));
     $("#rcj-btn-aramex").on("click", () => rcj_encaissement_aramex(this));
     // Bordereaux de remise (16/11/2026) : le caissier range ici le scan du bordereau remis à la banque (BIAT ou
     // Zitouna) ; l'identification bancaire s'en sert ensuite. Le bouton n'apparaît que si l'app bancaire est là.
@@ -376,7 +374,8 @@ class RapportCaisseJournaliere {
             ? ` · <span style="color:#c0392b">${__("écart de remise")} ${rcj_dt(c.ecart_remise)}</span>` : "";
           $b.css({ background: "#e6f4ea", borderColor: "#b7dfc2", borderLeftColor: "#1d6f42", color: "#1d6f42" })
             .html(`✅ ${__("Caisse validée")} — ${lien} · ${qui} · ${__("écart")} ${rcj_dt(ecart)}${remise}${
-              c.pdf_url ? ` · <a href="${c.pdf_url}" target="_blank"><b>📄 ${__("Ouvrir le PDF")}</b></a>` : ""}`)
+              c.pdf_url ? ` · <a href="${c.pdf_url}" target="_blank"><b>📄 ${__("PDF du comptage initial")}</b></a>` : ""}${
+              c.apports_especes && c.echanges ? `<div style="white-space:pre-wrap">${esc(c.echanges)}</div>` : ""}`)
             .show();
           return;
         }
@@ -1530,6 +1529,107 @@ function rcj_encaissement_dettes(rapport) {
   d.show();
   rcj_masquer_code(d);
   render_paiements();
+}
+
+
+// Depuis « Ma caisse » sur téléphone. Le serveur fixe le jour et le titulaire.
+function rcj_dette_especes(rapport) {
+  const API = "customization_app.caisse_encaissement_dettes";
+  const esc = frappe.utils.escape_html;
+  let tour = 0, client = "", dettes = [], envoi = false;
+  const d = new frappe.ui.Dialog({
+    title: __("Encaisser une dette en espèces"),
+    fields: [
+      { fieldtype: "Link", fieldname: "client", options: "Customer", reqd: 1,
+        label: __("Client (nom ou téléphone)"),
+        get_query: () => ({ query: API + ".recherche_client" }), onchange: charger },
+      { fieldtype: "HTML", fieldname: "liste" },
+    ],
+    primary_action_label: __("Encaisser"),
+    primary_action(v) {
+      const { selection, montant, valide } = saisie();
+      if (!valide || envoi || client !== v.client) return;
+      envoi = true;
+      bouton.prop("disabled", true);
+      frappe.call({
+        method: API + ".encaisser",
+        args: { client, mode: "Espèces", montant, dettes: JSON.stringify(selection.map(x => x.paiement)),
+                technicien: 1, soumettre: 1 },
+        freeze: true, freeze_message: __("Encaissement…"),
+        callback: r => {
+          if (!r.message?.valide) {
+            envoi = false;
+            charger();
+            return;
+          }
+          d.hide();
+          const res = r.message;
+          frappe.show_alert({ indicator: "green",
+            message: __("{0} encaissés dans ma caisse · {1}", [rcj_dt(res.total_paiements), esc(res.name)]) }, 8);
+          rapport._choix = null;
+          rapport._fetch({ caisse: res.caisse, du: res.jour, au: res.jour });
+        },
+        error: () => { envoi = false; charger(); },
+      });
+    },
+  });
+  const lien = d.fields_dict.client;
+  lien.get_model_value = () => client || null;
+  const zone = d.fields_dict.liste.$wrapper;
+  const bouton = d.get_primary_btn().prop("disabled", true);
+
+  function saisie() {
+    const selection = dettes.filter((x, i) => x.encaissable && zone.find(`[data-dette="${i}"]`).prop("checked"));
+    const total = selection.reduce((s, x) => s + Math.round(1000 * x.montant), 0);
+    const texte = String(zone.find(".rcj-recu").val() || "").trim().replace(",", ".");
+    const recu = /^\d+(?:\.\d{1,3})?$/.test(texte) ? Math.round(Number(texte) * 1000) : 0;
+    return { selection, total, montant: recu / 1000, valide: recu > 0 && recu <= total };
+  }
+
+  function actualiser() {
+    const { total, montant, valide } = saisie();
+    const reste = (total - Math.round(montant * 1000)) / 1000;
+    zone.find(".rcj-verdict").text(!total ? __("Cochez une dette.")
+      : !valide ? __("Saisissez un montant positif jusqu’à {0}.", [rcj_dt(total / 1000)])
+      : reste ? __("Reste à payer sur la sélection · {0}", [rcj_dt(reste)]) : __("La sélection sera soldée."));
+    bouton.prop("disabled", envoi || !valide).text(valide ? __("Encaisser {0}", [rcj_dt(montant)]) : __("Encaisser"));
+  }
+
+  function charger() {
+    const appel = ++tour;
+    client = d.get_value("client");
+    dettes = [];
+    bouton.prop("disabled", true);
+    zone.text(client ? __("Recherche des dettes…") : "");
+    if (!client) return;
+    frappe.call({
+      method: API + ".dettes_client", args: { client },
+      callback: r => {
+        if (tour !== appel || client !== d.get_value("client")) return;
+        dettes = r.message?.dettes || [];
+        if (!dettes.length) return zone.text(__("Aucune dette pour ce client."));
+        zone.html(dettes.map((x, i) => `
+          <label style="display:flex;align-items:center;gap:12px;min-height:48px;border-bottom:1px solid var(--border-color)">
+            <input type="checkbox" data-dette="${i}" ${x.encaissable ? "checked" : "disabled"}>
+            <span style="flex:1;overflow-wrap:anywhere">${esc(x.commande || x.paiement)}<br>
+              <small>${esc(frappe.datetime.str_to_user(x.commande_date || x.date))}${x.motif ? " · " + esc(x.motif) : ""}</small>
+            </span><b>${rcj_dt(x.montant)}</b>
+          </label>`).join(""));
+        if (!dettes.some(x => x.encaissable)) return;
+        zone.append(`<label style="display:block;margin-top:12px">${__("Espèces reçues aujourd’hui (DT)")}
+          <input type="text" inputmode="decimal" autocomplete="off" class="form-control rcj-recu" style="font-size:18px;height:44px">
+          </label><div class="rcj-verdict" role="status"></div>`);
+        zone.find("[data-dette]").on("change", actualiser);
+        zone.find(".rcj-recu").on("input", actualiser);
+        actualiser();
+      },
+      error: () => { if (tour === appel) zone.text(__("Dettes indisponibles. Sélectionnez à nouveau le client.")); },
+    });
+  }
+
+  // Dès la frappe, invalider aussi une réponse encore en vol pour le client précédent.
+  lien.$input.on("input", () => { ++tour; client = ""; dettes = []; zone.empty(); bouton.prop("disabled", true); });
+  d.show();
 }
 
 
@@ -4919,7 +5019,7 @@ function rcj_cloture(rapport, opts) {
               <td style="text-align:right;font-weight:700">${fmt(e.solde_ouverture)}</td></tr>
           <tr><td>${sous_traitant && e.debut !== d1 ? __("Encaissements espèces de la période") : __("Encaissements espèces du jour")}</td>
               <td style="text-align:right">+ ${fmt(e.encaissements_especes)}</td></tr>${rcj_html_repris(e.repris, fmt)}
-          ${(e.apports_especes || 0) > 0.0005 ? `<tr><td>${__("Apports du coffre ou de la banque")}
+          ${(e.apports_especes || 0) > 0.0005 ? `<tr><td>${__("Apports en espèces")}
               <div class="text-muted" style="font-size:11px">${(e.apports || []).map((x) => frappe.utils.escape_html(x.name + " · " + (x.depuis || ""))).join(" ; ")}</div></td>
               <td style="text-align:right">+ ${fmt(e.apports_especes)}</td></tr>` : ""}
           <tr><td>${sous_traitant && e.debut !== d1 ? __("Dépenses espèces de la période") : __("Dépenses espèces du jour")}</td>

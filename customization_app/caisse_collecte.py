@@ -463,7 +463,9 @@ def controles_globale(date, data):
         "Cloture Caisse", filters={"date_cloture": date, "docstatus": ["<", 2]},
         fields=["caisse", "statut", "docstatus", "name"])}
     cfg = config()
-    for caisse, act in sorted(activite_par_caisse(data).items()):
+    from customization_app import caisse_sans_client
+
+    for caisse, act in sorted(activite_par_caisse(data, caisse_sans_client.apports(date, date)).items()):
         if caisse == CL.CAISSE_GLOBALE or not caisse_active(act):
             continue
         depart = date_depart_pour(caisse, cfg)
@@ -478,7 +480,7 @@ def controles_globale(date, data):
         else:
             libelle = "Caisse %s : %s — pas comptée ni collectée" % (caisse, resume_activite(act))
         points.append({"cle": "caisse_non_collectee:%s" % caisse, "type": "caisse_non_collectee",
-                       "bloquant": 0, "caisse": caisse, "montant": flt(act["par_mode"].get("Espèces"), 3),
+                       "bloquant": 0, "caisse": caisse, "montant": flt(flt(act["par_mode"].get("Espèces")) + act.get("sans_client", 0), 3),
                        "libelle": libelle})
     return points
 
@@ -508,7 +510,7 @@ def commande_active(o):
     return any(a_compter(p) for p in o.get("payments") or [])
 
 
-def activite_par_caisse(data):
+def activite_par_caisse(data, sans_client=()):
     """{caisse: {commandes, par_mode, anciens, depenses, nb_depenses}} depuis le rapport d'UN jour
     (`get_data` sur toutes les caisses). `par_mode` = le récapitulatif du rapport, anciennes
     commandes comprises, dette comprise. Fonction pure."""
@@ -535,12 +537,16 @@ def activite_par_caisse(data):
         a = acc(l.get("caisse") or l.get("saisi_par") or "—")
         a["depenses"] = round(a["depenses"] + float(l.get("montant") or 0), 3)
         a["nb_depenses"] += 1
+    # Une entrée seule suffit à rendre la journée à compter, sans créer un faux paiement client.
+    for apport in sans_client:
+        a = acc(apport["caisse"])
+        a["sans_client"] = round(a.get("sans_client", 0) + apport["montant"], 3)
     out.pop("—", None)
     return out
 
 
 def caisse_active(act):
-    return bool(act) and bool(act.get("commandes") or act.get("par_mode") or act.get("anciens")
+    return bool(act) and bool(act.get("sans_client") or act.get("commandes") or act.get("par_mode") or act.get("anciens")
                               or act.get("nb_depenses"))
 
 
@@ -551,6 +557,8 @@ def resume_activite(act):
     ordre = ["Espèces", "Chèque", "Traite bancaire LC", "Virement", "Carte de crédit", "Dette non payée"]
     modes = sorted(act.get("par_mode") or {}, key=lambda m: (ordre.index(m) if m in ordre else len(ordre), m))
     bouts = ["%s DT %s" % (CL._fmt_montant(act["par_mode"][m]), m) for m in modes]
+    if act.get("sans_client"):
+        bouts.append("%s DT sans client" % CL._fmt_montant(act["sans_client"]))
     if act.get("commandes"):
         bouts.append("%s commande(s)" % act["commandes"])
     if act.get("anciens"):
@@ -581,7 +589,10 @@ def _activite_du_jour(jour, rafraichir=False):
     # Vue complète même pour un employé : on filtre ensuite sur SA caisse (rien d'autre ne sort).
     frappe.flags.caisse_vue_complete = True
     try:
-        act = activite_par_caisse(CL.get_data(str(jour), str(jour), employe=""))
+        from customization_app import caisse_sans_client
+
+        act = activite_par_caisse(CL.get_data(str(jour), str(jour), employe=""),
+                                  caisse_sans_client.apports(jour, jour))
     finally:
         frappe.flags.caisse_vue_complete = avant
     age = date_diff(nowdate(), jour)
