@@ -142,6 +142,22 @@ def _paiement(enc, titulaire):
     return pe.name
 
 
+def _marquees():
+    # Champ texte : la marque vaut « 1 » en base.
+    return set(frappe.db.get_all("Sales Order", filters={"custom_outil_de_paiement": "1"}, pluck="name"))
+
+
+def _demarquer(avant):
+    """« Traitement des encaissement » marque les commandes qu'il enregistre (`custom_outil_de_paiement`), et c'est
+    le script « re-generate payment after sales order » qui retire la marque à l'enregistrement. En migration ce
+    second script ne tourne pas : la marque resterait, et la prochaine modification à la main de ces commandes
+    sauterait une fois la régénération de leurs paiements. On fait donc ici ce qu'il fait, rien de plus."""
+    for nom in sorted(_marquees() - avant):
+        frappe.db.set_value("Sales Order", nom, "custom_outil_de_paiement", 0, update_modified=False)
+    if _marquees() - avant:
+        raise ValueError("Une commande garde la marque de l’outil de paiement après l’encaissement.")
+
+
 def correction(cl, enc, paiement, ecriture, quand):
     prises = json.loads(cl.paiements_pris)
     prises.append({"name": paiement, "mode": "Espèces", "montant": DETTE})
@@ -164,7 +180,9 @@ def _reprendre():
     outil = frappe.flags.get(echeancier.DRAPEAU_OUTIL)
     try:
         frappe.set_user(titulaire)
+        marquees = _marquees()
         enc = _encaisser()
+        _demarquer(marquees)
         paiement = _paiement(enc, titulaire)
         je = caisse_sans_client.enregistrer(titulaire, JOUR, SANS_CLIENT,
                                              f"Espèces déjà collectées le 29/12/2026 · {CLOTURE} · part sans dette",

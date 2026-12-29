@@ -272,6 +272,7 @@ class TestReprises(unittest.TestCase):
         self.enterContext(patch.object(S, "lire", return_value=cl))
         self.enterContext(patch.object(S, "_encaisser", return_value="ENC"))
         self.enterContext(patch.object(S, "_paiement", return_value="PE"))
+        self.db.get_all.return_value = []       # aucune commande marquée « outil de paiement »
         self.db.sql.side_effect = [[], [(S.argent_liquide.COMPTE_ESPECES, 151),
                                         (S.dettes.COMPTE_DETTES, -92.665),
                                         (S.caisse_sans_client.DEFAULT_DEBIT_ACCOUNT, -58.335)]]
