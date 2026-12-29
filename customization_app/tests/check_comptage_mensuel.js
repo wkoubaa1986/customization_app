@@ -228,11 +228,12 @@ async function validateur() {
   assert.equal(suivi.length, 1);
   assert.equal(suivi.find("details[open]").length, 0);
   assert.match(suivi.text(), /Fin du comptage de l’article le .*09:52:00.*Compté 10 u.*10:15:00.*Bon de livraison · Client test.*-2 u.*= À trouver/);
-  assert.match(suivi.text(), /Reconditionnement.*\+3 u.*Déjà comptée · B.*Pas encore comptée · A/);
-  assert.match(suivi.text(), /cette entrée.*déjà comptée.*11 u.*déjà vue.*8 u/);
+  assert.match(suivi.text(), /Comptage · B.*4 u.*Reconditionnement.*\+3 u.*Comptage · A.*6 u.*Bon de livraison/);
+  assert.match(suivi.text(), /3 u entrées au dépôt après le comptage de B et avant celui de A.*rangées dans B \(déjà comptée\) : il doit y avoir 11 u au dépôt.*rangées dans A \(comptée après\) : il doit y avoir 8 u au dépôt/);
   assert.doesNotMatch(suivi.text(), /Stock Entry|Delivery Note/);
   assert.equal(suivi.find(".cm-verdict").text(), "= À trouver maintenant au dépôt · entre 8 et 11 u");
-  assert.equal(suivi.find("a").first().attr("href"), "/app/Delivery Note/BL-1");
+  assert.equal(suivi.find("a").first().attr("href"), "/app/Stock Entry/ENT-1");
+  assert.equal(suivi.find("a").last().attr("href"), "/app/Delivery Note/BL-1");
   donnees.suivi_articles[0].pendant = [];
   donnees.suivi_articles[0].maximum = 8;
   cliquer("Actualiser les mouvements");
@@ -276,7 +277,9 @@ async function inventaires() {
   s.minimum = 7;
   await ouvrir();
   assert.match($(".cm-inventaire").text(), /dans la fourchette.*entre 7 et 10 u/);
-  assert.equal($(".cm-calcul .cm-piece").length, 2);
+  assert.equal($(".cm-calcul .cm-piece").length, 4);
+  assert.equal($(".cm-calcul .cm-compte").length, 2);
+  assert.match($(".cm-lecture").text(), /3 u sorties du dépôt après le comptage de B et avant celui de A.*prises dans B \(déjà comptée\) : il doit rester 7 u au dépôt.*prises dans A \(comptée après\) : il doit rester 10 u au dépôt/);
   assert.match($(".cm-verdict").first().text(), /entre 7 et 10 u/);
   assert.doesNotMatch($(".cm-inventaire").text(), /concorde/);
   donnees.avancement_valeur = {saisie:0, total:0, pourcentage:null};

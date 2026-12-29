@@ -456,30 +456,45 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         .attr("href", frappe.utils.get_form_link(m.type, m.numero)).appendTo(ligne);
       el("strong", "", signe(m.quantite) + " " + unite).appendTo(ligne);
     }
+    function comptageZone(parent, l, unite) {
+      const ligne = el("div", "cm-piece cm-compte").appendTo(parent);
+      el("span", "cm-muted", instant(l.compte_le)).appendTo(ligne);
+      el("span", "", "Comptage · " + zone(l.zone)).appendTo(ligne);
+      el("strong", "", qte.format(l.compte) + " " + unite).appendTo(ligne);
+    }
+    // Les comptages de zones et les pièces, dans l'ordre où ils se sont passés.
+    function deroulement(parent, s, unite, indices) {
+      const etapes = [...s.pendant, ...s.mouvements].map(m => ({le:m.le, m}));
+      for (const i of indices) {
+        const l = f.lignes[i];
+        if (l.compte != null && l.compte_le) etapes.push({le:l.compte_le, l});
+      }
+      etapes.sort((x, y) => x.le < y.le ? -1 : x.le > y.le ? 1 : 0);
+      for (const e of etapes) (e.m ? piece(parent, e.m, unite) : comptageZone(parent, e.l, unite));
+    }
     function pendantComptage(parent, s, unite) {
-      el("strong", "cm-attention", "Pendant le comptage · zone à vérifier").appendTo(parent);
-      for (const m of s.pendant) {
-        piece(parent, m, unite);
-        if (!m.zones_avant) continue;
-        el("div", "", "Déjà comptée · " + m.zones_avant.map(zone).join(", ") +
-          " — Pas encore comptée · " + m.zones_apres.map(zone).join(", ")).appendTo(parent);
-      }
       if (s.minimum == null) return;
-      // Une phrase qui donne les deux lectures, tant que les mouvements vont dans le même sens.
-      const un = s.pendant.length === 1, reste = n => "il reste " + qte.format(n) + " " + unite;
+      const bloc = el("div", "cm-lecture").appendTo(parent);
       const sorties = s.pendant.every(m => m.quantite < 0), entrees = s.pendant.every(m => m.quantite > 0);
-      if (sorties || entrees) {
-        const debut = sorties ? (un ? "Si cette sortie vient d’une zone" : "Si ces sorties viennent d’une zone")
-          : (un ? "Si cette entrée est allée dans une zone" : "Si ces entrées sont allées dans une zone");
-        const suite = sorties ? (un ? "Si elle vient d’une zone" : "Si elles viennent d’une zone")
-          : (un ? "Si elle est allée dans une zone" : "Si elles sont allées dans une zone");
-        el("div", "", debut + " déjà comptée, " + reste(sorties ? s.minimum : s.maximum) + " à trouver. " + suite +
-          " pas encore comptée à ce moment-là, le comptage " + (un ? "l’a déjà vue" : "les a déjà vues") + " et " +
-          reste(s.a_trouver) + ".").appendTo(parent);
-      } else {
-        el("div", "", "Selon les zones touchées par ces mouvements, il reste entre " + qte.format(s.minimum) +
-          " et " + qte.format(s.maximum) + " " + unite + " à trouver.").appendTo(parent);
+      if (!sorties && !entrees) {
+        el("strong", "cm-attention", "Entrées et sorties passées pendant le comptage").appendTo(bloc);
+        el("div", "", "Selon les zones touchées, il doit y avoir entre " + qte.format(s.minimum) + " et " +
+          qte.format(s.maximum) + " " + unite + " au dépôt.").appendTo(bloc);
+        return;
       }
+      const noms = cle => [...new Set(s.pendant.flatMap(m => m[cle] || []))].map(zone);
+      const avant = noms("zones_avant"), apres = noms("zones_apres");
+      const nets = avant.length && apres.length && !avant.some(z => apres.includes(z));
+      const somme = qte.format(Math.abs(s.pendant.reduce((t, m) => t + m.quantite, 0))) + " " + unite;
+      el("strong", "cm-attention", somme + (sorties ? " sorties du dépôt " : " entrées au dépôt ") + (nets
+        ? "après le comptage de " + avant.join(", ") + " et avant celui de " + apres.join(", ")
+        : "entre les comptages de deux zones")).appendTo(bloc);
+      const debut = sorties ? "Si elles ont été prises dans " : "Si elles ont été rangées dans ";
+      const reste = n => " : il doit " + (sorties ? "rester " : "y avoir ") + qte.format(n) + " " + unite + " au dépôt.";
+      el("div", "", debut + (nets ? avant.join(", ") + (avant.length > 1 ? " (déjà comptées)" : " (déjà comptée)")
+        : "une zone déjà comptée") + reste(sorties ? s.minimum : s.maximum)).appendTo(bloc);
+      el("div", "", debut + (nets ? apres.join(", ") + (apres.length > 1 ? " (comptées après)" : " (comptée après)")
+        : "une zone comptée après") + reste(sorties ? s.maximum : s.minimum)).appendTo(bloc);
     }
     function quantitePrevue(s, unite) {
       const valeur = s.minimum !== s.maximum ? "entre " + qte.format(s.minimum) + " et " +
@@ -516,7 +531,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       }
       el("div", "", bilan + " L’inventaire seul ne change pas la quantité à trouver.").appendTo(d);
     }
-    function suiviDepot(parent, s, unite) {
+    function suiviDepot(parent, s, unite, indices) {
       const bloc = el("div", "cm-mouvements").toggleClass("cm-bouge", !!aBouge(s)).appendTo(parent);
       const complet = s.total != null;
       const date = complet ? "Fin du comptage de l’article" : "Dernière saisie de l’article";
@@ -528,7 +543,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
           " dont " + s.pendant.length + " pendant le comptage";
         el("summary", "", (complet ? "Compté " + qte.format(s.total) + " " + unite + " · " : "") +
           n + (n > 1 ? " mouvements" : " mouvement") + reserve).appendTo(calcul);
-        for (const m of s.mouvements) piece(calcul, m, unite);
+        deroulement(calcul, s, unite, indices);
         if (s.pendant.length) pendantComptage(calcul, s, unite);
       }
       if (s.a_trouver == null) {
@@ -604,7 +619,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
           historique(item, l);
           const s = mouvements.get(cleRef);
           if (s && !suivisAffiches.has(cleRef)) {
-            suivisAffiches.set(cleRef, suiviDepot(aBouge(s) ? row : item, s, l.unite));
+            suivisAffiches.set(cleRef, suiviDepot(aBouge(s) ? row : item, s, l.unite, emplacements));
           } else if (s) {
             btn("Voir le total et les mouvements du dépôt", () =>
               suivisAffiches.get(cleRef)[0].scrollIntoView({block:"center"}), item);
