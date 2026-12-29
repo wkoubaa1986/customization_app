@@ -61,6 +61,7 @@
 .cm-piece.cm-pendant, .cm-piece.cm-pendant a, .cm-piece.cm-pendant .cm-muted {color:var(--red-600,#c9302c)}
 .cm-piece.cm-pendant {font-weight:600}
 .cm-lecture > .cm-attention {color:var(--red-600,#c9302c)}
+.cm-somme {margin-top:4px;font-weight:600}
 .cm-qty input {text-align:right}
 .cm-negative summary {font-size:.85rem;color:var(--orange-700,#965114)}
 .cm-negative p {margin:5px 0}

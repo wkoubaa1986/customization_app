@@ -229,10 +229,10 @@ async function validateur() {
   assert.equal(suivi.find("details[open]").length, 0);
   assert.match(suivi.text(), /Fin du comptage de l’article le .*09:52:00.*Compté 10 u.*10:15:00.*Bon de livraison · Client test.*-2 u.*= À trouver/);
   assert.match(suivi.text(), /Comptage · B.*4 u.*Reconditionnement.*\+3 u.*Comptage · A.*6 u.*Bon de livraison/);
-  assert.match(suivi.text(), /3 u entrées au dépôt après le comptage de B et avant celui de A.*ne sait pas dans quelle zone elles ont été rangées : c’est la somme de B \+ A qui doit être égale à la quantité à trouver/);
-  assert.doesNotMatch(suivi.text(), /déjà comptée|comptée après|Si elles/);
+  assert.match(suivi.text(), /3 u entrées au dépôt après le comptage de B et avant celui de A.*10 comptés \+ 3 − 2 = 11 u/);
+  assert.doesNotMatch(suivi.text(), /déjà comptée|comptée après|Si elles|ne sait pas|entre 8 et 11/);
   assert.doesNotMatch(suivi.text(), /Stock Entry|Delivery Note/);
-  assert.equal(suivi.find(".cm-verdict").text(), "= À trouver maintenant au dépôt · entre 8 et 11 u");
+  assert.equal(suivi.find(".cm-verdict").text(), "= À trouver maintenant au dépôt · 11 u");
   assert.equal(suivi.find("a").first().attr("href"), "/app/Stock Entry/ENT-1");
   assert.equal(suivi.find("a").last().attr("href"), "/app/Delivery Note/BL-1");
   donnees.suivi_articles[0].pendant = [];
@@ -282,8 +282,9 @@ async function inventaires() {
   assert.equal($(".cm-calcul .cm-compte").length, 2);
   assert.equal($(".cm-calcul .cm-piece.cm-pendant").length, 2);       // les mouvements passés entre deux zones, en rouge
   assert.match($(".cm-calcul .cm-piece.cm-pendant").text(), /-2 u.*-1 u/);
-  assert.match($(".cm-lecture").text(), /3 u sorties du dépôt après le comptage de B et avant celui de A.*ne sait pas dans quelle zone elles ont été prises : c’est la somme de B \+ A qui doit être égale à la quantité à trouver/);
-  assert.match($(".cm-verdict").first().text(), /entre 7 et 10 u/);
+  assert.match($(".cm-lecture").text(), /3 u sorties du dépôt après le comptage de B et avant celui de A/);
+  assert.match($(".cm-somme").first().text(), /^10 comptés − 2 − 1 = 7 u$/);
+  assert.equal($(".cm-verdict").first().text(), "= À trouver maintenant au dépôt · 7 u");
   assert.doesNotMatch($(".cm-inventaire").text(), /concorde/);
   donnees.avancement_valeur = {saisie:0, total:0, pourcentage:null};
   await ouvrir();

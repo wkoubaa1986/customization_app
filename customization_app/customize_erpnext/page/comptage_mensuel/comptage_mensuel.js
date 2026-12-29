@@ -478,14 +478,20 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         else comptageZone(parent, e.l, unite);
       }
     }
+    // UN chiffre (Wassim, 29/12/2026 : « donne la somme par rapport aux mouvements et ce qu’il a écrit, tout
+    // simplement ») : ce qui a été compté, plus ou moins TOUS les mouvements passés depuis le premier comptage
+    // de zone. Un mouvement passé entre deux zones est donc retiré (ou ajouté) comme les autres — on suppose
+    // qu’il a touché une zone déjà comptée. Il reste signalé en rouge, et la fourchette n’est plus affichée.
+    function aTrouver(s) {
+      if (s.a_trouver == null) return null;
+      return Math.round((s.a_trouver + s.pendant.reduce((t, m) => t + m.quantite, 0)) * 1e6) / 1e6;
+    }
     function pendantComptage(parent, s, unite) {
-      if (s.minimum == null) return;
+      if (s.a_trouver == null) return;
       const bloc = el("div", "cm-lecture").appendTo(parent);
       const sorties = s.pendant.every(m => m.quantite < 0), entrees = s.pendant.every(m => m.quantite > 0);
       if (!sorties && !entrees) {
         el("strong", "cm-attention", "Entrées et sorties passées pendant le comptage").appendTo(bloc);
-        el("div", "", "Selon les zones touchées, il doit y avoir entre " + qte.format(s.minimum) + " et " +
-          qte.format(s.maximum) + " " + unite + " au dépôt.").appendTo(bloc);
         return;
       }
       const noms = cle => [...new Set(s.pendant.flatMap(m => m[cle] || []))].map(zone);
@@ -495,12 +501,18 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       el("strong", "cm-attention", somme + (sorties ? " sorties du dépôt " : " entrées au dépôt ") + (nets
         ? "après le comptage de " + avant.join(", ") + " et avant celui de " + apres.join(", ")
         : "entre les comptages de deux zones")).appendTo(bloc);
-      // Une seule phrase (Wassim, 29/12/2026 : « dis-lui plutôt que la somme des deux zones doit être égale à
-      // ça ») : le système ne connaît pas la zone du mouvement, c'est donc le TOTAL des zones qui se contrôle,
-      // contre la quantité « à trouver » de la ligne suivante. Plus de cas par zone.
-      el("div", "", "Le système ne sait pas dans quelle zone elles ont été " + (sorties ? "prises" : "rangées") +
-        " : c’est la somme " + (nets ? "de " + [...avant, ...apres].join(" + ") : "des zones") +
-        " qui doit être égale à la quantité à trouver.").appendTo(bloc);
+    }
+    // « 112 comptés − 25 − 2 − 12 = 73 Pièce » : le calcul, écrit comme on le ferait à la main.
+    function calculEcrit(parent, s, unite) {
+      const total = aTrouver(s);
+      if (total == null) return;
+      const mouvements = [...s.pendant, ...s.mouvements].sort((x, y) => x.le < y.le ? -1 : x.le > y.le ? 1 : 0);
+      if (!mouvements.length) return;
+      const terme = n => (n < 0 ? " − " : " + ") + qte.format(Math.abs(n));
+      const detail = mouvements.length <= 8 ? mouvements.map(m => terme(m.quantite)).join("")
+        : terme(mouvements.reduce((t, m) => t + m.quantite, 0)) + " (" + mouvements.length + " mouvements)";
+      el("div", "cm-somme", qte.format(s.total) + (s.total > 1 ? " comptés" : " compté") + detail + " = " +
+        qte.format(total) + " " + unite).appendTo(parent);
     }
     function quantitePrevue(s, unite) {
       const valeur = s.minimum !== s.maximum ? "entre " + qte.format(s.minimum) + " et " +
@@ -551,11 +563,12 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
           n + (n > 1 ? " mouvements" : " mouvement") + reserve).appendTo(calcul);
         deroulement(calcul, s, unite, indices);
         if (s.pendant.length) pendantComptage(calcul, s, unite);
+        calculEcrit(calcul, s, unite);
       }
       if (s.a_trouver == null) {
         el("span", "", "Total indisponible · comptage incomplet ou non daté").appendTo(bloc);
       } else {
-        el("strong", "cm-verdict", "= À trouver maintenant au dépôt · " + quantitePrevue(s, unite)).appendTo(bloc);
+        el("strong", "cm-verdict", "= À trouver maintenant au dépôt · " + qte.format(aTrouver(s)) + " " + unite).appendTo(bloc);
       }
       for (const inv of s.inventaires || []) correctionStock(bloc, inv, unite);
       return bloc;
