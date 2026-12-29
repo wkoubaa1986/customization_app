@@ -411,6 +411,45 @@ def detail(name):
     return _detail(doc, droits, json.loads(doc.feuille))
 
 
+_PIECES = {
+    "Delivery Note": "Bon de livraison", "Sales Invoice": "Facture de vente",
+    "Purchase Receipt": "Bon de réception", "Purchase Invoice": "Facture d’achat",
+    "Stock Entry": "Mouvement de stock", "Stock Reconciliation": "Inventaire",
+    "POS Invoice": "Ticket de caisse", "Subcontracting Receipt": "Réception de sous-traitance",
+}
+_TYPES_STOCK = {
+    "Material Transfer": "Transfert interne", "Transfer interne": "Transfert interne",
+    "Material Receipt": "Entrée de stock", "Material Issue": "Sortie de stock",
+    "Repack": "Reconditionnement", "Manufacture": "Fabrication", "Disassemble": "Démontage",
+    "Material Transfer for Manufacture": "Transfert pour fabrication",
+    "Material Consumption for Manufacture": "Consommation pour fabrication",
+    "Send to Subcontractor": "Envoi au sous-traitant",
+}
+
+
+def _libelle_piece(r):
+    libelle = _PIECES.get(r.voucher_type, "Pièce de stock")
+    if r.voucher_type == "Delivery Note" and r.customer_name:
+        libelle += " · " + r.customer_name
+    if r.voucher_type == "Stock Entry":
+        if r.stock_entry_type:
+            libelle += " · " + _TYPES_STOCK.get(r.stock_entry_type, r.stock_entry_type)
+        if r.s_warehouse == r.warehouse and r.t_warehouse and r.t_warehouse != r.warehouse:
+            libelle += " vers " + r.t_warehouse
+        elif r.t_warehouse == r.warehouse and r.s_warehouse and r.s_warehouse != r.warehouse:
+            libelle += " depuis " + r.s_warehouse
+    return libelle
+
+
+def _bornes(total, pendant):
+    # Chaque mouvement entre deux saisies peut être déjà compris dans la zone comptée ensuite.
+    bas = haut = total
+    for m in pendant:
+        bas += min(0, m["quantite"])
+        haut += max(0, m["quantite"])
+    return flt(bas, 6), flt(haut, 6)
+
+
 def _suivi_articles(feuille):
     """Un mouvement concerne l'article du dépôt. Ne jamais le répartir entre ses zones."""
     groupes = defaultdict(list)
@@ -430,25 +469,40 @@ def _suivi_articles(feuille):
         return []
     # Une lecture pour toute la fiche, puis borne stricte propre à chaque article (microsecondes incluses).
     ecritures = frappe.db.sql("""
-        select warehouse, item_code, creation, voucher_type, voucher_no, actual_qty
-        from `tabStock Ledger Entry`
-        where is_cancelled=0 and docstatus=1 and creation > %s
-          and warehouse in %s and item_code in %s
-        order by creation, name""", (min(s["debut"] for s in suivi.values()),
-                                    tuple({d for d, _ in suivi}), tuple({c for _, c in suivi})), as_dict=True)
+        select s.warehouse, s.item_code, s.creation, s.voucher_type, s.voucher_no, s.actual_qty,
+               bl.customer_name, e.stock_entry_type, d.s_warehouse, d.t_warehouse
+        from `tabStock Ledger Entry` s
+        left join `tabDelivery Note` bl on s.voucher_type='Delivery Note' and bl.name=s.voucher_no
+        left join `tabStock Entry` e on s.voucher_type='Stock Entry' and e.name=s.voucher_no
+        left join `tabStock Entry Detail` d on d.parent=e.name and d.name=s.voucher_detail_no
+        where s.is_cancelled=0 and s.docstatus=1 and s.creation > %s
+          and s.warehouse in %s and s.item_code in %s
+        order by s.creation, s.name""", (min(s["debut"] for s in suivi.values()),
+                                        tuple({d for d, _ in suivi}), tuple({c for _, c in suivi})), as_dict=True)
     for r in ecritures:
-        s = suivi.get((r.warehouse, r.item_code))
+        cle = (r.warehouse, r.item_code)
+        s = suivi.get(cle)
         le = get_datetime(r.creation)
         if not s or le <= s["debut"]:
             continue
-        # Entre deux zones, la quantité peut déjà être comprise dans le comptage de la seconde.
-        liste = s["mouvements"] if le > s["depuis"] else s["pendant"]
-        liste.append(dict(le=str(le), type=r.voucher_type, numero=r.voucher_no, quantite=flt(r.actual_qty, 6)))
+        m = dict(le=str(le), type=r.voucher_type, numero=r.voucher_no, libelle=_libelle_piece(r),
+                 quantite=flt(r.actual_qty, 6))
+        if le > s["depuis"]:
+            s["mouvements"].append(m)
+        else:
+            m.update(zones_avant=[], zones_apres=[])
+            for case in groupes[cle]:
+                if case.get("compte") is not None and case.get("compte_le"):
+                    avant = get_datetime(case["compte_le"]) < le
+                    m["zones_avant" if avant else "zones_apres"].append(case["zone"])
+            s["pendant"].append(m)
     for s in suivi.values():
         s.pop("debut")
         s["depuis"] = str(s["depuis"])
         s["variation"] = flt(sum(m["quantite"] for m in s["mouvements"]), 6)
         s["a_trouver"] = flt(s["total"] + s["variation"], 6) if s["total"] is not None else None
+        if s["a_trouver"] is not None:
+            s["minimum"], s["maximum"] = _bornes(s["a_trouver"], s["pendant"])
     return list(suivi.values())
 
 

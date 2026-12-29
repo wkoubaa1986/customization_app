@@ -449,26 +449,53 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         el("div", "", valeur(s) + " · " + instant(s.le) + " · " + (s.par || "Auteur non renseigné")).appendTo(d);
       }
     }
-    function suiviDepot(item, s, unite) {
-      const bloc = el("div", "cm-mouvements").toggleClass("cm-bouge", !!aBouge(s)).appendTo(item);
-      el("small", "cm-muted", s.entrepot + " · Depuis le " + instant(s.depuis)).appendTo(bloc);
-      function pieces(list) {
-        for (const m of list) {
-          const ligne = el("div", "cm-piece").appendTo(bloc);
-          el("span", "", instant(m.le)).appendTo(ligne);
-          el("a", "", m.type + " · " + m.numero)
-            .attr("href", frappe.utils.get_form_link(m.type, m.numero)).appendTo(ligne);
-          el("strong", "", signe(m.quantite) + " " + unite).appendTo(ligne);
+    function piece(parent, m, unite) {
+      const ligne = el("div", "cm-piece").appendTo(parent);
+      el("span", "cm-muted", instant(m.le)).appendTo(ligne);
+      el("a", "", (m.libelle || m.type) + " · " + m.numero)
+        .attr("href", frappe.utils.get_form_link(m.type, m.numero)).appendTo(ligne);
+      el("strong", "", signe(m.quantite) + " " + unite).appendTo(ligne);
+    }
+    function pendantComptage(parent, s, unite) {
+      el("strong", "cm-attention", "Pendant le comptage · zone à vérifier").appendTo(parent);
+      for (const m of s.pendant) {
+        piece(parent, m, unite);
+        if (!m.zones_avant) continue;
+        el("div", "", "Déjà compté · " + m.zones_avant.map(zone).join(", ") +
+          " — Compté ensuite · " + m.zones_apres.map(zone).join(", ")).appendTo(parent);
+        if (s.pendant.length === 1 && s.minimum != null) {
+          const action = m.quantite < 0 ? "la sortie" : "l’entrée";
+          const avec = m.quantite < 0 ? s.minimum : s.maximum;
+          el("div", "", "Si " + action + " concerne une zone déjà comptée, il reste " + qte.format(avec) +
+            " " + unite + " à trouver. Sinon, le comptage en tient déjà compte et il reste " +
+            qte.format(s.a_trouver) + " " + unite + ".").appendTo(parent);
         }
       }
-      pieces(s.mouvements);
-      if (s.a_trouver != null) {
-        const calcul = s.mouvements.length ? "Compté " + qte.format(s.total) + " · Mouvements " + signe(s.variation) + " · " : "";
-        el("strong", "", calcul + "À trouver maintenant au dépôt · " + qte.format(s.a_trouver) + " " + unite).appendTo(bloc);
-      } else el("span", "", "Total indisponible · comptage incomplet ou non daté").appendTo(bloc);
-      if (s.pendant.length) {
-        el("div", "cm-attention", "À vérifier · mouvements entre deux zones, exclus du calcul").appendTo(bloc);
-        pieces(s.pendant);
+      if (s.pendant.length > 1) {
+        el("div", "", "Seuls les mouvements des zones déjà comptées sont à ajouter ou à retirer. Les autres sont déjà inclus.").appendTo(parent);
+      }
+    }
+    function suiviDepot(parent, s, unite) {
+      const bloc = el("div", "cm-mouvements").toggleClass("cm-bouge", !!aBouge(s)).appendTo(parent);
+      const complet = s.total != null;
+      const date = complet ? "Fin du comptage de l’article" : "Dernière saisie de l’article";
+      el("small", "cm-muted", s.entrepot + " · " + date + " le " + instant(s.depuis)).appendTo(bloc);
+      if (s.mouvements.length || s.pendant.length) {
+        const calcul = el("details", "cm-calcul").appendTo(bloc);
+        const n = s.mouvements.length + s.pendant.length;
+        const reserve = !s.pendant.length ? "" : s.pendant.length === n ? " pendant le comptage" :
+          " dont " + s.pendant.length + " pendant le comptage";
+        el("summary", "", (complet ? "Compté " + qte.format(s.total) + " " + unite + " · " : "") +
+          n + (n > 1 ? " mouvements" : " mouvement") + reserve).appendTo(calcul);
+        for (const m of s.mouvements) piece(calcul, m, unite);
+        if (s.pendant.length) pendantComptage(calcul, s, unite);
+      }
+      if (s.a_trouver == null) {
+        el("span", "", "Total indisponible · comptage incomplet ou non daté").appendTo(bloc);
+      } else {
+        const verdict = s.minimum !== s.maximum ? "entre " + qte.format(s.minimum) + " et " +
+          qte.format(s.maximum) : qte.format(s.a_trouver);
+        el("strong", "cm-verdict", "= À trouver maintenant au dépôt · " + verdict + " " + unite).appendTo(bloc);
       }
       return bloc;
     }
@@ -521,16 +548,6 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         }
         if (f.accessoires.includes(l.code) && l.entrepot === f.entrepot_hall) item.append(el("small","cm-muted","Accessoire tiré au sort"));
         if (l.negatif) item.append(explication({...l,index:i}));
-        if (revue) {
-          historique(item, l);
-          const s = mouvements.get(cleRef);
-          if (s && !suivisAffiches.has(cleRef)) {
-            suivisAffiches.set(cleRef, suiviDepot(item, s, l.unite));
-          } else if (s) {
-            btn("Voir le total et les mouvements du dépôt", () =>
-              suivisAffiches.get(cleRef)[0].scrollIntoView({block:"center"}), item);
-          }
-        }
         const q = el("div","cm-qty").appendTo(row);
         if (saisie) {
           const input = $('<input type="text" inputmode="decimal" autocomplete="off" placeholder="À compter" class="form-control">')
@@ -543,6 +560,16 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
         } else q.append(el("strong","",l.compte == null ? "À compter" : qte.format(l.compte)));
         q.append(el("small","cm-muted",l.unite));
         if (f.statut === "Validé") q.append(el("small","","Écart · " + dt(l.ecart)));
+        if (revue) {
+          historique(item, l);
+          const s = mouvements.get(cleRef);
+          if (s && !suivisAffiches.has(cleRef)) {
+            suivisAffiches.set(cleRef, suiviDepot(aBouge(s) ? row : item, s, l.unite));
+          } else if (s) {
+            btn("Voir le total et les mouvements du dépôt", () =>
+              suivisAffiches.get(cleRef)[0].scrollIntoView({block:"center"}), item);
+          }
+        }
       }
       if (saisie) etats();
       if (!lignes.length) listeArticles.append(el("p","cm-empty","Aucun emplacement pour ce filtre."));

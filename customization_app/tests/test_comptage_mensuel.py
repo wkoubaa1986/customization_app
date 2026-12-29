@@ -370,7 +370,8 @@ class TestSaisies(SansBase):
             self.assertEqual([s["compte"] for s in fiche["lignes"][0]["saisies"]], [12, 10])
             s, = fiche["suivi_articles"]
             self.assertEqual((s["variation"], s["a_trouver"], s["pendant"]), (-2, 8, []))
-            self.assertEqual(s["mouvements"], [dict(type="Stock Entry", numero="P-09:52:00.000101",
+            self.assertEqual(s["mouvements"], [dict(type="Stock Entry", libelle="Mouvement de stock",
+                                                  numero="P-09:52:00.000101",
                                                   quantite=-2, le="2026-12-23 09:52:00.000101")])
         sql, params = frappe.db.sql.call_args.args
         self.assertIn("is_cancelled=0", sql)
@@ -391,7 +392,44 @@ class TestSaisies(SansBase):
         self.assertEqual([m["quantite"] for m in mag["pendant"]], [3])
         self.assertEqual([m["quantite"] for m in mag["mouvements"]], [-2, 2])
         self.assertEqual((mag["total"], mag["a_trouver"], hall["a_trouver"]), (10, 10, 1))
+        self.assertEqual((mag["minimum"], mag["maximum"]), (10, 13))
+        self.assertEqual((hall["minimum"], hall["maximum"]), (1, 1))
         self.assertIsNone(incomplet["a_trouver"])
+        self.assertNotIn("minimum", incomplet)
+
+    def test_sortie_entre_deux_zones_et_livraison_apres_la_fin(self):
+        a = dict(self.a, compte=114, compte_le="2026-12-23 09:00:00")
+        self.fiche(a, dict(a, zone="A2", compte=-2, compte_le="2026-12-23 10:00:00"))
+        sortie = self.mouvement("Mag", "09:30:00", -25)
+        sortie.stock_entry_type = "Repack"
+        bon = self.mouvement("Mag", "10:01:00", -2)
+        bon.update(voucher_type="Delivery Note", customer_name="Client test")
+        frappe.db.sql.return_value = [sortie, bon]
+        s, = C._suivi_articles(json.loads(self.doc.feuille))
+        self.assertEqual((s["total"], s["variation"], s["minimum"], s["maximum"]), (112, -2, 85, 110))
+        m, = s["pendant"]
+        self.assertEqual((m["zones_avant"], m["zones_apres"]), (["A1"], ["A2"]))
+        self.assertEqual(m["libelle"], "Mouvement de stock · Reconditionnement")
+        self.assertEqual(s["mouvements"][0]["libelle"], "Bon de livraison · Client test")
+        frappe.db.sql.assert_called_once()
+
+    def test_plusieurs_mouvements_pendant_et_libelles_de_transfert_et_achat(self):
+        a = dict(self.a, compte=5, compte_le="2026-12-23 09:00:00")
+        self.fiche(a, dict(a, zone="A2", compte=3, compte_le="2026-12-23 09:20:00"),
+                   dict(a, zone="A3", compte=2, compte_le="2026-12-23 10:00:00"))
+        sortie = self.mouvement("Mag", "09:10:00", -3)
+        entree = self.mouvement("Mag", "09:20:00.000001", 5)
+        for m, source, cible in ((sortie, "Mag", "Hall"), (entree, "Hall", "Mag")):
+            m.update(stock_entry_type="Transfer interne", s_warehouse=source, t_warehouse=cible)
+        achat = self.mouvement("Mag", "10:00:00", 1)
+        achat.voucher_type = "Purchase Invoice"
+        frappe.db.sql.return_value = [sortie, entree, achat]
+        s, = C._suivi_articles(json.loads(self.doc.feuille))
+        self.assertEqual((s["minimum"], s["maximum"]), (7, 16))
+        self.assertEqual([m["zones_apres"] for m in s["pendant"]], [["A2", "A3"], ["A3"], ["A3"]])
+        self.assertEqual([m["libelle"] for m in s["pendant"]], [
+            "Mouvement de stock · Transfert interne vers Hall",
+            "Mouvement de stock · Transfert interne depuis Hall", "Facture d’achat"])
 
     def test_defectueux_meme_trace_et_mouvements(self):
         self.fiche(dict(self.a, defectueux=True, entrepot="D", zone="D"))

@@ -43,10 +43,13 @@
 .cm-observation .btn,.cm-qty .btn,.cm-item > .btn {padding:4px 6px;white-space:normal;overflow-wrap:anywhere;height:auto}
 .cm-observation,.cm-mouvements {display:grid;gap:4px;margin-top:5px}
 .cm-historique,.cm-mouvements {font-size:.87rem}
-.cm-historique summary {cursor:pointer;font-weight:550}
+.cm-historique summary,.cm-mouvements summary {cursor:pointer;font-weight:550}
 .cm-negative small {display:block}
 .cm-mouvements {padding:6px 9px;border-left:3px solid var(--border-color)}
-.cm-bouge {background:var(--control-bg);border-color:#287c77}
+.cm-bouge {grid-column:2/-1;min-width:0;overflow-wrap:anywhere;background:var(--control-bg);border-color:#287c77}
+.cm-calcul > * + * {margin-top:5px}
+.cm-calcul .cm-attention {display:block}
+.cm-bouge .cm-verdict {border-top:1px solid var(--border-color);padding-top:5px}
 .cm-attention {color:var(--orange-700,#965114);font-weight:600}
 .cm-piece {display:flex;flex-wrap:wrap;gap:3px 12px;align-items:baseline}
 .cm-piece a {text-decoration:underline}
@@ -65,6 +68,9 @@
   .cm-card .cm-details,.cm-card .btn {grid-column:1/-1}
   .cm-row {grid-template-columns:40px minmax(0,1fr) 70px;gap:7px;padding:9px}
   .cm-photo {width:40px;height:40px}
+  .cm-bouge {grid-column:1/-1;margin-top:0}
+  .cm-mouvements summary {padding:5px 0}
+  .cm-piece .cm-muted {flex-basis:100%}
   .cm-filters {gap:4px}
   .cm-tools input,.cm-tools .cm-zone-select {width:100%}
 }

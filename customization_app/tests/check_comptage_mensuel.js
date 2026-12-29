@@ -203,9 +203,11 @@ async function validateur() {
   Object.assign(donnees.lignes[1], {compte:4, compte_le:debut, saisies:[{le:debut, compte:4}]});
   Object.assign(donnees.lignes[2], {compte:3, compte_le:debut, saisies:[{le:debut, compte:3}]});
   donnees.suivi_articles = [
-    {code:"X", entrepot:"Mag", depuis:fin, total:10, variation:-2, a_trouver:8,
-     mouvements:[{type:"Delivery Note", numero:"BL-1", le:"2026-12-23 10:15:00", quantite:-2}],
-     pendant:[{type:"Stock Entry", numero:"ENT-1", le:"2026-12-23 09:43:00", quantite:3}]},
+    {code:"X", entrepot:"Mag", depuis:fin, total:10, variation:-2, a_trouver:8, minimum:8, maximum:11,
+     mouvements:[{type:"Delivery Note", libelle:"Bon de livraison · Client test", numero:"BL-1",
+       le:"2026-12-23 10:15:00", quantite:-2}],
+     pendant:[{type:"Stock Entry", libelle:"Mouvement de stock · Reconditionnement", numero:"ENT-1",
+       le:"2026-12-23 09:43:00", quantite:3, zones_avant:["B"], zones_apres:["A"]}]},
     {code:"Y", entrepot:"Cassé", depuis:debut, total:3, variation:0, a_trouver:3, mouvements:[], pendant:[]}
   ];
   await ouvrir();
@@ -217,9 +219,15 @@ async function validateur() {
   assert.equal($(".cm-historique summary").text(), "12 · 2026-12-23 à 09:40:00 → 6 · 2026-12-23 à 09:52:00");
   const suivi = $(".cm-mouvements");
   assert.equal(suivi.length, 1);
-  assert.ok(suivi.text().includes("Compté 10 · Mouvements -2 · À trouver maintenant au dépôt · 8 u"));
-  assert.ok(suivi.text().includes("10:15:00") && suivi.text().includes("+3 u") && suivi.text().includes("exclus du calcul"));
+  assert.equal(suivi.find("details[open]").length, 0);
+  assert.match(suivi.text(), /Fin du comptage de l’article le .*09:52:00.*Compté 10 u.*10:15:00.*Bon de livraison · Client test.*-2 u.*= À trouver/);
+  assert.match(suivi.text(), /Reconditionnement.*\+3 u.*Déjà compté · B.*Compté ensuite · A/);
+  assert.match(suivi.text(), /l’entrée.*déjà comptée.*11 u.*déjà compte.*8 u/);
+  assert.doesNotMatch(suivi.text(), /Stock Entry|Delivery Note/);
+  assert.equal(suivi.find(".cm-verdict").text(), "= À trouver maintenant au dépôt · entre 8 et 11 u");
   assert.equal(suivi.find("a").first().attr("href"), "/app/Delivery Note/BL-1");
+  donnees.suivi_articles[0].pendant = [];
+  donnees.suivi_articles[0].maximum = 8;
   cliquer("Actualiser les mouvements");
   await attendre();
   assert.equal($(".cm-row").length, 2);
