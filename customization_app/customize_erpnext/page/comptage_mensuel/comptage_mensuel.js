@@ -455,6 +455,7 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       el("a", "", (m.libelle || m.type) + " · " + m.numero)
         .attr("href", frappe.utils.get_form_link(m.type, m.numero)).appendTo(ligne);
       el("strong", "", signe(m.quantite) + " " + unite).appendTo(ligne);
+      return ligne;
     }
     function comptageZone(parent, l, unite) {
       const ligne = el("div", "cm-piece cm-compte").appendTo(parent);
@@ -464,13 +465,18 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
     }
     // Les comptages de zones et les pièces, dans l'ordre où ils se sont passés.
     function deroulement(parent, s, unite, indices) {
-      const etapes = [...s.pendant, ...s.mouvements].map(m => ({le:m.le, m}));
+      // Un mouvement passé ENTRE deux comptages de zones est la ligne qui pose question : elle sort en rouge
+      // (Wassim, 29/12/2026 : « la ligne après le comptage doit être en rouge »).
+      const etapes = [...s.pendant.map(m => ({le:m.le, m, pendant:true})), ...s.mouvements.map(m => ({le:m.le, m}))];
       for (const i of indices) {
         const l = f.lignes[i];
         if (l.compte != null && l.compte_le) etapes.push({le:l.compte_le, l});
       }
       etapes.sort((x, y) => x.le < y.le ? -1 : x.le > y.le ? 1 : 0);
-      for (const e of etapes) (e.m ? piece(parent, e.m, unite) : comptageZone(parent, e.l, unite));
+      for (const e of etapes) {
+        if (e.m) piece(parent, e.m, unite).toggleClass("cm-pendant", !!e.pendant);
+        else comptageZone(parent, e.l, unite);
+      }
     }
     function pendantComptage(parent, s, unite) {
       if (s.minimum == null) return;
@@ -489,12 +495,12 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       el("strong", "cm-attention", somme + (sorties ? " sorties du dépôt " : " entrées au dépôt ") + (nets
         ? "après le comptage de " + avant.join(", ") + " et avant celui de " + apres.join(", ")
         : "entre les comptages de deux zones")).appendTo(bloc);
-      const debut = sorties ? "Si elles ont été prises dans " : "Si elles ont été rangées dans ";
-      const reste = n => " : il doit " + (sorties ? "rester " : "y avoir ") + qte.format(n) + " " + unite + " au dépôt.";
-      el("div", "", debut + (nets ? avant.join(", ") + (avant.length > 1 ? " (déjà comptées)" : " (déjà comptée)")
-        : "une zone déjà comptée") + reste(sorties ? s.minimum : s.maximum)).appendTo(bloc);
-      el("div", "", debut + (nets ? apres.join(", ") + (apres.length > 1 ? " (comptées après)" : " (comptée après)")
-        : "une zone comptée après") + reste(sorties ? s.maximum : s.minimum)).appendTo(bloc);
+      // Une seule phrase (Wassim, 29/12/2026 : « dis-lui plutôt que la somme des deux zones doit être égale à
+      // ça ») : le système ne connaît pas la zone du mouvement, c'est donc le TOTAL des zones qui se contrôle,
+      // contre la quantité « à trouver » de la ligne suivante. Plus de cas par zone.
+      el("div", "", "Le système ne sait pas dans quelle zone elles ont été " + (sorties ? "prises" : "rangées") +
+        " : c’est la somme " + (nets ? "de " + [...avant, ...apres].join(" + ") : "des zones") +
+        " qui doit être égale à la quantité à trouver.").appendTo(bloc);
     }
     function quantitePrevue(s, unite) {
       const valeur = s.minimum !== s.maximum ? "entre " + qte.format(s.minimum) + " et " +
