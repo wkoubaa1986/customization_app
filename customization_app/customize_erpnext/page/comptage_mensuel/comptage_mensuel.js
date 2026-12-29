@@ -461,18 +461,24 @@ frappe.pages["comptage-mensuel"].on_page_load = function (wrapper) {
       for (const m of s.pendant) {
         piece(parent, m, unite);
         if (!m.zones_avant) continue;
-        el("div", "", "Déjà compté · " + m.zones_avant.map(zone).join(", ") +
-          " — Compté ensuite · " + m.zones_apres.map(zone).join(", ")).appendTo(parent);
-        if (s.pendant.length === 1 && s.minimum != null) {
-          const action = m.quantite < 0 ? "la sortie" : "l’entrée";
-          const avec = m.quantite < 0 ? s.minimum : s.maximum;
-          el("div", "", "Si " + action + " concerne une zone déjà comptée, il reste " + qte.format(avec) +
-            " " + unite + " à trouver. Sinon, le comptage en tient déjà compte et il reste " +
-            qte.format(s.a_trouver) + " " + unite + ".").appendTo(parent);
-        }
+        el("div", "", "Déjà comptée · " + m.zones_avant.map(zone).join(", ") +
+          " — Pas encore comptée · " + m.zones_apres.map(zone).join(", ")).appendTo(parent);
       }
-      if (s.pendant.length > 1) {
-        el("div", "", "Seuls les mouvements des zones déjà comptées sont à ajouter ou à retirer. Les autres sont déjà inclus.").appendTo(parent);
+      if (s.minimum == null) return;
+      // Une phrase qui donne les deux lectures, tant que les mouvements vont dans le même sens.
+      const un = s.pendant.length === 1, reste = n => "il reste " + qte.format(n) + " " + unite;
+      const sorties = s.pendant.every(m => m.quantite < 0), entrees = s.pendant.every(m => m.quantite > 0);
+      if (sorties || entrees) {
+        const debut = sorties ? (un ? "Si cette sortie vient d’une zone" : "Si ces sorties viennent d’une zone")
+          : (un ? "Si cette entrée est allée dans une zone" : "Si ces entrées sont allées dans une zone");
+        const suite = sorties ? (un ? "Si elle vient d’une zone" : "Si elles viennent d’une zone")
+          : (un ? "Si elle est allée dans une zone" : "Si elles sont allées dans une zone");
+        el("div", "", debut + " déjà comptée, " + reste(sorties ? s.minimum : s.maximum) + " à trouver. " + suite +
+          " pas encore comptée à ce moment-là, le comptage " + (un ? "l’a déjà vue" : "les a déjà vues") + " et " +
+          reste(s.a_trouver) + ".").appendTo(parent);
+      } else {
+        el("div", "", "Selon les zones touchées par ces mouvements, il reste entre " + qte.format(s.minimum) +
+          " et " + qte.format(s.maximum) + " " + unite + " à trouver.").appendTo(parent);
       }
     }
     function quantitePrevue(s, unite) {

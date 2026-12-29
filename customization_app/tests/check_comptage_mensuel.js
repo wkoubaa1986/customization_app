@@ -228,8 +228,8 @@ async function validateur() {
   assert.equal(suivi.length, 1);
   assert.equal(suivi.find("details[open]").length, 0);
   assert.match(suivi.text(), /Fin du comptage de l’article le .*09:52:00.*Compté 10 u.*10:15:00.*Bon de livraison · Client test.*-2 u.*= À trouver/);
-  assert.match(suivi.text(), /Reconditionnement.*\+3 u.*Déjà compté · B.*Compté ensuite · A/);
-  assert.match(suivi.text(), /l’entrée.*déjà comptée.*11 u.*déjà compte.*8 u/);
+  assert.match(suivi.text(), /Reconditionnement.*\+3 u.*Déjà comptée · B.*Pas encore comptée · A/);
+  assert.match(suivi.text(), /cette entrée.*déjà comptée.*11 u.*déjà vue.*8 u/);
   assert.doesNotMatch(suivi.text(), /Stock Entry|Delivery Note/);
   assert.equal(suivi.find(".cm-verdict").text(), "= À trouver maintenant au dépôt · entre 8 et 11 u");
   assert.equal(suivi.find("a").first().attr("href"), "/app/Delivery Note/BL-1");
