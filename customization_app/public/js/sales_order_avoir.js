@@ -26,11 +26,107 @@ frappe.ui.form.on("Sales Order", {
 
     frm.add_custom_button(
       __("Créer un avoir"),
-      () => open_avoir_dialog(frm),
+      () => ouvrir_creation_avoir(frm),
       __("Avoir")
     );
+    rappeler_retours_sans_avoir(frm);
   },
 });
+
+// ───────────────────── Avoir lié à un BL de retour (29/12/2026) ─────────────
+// Les BL de retour validés de la commande : ce qui a été rendu, l'avoir déjà fait, le reste.
+function lire_retours(frm, suite) {
+  const commande = frm.doc.name;
+  frappe.call({
+    method: "customization_app.avoir_retour.retours_de_la_commande",
+    args: { sales_order: commande },
+    callback: (r) => {
+      if (frm.doc.name !== commande) return;       // navigation pendant l'appel
+      suite(r.message || { retours: [], rappels: [], paye: 0 });
+    },
+    // Le lien avec les retours ne doit jamais empêcher de créer un avoir simple.
+    error: () => suite({ retours: [], rappels: [], paye: 0 }),
+  });
+}
+
+function ouvrir_creation_avoir(frm, bl_choisi) {
+  lire_retours(frm, (ctx) => open_avoir_dialog(frm, ctx, bl_choisi));
+}
+
+// Un retour payé et récent qui n'a donné aucun avoir : on le dit sur la commande, avec le geste.
+function rappeler_retours_sans_avoir(frm) {
+  frm.layout.wrapper.find(".so-retour-sans-avoir").remove();
+  lire_retours(frm, (ctx) => {
+    frm.layout.wrapper.find(".so-retour-sans-avoir").remove();
+    const a_faire = (ctx.retours || []).filter((r) => (ctx.rappels || []).includes(r.name));
+    if (!a_faire.length) return;
+    const esc = frappe.utils.escape_html;
+    const lignes = a_faire
+      .map(
+        (r) => `<div style="margin-bottom:2px;">
+          ↩ ${__("Retour")} <a href="/app/delivery-note/${encodeURIComponent(r.name)}" style="font-weight:700;">${esc(r.name)}</a>
+          <span style="color:#6b7280;">(${esc(frappe.datetime.str_to_user(r.date) || r.date)} · ${esc(r.articles || "")})</span> :
+          <b>${format_currency(r.rendu, frm.doc.currency)}</b> ${__("rendus, pas encore d’avoir")}
+          &nbsp;<a href="#" class="so-retour-creer" data-bl="${esc(r.name)}" style="font-weight:700;">${__("Créer l’avoir")}</a>
+        </div>`
+      )
+      .join("");
+    const $bandeau = $(`<div class="so-retour-sans-avoir" style="margin:8px 0 4px;">
+      <div style="padding:6px 12px; border:1px solid var(--border-color,#e4e8ee);
+                  border-left:4px solid #1677ff; border-radius:8px;
+                  font-size:12.5px; background:var(--card-bg,#fff);">${lignes}</div></div>`);
+    $bandeau.on("click", ".so-retour-creer", (e) => {
+      e.preventDefault();
+      ouvrir_creation_avoir(frm, $(e.currentTarget).attr("data-bl"));
+    });
+    const $tabs = frm.layout.wrapper.find(".form-tabs-list").first();
+    if ($tabs.length) $bandeau.insertBefore($tabs);
+    else $bandeau.prependTo(frm.layout.wrapper);
+  });
+}
+
+// Ce que la fenêtre dit du retour choisi : articles, avoir déjà fait, mises en garde.
+function detail_retour_html(frm, ctx, r) {
+  const esc = frappe.utils.escape_html;
+  const devise = frm.doc.currency;
+  if (!r) {
+    return `<div style="color:#6b7280;font-size:12px;margin-bottom:6px;">
+      ${__("Avoir sans retour de marchandise (geste commercial) : il ne sera lié à aucun bon de livraison.")}</div>`;
+  }
+  const lien = (doctype, nom) =>
+    `<a href="/app/${doctype}/${encodeURIComponent(nom)}" target="_blank">${esc(nom)}</a>`;
+  const morceaux = [
+    `${__("Rendu")} : <b>${esc(r.articles || "—")}</b> — ${lien("delivery-note", r.name)}`,
+    `${__("Articles rendus")} : <b>${format_currency(r.rendu, devise)}</b>` +
+      (flt(r.plafond) > flt(r.rendu)
+        ? ` <span style="color:#6b7280;">(${__("{0} avec le timbre du BL — c’est le maximum", [format_currency(r.plafond, devise)])})</span>`
+        : ""),
+  ];
+  if ((r.avoirs || []).length) {
+    morceaux.push(
+      `${__("Avoir déjà créé pour ce retour")} : ` +
+        r.avoirs.map((a) => `${lien("journal-entry", a.journal_entry)} (${format_currency(a.montant, devise)})`).join(", ") +
+        ` — ${__("reste")} <b>${format_currency(r.reste, devise)}</b>`
+    );
+  }
+  const alertes = [];
+  if ((r.libres || []).length) {
+    alertes.push(
+      __("Ce client a déjà reçu, depuis ce retour, un avoir qui n’est lié à aucun retour : {0}. Vérifiez que ce n’est pas celui-ci avant d’en créer un autre.", [
+        r.libres.map((a) => `${lien("journal-entry", a.journal_entry)} (${format_currency(a.montant, devise)})`).join(", "),
+      ])
+    );
+  }
+  if (flt(ctx.paye) <= 0) {
+    alertes.push(__("Rien n’a été encaissé sur cette commande : un avoir donnerait au client un crédit pour un argent qu’il n’a pas versé."));
+  }
+  if (flt(r.reste) <= 0) {
+    alertes.push(__("Ce retour a déjà donné tout son avoir."));
+  }
+  return `<div style="font-size:12.5px;margin-bottom:6px;">${morceaux.map((m) => `<div>${m}</div>`).join("")}
+    ${alertes.map((a) => `<div style="margin-top:4px;padding:4px 8px;border-left:3px solid #d46b08;background:#fff7e6;color:#874d00;">⚠ ${a}</div>`).join("")}
+  </div>`;
+}
 
 // ─────────────────────────── Bandeau « avoir disponible » ───────────────────
 // Injection DOM directe au-dessus du formulaire (comme le bandeau des tâches) :
@@ -211,11 +307,45 @@ function open_utiliser_avoir_dialog(frm, ctx) {
   d.show();
 }
 
-function open_avoir_dialog(frm) {
+function open_avoir_dialog(frm, ctx, bl_choisi) {
   const paid = flt(frm.doc.advance_paid);
-  const d = new frappe.ui.Dialog({
+  ctx = ctx || { retours: [], rappels: [], paye: paid };
+  const retours = ctx.retours || [];
+  const par_nom = Object.fromEntries(retours.map((r) => [r.name, r]));
+  // Retour proposé d'office : celui demandé par le rappel, sinon le seul qui attend encore un avoir.
+  const en_attente = retours.filter((r) => flt(r.reste) > 0 && !(r.avoirs || []).length);
+  const d_office = bl_choisi && par_nom[bl_choisi] ? bl_choisi : en_attente.length === 1 ? en_attente[0].name : "";
+  const SANS = __("Aucun — avoir sans retour");
+  const libelle = (r) =>
+    `${r.name} · ${frappe.datetime.str_to_user(r.date) || r.date} · ${format_currency(r.rendu, frm.doc.currency).replace(/<[^>]*>/g, "")}` +
+    (flt(r.deja) > 0 ? ` · ${__("avoir déjà fait")}` : "");
+  const motif_auto = (nom) => (nom ? `Retour ${nom} · commande ${frm.doc.name}` : "");
+  let d = null;                 // déclarée avant les champs : leur « onchange » s'en sert
+  const champs_retour = retours.length
+    ? [
+        {
+          fieldname: "bl_retour",
+          label: __("BL de retour concerné"),
+          fieldtype: "Select",
+          options: [{ value: "", label: SANS }].concat(retours.map((r) => ({ value: r.name, label: libelle(r) }))),
+          default: d_office,
+          onchange() {
+            if (!d) return;
+            const nom = d.get_value("bl_retour") || "";
+            const r = par_nom[nom];
+            d.fields_dict.detail_retour.$wrapper.html(detail_retour_html(frm, ctx, r));
+            if (r) d.set_value("amount", flt(r.propose) > 0 ? r.propose : null);
+            // Le motif suit le retour tant que personne ne l'a réécrit.
+            const actuel = d.get_value("remark") || "";
+            if (!actuel || /^Retour \S+ · commande /.test(actuel)) d.set_value("remark", motif_auto(nom));
+          },
+        },
+        { fieldname: "detail_retour", fieldtype: "HTML" },
+      ]
+    : [];
+  d = new frappe.ui.Dialog({
     title: __("Créer un avoir client"),
-    fields: [
+    fields: champs_retour.concat([
       {
         fieldname: "info",
         fieldtype: "HTML",
@@ -229,7 +359,8 @@ function open_avoir_dialog(frm) {
         label: __("Montant de l'avoir"),
         fieldtype: "Currency",
         reqd: 1,
-        default: paid > 0 ? paid : null,
+        // Sans retour : le total payé, comme avant. Avec un retour : ce qu'il vaut encore.
+        default: d_office ? (flt(par_nom[d_office].propose) > 0 ? par_nom[d_office].propose : null) : paid > 0 ? paid : null,
       },
       {
         fieldname: "debit_account",
@@ -249,6 +380,7 @@ function open_avoir_dialog(frm) {
         fieldname: "remark",
         label: __("Motif"),
         fieldtype: "Small Text",
+        default: motif_auto(d_office),
       },
       {
         fieldname: "posting_date",
@@ -256,9 +388,22 @@ function open_avoir_dialog(frm) {
         fieldtype: "Date",
         default: frappe.datetime.get_today(),
       },
-    ],
+    ]),
     primary_action_label: __("Créer l'avoir"),
     primary_action(values) {
+      const r = par_nom[values.bl_retour || ""];
+      if (r && flt(values.amount) > flt(r.reste) + 0.0005) {
+        frappe.msgprint({
+          title: __("Avoir refusé"),
+          indicator: "red",
+          message: __("L’avoir ({0}) dépasse ce qui reste à rendre pour le retour {1} : {2}.", [
+            format_currency(values.amount, frm.doc.currency),
+            r.name,
+            format_currency(r.reste, frm.doc.currency),
+          ]),
+        });
+        return;
+      }
       if (flt(values.amount) > paid && paid > 0) {
         frappe.confirm(
           __("Le montant ({0}) dépasse le total payé ({1}). Continuer ?", [
@@ -272,6 +417,7 @@ function open_avoir_dialog(frm) {
       }
     },
   });
+  if (retours.length) d.fields_dict.detail_retour.$wrapper.html(detail_retour_html(frm, ctx, par_nom[d_office]));
   d.show();
 }
 
@@ -285,12 +431,14 @@ function submit_avoir(frm, d, values) {
       reference: values.reference,
       remark: values.remark,
       posting_date: values.posting_date,
+      bl_retour: values.bl_retour || null,
     },
     freeze: true,
     freeze_message: __("Création de l'avoir…"),
     callback(r) {
       if (!r.message) return;
       d.hide();
+      frm.reload_doc();          // le rappel « retour sans avoir » et le solde d'avoir se remettent à jour
       const je = r.message.journal_entry;
       frappe.msgprint({
         title: __("Avoir créé"),

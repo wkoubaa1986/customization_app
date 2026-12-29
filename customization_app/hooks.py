@@ -405,7 +405,10 @@ doc_events = {
                       "customization_app.sorties_magasin.delivery_note_on_update"],
         "after_delete": "customization_app.commande_alertes.on_delivery_note_change",
         # Annuler l'échange annule sa reprise ; la reprise ne s'annule pas seule.
-        "before_cancel": "customization_app.retour_echange.before_cancel_bl",
+        "before_cancel": ["customization_app.retour_echange.before_cancel_bl",
+                          # Un BL de retour qui a donné un avoir au client ne s'annule pas tant que l'avoir
+                          # existe (29/12/2026, avoir_retour).
+                          "customization_app.avoir_retour.before_cancel_bl"],
         "on_cancel": [
             "customization_app.api.on_delivery_note_cancel",
             "customization_app.per_delivered_montant.on_delivery_note_change",

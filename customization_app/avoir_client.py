@@ -121,8 +121,12 @@ STATUTS_BLOQUANTS = {
 
 @frappe.whitelist()
 def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
-                                  reference=None, remark=None, posting_date=None):
-    """Crée (et soumet) un Journal Entry d'avoir pour le client de la commande."""
+                                  reference=None, remark=None, posting_date=None, bl_retour=None):
+    """Crée (et soumet) un Journal Entry d'avoir pour le client de la commande.
+
+    `bl_retour` : le BL de retour que cet avoir solde (29/12/2026, `avoir_retour`). L'avoir lui est
+    alors lié, et ne peut pas dépasser ce que ce retour vaut encore. Sans lui : comme avant.
+    """
     if not sales_order:
         frappe.throw(_("Commande manquante."))
 
@@ -142,6 +146,12 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
     if not frappe.db.exists("Account", debit_account):
         frappe.throw(_("Compte de contrepartie introuvable : {0}").format(debit_account))
 
+    retour = None
+    if bl_retour:
+        from customization_app import avoir_retour
+        retour = avoir_retour.verifier(so, bl_retour, amount)
+        remark = (remark or "").strip() or "Retour %s · commande %s" % (bl_retour, so.name)
+
     je = frappe.new_doc("Journal Entry")
     je.voucher_type = "Journal Entry"
     je.company = so.company
@@ -150,6 +160,8 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
     je.cheque_date = posting_date
     je.user_remark = (remark or reference)
     je.is_opening = "No"
+    if retour:
+        je.set(avoir_retour.CHAMP, bl_retour)
 
     # Ligne 1 : crédit du client → il obtient un avoir réutilisable.
     je.append("accounts", {
@@ -165,10 +177,18 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
     })
 
     je.insert(ignore_permissions=True)
+    if retour:
+        # Écrit en base directement : si la structure en cache ne connaît pas encore le champ (juste
+        # après une migration), l'insertion l'aurait laissé vide — et le lien est ce qui empêche un
+        # second avoir pour le même retour.
+        je.db_set(avoir_retour.CHAMP, bl_retour, update_modified=False)
     je.submit()
+    if retour:
+        avoir_retour.tracer(je.name, amount, so, retour)
 
     return {
         "journal_entry": je.name,
+        "bl_retour": bl_retour if retour else None,
         "customer": customer,
         "amount": amount,
         "advance_paid": flt(so.advance_paid, 3),
