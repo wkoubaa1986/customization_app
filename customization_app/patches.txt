@@ -326,4 +326,6 @@ customization_app.patches.caisse_especes_paiements_annules
 customization_app.patches.facture_sogec_bl_266834_payee_par_37835
 # Caisse du 29/12/2026 · espèces déjà collectées et paiement reçu par le technicien.
 customization_app.patches.caisse_scps_29_12
+# SCPS, second passage : le premier s'est arrêté sans rien écrire (droits personnalisés ignorés pendant un patch) (30/12/2026).
+customization_app.patches.caisse_scps_29_12_bis
 customization_app.patches.caisse_al_buhaira_29_12
