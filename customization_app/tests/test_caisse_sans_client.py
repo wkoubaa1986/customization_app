@@ -1,4 +1,5 @@
 """Entrée sans tiers et dialogue d'encaissement du technicien, hors site."""
+import json
 import re
 import sqlite3
 import unittest
@@ -102,18 +103,36 @@ class TestApport(unittest.TestCase):
 
 
 class TestTechnicien(unittest.TestCase):
+    photo = ("data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk"
+             "+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    jour = "2026-12-29"
+
     def setUp(self):
         self.db = self.enterContext(patch.object(frappe, "db", Mock()))
         self.db.get_value.return_value = None
         self.db.sql.return_value = [("D",)]
         self.enterContext(patch.object(frappe, "session", frappe._dict(user="tech")))
         self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
-        self.enterContext(patch.object(frappe, "throw", side_effect=ValueError))
+        def refuser(message, *args):
+            raise ValueError(message)
+
+        self.enterContext(patch.object(frappe, "throw", side_effect=refuser))
+        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(), create=True))
+        self.enterContext(patch.object(frappe.local, "message_log", [], create=True))
+        self.enterContext(patch.object(D, "nowdate", return_value=self.jour))
+        self.roles = self.enterContext(patch.object(frappe, "only_for"))
         self.enterContext(patch.object(D, "_", str))
         self.enterContext(patch.object(sous_traitant, "employe_courant",
                                        return_value=frappe._dict(name="T", employee_name="Technicien")))
         self.externe = self.enterContext(patch.object(sous_traitant, "est_sous_traitant", return_value=False))
         self.lignes = [{"mode": "Espèces", "montant": 35}]
+        self.especes = frappe._dict(name="PE", mode_of_payment="Espèces", paid_to="Espèces - A&S",
+                                    paid_amount=35, received_amount=35, reference_no="ENC")
+        self.lire = self.enterContext(patch.object(frappe, "get_all", return_value=[self.especes]))
+        self.liens = self.enterContext(patch.object(caisse_paiements, "liens", return_value={}))
+        self.decision = dict(caisse="Technicien", reception=self.jour, jour=self.jour)
+        self.attributions = self.enterContext(patch.object(caisse_garde, "attributions",
+                                                          return_value={"PE": self.decision}))
 
     def test_sa_caisse_du_jour_uniquement(self):
         self.assertEqual(D._caisse_technicien("2026-12-29", self.lignes, '["D"]', 1), "Technicien")
@@ -127,56 +146,205 @@ class TestTechnicien(unittest.TestCase):
 
     def test_ni_brouillon_ni_selection_perimee_ni_autre_mode(self):
         for lignes, selection, submit in ((self.lignes, ["D"], 0), (self.lignes, [], 1),
-                                           ([{"mode": "Chèque"}], ["D"], 1), (self.lignes, ["D", "D"], 1)):
+                                           ([], ["D"], 1), (self.lignes * 2, ["D"], 1),
+                                           ([{"mode": "Virement"}], ["D"], 1),
+                                           ([*self.lignes, {"mode": "Carte de crédit"}], ["D"], 1),
+                                           (self.lignes, ["D", "D"], 1)):
             with self.assertRaises(ValueError):
                 D._caisse_technicien("2026-12-29", lignes, selection, submit)
         self.db.sql.return_value = []
         with self.assertRaises(ValueError):
             D._caisse_technicien("2026-12-29", self.lignes, ["D"], 1)
 
-    def test_verdict_seulement_si_paiement_unique_dans_sa_caisse(self):
-        jour = "2026-12-29"
-        with patch.object(frappe, "get_all", return_value=["P"]) as lire, \
-                patch.object(caisse_paiements, "liens", return_value={}), \
-                patch.object(caisse_garde, "attributions", return_value={"P": {"caisse": "T", "reception": jour}}):
-            D._verifier_reception("ENC", "C", 35, "T", jour)
-            self.assertEqual(lire.call_args.kwargs["filters"]["owner"], "tech")
+    def test_chaque_piece_verifiee_meme_si_deux_cheques_de_meme_montant(self):
+        lignes = [dict(mode="Chèque", montant=10, numero=n, banque="BIAT") for n in ("0123456", "0123457")]
+        a = frappe._dict(name="A", mode_of_payment="Chèque", paid_to="Chèques - A&S", reference_no="0123456 - BIAT",
+                         paid_amount=10, received_amount=10)
+        b = frappe._dict(a, name="B", reference_no="0123457 - BIAT")
+        self.lire.return_value = [b, a]
+        self.attributions.return_value = {"A": self.decision, "B": self.decision}
+
+        def verifier(noms):
+            D._verifier_reception("ENC", "C", lignes, "Technicien", self.jour, noms)
+
+        verifier(["A", "B"])
+        self.assertEqual(self.lire.call_args.kwargs["filters"], dict(
+            name=["in", ["A", "B"]], party_type="Customer", party="C", docstatus=1,
+            payment_type="Receive", posting_date=self.jour, owner="tech"))
+        self.db.rollback.assert_not_called()
+        for noms in ([], ["A"], ["A", "A"], ["A", "B", "C"]):
+            with self.assertRaisesRegex(ValueError, "Encaissement annulé"):
+                verifier(noms)
+        for modif in (dict(reference_no=a.reference_no), dict(paid_to="Banque"), dict(mode_of_payment="Espèces"),
+                      dict(paid_amount=9.999), dict(received_amount=10.001)):
+            self.lire.return_value = [a, frappe._dict(b, **modif)]
+            with self.subTest(modif=modif), self.assertRaisesRegex(ValueError, "Encaissement annulé"):
+                verifier(["A", "B"])
+        self.lire.return_value = [a]
+        with self.assertRaises(ValueError):
+            verifier(["A", "B"])
+        self.lire.return_value = [a, b]
+        self.liens.return_value = {"B": {"cloture": "CLO"}}
+        with self.assertRaises(ValueError):
+            verifier(["A", "B"])
+        self.liens.return_value = {}
+        for modif in (dict(caisse="Bureau"), dict(reception="hier"), dict(jour="demain"), dict(caisse=None)):
+            self.attributions.return_value["B"] = dict(self.decision, **modif)
             with self.assertRaises(ValueError):
-                D._verifier_reception("ENC", "C", 35, "Bureau", jour)
-            lire.return_value = []
-            with self.assertRaises(ValueError):
-                D._verifier_reception("ENC", "C", 35, "T", jour)
+                verifier(["A", "B"])
+        del self.attributions.return_value["B"]
+        with self.assertRaises(ValueError):
+            verifier(["A", "B"])
+
+    def test_recherche_client_reservee_aux_roles_de_la_caisse(self):
+        self.roles.side_effect = frappe.PermissionError
+        with self.assertRaises(frappe.PermissionError):
+            D.recherche_client("Customer", "client", "name", 0, 10, {})
+        self.roles.assert_called_once_with(D.ROLES)
+        self.db.sql.assert_not_called()
+
+    def test_sans_drapeau_pas_de_dispense_ni_de_mode_du_bureau_ni_de_sous_traitant(self):
+        args = dict(client="C", dettes=["D"], soumettre=1, montant=10, code_sans_photo="essai")
+        with patch("customization_app.caisse_pieces.dispense_photo", return_value=True) as dispense:
+            with self.assertRaisesRegex(ValueError, "photo"):
+                D.encaisser(mode="Chèque", banque="B", n_cheque="1234567", **args)
+            with self.assertRaisesRegex(ValueError, "Ma caisse"):
+                D.encaisser(mode="Virement", n_cheque="ABC", **args)
+            self.db.get_value.return_value = "CLO"
+            with self.assertRaisesRegex(ValueError, "déjà comptée"):
+                D.encaisser(mode="Espèces", **args)
+            with self.assertRaisesRegex(ValueError, "Sélectionnez"):
+                D.encaisser(mode="Espèces", **dict(args, soumettre=0))
+            self.externe.return_value = True
+            with self.assertRaisesRegex(ValueError, "internes"):
+                D.encaisser(mode="Espèces", **args)
+            dispense.assert_not_called()
+        with patch.object(sous_traitant, "employe_courant", return_value=None):
+            with self.assertRaisesRegex(ValueError, "internes"):
+                D.encaisser(mode="Espèces", technicien=1, **args)
+        self.db.commit.assert_not_called()
+
+    def test_sans_image_valide_aucun_papier(self):
+        for photo in ("data:application/pdf;base64,QQ==", "data:image/jpeg;base64,", "data:image/png;base64,QQ=="):
+            with self.assertRaisesRegex(ValueError, "Ligne 2"):
+                D._photo_technicien(photo, 2)
+
+    def test_bureau_dispense_et_cinq_modes_sans_controle_de_caisse_mobile(self):
+        doc = Mock(flags=frappe._dict())
+        doc.name = "ENC"
+        lignes = [dict(mode="Espèces", montant=2),
+                  dict(mode="Chèque", montant=2, n_piece="1234567", banque="B"),
+                  dict(mode="Traite bancaire", montant=2, n_piece="0123"),
+                  dict(mode="Virement", montant=2, n_piece="VIR"),
+                  dict(mode="Carte de crédit", montant=2, n_piece="TPE")]
+        with patch.object(sous_traitant, "employe_courant", return_value=None), \
+                patch("customization_app.caisse_pieces.dispense_photo", return_value=True) as dispense, \
+                patch("customization_app.caisse_pieces.tracer_dispense") as tracer, \
+                patch.object(D, "_preparer", return_value=(doc, [], 10, 10)) as preparer:
+            res = D.encaisser(client="C", paiements=lignes, soumettre=1, code_sans_photo="essai")
+        dispense.assert_called_once_with("essai")
+        tracer.assert_called_once_with("Encaissement Paiement", doc.name)
+        self.assertEqual(preparer.call_args.kwargs["tolerance"], 0.001)
+        self.assertIsNone(res["caisse"])
+        doc.submit.assert_called_once()
+        self.attributions.assert_not_called()
+        self.db.commit.assert_called_once()
+
+    def test_script_absent_ou_interrompu_pas_de_commit_ni_de_suivi_residuel(self):
+        doc = Mock(flags=frappe._dict())
+        self.enterContext(patch.object(D, "_preparer", return_value=(doc, [], 35, 35)))
+        args = dict(client="C", dettes=["D"], soumettre=1, technicien=1, paiements=self.lignes)
+        with self.assertRaisesRegex(ValueError, "Encaissement annulé"):
+            D.encaisser(**args)
+        self.db.rollback.assert_called_once()
+        self.lire.assert_not_called()
+        doc.submit.side_effect = RuntimeError("interruption")
+        with self.assertRaisesRegex(RuntimeError, "interruption"):
+            D.encaisser(**args)
+        self.assertIsNone(D._pieces_creees.get())
+        self.db.commit.assert_not_called()
 
     def test_encaissement_complet_client_distinct_du_nom_affiche(self):
-        self.enterContext(patch.object(frappe.local, "flags", frappe._dict(), create=True))
-        messages = [dict(message="Modification de l'ancienne Dette : D"), dict(message="Alerte")]
-        self.enterContext(patch.object(frappe.local, "message_log", messages, create=True))
+        messages = frappe.local.message_log
+        messages.extend([dict(message="Modification de l'ancienne Dette : D"), dict(message="Alerte")])
         appels = []
         jour = "2026-12-29"
         doc = frappe._dict(name="ENC", flags=frappe._dict(), dette_client=[], dettes_a_encaisser=[])
         doc.append = lambda champ, ligne: doc[champ].append(frappe._dict(ligne))
         doc.insert = lambda **kw: appels.append("insert")
-        doc.submit = lambda: appels.append("submit")
+        def soumettre():
+            appels.append("submit")
+            D.paiement_insere(self.especes)
+        doc.submit = soumettre
         dette = frappe._dict(name="D", montant=35, motif="", party_name="Nom affiché", posting_date=jour)
-        self.enterContext(patch.object(D, "nowdate", return_value=jour))
         self.enterContext(patch.object(D, "_dettes", return_value=[dette]))
         self.enterContext(patch.object(frappe, "new_doc", return_value=doc))
-        roles = self.enterContext(patch.object(frappe, "only_for"))
-        self.enterContext(patch.object(frappe, "get_all", return_value=["PE"]))
-        self.enterContext(patch.object(caisse_paiements, "liens", return_value={}))
-        decision = dict(caisse="Technicien", reception=jour)
-        self.enterContext(patch.object(caisse_garde, "attributions",
-                                       side_effect=lambda noms: appels.append("rapport") or {"PE": decision}))
+        self.attributions.side_effect = lambda noms: appels.append("rapport") or {"PE": self.decision}
         self.db.commit.side_effect = lambda: appels.append("commit")
         args = dict(client="C", montant=35, mode="Espèces", dettes='["D"]', technicien=1, soumettre=1)
         res = D.encaisser(**args)
-        roles.assert_called_once_with(D.ROLES)
+        self.roles.assert_called_once_with(D.ROLES)
         self.assertEqual(appels, ["insert", "submit", "rapport", "commit"])
         self.assertEqual(messages, [dict(message="Alerte")])
         self.assertEqual((res["jour"], res["caisse"], res["valide"]), (jour, "Technicien", True))
         self.assertEqual(doc.dette_client[0].client, "C")
         self.assertEqual(doc.dettes_a_encaisser[0].emmeteur, "C")
-        decision["caisse"] = "Bureau"
+        self.decision["caisse"] = "Bureau"
         with self.assertRaises(ValueError):
             D.encaisser(**args)
         self.db.commit.assert_called_once()
+        self.db.rollback.assert_called_once()
+
+    def test_mixte_partiel_photos_privees_et_avertissements_apres_commit(self):
+        lignes = [dict(mode="Espèces", montant=35),
+                  dict(mode="Traite bancaire", montant=5.125, n_piece="0012", photo=self.photo),
+                  dict(mode="Chèque", montant=10, n_piece="0001234", banque="BIAT", photo=self.photo)]
+        cheque = frappe._dict(name="CH", mode_of_payment="Chèque", paid_to="Chèques - A&S",
+                              reference_no="0001234 - BIAT", paid_amount=10, received_amount=10)
+        traite = frappe._dict(name="TR", mode_of_payment="Traite bancaire LC", paid_to="Traite Bancaire - A&S",
+                              reference_no="0012", paid_amount=5.125, received_amount=5.125)
+        self.lire.return_value = [cheque, traite, self.especes]
+        self.attributions.return_value = {p.name: self.decision for p in self.lire.return_value}
+        doc = frappe._dict(name="ENC", flags=frappe._dict(), dette_client=[], dettes_a_encaisser=[], insert=Mock())
+        doc.append = lambda champ, ligne: doc[champ].append(frappe._dict(ligne))
+        dette = frappe._dict(name="D", montant=60, motif="", posting_date=self.jour)
+        self.enterContext(patch.object(D, "_dettes", return_value=[dette]))
+        self.enterContext(patch.object(frappe, "new_doc", return_value=doc))
+        fichier = self.enterContext(patch("frappe.utils.file_manager.save_file"))
+        def soumettre():
+            for p in self.lire.return_value:
+                D.paiement_insere(p)
+            D.paiement_insere(frappe._dict(name="DET", mode_of_payment="Dette non payée", paid_to=D.COMPTE_DETTES))
+            D.paiement_insere(frappe._dict(cheque, name="COPIE", amended_from="ORIGINAL"))
+        doc.submit = soumettre
+        args = dict(client="C", dettes=["D"], soumettre=1, technicien=1, paiements=json.dumps(lignes))
+        appels = []
+        self.db.commit.side_effect = lambda: appels.append("commit")
+        def verifier(p):
+            appels.append(p["numero"])
+            return ["À contrôler"]
+        self.enterContext(patch.object(D, "_verifier_photo", side_effect=verifier))
+        res = D.encaisser(**args)
+        self.assertEqual(appels, ["commit", "0012", "0001234"])
+        self.assertEqual(res["avertissements"], ["À contrôler"] * 2)
+        self.assertEqual((res["total_paiements"], res["restant"]), (50.125, 9.875))
+        self.assertEqual([p["piece"] for p in res["allocation"]], ["", "0012", "0001234 - BIAT"])
+        self.assertEqual(fichier.call_count, 2)
+        for appel in fichier.call_args_list:
+            self.assertEqual(appel.args[2:], ("Encaissement Paiement", "ENC"))
+            self.assertEqual(appel.kwargs, {"is_private": 1})
+        self.assertIsNone(D._pieces_creees.get())
+        self.attributions.return_value["TR"] = dict(self.decision, caisse="Autre")
+        with self.assertRaisesRegex(ValueError, "Encaissement annulé"):
+            D.encaisser(**args)
+        self.db.rollback.assert_called_once()
+        self.assertEqual(appels, ["commit", "0012", "0001234"])
+        self.assertIsNone(D._pieces_creees.get())
+        lignes[0]["montant"] += 9.876
+        with self.assertRaisesRegex(ValueError, "dépasse"):
+            D.encaisser(**dict(args, paiements=lignes))
+        lignes[0]["montant"] = 35
+        lignes[2]["photo"] = "data:image/jpeg;base64,"
+        with self.assertRaisesRegex(ValueError, "Ligne 3"):
+            D.encaisser(**dict(args, paiements=lignes))
+        self.assertEqual(doc.insert.call_count, 2)

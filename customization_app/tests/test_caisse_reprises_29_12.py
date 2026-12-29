@@ -168,8 +168,7 @@ class TestSCPS(unittest.TestCase):
 
 
 class TestAttribution(unittest.TestCase):
-    def test_rapport_paiement_libre_et_rattachement_cible(self):
-        pe, _, _, _ = dossier_technicien()
+    def base_paiements(self):
         db = sqlite3.connect(":memory:")
         self.addCleanup(db.close)
         db.row_factory = sqlite3.Row
@@ -183,17 +182,51 @@ class TestAttribution(unittest.TestCase):
             CREATE TABLE `tabRegularisation Caisse` (cle UNIQUE, nature, caisse, poche, document_type,
                 document, montant, date_anomalie);
         """)
+        self.enterContext(patch.object(frappe, "db", Mock(sql=sql_sur(db))))
+        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
+        self.enterContext(patch.object(caisse_garde.R, "_repartitions", return_value={}))
+        self.enterContext(patch.object(caisse_paiements, "liens", return_value={}))
+        return db
+
+    def test_papiers_de_dette_pointes_dans_la_seule_caisse_du_technicien(self):
+        from customization_app import caisse_cloture as cloture, caisse_pointage as pointage
+
+        db = self.base_paiements()
+        anciens = dict(paiements=[])
+        for nom, mode, compte, montant, numero in (
+                ("A", "Chèque", "Chèques - A&S", 10, "0000001 - BIAT"),
+                ("B", "Chèque", "Chèques - A&S", 10, "0000002 - BIAT"),
+                ("C", "Traite bancaire LC", "Traite Bancaire - A&S", 5.125, "0012")):
+            db.execute("""INSERT INTO `tabPayment Entry` (name, company, party, mode_of_payment, paid_to, creation,
+                owner, posting_date, payment_type, paid_amount, docstatus, reference_no)
+                VALUES (?, ?, 'Client', ?, ?, ?, 'tech', ?, 'Receive', ?, 1, ?)""",
+                       (nom, commun.COMPANY, mode, compte, JOUR + " 12:00:00", JOUR, montant, numero))
+            anciens["paiements"].append(dict(name=nom, mode=mode, date=JOUR, amount=montant, reference_no=numero))
+        contexte = ({}, {}, {"tech": "Technicien"}, {}, {})
+        self.enterContext(patch.object(caisse_garde, "_contexte", return_value=contexte))
+        self.enterContext(patch.object(caisse_garde.HIST, "lire", return_value={}))
+        _, alertes = caisse_garde.R._attribuer([], anciens, JOUR, JOUR)
+        self.assertEqual(alertes, [])
+        data = {"anciens": anciens}
+        self.assertEqual(caisse_paiements.pris_par(data, "Bureau"), [])
+        self.assertEqual(cloture.pieces_attendues(data, "Technicien"),
+                         {"Chèque": dict(nb=2, total=20), "Traite": dict(nb=1, total=5.125)})
+        mesures = dict(data=data)
+        self.assertEqual(cloture._pieces_a_pointer("Technicien", mesures, None), {"source": "jour"})
+        attendu = pointage.attendu_pour("Technicien", mesures)
+        self.assertFalse(pointage.pointer(attendu, {"Chèque": [10, 10], "Traite": [5.125]})["ecarts"])
+        self.assertTrue(pointage.pointer(attendu, {"Chèque": [20], "Traite": [5.125]})["ecarts"])
+
+    def test_rapport_paiement_libre_et_rattachement_cible(self):
+        pe, _, _, _ = dossier_technicien()
+        db = self.base_paiements()
         for nom in (B.PE, "AUTRE"):
             db.execute("""INSERT INTO `tabPayment Entry` (name, company, party, mode_of_payment, paid_to, creation,
                 owner, posting_date, payment_type, paid_amount, docstatus)
                 VALUES (?, ?, ?, 'Espèces', ?, ?, ?, ?, 'Receive', 35, 1)""",
                        (nom, pe.company, pe.party, pe.paid_to, pe.creation, pe.owner, JOUR))
 
-        self.enterContext(patch.object(frappe, "db", Mock(sql=sql_sur(db))))
-        self.enterContext(patch.object(frappe, "get_system_settings", return_value=None))
         self.enterContext(patch.object(caisse_garde, "_contexte", return_value=({}, {}, {pe.owner: B.BUREAU}, {}, {})))
-        self.enterContext(patch.object(caisse_garde.R, "_repartitions", return_value={}))
-        self.enterContext(patch.object(caisse_paiements, "liens", return_value={}))
 
         def rapport():
             lignes = dict(paiements=[dict(name=nom, mode="Espèces", date=JOUR, amount=35,

@@ -112,12 +112,12 @@ class RapportCaisseJournaliere {
     else if (simple && simple.sous_traitant === false) this._ecran_technicien();
   }
 
-  /** Technicien interne : même entrée « Ma caisse », avec un encaissement en espèces seulement. */
+  /** Technicien interne : même entrée « Ma caisse », avec les règlements remis en main propre. */
   _ecran_technicien() {
     $("#rcj-suivi-depenses, #rcj-suivi-achats, #rcj-btn-impayes, #rcj-btn-aramex, "
       + "#rcj-btn-etat, #rcj-btn-argent, #rcj-btn-config").remove();
-    this._dette_especes = true;
-    $("#rcj-btn-dettes").text(__("Encaisser une dette en espèces"));
+    this._dette_technicien = true;
+    $("#rcj-btn-dettes").text(__("Encaisser une dette"));
   }
 
   /** Sous-traitant (décision utilisateur 31/10/2026) : SA caisse, rien d'autre — ni suivi des dépenses
@@ -149,7 +149,7 @@ class RapportCaisseJournaliere {
     // Paiement » et laisse les scripts maison faire (allocation FIFO, échéanciers,
     // reliquat de dette, création du paiement).
     $("#rcj-btn-impayes").on("click", () => customization_app.encaisser_impaye({on_success: () => this._fetch()}));
-    $("#rcj-btn-dettes").on("click", () => this._dette_especes ? rcj_dette_especes(this) : rcj_encaissement_dettes(this));
+    $("#rcj-btn-dettes").on("click", () => rcj_encaissement_dettes(this, this._dette_technicien));
     $("#rcj-btn-aramex").on("click", () => rcj_encaissement_aramex(this));
     // Bordereaux de remise (16/11/2026) : le caissier range ici le scan du bordereau remis à la banque (BIAT ou
     // Zitouna) ; l'identification bancaire s'en sert ensuite. Le bouton n'apparaît que si l'app bancaire est là.
@@ -1137,14 +1137,45 @@ function rcj_masquer_code(d) {
 // Carte de crédit (ticket TPE) et Virement (référence bancaire) — demande
 // utilisateur 16/09/2026 : l'argent va directement en banque, la référence
 // est obligatoire, la photo facultative (aucun papier à remettre).
-function rcj_encaissement_dettes(rapport) {
+function rcj_encaissement_dettes(rapport, technicien = false) {
   const API = "customization_app.caisse_encaissement_dettes";
-  const MODES = ["Espèces", "Chèque", "Traite bancaire", "Carte de crédit", "Virement"];
   const PAPIER = ["Chèque", "Traite bancaire"];
+  const MODES = ["Espèces", ...PAPIER];
+  if (!technicien) MODES.push("Carte de crédit", "Virement");
   const RX_NUMERO = { "Chèque": /^\d{7}$/, "Traite bancaire": /^\d{4,20}$/,
                       "Carte de crédit": /^[A-Za-z0-9/-]{3,30}$/, "Virement": /^[A-Za-z0-9/-]{3,30}$/ };
   const PLACEHOLDER = { "Chèque": __("7 chiffres"), "Traite bancaire": __("N° traite"),
                         "Carte de crédit": __("N° ticket TPE"), "Virement": __("Réf. virement") };
+  // Même contrôle des pièces au bureau et sur téléphone. Le bureau seul peut lever la photo.
+  function erreur_paiements(paiements, dispense = false) {
+    if (!paiements.length) return __("Ajoutez au moins un paiement.");
+    const doublons = new Set();
+    for (const [i, p] of paiements.entries()) {
+      const no = __("Paiement {0}", [i + 1]);
+      if (!(p.montant > 0)) return __("{0} : le montant doit être positif.", [no]);
+      if (p.mode === "Espèces") continue;
+      const num = (p.n_piece || "").trim();
+      if (!RX_NUMERO[p.mode].test(num)) {
+        if (p.mode === "Chèque") return __("{0} : le numéro de chèque doit comporter exactement 7 chiffres.", [no]);
+        if (p.mode === "Traite bancaire") return __("{0} : le numéro de traite doit comporter de 4 à 20 chiffres.", [no]);
+        return __("{0} : {1} obligatoire (3 à 30 lettres ou chiffres).", [no, PLACEHOLDER[p.mode]]);
+      }
+      if (p.mode === "Chèque" && !(p.banque || "").trim()) {
+        return __("{0} : pour un chèque, la banque est obligatoire.", [no]);
+      }
+      if (PAPIER.includes(p.mode) && !p.photo && !dispense) {
+        return technicien ? __("{0} : prenez la photo de la pièce.", [no])
+          : __("{0} : prenez la photo de la pièce avant d'encaisser (ou saisissez le code sans photo).", [no]);
+      }
+      const cle = p.mode + "|" + num + "|" + p.banque;
+      if (doublons.has(cle)) return __("{0} : le numéro {1} ({2}) est saisi deux fois.", [no, num, p.banque]);
+      doublons.add(cle);
+    }
+    return "";
+  }
+
+  if (technicien) return rcj_dette_technicien(rapport, API, MODES, erreur_paiements);
+
   let etat = { total: 0, banques: [], dettes: [], paiements: [] };
 
   const d = new frappe.ui.Dialog({
@@ -1171,50 +1202,10 @@ function rcj_encaissement_dettes(rapport) {
         frappe.msgprint(__("Sélectionnez au moins une dette."));
         return;
       }
-      if (!etat.paiements.length) {
-        frappe.msgprint(__("Ajoutez au moins un paiement."));
+      const erreur = erreur_paiements(etat.paiements, dispense);
+      if (erreur) {
+        frappe.msgprint(erreur);
         return;
-      }
-      const doublons = new Set();
-      for (let i = 0; i < etat.paiements.length; i++) {
-        const p = etat.paiements[i];
-        const no = __("Paiement {0}", [i + 1]);
-        if (!(p.montant > 0)) {
-          frappe.msgprint(__("{0} : le montant doit être positif.", [no]));
-          return;
-        }
-        if (p.mode !== "Espèces") {
-          const num = (p.n_piece || "").trim();
-          if (p.mode === "Chèque" && !/^\d{7}$/.test(num)) {
-            frappe.msgprint(__("{0} : le numéro de chèque doit comporter exactement 7 chiffres.", [no]));
-            return;
-          }
-          if (p.mode === "Traite bancaire" && !/^\d{4,20}$/.test(num)) {
-            frappe.msgprint(__("{0} : le numéro de traite doit comporter de 4 à 20 chiffres.", [no]));
-            return;
-          }
-          if (!PAPIER.includes(p.mode) && !RX_NUMERO[p.mode].test(num)) {
-            frappe.msgprint(__("{0} : {1} obligatoire (3 à 30 lettres ou chiffres).",
-              [no, PLACEHOLDER[p.mode]]));
-            return;
-          }
-          // Banque obligatoire pour un chèque seulement (décision utilisateur 2026-08-20).
-          if (p.mode === "Chèque" && !(p.banque || "").trim()) {
-            frappe.msgprint(__("{0} : pour un chèque, la banque est obligatoire.", [no]));
-            return;
-          }
-          // La photo n'est exigée que pour une pièce PAPIER (chèque, traite), sauf code.
-          if (PAPIER.includes(p.mode) && !p.photo && !dispense) {
-            frappe.msgprint(__("{0} : prenez la photo de la pièce avant d'encaisser (ou saisissez le code sans photo).", [no]));
-            return;
-          }
-          const cle = p.mode + "|" + num + "|" + p.banque;
-          if (doublons.has(cle)) {
-            frappe.msgprint(__("{0} : le numéro {1} ({2}) est saisi deux fois.", [no, num, p.banque]));
-            return;
-          }
-          doublons.add(cle);
-        }
       }
       const total = etat.paiements.reduce((s, p) => s + (p.montant || 0), 0);
       if (total > total_sel + 0.001) {
@@ -1532,13 +1523,32 @@ function rcj_encaissement_dettes(rapport) {
 }
 
 
+// Une photo de téléphone pèse 5 à 10 Mo : on la ramène à 2600 px avant l'envoi (largement de quoi lire
+// l'écriture), pour ne pas attendre sur une connexion mobile. Un PDF, ou une image que le navigateur
+// ne sait pas ouvrir, part tel quel.
+const rcj_alleger_photo = (fichier) => new Promise((ok) => {
+  if (!/^image\//.test(fichier.type) || fichier.size < 1500000) return ok(fichier);
+  const adresse = URL.createObjectURL(fichier);
+  const image = new Image();
+  image.onerror = () => { URL.revokeObjectURL(adresse); ok(fichier); };
+  image.onload = () => {
+    const echelle = Math.min(1, 2600 / Math.max(image.width, image.height));
+    const toile = document.createElement("canvas");
+    toile.width = Math.round(image.width * echelle); toile.height = Math.round(image.height * echelle);
+    toile.getContext("2d").drawImage(image, 0, 0, toile.width, toile.height);
+    URL.revokeObjectURL(adresse);
+    toile.toBlob((blob) => ok(blob ? new File([blob], fichier.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" }) : fichier),
+                 "image/jpeg", 0.9);
+  };
+  image.src = adresse;
+});
+
 // Depuis « Ma caisse » sur téléphone. Le serveur fixe le jour et le titulaire.
-function rcj_dette_especes(rapport) {
-  const API = "customization_app.caisse_encaissement_dettes";
+function rcj_dette_technicien(rapport, API, modes, erreur_paiements) {
   const esc = frappe.utils.escape_html;
-  let tour = 0, client = "", dettes = [], envoi = false;
+  let tour = 0, client = "", dettes = [], envoi = false, paiements = [], banques = [];
   const d = new frappe.ui.Dialog({
-    title: __("Encaisser une dette en espèces"),
+    title: __("Encaisser une dette"),
     fields: [
       { fieldtype: "Link", fieldname: "client", options: "Customer", reqd: 1,
         label: __("Client (nom ou téléphone)"),
@@ -1547,13 +1557,13 @@ function rcj_dette_especes(rapport) {
     ],
     primary_action_label: __("Encaisser"),
     primary_action(v) {
-      const { selection, montant, valide } = saisie();
-      if (!valide || envoi || client !== v.client) return;
+      const { selection, lignes, erreur } = saisie();
+      if (erreur || envoi || client !== v.client) return;
       envoi = true;
       bouton.prop("disabled", true);
       frappe.call({
         method: API + ".encaisser",
-        args: { client, mode: "Espèces", montant, dettes: JSON.stringify(selection.map(x => x.paiement)),
+        args: { client, paiements: JSON.stringify(lignes), dettes: JSON.stringify(selection.map(x => x.paiement)),
                 technicien: 1, soumettre: 1 },
         freeze: true, freeze_message: __("Encaissement…"),
         callback: r => {
@@ -1564,8 +1574,17 @@ function rcj_dette_especes(rapport) {
           }
           d.hide();
           const res = r.message;
-          frappe.show_alert({ indicator: "green",
-            message: __("{0} encaissés dans ma caisse · {1}", [rcj_dt(res.total_paiements), esc(res.name)]) }, 8);
+          const message = __("{0} encaissés dans ma caisse · {1}", [rcj_dt(res.total_paiements), esc(res.name)]);
+          if (res.avertissements?.length) {
+            frappe.msgprint({
+              title: __("Encaissement enregistré"), indicator: "orange",
+              message: `<b>${message}</b><p style="margin-top:12px">${__("Contrôlez les pièces sans encaisser à nouveau.")}</p>
+                <ul style="padding-left:18px;overflow-wrap:anywhere">${res.avertissements.map(a =>
+                  `<li style="margin:8px 0">${esc(a)}</li>`).join("")}</ul>`,
+            });
+          } else {
+            frappe.show_alert({ indicator: "green", message }, 8);
+          }
           rapport._choix = null;
           rapport._fetch({ caisse: res.caisse, du: res.jour, au: res.jour });
         },
@@ -1581,24 +1600,112 @@ function rcj_dette_especes(rapport) {
   function saisie() {
     const selection = dettes.filter((x, i) => x.encaissable && zone.find(`[data-dette="${i}"]`).prop("checked"));
     const total = selection.reduce((s, x) => s + Math.round(1000 * x.montant), 0);
-    const texte = String(zone.find(".rcj-recu").val() || "").trim().replace(",", ".");
-    const recu = /^\d+(?:\.\d{1,3})?$/.test(texte) ? Math.round(Number(texte) * 1000) : 0;
-    return { selection, total, montant: recu / 1000, valide: recu > 0 && recu <= total };
+    let recu = 0;
+    const lignes = paiements.map(p => {
+      const texte = p.texte.trim().replace(",", ".");
+      const millimes = /^\d+(?:\.\d{1,3})?$/.test(texte) ? Math.round(Number(texte) * 1000) : 0;
+      recu += millimes;
+      const ligne = { mode: p.mode, montant: millimes / 1000 };
+      if (p.mode === "Espèces") return ligne;
+      return { ...ligne, n_piece: p.numero || "", banque: p.banque || "", photo: p.photo, photo_nom: p.nom };
+    });
+    const erreur = !total ? __("Cochez une dette.")
+      : recu > total ? __("Le total dépasse les dettes cochées ({0}).", [rcj_dt(total / 1000)])
+      : paiements.length === 1 && !paiements[0].texte ? __("Saisissez le montant reçu.")
+      : paiements.some(p => p.lecture) ? __("Préparation de la photo…")
+      : paiements.some(p => p.echec) ? __("Photo illisible. Reprenez la photo.")
+      : erreur_paiements(lignes);
+    return { selection, lignes, total, recu, erreur };
   }
 
   function actualiser() {
-    const { total, montant, valide } = saisie();
-    const reste = (total - Math.round(montant * 1000)) / 1000;
-    zone.find(".rcj-verdict").text(!total ? __("Cochez une dette.")
-      : !valide ? __("Saisissez un montant positif jusqu’à {0}.", [rcj_dt(total / 1000)])
-      : reste ? __("Reste à payer sur la sélection · {0}", [rcj_dt(reste)]) : __("La sélection sera soldée."));
-    bouton.prop("disabled", envoi || !valide).text(valide ? __("Encaisser {0}", [rcj_dt(montant)]) : __("Encaisser"));
+    const { selection, total, recu, erreur } = saisie();
+    zone.find("summary").text(__("Dettes cochées ({0}/{1}) · {2}", [selection.length, dettes.length, rcj_dt(total / 1000)]));
+    zone.find(".rcj-verdict").text(erreur || (total > recu
+      ? __("Reste à payer sur la sélection · {0}", [rcj_dt((total - recu) / 1000)]) : __("La sélection sera soldée.")));
+    bouton.prop("disabled", envoi || !!erreur).text(erreur ? __("Encaisser") : __("Encaisser {0}", [rcj_dt(recu / 1000)]));
+  }
+
+  function photo(p, fichier) {
+    if (!fichier) return;
+    p.photo = p.nom = null;
+    p.lecture = true;
+    afficher_paiements();
+    function terminer(donnees, nom) {
+      // Une autre ligne peut avoir pris sa place, ou le client peut avoir changé.
+      if (!paiements.includes(p)) return;
+      p.lecture = false;
+      p.echec = !donnees;
+      p.photo = donnees;
+      p.nom = nom;
+      afficher_paiements();
+    }
+    if (!fichier.type.startsWith("image/")) return terminer(null);
+    rcj_alleger_photo(fichier).then(f => {
+      const lecteur = new FileReader();
+      lecteur.onerror = lecteur.onabort = () => terminer(null);
+      lecteur.onload = () => terminer(lecteur.result, f.name);
+      lecteur.readAsDataURL(f);
+    }).catch(() => terminer(null));
+  }
+
+  function afficher_paiements() {
+    const champs = zone.find(".rcj-paiements");
+    const champ = 'class="form-control" style="height:44px;font-size:16px"';
+    const colonnes = "display:grid;grid-template-columns:minmax(0, 1.35fr) minmax(0, 1fr);gap:10px";
+    const avec_especes = paiements.some(p => p.mode === "Espèces");
+    champs.empty();
+    paiements.forEach((p, i) => {
+      const ligne = $(`<div class="rcj-paiement" style="border-top:1px solid var(--border-color);padding:10px 0">
+        ${paiements.length > 1 ? `<div style="display:flex;align-items:center;justify-content:space-between">
+          <strong>${__("Paiement {0}", [i + 1])}</strong>
+          <button type="button" class="btn btn-link rcj-enlever" style="min-height:40px">${__("Retirer")}</button></div>` : ""}
+        <div style="${colonnes}">
+          <label style="min-width:0">${__("Mode")}<select class="form-control rcj-p-mode" style="height:44px;font-size:16px">
+            ${modes.map(m => `<option ${m === p.mode ? "selected" : m === "Espèces" && avec_especes ? "disabled" : ""}>${m}</option>`).join("")}
+          </select></label>
+          <label style="min-width:0">${__("Montant (DT)")}<input type="text" inputmode="decimal" autocomplete="off"
+            class="form-control rcj-recu" style="height:44px;font-size:18px" value="${esc(p.texte)}"></label>
+        </div>
+      </div>`).appendTo(champs);
+      ligne.find(".rcj-p-mode").on("change", function () {
+        paiements[i] = { mode: this.value, texte: p.texte };
+        afficher_paiements();
+      });
+      ligne.find(".rcj-recu").on("input", function () { p.texte = this.value; actualiser(); });
+      ligne.find(".rcj-enlever").on("click", () => { paiements.splice(i, 1); afficher_paiements(); });
+      if (p.mode === "Espèces") return;
+      const cheque = p.mode === "Chèque";
+      ligne.append(`<div class="rcj-papier" style="${colonnes};margin-top:4px">
+        <label style="min-width:0">${cheque ? __("N° de chèque") : __("N° de traite")}
+          <input type="text" inputmode="numeric" autocomplete="off" ${champ}
+                 placeholder="${cheque ? __("7 chiffres") : __("4 à 20 chiffres")}" value="${esc(p.numero || "")}">
+        </label>
+        <label style="min-width:0">${__("Banque")}<select ${champ}>
+          <option value="">${cheque ? __("Choisir") : __("Facultative")}</option>
+          ${banques.map(b => `<option ${b === p.banque ? "selected" : ""}>${esc(b)}</option>`).join("")}
+        </select></label>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:6px">
+        <input type="file" accept="image/*" capture="environment" hidden>
+        <button type="button" class="btn btn-default rcj-p-photo" style="flex:1;min-height:44px" ${p.lecture ? "disabled" : ""}>
+          ${p.lecture ? __("Préparation…") : p.photo ? __("Reprendre la photo") : __("Prendre la photo")}</button>
+        ${p.photo ? `<button type="button" class="btn btn-link rcj-p-voir">${__("Voir la photo")}</button>` : ""}
+      </div>`);
+      ligne.find(".rcj-papier input").on("input", function () { p.numero = this.value; actualiser(); });
+      ligne.find(".rcj-papier select").on("change", function () { p.banque = this.value; actualiser(); });
+      const fichier = ligne.find("input[type=file]").on("change", function () { photo(p, this.files[0]); });
+      ligne.find(".rcj-p-photo").on("click", () => fichier.trigger("click"));
+      ligne.find(".rcj-p-voir").on("click", () => rcj_apercu_fichier(p.photo, __("Photo du paiement")));
+    });
+    actualiser();
   }
 
   function charger() {
     const appel = ++tour;
     client = d.get_value("client");
     dettes = [];
+    paiements = [];
     bouton.prop("disabled", true);
     zone.text(client ? __("Recherche des dettes…") : "");
     if (!client) return;
@@ -1608,27 +1715,35 @@ function rcj_dette_especes(rapport) {
         if (tour !== appel || client !== d.get_value("client")) return;
         dettes = r.message?.dettes || [];
         if (!dettes.length) return zone.text(__("Aucune dette pour ce client."));
-        zone.html(dettes.map((x, i) => `
+        banques = r.message.banques || [];
+        const detail = dettes.map((x, i) => `
           <label style="display:flex;align-items:center;gap:12px;min-height:48px;border-bottom:1px solid var(--border-color)">
             <input type="checkbox" data-dette="${i}" ${x.encaissable ? "checked" : "disabled"}>
             <span style="flex:1;overflow-wrap:anywhere">${esc(x.commande || x.paiement)}<br>
               <small>${esc(frappe.datetime.str_to_user(x.commande_date || x.date))}${x.motif ? " · " + esc(x.motif) : ""}</small>
             </span><b>${rcj_dt(x.montant)}</b>
-          </label>`).join(""));
-        if (!dettes.some(x => x.encaissable)) return;
-        zone.append(`<label style="display:block;margin-top:12px">${__("Espèces reçues aujourd’hui (DT)")}
-          <input type="text" inputmode="decimal" autocomplete="off" class="form-control rcj-recu" style="font-size:18px;height:44px">
-          </label><div class="rcj-verdict" role="status"></div>`);
+          </label>`).join("");
+        if (!dettes.some(x => x.encaissable)) return zone.html(detail);
+        zone.html(`<details><summary style="cursor:pointer;font-weight:600;line-height:44px"></summary>${detail}</details>
+          <div class="rcj-paiements"></div>
+          <button type="button" class="btn btn-link rcj-ajouter" style="padding-left:0;min-height:40px">${__("+ un autre paiement")}</button>
+          <div class="rcj-verdict" role="status" style="margin:6px 0;overflow-wrap:anywhere"></div>`);
         zone.find("[data-dette]").on("change", actualiser);
-        zone.find(".rcj-recu").on("input", actualiser);
-        actualiser();
+        zone.find(".rcj-ajouter").on("click", () => {
+          paiements.push({ mode: "Chèque", texte: "" });
+          afficher_paiements();
+        });
+        paiements = [{ mode: "Espèces", texte: "" }];
+        afficher_paiements();
       },
       error: () => { if (tour === appel) zone.text(__("Dettes indisponibles. Sélectionnez à nouveau le client.")); },
     });
   }
 
   // Dès la frappe, invalider aussi une réponse encore en vol pour le client précédent.
-  lien.$input.on("input", () => { ++tour; client = ""; dettes = []; zone.empty(); bouton.prop("disabled", true); });
+  lien.$input.on("input", () => {
+    ++tour; client = ""; dettes = []; paiements = []; zone.empty(); bouton.prop("disabled", true);
+  });
   d.show();
 }
 
@@ -1724,25 +1839,6 @@ function rcj_bordereaux() {
     });
   };
 
-  // Une photo de téléphone pèse 5 à 10 Mo : on la ramène à 2600 px avant l'envoi (largement de quoi lire
-  // l'écriture), pour ne pas attendre sur une connexion mobile. Un PDF, ou une image que le navigateur
-  // ne sait pas ouvrir, part tel quel.
-  const alleger = (fichier) => new Promise((ok) => {
-    if (!/^image\//.test(fichier.type) || fichier.size < 1500000) return ok(fichier);
-    const adresse = URL.createObjectURL(fichier);
-    const image = new Image();
-    image.onerror = () => { URL.revokeObjectURL(adresse); ok(fichier); };
-    image.onload = () => {
-      const echelle = Math.min(1, 2600 / Math.max(image.width, image.height));
-      const toile = document.createElement("canvas");
-      toile.width = Math.round(image.width * echelle); toile.height = Math.round(image.height * echelle);
-      toile.getContext("2d").drawImage(image, 0, 0, toile.width, toile.height);
-      URL.revokeObjectURL(adresse);
-      toile.toBlob((blob) => ok(blob ? new File([blob], fichier.name.replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" }) : fichier),
-                   "image/jpeg", 0.9);
-    };
-    image.src = adresse;
-  });
   const televerser = (fichier) => {
     const envoi = new FormData();
     envoi.append("file", fichier, fichier.name);
@@ -1761,7 +1857,7 @@ function rcj_bordereaux() {
   const deposer = (fichier) => {
     manuel(false);
     message("bleu", `⏫ ${__("Envoi du bordereau…")}`);
-    alleger(fichier).then(televerser).then((adresse) => {
+    rcj_alleger_photo(fichier).then(televerser).then((adresse) => {
       depose = adresse;
       message("bleu", `⏳ ${__("Vérification du bordereau… (une vingtaine de secondes). Vous pouvez fermer cette fenêtre : il apparaîtra dans la liste.")}`);
       return frappe.call({ method: API + ".deposer", args: { fichier: adresse } });

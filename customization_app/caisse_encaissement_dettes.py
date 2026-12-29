@@ -12,9 +12,9 @@ d'encaissement) et ses deux Server Scripts :
     Aramex sans numéro de suivi — et remplit `dettes_a_encaisser` ;
   - « Traitement des encaissement » (After Submit) : il consomme ces dettes —
     réécrit l'échéancier des commandes (la ligne « Dette non payée » devient
-    Espèces/Chèque, un RELIQUAT de dette est recréé si le paiement ne couvre
-    pas tout), supprime les anciennes PE de dette et crée LE paiement
-    (Espèces - A&S, ou Chèques - A&S en attente de remise pour un chèque).
+    Espèces/Chèque/Traite, un RELIQUAT de dette est recréé si le paiement ne couvre
+    pas tout), supprime les anciennes PE de dette et crée les paiements
+    (espèces et une pièce par chèque ou traite en attente de remise).
 
 Ce module est donc un simple FRONT : il fabrique le document, construit
 l'allocation, LE VALIDE dans la foulée et rend le compte rendu à l'employé. Le
@@ -29,8 +29,12 @@ valider) semait un ENC en brouillon à chaque tentative ratée.
 
 import base64
 import json
+import logging
 import math
 import re
+from collections import Counter
+from contextvars import ContextVar
+from io import BytesIO
 
 import frappe
 from frappe import _
@@ -216,6 +220,7 @@ def _dettes(client):
 def recherche_client(doctype, txt, searchfield, start, page_len, filters):
     """Recherche d'un client par NOM ou par NUMÉRO DE TÉLÉPHONE (fiche client et
     contacts liés). Sert le champ Link du dialogue de la caisse."""
+    frappe.only_for(ROLES)
     return frappe.db.sql(
         """
         SELECT c.name, c.customer_name, IFNULL(c.mobile_no, '')
@@ -282,6 +287,13 @@ MODES = ("Espèces", "Chèque", "Traite bancaire", "Carte de crédit", "Virement
 #: obligatoire et sa lecture automatique est confrontée au saisi.
 MODES_PAPIER = ("Chèque", "Traite bancaire")
 
+# Mode saisi -> mode et compte du Payment Entry créé par « Traitement des encaissement ».
+RECEPTIONS = {
+    "Espèces": ("Espèces", "Espèces - A&S"),
+    "Chèque": ("Chèque", "Chèques - A&S"),
+    "Traite bancaire": ("Traite bancaire LC", "Traite Bancaire - A&S"),
+}
+
 #: Un numéro de chèque tunisien porte 7 chiffres ; une traite n'a pas de format
 #: unique — on exige des chiffres, de 4 à 20. Un ticket TPE ou une référence de
 #: virement (« FT26220ABCDE ») est alphanumérique, 3 à 30 caractères.
@@ -296,7 +308,7 @@ _ATTENDUS = {"Chèque": "exactement 7 chiffres", "Traite bancaire": "4 à 20 chi
              "Virement": "3 à 30 lettres ou chiffres"}
 
 
-def _valider_paiements(paiements, dispense=False):
+def _valider_paiements(paiements, dispense=False, *, technicien=False):
     """Contrôle chaque ligne de paiement et rend la liste normalisée.
 
     `dispense` : le code de dispense a été donné et vérifié (`caisse_pieces.dispense_photo`) —
@@ -333,7 +345,9 @@ def _valider_paiements(paiements, dispense=False):
                              .format(i))
             # La photo n'est exigée que pour une pièce PAPIER : un ticket TPE ou un
             # avis de virement peut être joint, jamais imposé.
-            if mode in MODES_PAPIER and not p.get("photo") and not dispense:
+            if mode in MODES_PAPIER and not p.get("photo") and (technicien or not dispense):
+                if technicien:
+                    frappe.throw(_("Ligne {0} : prenez la photo de la pièce avant d’encaisser.").format(i))
                 frappe.throw(_("Ligne {0} : la photo du/de la {1} est obligatoire "
                                "(ou saisissez le code de dispense).").format(i, libelle))
             cle = (mode, numero, banque)
@@ -477,6 +491,10 @@ def _soumettre(doc):
                      .format(doc.name, re.sub(r"<[^>]+>", " ", str(e)).strip()))
 
 
+def _reference_papier(p):
+    return f"{p['numero']} - {p['banque']}" if p["banque"] else p["numero"]
+
+
 def _preparer(client, lignes_paiement, dettes, jour, *, tolerance=0):
     """Allocation commune à la caisse et aux reprises internes. Seule la caisse HTTP impose aujourd'hui."""
     total = round(sum(p["montant"] for p in lignes_paiement), 3)
@@ -558,24 +576,27 @@ def _preparer(client, lignes_paiement, dettes, jour, *, tolerance=0):
             allocation.append({"paiement": r.name, "commande": r.commande or "",
                                "montant": portion, "dette_totale": r.montant,
                                "mode": p["mode"],
-                               "piece": ((("%s - %s" % (p["numero"], p["banque"]))
-                                          if p["banque"] else p["numero"])
-                                         if p["mode"] != "Espèces" else "")})
+                               "piece": _reference_papier(p) if p["mode"] != "Espèces" else ""})
         if i_paiement >= len(file_paiements):
             break
     return doc, allocation, total_selection, total
 
 
-def _caisse_technicien(jour, lignes, dettes, soumettre):
+def _caisse_technicien(jour, lignes, dettes, soumettre, emp=None):
     from customization_app import sous_traitant
 
-    emp = sous_traitant.employe_courant()
-    if not emp or sous_traitant.est_sous_traitant(emp.name):
+    emp = emp or sous_traitant.employe_courant()
+    if not emp or not emp.employee_name or sous_traitant.est_sous_traitant(emp.name):
         frappe.throw(_("Cet encaissement est réservé aux employés internes."), frappe.PermissionError)
     selection = json.loads(dettes) if isinstance(dettes, str) else dettes
-    if (not cint(soumettre) or len(lignes) != 1 or lignes[0]["mode"] != "Espèces" or not selection
+    if (not cint(soumettre) or not lignes or not selection
             or not isinstance(selection, list) or not all(isinstance(n, str) and n for n in selection)):
-        frappe.throw(_("Sélectionnez les dettes à encaisser en espèces."))
+        frappe.throw(_("Sélectionnez les dettes à encaisser et leurs paiements."))
+    if any(p["mode"] not in RECEPTIONS for p in lignes):
+        frappe.throw(_("Choisissez Espèces, Chèque ou Traite bancaire dans Ma caisse."))
+    # Le script additionne les espèces par client et crée une seule pièce pour leur total.
+    if sum(p["mode"] == "Espèces" for p in lignes) > 1:
+        frappe.throw(_("Regroupez les espèces sur une seule ligne."))
     if frappe.db.get_value("Cloture Caisse", {"caisse": emp.employee_name, "date_cloture": jour,
                                              "docstatus": ["<", 2]}, for_update=True):
         frappe.throw(_("Votre caisse du jour est déjà comptée. Contactez le responsable de collecte."))
@@ -587,20 +608,88 @@ def _caisse_technicien(jour, lignes, dettes, soumettre):
     return emp.employee_name
 
 
-def _verifier_reception(encaissement, client, montant, caisse, jour):
-    """Ne pas annoncer de succès si le script est désactivé ou si l'argent a été rangé ailleurs."""
+# Les papiers portent leur propre numéro. Une recherche par ce numéro pourrait retrouver un ancien
+# paiement identique. Le hook after_insert ne collecte les noms que pendant cette soumission.
+_pieces_creees = ContextVar("pieces_encaissement_dettes", default=None)
+
+
+def paiement_insere(doc, method=None):
+    noms = _pieces_creees.get()
+    if noms is None or doc.get("amended_from"):
+        return
+    # Une facture recréée peut réémettre des paiements antérieurs (amendements).
+    # Le reliquat d'un paiement partiel est une nouvelle dette, sans entrée en caisse.
+    if doc.mode_of_payment != "Dette non payée" or doc.paid_to != COMPTE_DETTES:
+        noms.append(doc.name)
+
+
+def _receptions_conformes(encaissement, client, lignes, caisse, jour, noms):
     from customization_app import caisse_garde, caisse_paiements
 
-    noms = frappe.get_all("Payment Entry", filters={
-        "reference_no": encaissement, "party": client, "docstatus": 1, "payment_type": "Receive",
-        "paid_to": "Espèces - A&S", "mode_of_payment": "Espèces", "posting_date": jour,
-        "paid_amount": montant, "received_amount": montant, "owner": frappe.session.user,
-    }, pluck="name")
-    if len(noms) == 1 and not caisse_paiements.liens(noms):
-        attribution = caisse_garde.attributions(noms).get(noms[0]) or {}
-        if attribution.get("caisse") == caisse and attribution.get("reception") == jour:
+    if not noms or len(noms) != len(lignes) or len(set(noms)) != len(noms):
+        return False
+    pieces = frappe.get_all("Payment Entry", filters={
+        "name": ["in", noms], "party_type": "Customer", "party": client, "docstatus": 1,
+        "payment_type": "Receive", "posting_date": jour, "owner": frappe.session.user,
+    }, fields=["name", "mode_of_payment", "paid_to", "reference_no", "paid_amount", "received_amount"])
+    # Le script traite les modes par groupes, dans un ordre indépendant de celui de la saisie.
+    attendues = Counter()
+    for p in lignes:
+        reference = encaissement if p["mode"] == "Espèces" else _reference_papier(p)
+        attendues[(*RECEPTIONS[p["mode"]], reference, p["montant"], p["montant"])] += 1
+    recues = Counter((p.mode_of_payment, p.paid_to, p.reference_no, flt(p.paid_amount, 3),
+                      flt(p.received_amount, 3)) for p in pieces)
+    if {p.name for p in pieces} != set(noms) or recues != attendues or caisse_paiements.liens(noms):
+        return False
+    decisions = caisse_garde.attributions(noms)
+    for nom in noms:
+        decision = decisions.get(nom) or {}
+        if (decision.get("caisse") != caisse or decision.get("reception") != jour
+                or decision.get("jour") != jour):
+            return False
+    return True
+
+
+def _verifier_reception(encaissement, client, lignes, caisse, jour, noms):
+    """Un seul verdict, avant le commit. Une pièce manquante ou incertaine annule tout le lot."""
+    try:
+        if _receptions_conformes(encaissement, client, lignes, caisse, jour, noms):
             return
-    frappe.throw(_("Encaissement annulé. Le paiement n’a pas pu être vérifié dans votre caisse du jour."))
+    except Exception:
+        logging.getLogger(__name__).exception("Caisse : contrôle de réception impossible")
+    frappe.db.rollback()
+    frappe.clear_messages()
+    frappe.throw(_("Encaissement annulé. Impossible de vérifier chaque paiement dans votre caisse du jour."))
+
+
+def _photo_technicien(photo, ligne):
+    """Exiger une image réelle. La lecture de son contenu reste consultative après le commit."""
+    from PIL import Image
+
+    try:
+        entete, donnees = photo.split(",", 1)
+        if not entete.startswith("data:image/") or not entete.endswith(";base64"):
+            raise ValueError
+        contenu = base64.b64decode(donnees, validate=True)
+        with Image.open(BytesIO(contenu)) as image:
+            image.verify()
+        return contenu
+    except (AttributeError, ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+        frappe.throw(_("Ligne {0} : photo invalide. Reprenez la photo de la pièce.").format(ligne))
+
+
+def _pieces_jointes(lignes, mobile):
+    """Vérifier les fichiers avant de créer le document et ses pièces jointes."""
+    fichiers = []
+    for i, p in enumerate(lignes, 1):
+        if not p.get("photo"):
+            continue
+        photo = p["photo"]
+        contenu = _photo_technicien(photo, i) if mobile else base64.b64decode(photo.split(",", 1)[-1])
+        prefixe = {"Chèque": "cheque", "Traite bancaire": "traite",
+                   "Carte de crédit": "ticket-tpe", "Virement": "virement"}.get(p["mode"], "piece")
+        fichiers.append((p.get("photo_nom") or f"{prefixe}-{p['numero']}.jpg", contenu))
+    return fichiers
 
 
 @frappe.whitelist()
@@ -631,29 +720,28 @@ def encaisser(client, montant=None, mode=None, n_cheque=None, banque=None, dette
     if not paiements:
         paiements = [{"mode": mode, "montant": montant, "n_piece": n_cheque,
                       "banque": banque, "photo": photo, "photo_nom": photo_nom}]
-    from customization_app import caisse_pieces
+    from customization_app import caisse_pieces, sous_traitant
 
-    dispense = caisse_pieces.dispense_photo(code_sans_photo)
-    lignes_paiement = _valider_paiements(paiements, dispense=dispense)
+    # L'absence du drapeau dans une requête ne donne pas les options du bureau à un compte mobile.
+    emp = sous_traitant.employe_courant()
+    if cint(technicien) and not emp:
+        frappe.throw(_("Cet encaissement est réservé aux employés internes."), frappe.PermissionError)
+    mobile = bool(emp)
+    dispense = not mobile and caisse_pieces.dispense_photo(code_sans_photo)
+    lignes_paiement = _valider_paiements(paiements, dispense=dispense, technicien=mobile)
     jour = nowdate()
     caisse = None
-    if cint(technicien):
-        caisse = _caisse_technicien(jour, lignes_paiement, dettes, soumettre)
+    if mobile:
+        caisse = _caisse_technicien(jour, lignes_paiement, dettes, soumettre, emp)
     # Le dialogue historique du bureau accepte un millime d'arrondi.
     doc, allocation, total_selection, total = _preparer(client, lignes_paiement, dettes, jour,
                                                         tolerance=0 if caisse else 0.001)
+    fichiers = _pieces_jointes(lignes_paiement, mobile)
     doc.insert(ignore_permissions=True)     # cf. _soumettre : le droit, c'est ROLES
 
     from frappe.utils.file_manager import save_file
-    for p in lignes_paiement:
-        if not p.get("photo"):
-            continue
-        contenu = p["photo"].split(",", 1)[-1]
-        prefixe = {"Chèque": "cheque", "Traite bancaire": "traite",
-                   "Carte de crédit": "ticket-tpe", "Virement": "virement"}.get(p["mode"], "piece")
-        save_file(p.get("photo_nom") or f"{prefixe}-{p['numero']}.jpg",
-                  base64.b64decode(contenu), "Encaissement Paiement", doc.name,
-                  is_private=1)
+    for nom, contenu in fichiers:
+        save_file(nom, contenu, "Encaissement Paiement", doc.name, is_private=1)
 
     # ⚠️ PAS DE BROUILLON (décision utilisateur 09/09/2026). L'encaissement se valide
     # d'un seul geste : le commit n'intervient qu'APRÈS la soumission. Si le
@@ -661,16 +749,21 @@ def encaisser(client, montant=None, mode=None, n_cheque=None, banque=None, dette
     # RIEN — ni brouillon à reprendre, ni photo, ni paiement à moitié créé. C'est
     # l'inverse de l'ancien enchaînement (insert + commit, puis validation séparée),
     # qui laissait un ENC en brouillon à chaque échec.
-    if cint(soumettre):
-        _soumettre(doc)
-        if caisse:
-            _verifier_reception(doc.name, client, total, caisse, jour)
-            # Un seul verdict sur téléphone. Garder les alertes, retirer uniquement la notification
-            # technique que le script émet à chaque ancienne pièce remplacée.
+    if caisse:
+        noms = []
+        token = _pieces_creees.set(noms)
+        try:
+            _soumettre(doc)
+        finally:
+            _pieces_creees.reset(token)
+            # Ne pas annoncer le remplacement d'une dette si une pièce manque et que tout est annulé.
             remplacees = {"Modification de l'ancienne Dette : " + a["paiement"] for a in allocation}
             messages = getattr(frappe.local, "message_log", None)
             if messages:
                 messages[:] = [m for m in messages if not isinstance(m, dict) or str(m.get("message")) not in remplacees]
+        _verifier_reception(doc.name, client, lignes_paiement, caisse, jour, noms)
+    elif cint(soumettre):
+        _soumettre(doc)
     if dispense and any(p["mode"] in MODES_PAPIER and not p.get("photo") for p in lignes_paiement):
         caisse_pieces.tracer_dispense("Encaissement Paiement", doc.name)
 

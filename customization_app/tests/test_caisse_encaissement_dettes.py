@@ -21,6 +21,7 @@ import copy
 import inspect
 import json
 import os
+from textwrap import dedent
 import types
 import unittest
 from unittest.mock import Mock
@@ -938,6 +939,45 @@ class TestDispenseDePhotoDettes(TestModesCarteEtVirement):
             js = f.read()
         appel = js[js.index('method: API + ".encaisser"'):][:700]
         self.assertIn("code_sans_photo: v.code_sans_photo", appel)
+
+
+class TestPiecesDuTechnicien(unittest.TestCase):
+    def test_suivi_branche_uniquement_sur_les_insertions_du_lot(self):
+        from customization_app import hooks
+
+        chemin = hooks.doc_events["Payment Entry"]["after_insert"]
+        self.assertEqual(chemin, CED.__name__ + ".paiement_insere")
+        # Hors soumission mobile le hook ne lit aucun champ du paiement.
+        CED.paiement_insere(None)
+
+    def test_modes_comptes_et_references_du_script(self):
+        """Exécuter les boucles réelles de création, sans les écritures sur les commandes."""
+        script = _script()
+        debut = script.index("    for cust in liste_CHQ:")
+        fin = script.index("    for cust in Payement_Proportion_per_order:", debut)
+        pieces = []
+
+        def nouvelle_piece(doctype):
+            self.assertEqual(doctype, "Payment Entry")
+            pe = frappe._dict(submit=lambda: pieces.append(pe))
+            return pe
+
+        jour = "2026-12-30"
+        papiers = [dict(N="0012", Bank="", Val=10, Date=jour), dict(N="00001", Bank="B", Val=5, Date=jour)]
+        cheque = dict(N="0000001", Bank="B", Val=15, Date=jour)
+        exec(dedent(script[debut:fin]), dict(
+            frappe=frappe._dict(new_doc=nouvelle_piece), doc=frappe._dict(name="ENC"),
+            liste_CHQ={"C": [cheque]}, Liste_Traite={"C": papiers}, Liste_Vir={}, Liste_Carte={},
+            Liste_Esp={"C": 20}, Liste_Esp_Date={"C": jour},
+            Payement_Proportion_per_order={"C": {"CHQ": {}, "Cash": {}, "TR": {}}}))
+        self.assertEqual(len(pieces), 4)
+        for pe, mode, ligne in zip(pieces, ["Chèque", "Traite bancaire", "Traite bancaire", "Espèces"],
+                                   [cheque, *papiers, dict(Val=20)]):
+            self.assertEqual((pe.party, pe.posting_date, pe.payment_type), ("C", jour, "Receive"))
+            self.assertEqual((pe.mode_of_payment, pe.paid_to), CED.RECEPTIONS[mode])
+            self.assertEqual((pe.paid_amount, pe.received_amount), (ligne["Val"], ligne["Val"]))
+            ref = CED._reference_papier(dict(numero=ligne["N"], banque=ligne["Bank"])) if "N" in ligne else "ENC"
+            self.assertEqual(pe.reference_no, ref)
 
 
 class TestDroitsDeLaCaisse(unittest.TestCase):

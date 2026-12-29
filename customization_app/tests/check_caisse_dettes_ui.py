@@ -2,6 +2,8 @@
 
 Depuis le dépôt, ../../env/bin/python -B customization_app/tests/check_caisse_dettes_ui.py
 """
+from base64 import b64decode
+import json
 from pathlib import Path
 
 from playwright.sync_api import sync_playwright
@@ -83,7 +85,7 @@ def ouvrir(page, technicien=False):
             rapport._bind();
         }""")
         assert not page.locator("#rcj-btn-impayes").count()
-        page.get_by_text("Encaisser une dette en espèces", exact=True).click()
+        page.get_by_text("Encaisser une dette", exact=True).click()
     else:
         page.evaluate("rcj_encaissement_dettes()")
     page.wait_for_function("!!window.cur_dialog")
@@ -102,6 +104,9 @@ def verifier(navigateur, largeur, hauteur):
         client.fill(nom)
         page.locator(".awesomplete [role=option]").filter(has_text=nom).click()
         page.locator(f'.rcj-dette[data-pe="C-{i}-0"]').wait_for()
+        assert mode.locator("option").all_text_contents() == [
+            "Espèces", "Chèque", "Traite bancaire", "Carte de crédit", "Virement"]
+        assert page.locator(".modal input[data-fieldname=code_sans_photo]").is_visible()
         assert client.evaluate("el => el === document.activeElement")
         assert montant.input_value() == ("80" if i == 1 else "10")
         page.evaluate("""() => {
@@ -146,7 +151,7 @@ def verifier_technicien(navigateur):
                     {paiement:"PE2", commande:"FACT-2", date:"2026-12-02", montant:25, encaissable:true},
                     {paiement:"PE3", commande:"<b>test</b>", date:"2026-12-03", montant:7,
                      motif:"facture annulée", encaissable:false},
-                ]}});
+                ], banques: ["ATB", "BIAT"]}});
             }
             if (!opts.method.endsWith(".encaisser")) return appel(opts);
             envois.push(opts.args);
@@ -160,7 +165,12 @@ def verifier_technicien(navigateur):
     recu = page.locator(".rcj-recu")
     recu.wait_for()
     page.evaluate("premier.callback({message:{dettes:[]}})")
-    assert not page.locator(".rcj-p-mode").count()
+    assert page.locator(".rcj-p-mode").count() == 1
+    assert page.locator(".rcj-p-mode").input_value() == "Espèces"
+    assert page.locator(".rcj-p-mode option").all_text_contents() == ["Espèces", "Chèque", "Traite bancaire"]
+    assert not page.locator(".modal [data-fieldname=code_sans_photo]").count()
+    assert not page.locator(".modal details").evaluate("el => el.open")
+    page.locator(".modal summary").tap()
     assert page.locator('[data-dette="2"]').is_disabled()
     assert page.get_by_text("<b>test</b>").count() == 1
     assert page.evaluate("document.querySelector('.modal').scrollWidth <= innerWidth")
@@ -169,25 +179,73 @@ def verifier_technicien(navigateur):
     for invalide in ("0", "35,001", "4,7892", "-5"):
         recu.fill(invalide)
         assert valider.is_disabled()
+    page.locator(".modal summary").tap()
     recu.fill("12,250")
     assert "22.750" in page.locator(".rcj-verdict").inner_text()
     recu.fill("35")
     assert "soldée" in page.locator(".rcj-verdict").inner_text()
     valider.tap()
     assert valider.is_disabled()
-    assert page.evaluate("envois") == [dict(client="C-2", mode="Espèces", montant=35, dettes='["PE1"]',
-                                           technicien=1, soumettre=1)]
+    assert page.evaluate("envois") == [dict(client="C-2", paiements='[{"mode":"Espèces","montant":35}]',
+                                          dettes='["PE1"]', technicien=1, soumettre=1)]
     page.evaluate("requete.error()")
     assert not recu.input_value() and valider.is_disabled()
-    recu.fill("60")
+    recu.fill("10")
+    page.get_by_text("+ un autre paiement").tap()
+    assert valider.is_disabled()
+    papier = page.locator(".rcj-paiement").last
+    assert papier.locator(".rcj-p-mode").input_value() == "Chèque"
+    assert papier.locator(".rcj-p-mode option").first.is_disabled()
+    papier.locator(".rcj-recu").fill("20")
+    papier.locator(".rcj-papier input").fill("000123")
+    assert "7 chiffres" in page.locator(".rcj-verdict").inner_text()
+    papier.locator(".rcj-papier input").fill("0001234")
+    assert "banque" in page.locator(".rcj-verdict").inner_text()
+    papier.locator(".rcj-papier select").select_option("BIAT")
+    assert valider.is_disabled()
+    assert "photo" in page.locator(".rcj-verdict").inner_text()
+    fichier = papier.locator("input[type=file]")
+    assert fichier.get_attribute("capture") == "environment" and fichier.get_attribute("accept") == "image/*"
+    image = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    with page.expect_file_chooser() as appareil:
+        papier.locator(".rcj-p-photo").tap()
+    appareil.value.set_files(dict(name="cheque.png", mimeType="image/png", buffer=image))
+    papier.locator(".rcj-p-voir").wait_for()
+    assert "30.000" in page.locator(".rcj-verdict").inner_text()
+    page.locator(".rcj-ajouter").tap()
+    papier.locator(".rcj-recu").fill("30")
+    papier.locator(".rcj-p-mode").select_option("Traite bancaire")
+    papier.locator(".rcj-papier input").fill("123")
+    assert "4 à 20" in page.locator(".rcj-verdict").inner_text()
+    papier.locator(".rcj-papier input").fill("0123")
+    assert valider.is_disabled()
+    fichier.set_input_files(dict(name="traite.png", mimeType="image/png", buffer=image))
+    papier.locator(".rcj-p-voir").wait_for()
+    assert page.evaluate("document.querySelector('.modal').scrollWidth <= innerWidth")
+    assert page.evaluate("[...document.querySelectorAll('.rcj-paiement')].every(e=>e.scrollWidth<=e.clientWidth)")
+    papier.locator(".rcj-recu").fill("30,001")
+    assert valider.is_disabled()
+    papier.locator(".rcj-recu").fill("30")
+    assert "soldée" in page.locator(".rcj-verdict").inner_text()
     valider.tap()
+    assert valider.is_disabled()
+    requete = page.evaluate("envois[1]")
+    assert "code_sans_photo" not in requete
+    lignes = json.loads(requete["paiements"])
+    assert [p["mode"] for p in lignes] == ["Espèces", "Chèque", "Traite bancaire"]
+    assert [p["montant"] for p in lignes] == [10, 20, 30]
+    assert [(p["banque"], p["n_piece"]) for p in lignes[1:]] == [("BIAT", "0001234"), ("", "0123")]
+    assert all(p["photo"].startswith("data:image/png;base64,") for p in lignes[1:])
+    page.evaluate("() => { frappe.msgprint = m => window.avertissement = m; }")
     page.evaluate("""requete.callback({message:{valide:true, name:"ENC-1", total_paiements:60,
-                     caisse:"Technicien", jour:"2026-12-29"}})""")
-    assert "60.000" in page.evaluate("verdict")
+                     caisse:"Technicien", jour:"2026-12-29", avertissements:["Photo <illisible>", "À vérifier"]}})""")
+    message = page.evaluate("avertissement.message")
+    assert "60.000" in message and "&lt;illisible&gt;" in message and "À vérifier" in message
+    assert "enregistré" in page.evaluate("avertissement.title")
     assert page.evaluate("actualise") == dict(caisse="Technicien", du="2026-12-29", au="2026-12-29")
     assert not erreurs, erreurs
     page.close()
-    print("360px OK · technicien, saisie, refus, actualisation de sa caisse")
+    print("360px OK · technicien, espèces, chèque, traite, photos, refus, avertissements et actualisation")
 
 
 if __name__ == "__main__":

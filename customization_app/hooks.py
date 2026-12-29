@@ -553,6 +553,8 @@ doc_events = {
     "Payment Entry": {
         # Conserver la réception initiale du chèque/de la traite avant sa copie bancaire.
         "before_insert": "customization_app.reception_reglement.before_insert",
+        # Pendant un encaissement de dettes sur téléphone, identifier les nouvelles pièces du script.
+        "after_insert": "customization_app.caisse_encaissement_dettes.paiement_insere",
         # Lignes de référence en double (une par commande, converties vers la même facture par ERPNext) :
         # fusionnées sur un brouillon/amendement, sinon « Duplicate entry in References » (01/10/2026).
         "before_validate": "customization_app.paiement_references.before_validate",
