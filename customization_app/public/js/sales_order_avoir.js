@@ -24,11 +24,6 @@ frappe.ui.form.on("Sales Order", {
 
     if (frm.doc.docstatus !== 1) return;
 
-    frm.add_custom_button(
-      __("Créer un avoir"),
-      () => ouvrir_creation_avoir(frm),
-      __("Avoir")
-    );
     rappeler_retours_sans_avoir(frm);
   },
 });
@@ -42,15 +37,20 @@ function lire_retours(frm, suite) {
     args: { sales_order: commande },
     callback: (r) => {
       if (frm.doc.name !== commande) return;       // navigation pendant l'appel
-      suite(r.message || { retours: [], rappels: [], paye: 0 });
+      if (r.message) suite(r.message);
     },
-    // Le lien avec les retours ne doit jamais empêcher de créer un avoir simple.
-    error: () => suite({ retours: [], rappels: [], paye: 0 }),
   });
 }
 
 function ouvrir_creation_avoir(frm, bl_choisi) {
-  lire_retours(frm, (ctx) => open_avoir_dialog(frm, ctx, bl_choisi));
+  lire_retours(frm, (ctx) => {
+    if (!ctx.bureau) return;
+    if (bl_choisi && !ctx.rappels.includes(bl_choisi)) {
+      frappe.msgprint(__("Ce retour a changé. Actualisez la commande."));
+      return;
+    }
+    open_avoir_dialog(frm, ctx, bl_choisi);
+  });
 }
 
 // Un retour payé et récent qui n'a donné aucun avoir : on le dit sur la commande, avec le geste.
@@ -58,6 +58,9 @@ function rappeler_retours_sans_avoir(frm) {
   frm.layout.wrapper.find(".so-retour-sans-avoir").remove();
   lire_retours(frm, (ctx) => {
     frm.layout.wrapper.find(".so-retour-sans-avoir").remove();
+    if (ctx.bureau) {
+      frm.add_custom_button(__("Créer un avoir"), () => ouvrir_creation_avoir(frm), __("Avoir"));
+    }
     const a_faire = (ctx.retours || []).filter((r) => (ctx.rappels || []).includes(r.name));
     if (!a_faire.length) return;
     const esc = frappe.utils.escape_html;
@@ -66,8 +69,9 @@ function rappeler_retours_sans_avoir(frm) {
         (r) => `<div style="margin-bottom:2px;">
           ↩ ${__("Retour")} <a href="/app/delivery-note/${encodeURIComponent(r.name)}" style="font-weight:700;">${esc(r.name)}</a>
           <span style="color:#6b7280;">(${esc(frappe.datetime.str_to_user(r.date) || r.date)} · ${esc(r.articles || "")})</span> :
-          <b>${format_currency(r.rendu, frm.doc.currency)}</b> ${__("rendus, pas encore d’avoir")}
-          &nbsp;<a href="#" class="so-retour-creer" data-bl="${esc(r.name)}" style="font-weight:700;">${__("Créer l’avoir")}</a>
+          ${__("Avoir à faire")} <b>${format_currency(r.propose, frm.doc.currency)}</b>
+          ${r.dette ? ` · ${__("Dette à diminuer de")} ${format_currency(r.dette, frm.doc.currency)}` : ""}
+          ${ctx.bureau ? `&nbsp;<a href="#" class="so-retour-creer" data-bl="${esc(r.name)}" style="font-weight:700;">${__("Créer l’avoir")}</a>` : ""}
         </div>`
       )
       .join("");
@@ -110,6 +114,8 @@ function detail_retour_html(frm, ctx, r) {
     );
   }
   const alertes = [];
+  if (r.etat === "Avant le suivi") alertes.push(__("Avant le suivi des avoirs liés aux retours."));
+  if (r.dette) alertes.push(__("Dette à diminuer de {0}. Aucun règlement ne sera modifié.", [format_currency(r.dette, devise)]));
   if ((r.libres || []).length) {
     alertes.push(
       __("Ce client a déjà reçu, depuis ce retour, un avoir qui n’est lié à aucun retour : {0}. Vérifiez que ce n’est pas celui-ci avant d’en créer un autre.", [
@@ -308,12 +314,11 @@ function open_utiliser_avoir_dialog(frm, ctx) {
 }
 
 function open_avoir_dialog(frm, ctx, bl_choisi) {
-  const paid = flt(frm.doc.advance_paid);
-  ctx = ctx || { retours: [], rappels: [], paye: paid };
-  const retours = ctx.retours || [];
+  const paid = flt(ctx.paye);
+  const retours = ctx.retours.filter((r) => !r.facturee);
   const par_nom = Object.fromEntries(retours.map((r) => [r.name, r]));
   // Retour proposé d'office : celui demandé par le rappel, sinon le seul qui attend encore un avoir.
-  const en_attente = retours.filter((r) => flt(r.reste) > 0 && !(r.avoirs || []).length);
+  const en_attente = retours.filter((r) => r.etat === "Avoir à faire");
   const d_office = bl_choisi && par_nom[bl_choisi] ? bl_choisi : en_attente.length === 1 ? en_attente[0].name : "";
   const SANS = __("Aucun — avoir sans retour");
   const libelle = (r) =>
@@ -334,7 +339,7 @@ function open_avoir_dialog(frm, ctx, bl_choisi) {
             const nom = d.get_value("bl_retour") || "";
             const r = par_nom[nom];
             d.fields_dict.detail_retour.$wrapper.html(detail_retour_html(frm, ctx, r));
-            if (r) d.set_value("amount", flt(r.propose) > 0 ? r.propose : null);
+            d.set_value("amount", r ? r.propose || null : paid || null);
             // Le motif suit le retour tant que personne ne l'a réécrit.
             const actuel = d.get_value("remark") || "";
             if (!actuel || /^Retour \S+ · commande /.test(actuel)) d.set_value("remark", motif_auto(nom));
@@ -359,8 +364,7 @@ function open_avoir_dialog(frm, ctx, bl_choisi) {
         label: __("Montant de l'avoir"),
         fieldtype: "Currency",
         reqd: 1,
-        // Sans retour : le total payé, comme avant. Avec un retour : ce qu'il vaut encore.
-        default: d_office ? (flt(par_nom[d_office].propose) > 0 ? par_nom[d_office].propose : null) : paid > 0 ? paid : null,
+        default: d_office ? par_nom[d_office].propose || null : retours.length ? null : paid || null,
       },
       {
         fieldname: "debit_account",
@@ -392,6 +396,8 @@ function open_avoir_dialog(frm, ctx, bl_choisi) {
     primary_action_label: __("Créer l'avoir"),
     primary_action(values) {
       const r = par_nom[values.bl_retour || ""];
+      values.deja_vu = r ? r.deja : null;
+      values.propose_vu = r ? r.propose : null;
       if (r && flt(values.amount) > flt(r.reste) + 0.0005) {
         frappe.msgprint({
           title: __("Avoir refusé"),
@@ -432,6 +438,8 @@ function submit_avoir(frm, d, values) {
       remark: values.remark,
       posting_date: values.posting_date,
       bl_retour: values.bl_retour || null,
+      deja_vu: values.deja_vu,
+      propose_vu: values.propose_vu,
     },
     freeze: true,
     freeze_message: __("Création de l'avoir…"),

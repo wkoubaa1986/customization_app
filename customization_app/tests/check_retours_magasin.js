@@ -1,0 +1,100 @@
+// Hors site, avec le code des deux pages et des réponses Frappe simulées.
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const vm = require("node:vm");
+const lire = (f) => fs.readFileSync(require.resolve("../" + f), "utf8");
+const livraison = { name: "BL1", version: "-", client: "<Client>", date: "2026-12-30", commandes: ["C"],
+  lignes: [{ name: "L1", maximum: 1.25, item_name: "<Filtre>", item_code: "F", uom: "m", impose: "Magasin" }] };
+const retour = { name: "R", commande: "C", date: livraison.date, client: livraison.client, etat: "Avoir à faire",
+  bl_rendu: "BL1", articles: "<Filtre>", rendu: 100, paye: 450, dette: 50, propose: 30, deja: 20,
+  plafond: 101, reste: 81, libres: [], avoirs: [{ journal_entry: "J", montant: 20 }] };
+let confirmation, dialogue, erreur, bandeau, bouton;
+const appels = [];
+const div = { find() { return this; }, html() {}, remove() {}, first() { return this; },
+  on() {}, prependTo() {}, val() { return this; } };
+const reponse = { retours: [retour], paye: 450, rappels: ["R"], bureau: false };
+const contexte = {
+  $: (html) => { bandeau = html; return div; },
+  __: (t, args) => t.replace(/\{(\d+)\}/g, (_, i) => args[i]),
+  format_currency: (v) => Number(v).toFixed(3) + " DT", flt: Number,
+  frappe: {
+    pages: { "stock-entrepots": {} },
+    utils: { get_form_link: (_, nom) => "/app/" + nom, escape_html: (v) => String(v).replaceAll("<", "&lt;") },
+    datetime: { str_to_user: String, get_today: () => "2026-12-30" },
+    ui: { form: { on() {} }, Dialog: class {
+      constructor(options) {
+        dialogue = options;
+        this.fields_dict = { detail_retour: { $wrapper: div } };
+      }
+      show() {}
+      hide() {}
+    } },
+    confirm(...args) { confirmation = args; }, show_alert() {}, msgprint(s) { erreur = s; },
+    call({ method, args, callback }) {
+      if (method.endsWith("retours_de_la_commande")) return callback({ message: reponse });
+      appels.push({ method, args });
+      return Promise.resolve({ message: { name: "R", journal_entry: "J2" } });
+    },
+  },
+};
+const page = vm.runInNewContext(lire("customize_erpnext/page/stock_entrepots/stock_entrepots.js") +
+  "\nObject.create(StockEntrepots.prototype)", contexte);
+vm.runInNewContext(lire("public/js/sales_order_avoir.js"), contexte);
+page.ctx = { bureau: false };
+page.$r = div;
+page.quitterLivraison = page.ouvrirRetours = page.chargerSuivi = () => {};
+const frm = { layout: { wrapper: div }, doc: { name: "C", advance_paid: 500, customer: livraison.client },
+  add_custom_button(label, action) { bouton = action; } };
+
+async function verifier() {
+  const html = page.carteLivraison(livraison, 0);
+  assert.match(html, /Choisir les articles/);
+  assert.doesNotMatch(html, /<Client>|<Filtre>/);
+  for (const [cas, lien] of [[{ brouillon: "D" }, "brouillon"], [{ echange: true }, "fiche du BL"], [{ colis: true }, "Retour reçu"]]) {
+    const carte = page.carteLivraison({ ...livraison, ...cas }, 0);
+    assert.ok(carte.includes(lien));
+    assert.doesNotMatch(carte, /data-livraison=/);
+  }
+  page.resumerRetour(livraison, [{ article: livraison.lignes[0], qty: 2 }], "Autre", "");
+  assert.ok(erreur && !confirmation);
+  page.resumerRetour(livraison, [{ article: livraison.lignes[0], qty: 0.125 }], "Autre", "<Note>");
+  assert.equal(confirmation[3], "Valider le retour");
+  assert.match(confirmation[0], /0,125 m.*Magasin/);
+  assert.doesNotMatch(confirmation[0], /<Note>|<Client>|<Filtre>|Autre/);
+  await Promise.all([confirmation[1](), confirmation[1]()]);
+  assert.equal(appels.length, 1);
+  assert.equal(appels[0].method, "customization_app.retours_magasin.valider");
+  assert.equal(JSON.stringify(appels[0].args.lignes), '[{"dn_detail":"L1","qty":0.125}]');
+  assert.equal(appels[0].args.version, "-");
+
+  contexte.rappeler_retours_sans_avoir(frm);
+  assert.match(bandeau, /Avoir à faire.*30.000 DT/);
+  assert.doesNotMatch(bandeau, /so-retour-creer/);
+  assert.equal(bouton, undefined);
+  assert.doesNotMatch(page.carteRetour(retour, 0), /data-avoir=|<Client>|<Filtre>/);
+  page.creerAvoir(retour);
+  assert.equal(dialogue, undefined);
+
+  reponse.bureau = page.ctx.bureau = true;
+  contexte.rappeler_retours_sans_avoir(frm);
+  assert.match(bandeau, /so-retour-creer/);
+  bouton();
+  assert.equal(dialogue.fields.find((f) => f.fieldname === "amount").default, 30);
+  assert.match(dialogue.fields.find((f) => f.fieldname === "info").options, /450.000 DT/);
+  const carte = page.carteRetour(retour, 0);
+  assert.match(carte, /30,000 DT/);
+  assert.match(carte, /Dette à diminuer de.*50,000 DT/);
+  assert.match(carte, /data-avoir=/);
+  for (const etat of ["Facturée", "Avoir fait", "Rien à rendre", "Dette à diminuer", "Avant le suivi"]) {
+    assert.doesNotMatch(page.carteRetour({ ...retour, etat }, 0), /data-avoir=/);
+  }
+  page.creerAvoir(retour);
+  assert.equal(dialogue.fields.find((f) => f.fieldname === "amount").default, 30);
+  await dialogue.primary_action({ amount: 82 });
+  assert.equal(appels.length, 1);
+  await dialogue.primary_action({ amount: 15 });
+  assert.equal(appels[1].method, "customization_app.avoir_client.create_avoir_from_sales_order");
+  assert.deepEqual({ ...appels[1].args }, { sales_order: "C", amount: 15, bl_retour: "R", deja_vu: 20, propose_vu: 30 });
+  console.log("OK · recherche, renvois, récapitulatif, double clic, rôles, plafond et avoir sur les deux écrans");
+}
+verifier().catch((e) => { console.error(e); process.exitCode = 1; });

@@ -26,19 +26,21 @@ aucune différence. Un avoir sans retour (geste commercial) se crée toujours co
 
 MONTANT PROPOSÉ
 ---------------
-La somme des lignes rendues pour CETTE commande, TTC, sans le timbre fiscal du BL — c'est ce qui a
-été fait à la main jusqu'ici (Patrick Patrickav, 14/09/2026 : BL de retour de 121,000, avoir de
-120,000). Le timbre peut être ajouté à la main, dans la limite du TTC du BL.
+Pour chaque commande, le reçu qui dépasse le TTC conservé, dans la limite des articles de ce retour.
+Le timbre reste hors proposition. Le bureau peut ajuster le montant dans la limite du TTC du BL.
 
 Les avoirs d'avant ce module ne sont rattachés à rien : pour un ancien retour, la fenêtre montre les
 avoirs « libres » du client créés depuis la date du retour, pour ne pas en refaire un par erreur.
 """
+
+from collections import defaultdict
 
 import frappe
 from frappe import _
 from frappe.utils import flt
 
 CHAMP = "custom_bl_retour"
+PREFIXE_COMMANDE = "Avoir de retour · commande "
 TOLERANCE = 0.0005
 # Le rappel sur la commande (« retour sans avoir ») ne remonte pas avant le module : les retours
 # d'avant ont été soldés à la main, sans lien, et un rappel inviterait à créer l'avoir deux fois.
@@ -78,10 +80,22 @@ def valeur_du_retour(lignes, sales_order, total, grand_total, commandes_origine=
     return {"rendu": rendu, "plafond": _millimes(rendu + supplement) if rendu > 0 else 0.0}
 
 
-def reste_et_proposition(rendu, plafond, deja):
-    """-> {reste, propose} : ce qu'un avoir peut encore valoir, et le montant mis dans la fenêtre."""
-    return {"reste": _millimes(max(plafond - deja, 0.0)),
-            "propose": _millimes(max(rendu - deja, 0.0))}
+def reste_et_proposition(rendu, plafond, deja, *, ttc=None, recu=0, cumul_rendu=None):
+    """Plafond restant et part payée de ce retour. Le cumul va jusqu'à lui, dans l'ordre des BL.
+
+    Ainsi, sur deux retours de 100 avec 150 impayés, le premier réduit la dette de 100 et le
+    second de 50. Seul le second propose 50 d'avoir. Un avoir partiel ne recrée pas de dette.
+    Sans contexte de commande, conserver le calcul de la valeur résiduelle des articles.
+    """
+    resultat = {"reste": _millimes(max(plafond - deja, 0.0))}
+    part = rendu
+    if ttc is not None:
+        if cumul_rendu is None:
+            cumul_rendu = rendu
+        part = _millimes(min(rendu, max(0, recu - (ttc - cumul_rendu)))) if recu > 0 else 0
+        resultat["dette"] = _millimes(max(0, rendu - max(part, deja))) if recu > 0 else 0.0
+    resultat["propose"] = _millimes(max(0, part - deja))
+    return resultat
 
 
 def erreur_avoir(retour, montant):
@@ -89,6 +103,8 @@ def erreur_avoir(retour, montant):
     if not retour:
         return ("Ce bon de livraison n'est pas un retour validé de cette commande : "
                 "l'avoir ne peut pas lui être lié.")
+    if retour.get("facturee"):
+        return "Commande facturée. Corrigez la facture avant de traiter ce retour."
     if retour["reste"] <= TOLERANCE:
         return ("Le retour %s a déjà donné tout son avoir (%s sur %s)."
                 % (retour["name"], montant_lisible(retour["deja"]), montant_lisible(retour["plafond"])))
@@ -129,130 +145,218 @@ def champ_pose():
     return bool(frappe.db.has_column("Journal Entry", CHAMP))
 
 
-def _avoirs_lies(noms_bl, customer):
-    """{bl: [{journal_entry, date, montant}]} — les avoirs VALIDÉS rattachés à ces retours."""
+def _avoirs_lies(noms_bl, verrou):
+    """Les avoirs validés par BL et client. Lecture courante après l'attente du verrou."""
+    lies = defaultdict(list)
     if not noms_bl or not champ_pose():
-        return {}
-    lignes = frappe.db.sql("""
-        SELECT je.{champ} AS bl, je.name AS journal_entry, je.posting_date AS date,
-               SUM(jea.credit_in_account_currency) AS montant
-        FROM `tabJournal Entry` je
-        JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-        WHERE je.docstatus = 1 AND je.{champ} IN %(bls)s
-          AND jea.party_type = 'Customer' AND jea.party = %(client)s
-          AND jea.credit_in_account_currency > 0
-        GROUP BY je.name
+        return lies
+    lignes = frappe.db.sql(f"""
+        SELECT je.{CHAMP} AS bl, je.name AS journal_entry, je.posting_date AS date,
+               a.party AS client, a.user_remark, a.credit_in_account_currency AS montant
+        FROM `tabJournal Entry` je JOIN `tabJournal Entry Account` a ON a.parent = je.name
+        WHERE je.docstatus = 1 AND je.{CHAMP} IN %s
+          AND a.party_type = 'Customer' AND a.credit_in_account_currency > 0
         ORDER BY je.posting_date, je.name
-    """.format(champ=CHAMP), {"bls": tuple(noms_bl), "client": customer}, as_dict=True)
-    lies = {}
+        {"FOR UPDATE" if verrou else ""}
+    """, (tuple(noms_bl),), as_dict=True)
     for l in lignes:
-        lies.setdefault(l.bl, []).append({"journal_entry": l.journal_entry, "date": str(l.date or ""),
-                                         "montant": _millimes(l.montant)})
+        marque = l.user_remark or ""
+        commande = marque.removeprefix(PREFIXE_COMMANDE) if marque.startswith(PREFIXE_COMMANDE) else None
+        lies[l.bl, l.client].append(dict(journal_entry=l.journal_entry, date=str(l.date),
+                                         montant=_millimes(l.montant), commande=commande))
     return lies
 
 
-def _avoirs_libres(customer):
-    """Les avoirs du client rattachés à AUCUN retour (dont tous ceux d'avant le module)."""
+def _avoirs_libres(clients):
+    """Les avoirs des clients rattachés à AUCUN retour (dont tous ceux d'avant le module)."""
     from customization_app.avoir_client import DEFAULT_DEBIT_ACCOUNT, RECEIVABLE_ACCOUNT
     condition = "AND (je.{0} IS NULL OR je.{0} = '')".format(CHAMP) if champ_pose() else ""
-    return frappe.db.sql("""
-        SELECT je.name AS journal_entry, je.posting_date AS date,
+    libres = defaultdict(list)
+    for a in frappe.db.sql("""
+        SELECT je.name AS journal_entry, je.posting_date AS date, jea.party AS client,
                jea.credit_in_account_currency AS montant
         FROM `tabJournal Entry` je
         JOIN `tabJournal Entry Account` jea ON jea.parent = je.name
-        WHERE je.docstatus = 1 AND jea.party_type = 'Customer' AND jea.party = %s
+        WHERE je.docstatus = 1 AND jea.party_type = 'Customer' AND jea.party IN %s
           AND jea.account = %s AND jea.credit_in_account_currency > 0
           AND (jea.reference_name IS NULL OR jea.reference_name = '')
           AND EXISTS (SELECT 1 FROM `tabJournal Entry Account` j2
                       WHERE j2.parent = je.name AND j2.account = %s)
           {condition}
         ORDER BY je.posting_date, je.name
-    """.format(condition=condition), (customer, RECEIVABLE_ACCOUNT, DEFAULT_DEBIT_ACCOUNT), as_dict=True)
+    """.format(condition=condition), (tuple(clients), RECEIVABLE_ACCOUNT, DEFAULT_DEBIT_ACCOUNT), as_dict=True):
+        libres[a.client].append(dict(journal_entry=a.journal_entry, date=str(a.date), montant=_millimes(a.montant)))
+    return libres
 
 
-def retours(so, verrou=False):
-    """Les BL de retour validés de la commande, avec leur valeur, l'avoir déjà fait et le reste.
-
-    `verrou` : pose un verrou sur les BL lus (création d'un avoir) — deux clics simultanés ne
-    peuvent pas donner deux avoirs au même retour.
+def _commandes(noms, verrou=False):
+    """Uniquement les sommes affectées à la commande. Une avance peut couvrir plusieurs ventes.
+    Une utilisation d'avoir est un crédit référencé, distinct de l'avoir créé (sans référence).
     """
-    bls = frappe.db.sql("""
-        SELECT DISTINCT dn.name, dn.posting_date, dn.total, dn.grand_total, dn.return_against
-        FROM `tabDelivery Note` dn
-        JOIN `tabDelivery Note Item` dni ON dni.parent = dn.name
-        WHERE dn.docstatus = 1 AND dn.is_return = 1 AND dn.customer = %(client)s
-          AND (dni.against_sales_order = %(so)s
-               OR dn.return_against IN (SELECT o.parent FROM `tabDelivery Note Item` o
-                                        WHERE o.against_sales_order = %(so)s AND o.docstatus = 1))
-        ORDER BY dn.posting_date, dn.name
-    """, {"so": so.name, "client": so.customer}, as_dict=True)
-    if not bls:
-        return []
-    noms = [b.name for b in bls]
-    if verrou:
-        frappe.db.sql("SELECT name FROM `tabDelivery Note` WHERE name IN %s FOR UPDATE", (tuple(noms),))
+    if not noms:
+        return {}
+    params = (tuple(noms),)
+    commandes = {c.name: c for c in frappe.db.sql("""
+        SELECT so.name, so.customer, so.grand_total, so.custom_retour_colis, so.per_billed,
+               EXISTS (SELECT 1 FROM `tabSales Invoice Item` i JOIN `tabSales Invoice` f ON f.name=i.parent
+                       WHERE i.sales_order=so.name AND f.docstatus=1 AND f.is_return=0) AS facture
+        FROM `tabSales Order` so WHERE so.docstatus=1 AND so.name IN %s
+    """ + (" FOR UPDATE" if verrou else ""), params, as_dict=True)}
+    recus = defaultdict(float)
+    for r in frappe.db.sql("""
+        SELECT ref.reference_name AS commande, SUM(ref.allocated_amount) AS montant
+        FROM `tabPayment Entry Reference` ref
+        JOIN `tabPayment Entry` pe ON pe.name=ref.parent
+        JOIN `tabSales Order` so ON so.name=ref.reference_name AND so.customer=pe.party AND so.company=pe.company
+        WHERE ref.reference_doctype='Sales Order' AND ref.reference_name IN %s
+          AND pe.docstatus=1 AND pe.payment_type='Receive' AND pe.party_type='Customer'
+          AND COALESCE(pe.mode_of_payment, '') NOT IN ('Dette non payée', 'Perte de paiement')
+        GROUP BY ref.reference_name
+        UNION ALL
+        SELECT a.reference_name, SUM(a.credit_in_account_currency)
+        FROM `tabJournal Entry Account` a JOIN `tabJournal Entry` je ON je.name=a.parent
+        JOIN `tabSales Order` so ON so.name=a.reference_name AND so.customer=a.party AND so.company=je.company
+        WHERE a.reference_type='Sales Order' AND a.reference_name IN %s
+          AND je.docstatus=1 AND je.mode_of_payment='Avoir client' AND a.party_type='Customer'
+          AND a.credit_in_account_currency>0
+        GROUP BY a.reference_name
+    """, params * 2, as_dict=True):
+        recus[r.commande] += flt(r.montant)
+    for c in commandes.values():
+        c.recu = _millimes(recus[c.name])
+        c.facturee = bool(c.facture or flt(c.per_billed) > 0)
+    return commandes
 
-    lignes = {}
-    for l in frappe.db.sql("""
-            SELECT parent, against_sales_order, amount, qty, item_code, item_name
-            FROM `tabDelivery Note Item` WHERE parent IN %s ORDER BY parent, idx
-        """, (tuple(noms),), as_dict=True):
-        lignes.setdefault(l.parent, []).append(l)
-    origines = {}
+
+def _etat(r):
+    if r["date"] < RAPPEL_DEPUIS and not r["avoirs"]:
+        return "Avant le suivi"
+    if r["facturee"]:
+        return "Facturée"
+    if r["propose"] > 0:
+        return "Avoir à faire"
+    if r["avoirs"]:
+        return "Avoir fait"
+    if r["dette"] > 0:
+        return "Dette à diminuer"
+    return "Rien à rendre"
+
+
+def _bilan(b, lignes, origines, commande, cumul, lies, libres):
+    """Une part de BL par commande, sans attribuer une ligne ambiguë à deux ventes."""
+    nom = commande.name if commande else None
+    if commande:
+        lignes_part, _ = lignes_de_la_commande(lignes, nom, origines)
+        valeur = valeur_du_retour(lignes, nom, b.total, b.grand_total, origines)
+    else:
+        lignes_part = lignes
+        valeur = dict(rendu=_millimes(sum(abs(flt(l.amount)) for l in lignes)), plafond=0)
+    rendu, plafond = valeur["rendu"], valeur["plafond"]
+    avoirs = [a for a in lies if not a["commande"] or a["commande"] == nom]
+    deja = _millimes(sum(a["montant"] for a in avoirs))
+    recu = commande.recu if commande else 0
+    facturee = bool(commande and commande.facturee)
+    raison = ""
+    if b.custom_echange_de or not rendu:
+        raison = "Reprise d’échange" if b.custom_echange_de else "Articles sans valeur"
+    elif not commande:
+        raison = "Sans commande unique"
+    elif not facturee and not recu:
+        raison = "Colis refusé" if commande.custom_retour_colis else "Commande non payée"
+    date = str(b.posting_date)
+    r = dict(name=b.name, date=date, bl_rendu=b.return_against, client=b.customer_name or b.customer,
+             commande=nom, rendu=rendu, plafond=plafond, deja=deja, paye=recu, facturee=facturee,
+             articles=resume_articles(lignes_part, maximum=len(lignes_part)), avoirs=avoirs, raison=raison,
+             libres=[] if avoirs else [a for a in libres if a["date"] >= date])
+    r.update(reste_et_proposition(rendu, plafond, deja, ttc=flt(commande.grand_total) if commande else 0,
+                                  recu=0 if facturee or raison else recu, cumul_rendu=cumul + rendu))
+    r["etat"] = _etat(r)
+    if r["etat"] == "Avant le suivi":
+        r["propose"] = r["dette"] = 0.0
+    return r
+
+
+def _dossiers(bls, commandes, lignes, origines, lies, libres):
+    cumul = defaultdict(float)
+    resultat = []
+    for b in bls:  # du plus ancien au plus récent, y compris les BL précédant la période affichée
+        items = lignes[b.name]
+        origine = origines[b.return_against]
+        noms = {l.against_sales_order for l in items if l.against_sales_order}
+        if not noms and len(origine) == 1:
+            noms = origine
+        parts = [commandes[n] for n in sorted(noms) if n in commandes and commandes[n].customer == b.customer]
+        for c in parts or [None]:
+            r = _bilan(b, items, origine, c, cumul[c.name] if c else 0,
+                       lies[b.name, b.customer], libres[b.customer])
+            if c:
+                cumul[c.name] = _millimes(cumul[c.name] + r["rendu"])
+            resultat.append(r)
+    return resultat
+
+
+def lire_retours(societe, so=None, verrou=False):
+    """Même lecture groupée pour l'onglet et la commande. Filtrer la période APRÈS les cumuls."""
+    restriction = """
+        AND dn.customer = %(client)s AND EXISTS (
+            SELECT 1 FROM `tabDelivery Note Item` i WHERE i.against_sales_order = %(so)s
+              AND i.parent IN (dn.name, dn.return_against))
+    """ if so else ""
+    bls = frappe.db.sql(f"""
+        SELECT dn.name, dn.posting_date, dn.total, dn.grand_total, dn.return_against,
+               dn.customer, dn.customer_name, dn.custom_echange_de
+        FROM `tabDelivery Note` dn
+        WHERE dn.company=%(societe)s AND dn.docstatus=1 AND dn.is_return=1 {restriction}
+        ORDER BY dn.posting_date, dn.creation, dn.name
+        {"FOR UPDATE" if verrou else ""}
+    """, {"so": so.name if so else None, "client": so.customer if so else None, "societe": societe}, as_dict=True)
+    noms = tuple(b.name for b in bls)
+    lignes, origines = defaultdict(list), defaultdict(set)
+    if noms:
+        for l in frappe.db.sql("""
+                SELECT parent, against_sales_order, amount, qty, item_code, item_name
+                FROM `tabDelivery Note Item` WHERE parent IN %s ORDER BY parent, idx
+            """, (noms,), as_dict=True):
+            lignes[l.parent].append(l)
     rendus = tuple({b.return_against for b in bls if b.return_against})
     if rendus:
         for o in frappe.db.sql("""
                 SELECT DISTINCT parent, against_sales_order FROM `tabDelivery Note Item`
                 WHERE parent IN %s AND against_sales_order IS NOT NULL AND against_sales_order != ''
             """, (rendus,), as_dict=True):
-            origines.setdefault(o.parent, set()).add(o.against_sales_order)
+            origines[o.parent].add(o.against_sales_order)
+    commandes = _commandes({so.name} if so else (
+        {l.against_sales_order for items in lignes.values() for l in items if l.against_sales_order}
+        | {c for cs in origines.values() for c in cs}), verrou)
+    paye = commandes[so.name].recu if so and so.name in commandes else 0.0
+    if not bls:
+        return [], paye
+    liste = _dossiers(bls, commandes, lignes, origines, _avoirs_lies(noms, verrou),
+                      _avoirs_libres({b.customer for b in bls}))
+    if so:
+        liste = [r for r in liste if r["commande"] == so.name and r["rendu"] > 0]
+    return liste, paye
 
-    lies = _avoirs_lies(noms, so.customer)
-    libres = _avoirs_libres(so.customer)
-    resultat = []
-    for b in bls:
-        valeur = valeur_du_retour(lignes.get(b.name, []), so.name, b.total, b.grand_total,
-                                  origines.get(b.return_against, ()))
-        if valeur["rendu"] <= 0:
-            continue                    # reprise d'un échange (0 DT) ou retour d'une autre commande
-        avoirs = lies.get(b.name, [])
-        deja = _millimes(sum(a["montant"] for a in avoirs))
-        miennes, _seule = lignes_de_la_commande(lignes.get(b.name, []), so.name,
-                                                origines.get(b.return_against, ()))
-        resultat.append(dict(
-            name=b.name, date=str(b.posting_date or ""), bl_rendu=b.return_against,
-            rendu=valeur["rendu"], plafond=valeur["plafond"], deja=deja,
-            articles=resume_articles(miennes), avoirs=avoirs,
-            # Un ancien retour a pu être soldé par un avoir sans lien : on montre les candidats.
-            libres=[] if avoirs else [
-                {"journal_entry": a.journal_entry, "date": str(a.date or ""), "montant": _millimes(a.montant)}
-                for a in libres if str(a.date or "") >= str(b.posting_date or "")],
-            **reste_et_proposition(valeur["rendu"], valeur["plafond"], deja)))
-    return resultat
+
+def retours(so, verrou=False):
+    return lire_retours(so.company, so, verrou)[0]
 
 
 @frappe.whitelist()
 def retours_de_la_commande(sales_order):
     """Pour la fenêtre « Créer un avoir » et le rappel de la commande."""
-    from customization_app.avoir_client import _commande
+    from customization_app.avoir_client import _commande, peut_creer_avoir
     so = _commande(sales_order, "read")
-    if not champ_pose():
-        return {"retours": [], "paye": flt(so.advance_paid), "rappels": []}
-    liste = retours(so)
-    paye = flt(so.advance_paid)
+    liste, paye = lire_retours(so.company, so) if champ_pose() else ([], 0.0)
     return {
-        "retours": liste,
-        "paye": paye,
-        # Rappel : un retour récent, payé, qui n'a encore donné aucun avoir. Un colis refusé à la
-        # livraison n'a rien encaissé : pas de rappel, il n'y a rien à rendre.
-        "rappels": [r["name"] for r in liste
-                    if paye > 0 and not r["avoirs"] and not r["libres"] and r["date"] >= RAPPEL_DEPUIS],
+        "retours": liste, "paye": paye, "bureau": peut_creer_avoir(),
+        "rappels": [r["name"] for r in liste if r["etat"] == "Avoir à faire" and not r["libres"]],
     }
 
 
 # ─────────────────────────────── Création ──────────────────────────────────
 
-def verifier(so, bl_retour, montant):
+def verifier(so, bl_retour, montant, deja_vu=None, propose_vu=None):
     """Le retour auquel l'avoir va être lié, sous verrou ; refuse en clair sinon."""
     if not champ_pose():
         frappe.throw(_("Le lien entre un avoir et un BL de retour n'est pas encore installé sur ce site "
@@ -261,6 +365,9 @@ def verifier(so, bl_retour, montant):
     erreur = erreur_avoir(retour, flt(montant))
     if erreur:
         frappe.throw(_(erreur), title=_("Avoir refusé"))
+    for champ, vu in (("deja", deja_vu), ("propose", propose_vu)):
+        if vu is not None and abs(retour[champ] - flt(vu)) > TOLERANCE:
+            frappe.throw(_("Le montant a changé depuis votre lecture. Actualisez le retour avant de continuer."))
     return retour
 
 

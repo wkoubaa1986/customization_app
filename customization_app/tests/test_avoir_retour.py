@@ -4,7 +4,14 @@ Ce qui se teste : ce que vaut un retour POUR UNE COMMANDE, ce qu'il reste à en 
 avoir fait, et les refus. Le SQL et l'écriture de journal se rejouent sur le site, en transaction
 annulée.
 """
+import sqlite3
 import unittest
+from collections import defaultdict
+from inspect import unwrap
+from unittest.mock import Mock, patch
+
+import frappe
+from customization_app import avoir_client, avoir_retour as A
 
 from customization_app.avoir_retour import (
     erreur_avoir,
@@ -69,6 +76,167 @@ class TestReste(unittest.TestCase):
     def test_tout_est_fait(self):
         self.assertEqual(reste_et_proposition(120.0, 121.0, 120.0), {"reste": 1.0, "propose": 0.0})
         self.assertEqual(reste_et_proposition(120.0, 121.0, 121.0), {"reste": 0.0, "propose": 0.0})
+
+
+class TestProposition(unittest.TestCase):
+    def test_sommes_affectees_validees_avoir_utilise_compris(self):
+        # Exécuter le SQL de la lecture groupée sur deux commandes fictives, sans site.
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.row_factory = sqlite3.Row
+        db.executescript("""
+            CREATE TABLE `tabSales Order` (name, customer, company, grand_total, docstatus, per_billed, custom_retour_colis);
+            INSERT INTO `tabSales Order` VALUES ('A','X','S',500,1,0,0), ('B','X','S',500,1,0,0);
+            CREATE TABLE `tabSales Invoice` (name, docstatus, is_return);
+            CREATE TABLE `tabSales Invoice Item` (parent, sales_order);
+            INSERT INTO `tabSales Invoice` VALUES ('F1',2,0), ('F2',1,0);
+            INSERT INTO `tabSales Invoice Item` VALUES ('F1','A'), ('F2','B');
+            CREATE TABLE `tabPayment Entry` (name, party, company, party_type, payment_type, docstatus, mode_of_payment);
+            INSERT INTO `tabPayment Entry` VALUES
+                ('P','X','S','Customer','Receive',1,'Espèces'),
+                ('D','X','S','Customer','Receive',1,'Dette non payée'),
+                ('L','X','S','Customer','Receive',1,'Perte de paiement'),
+                ('N','X','S','Customer','Receive',2,'Carte');
+            CREATE TABLE `tabPayment Entry Reference` (parent, reference_doctype, reference_name, allocated_amount);
+            INSERT INTO `tabPayment Entry Reference` VALUES
+                ('P','Sales Order','A',400), ('P','Sales Order','B',70), ('D','Sales Order','A',30),
+                ('L','Sales Order','A',20), ('N','Sales Order','A',60);
+            CREATE TABLE `tabJournal Entry` (name, company, mode_of_payment, docstatus);
+            INSERT INTO `tabJournal Entry` VALUES ('J','S','Avoir client',1), ('K','S','Avoir client',0);
+            CREATE TABLE `tabJournal Entry Account` (parent, party, party_type, reference_type, reference_name,
+                                                    credit_in_account_currency);
+            INSERT INTO `tabJournal Entry Account` VALUES ('J','X','Customer','Sales Order','A',50),
+                ('J','X','Customer',NULL,NULL,50), ('K','X','Customer','Sales Order','A',40);
+        """)
+
+        def executer(sql, params, as_dict):
+            curseur = db.execute(sql.replace("%s", "(?,?)"), [n for noms in params for n in noms])
+            return [frappe._dict(dict(r)) for r in curseur]
+
+        with patch.object(frappe, "db", Mock(sql=executer)):
+            commandes = A._commandes({"A", "B"})
+        self.assertEqual((commandes["A"].recu, commandes["A"].facturee), (450, False))
+        self.assertEqual((commandes["B"].recu, commandes["B"].facturee), (70, True))
+
+    def test_quatre_reglements(self):
+        for recu, avoir, dette in [(500, 100, 0), (450, 50, 50), (200, 0, 100), (0, 0, 0)]:
+            with self.subTest(recu=recu):
+                self.assertEqual(reste_et_proposition(100, 101, 0, ttc=500, recu=recu, cumul_rendu=100),
+                                 dict(reste=101, propose=avoir, dette=dette))
+
+    def test_un_avoir_partiel_ne_change_pas_la_dette(self):
+        for recu, deja, avoir, dette in [(450, 20, 30, 50), (450, 50, 0, 50), (500, 101, 0, 0)]:
+            self.assertEqual(reste_et_proposition(100, 101, deja, ttc=500, recu=recu, cumul_rendu=100),
+                             dict(reste=101 - deja, propose=avoir, dette=dette))
+
+    def setUp(self):
+        self.commandes = {n: frappe._dict(name=n, customer="C", recu=350, grand_total=500)
+                          for n in (SO, "B")}
+        self.bls = [frappe._dict(name=n, return_against="BL" + n, customer="C",
+                                 posting_date=A.RAPPEL_DEPUIS, total=-100, grand_total=-101)
+                    for n in ("R1", "R2")]
+        self.lignes = {b.name: [frappe._dict(ligne(-100))] for b in self.bls}
+        self.origines = defaultdict(set)
+        self.lies = defaultdict(list)
+        self.libres = defaultdict(list)
+
+    def bilan(self):
+        return A._dossiers(self.bls, self.commandes, self.lignes, self.origines, self.lies, self.libres)
+
+    def test_deux_bl_successifs_la_part_payee_n_est_proposee_qu_une_fois(self):
+        a, b = self.bilan()
+        self.assertEqual((a["etat"], a["propose"], a["dette"]), ("Dette à diminuer", 0, 100))
+        self.assertEqual((b["etat"], b["propose"], b["dette"]), ("Avoir à faire", 50, 50))
+        self.lies["R2", "C"] = [dict(commande=SO, montant=20)]
+        b = self.bilan()[1]
+        self.assertEqual((b["reste"], b["propose"], b["dette"]), (81, 30, 50))
+        self.lies["R2", "C"].append(dict(commande=SO, montant=30))
+        self.assertEqual(self.bilan()[1]["etat"], "Avoir fait")
+
+    def test_un_retour_de_deux_commandes_ne_decompte_pas_l_avoir_de_l_autre(self):
+        self.lignes["R2"].append(frappe._dict(ligne(-200, "B")))
+        self.lies["R2", "C"] = [dict(commande=SO, montant=20)]
+        parts = {r["commande"]: r for r in self.bilan() if r["name"] == "R2"}
+        self.assertEqual((parts[SO]["propose"], parts[SO]["reste"]), (30, 80))
+        self.assertEqual((parts["B"]["propose"], parts["B"]["reste"]), (50, 200))
+
+    def test_ligne_sans_commande_avec_et_sans_origine(self):
+        self.lignes["R1"] = [frappe._dict(ligne(-200, None))]
+        self.origines["BLR1"].add(SO)
+        self.assertEqual(self.bilan()[0]["propose"], 50)
+        self.origines["BLR1"].add("B")
+        r = self.bilan()[0]
+        self.assertEqual((r["etat"], r["propose"], r["commande"]), ("Rien à rendre", 0, None))
+
+    def test_ancien_retour_avec_avoirs_libres(self):
+        self.bls[0].posting_date = "2026-12-28"
+        self.commandes[SO].recu = 500
+        self.libres["C"] = [dict(date="2026-12-27"), dict(date="2026-12-29")]
+        r = self.bilan()[0]
+        self.assertEqual((r["etat"], r["propose"], r["libres"]), ("Avant le suivi", 0, [dict(date="2026-12-29")]))
+
+    def test_facture_et_raisons_sans_avoir(self):
+        self.commandes[SO].facturee = True
+        r = self.bilan()[1]
+        self.assertEqual((r["etat"], r["propose"], r["dette"]), ("Facturée", 0, 0))
+        self.assertIn("facturée", erreur_avoir(r, 10))
+        self.commandes[SO].update(facturee=False, recu=0)
+        self.assertEqual(self.bilan()[1]["raison"], "Commande non payée")
+        self.commandes[SO].custom_retour_colis = 1
+        self.assertEqual(self.bilan()[1]["raison"], "Colis refusé")
+        self.bls[1].custom_echange_de = "BL"
+        self.lignes["R2"] = [frappe._dict(ligne(0, None))]
+        self.assertEqual(self.bilan()[1]["raison"], "Reprise d’échange")
+
+    def test_creation_interdite_meme_sans_retour_et_avant_lecture(self):
+        def refuser(message, exc):
+            raise exc(message)
+
+        with patch.object(frappe, "get_roles", return_value=["Responsable magasin", "System Manager"]), \
+                patch.object(frappe, "throw", refuser), patch.object(avoir_client, "_", str), \
+                patch.object(frappe, "get_doc") as lire:
+            for bl in ("R1", None):
+                with self.assertRaises(frappe.PermissionError):
+                    unwrap(avoir_client.create_avoir_from_sales_order)(SO, 20, bl_retour=bl)
+            lire.assert_not_called()
+        with patch.object(frappe, "get_roles", return_value=["Accounts Manager"]):
+            self.assertTrue(avoir_client.peut_creer_avoir())
+
+    def test_bureau_cree_un_avoir_sans_reference_comptable_sur_la_bonne_part(self):
+        commande = self.commandes[SO]
+        commande.update(company="S", docstatus=1, advance_paid=500)
+        journal = Mock()
+        journal.name = "J"
+        lignes = []
+
+        def ajouter(table, compte):
+            lignes.append(frappe._dict(compte))
+            return lignes[-1]
+
+        journal.append = ajouter
+        with patch.object(frappe, "get_roles", return_value=["Accounts Manager"]), \
+                patch.object(frappe, "new_doc", return_value=journal), patch.object(frappe, "db", Mock()), \
+                patch.object(avoir_client, "_commande", return_value=commande), \
+                patch.object(avoir_client, "flt", lambda v, p: round(float(v), p)), \
+                patch.object(A, "champ_pose", return_value=True), patch.object(A, "retours", return_value=self.bilan()), \
+                patch.object(A, "tracer") as tracer:
+            reponse = unwrap(avoir_client.create_avoir_from_sales_order)(
+                SO, 30, bl_retour="R2", posting_date=A.RAPPEL_DEPUIS, deja_vu=0, propose_vu=50)
+        self.assertEqual(reponse["paye"], 350)
+        self.assertEqual(lignes[0].user_remark, A.PREFIXE_COMMANDE + SO)
+        self.assertNotIn("reference_name", lignes[0])
+        self.assertEqual(lignes[0].credit_in_account_currency, lignes[1].debit_in_account_currency)
+        journal.db_set.assert_called_once_with(A.CHAMP, "R2", update_modified=False)
+        journal.submit.assert_called_once()
+        tracer.assert_called_once()
+
+    def test_avoir_partiel_deja_cree_depuis_le_clic(self):
+        with patch.object(A, "champ_pose", return_value=True), patch.object(A, "retours", return_value=[retour(deja=10)]), \
+                patch.object(A, "_", str), patch.object(frappe, "throw", side_effect=frappe.ValidationError):
+            with self.assertRaises(frappe.ValidationError):
+                A.verifier(None, retour()["name"], 10, deja_vu=0)
+            with self.assertRaises(frappe.ValidationError):
+                A.verifier(None, retour()["name"], 10, deja_vu=10, propose_vu=15)
 
 
 class TestRefus(unittest.TestCase):

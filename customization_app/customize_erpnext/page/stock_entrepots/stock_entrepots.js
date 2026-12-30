@@ -12,7 +12,7 @@
  *    l'écart ne reste que sur le Magasin.
  *  - Inventaire du Magasin (rôle Inventaire Magasin, bouton du Solde) : tous les articles suivis au Magasin,
  *    une case par emplacement (manques négatifs possibles), enregistrement au fil de l'eau et ajustements de stock à la clôture.
- * Toute la règle est côté serveur (customization_app.stock_entrepots).
+ *  - Retours : réception par le magasin, avoir créé séparément par le bureau.
  */
 
 frappe.pages["stock-entrepots"].on_page_load = function (wrapper) {
@@ -35,6 +35,7 @@ frappe.pages["stock-entrepots"].on_page_show = function (wrapper) {
   const valider = frappe.route_options && frappe.route_options.valider;
   if (valider) { frappe.route_options = null; wrapper.se.ouvrirValidation(valider); return; }
   wrapper.se.rafraichir();
+  if (wrapper.se.onglet !== "retours") wrapper.se.chargerSuivi(true);
 };
 
 const SE_API = "customization_app.stock_entrepots.";
@@ -74,6 +75,8 @@ const SE_STATUTS = { Completed: "✅", Open: "🕒", Cancelled: "✖️" };
 const se_hm = (dt) => (dt ? String(dt).slice(11, 16) : "");                 // « 2026-10-27 14:40:12 » → 14:40
 const se_dthm = (dt) => (dt ? `${se_dt(dt)} ${se_hm(dt)}` : "");           // → 27/10 14:40
 const SE_BL = "customization_app.sorties_magasin.";                            // onglet BL (sorties du Magasin)
+const SE_RETOURS = "customization_app.retours_magasin.";
+const se_montant = (n) => Number(n).toLocaleString("fr-FR", { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + " DT";
 
 class StockEntrepots {
   constructor(wrapper) {
@@ -101,6 +104,8 @@ class StockEntrepots {
     const voulu_wh = frappe.route_options && frappe.route_options.entrepot;
     if (voulu_wh && !frappe.route_options.pilotage) { delete frappe.route_options.entrepot; if ((ctx.entrepots || []).some((x) => x.name === voulu_wh)) this.entrepot = voulu_wh; }
     if (!ctx.responsable) r.find('[data-onglet="transfert"], [data-onglet="zero"]').remove();
+    if (ctx.retours) this.initRetours();
+    else r.find('[data-onglet="retours"], #se-retours').remove();
     if (!ctx.verification) r.find('[data-onglet="verif"]').remove();
     // Sous-traitant : son stock et rien d'autre — pas d'onglet BL (sorties du Magasin), pas de « Tous ».
     if (ctx.sous_traitant) r.find('[data-onglet="bl"]').remove();
@@ -181,6 +186,7 @@ class StockEntrepots {
     }
     await this.chargerAttente();
     this.majBadgeBL();
+    if (this.onglet !== "retours") this.chargerSuivi(true);
     const voulu = frappe.route_options && frappe.route_options.valider;
     if (voulu) { frappe.route_options = null; this.ouvrirValidation(voulu); }
     // Ouverture directe sur une vérification (Ma journée : la tâche du calendrier ne se clôture pas à la main).
@@ -427,6 +433,7 @@ class StockEntrepots {
        zero: () => (this.zeroEntrepot ? this.ouvrirZero(this.zeroEntrepot) : this.chargerZero()),
        verif: () => (this.conteneur ? this.ouvrirConteneur(this.conteneur) : this.comptage ? this.ouvrirComptage(this.comptage) : this.chargerVerif()),
        bl: () => this.chargerBL(),
+       retours: () => this.ouvrirRetours(),
        inventaire: () => (this.feuilleInv ? this.ouvrirInventaire(this.feuilleInv) : this.chargerInventaire()) })[this.onglet]();
     this.majBarreSolde();
   }
@@ -1417,6 +1424,233 @@ class StockEntrepots {
           + (r.restant.length ? `<br><br>⚠️ Encore non nul (a bougé pendant l’opération ?) : ${r.restant.map(se_esc).join(", ")}` : "") });
       this.ouvrirZero(res.entrepot);
     });
+  }
+
+  // ── Retours du magasin ──────────────────────────────────────────────────
+  initRetours() {
+    this.$r.find(".se-onglets").addClass("se-avec-retours");
+    this.$r.find('[data-onglet="retours"]').show();
+    this.modeRetour = this.ctx.bureau ? "suivi" : "nouveau";
+    const r = this.$r.find("#se-retours");
+    r.on("click", "[data-mode]", (e) => {
+      this.modeRetour = e.currentTarget.dataset.mode;
+      this.ouvrirRetours();
+    });
+    let attente;
+    r.find("#se-r-chercher").on("input", () => {
+      clearTimeout(attente);
+      this.jetons.livraisons++;
+      r.find("#se-r-bls").empty();
+      attente = setTimeout(() => this.chercherLivraisons(), 300);
+    });
+    r.find("#se-r-filtre, #se-r-etat").on("input change", () => this.peindreSuivi());
+    r.find("#se-r-periode").on("change", () => this.chargerSuivi());
+    this.jetons.livraisons = this.jetons.suivi = 0;
+  }
+
+  ouvrirRetours() {
+    if (!this.ctx.retours) return;
+    const r = this.$r.find("#se-retours"), suivi = this.modeRetour === "suivi";
+    r.find("[data-mode]").each((_, el) => {
+      const actif = el.dataset.mode === this.modeRetour;
+      $(el).toggleClass("on", actif).attr("aria-pressed", String(actif));
+    });
+    r.find("#se-r-nouveau").toggle(!suivi);
+    r.find("#se-r-suivi").toggle(suivi);
+    this.chargerSuivi(!suivi);
+    if (!suivi && !r.find("#se-r-choix").children().length) this.chercherLivraisons();
+  }
+
+  async chercherLivraisons() {
+    const jeton = ++this.jetons.livraisons;
+    const $zone = this.$r.find("#se-r-bls"), texte = this.$r.find("#se-r-chercher").val().trim();
+    if (!texte) {
+      $zone.html('<div class="se-info">Cherchez la livraison d’origine. Un retour concerne un seul BL.</div>');
+      return;
+    }
+    $zone.html('<div class="se-info">Recherche…</div>');
+    try {
+      const { message } = await frappe.call({ method: SE_RETOURS + "rechercher", args: { texte } });
+      if (jeton !== this.jetons.livraisons) return;
+      $zone.html(message.map((b, i) => this.carteLivraison(b, i)).join("") ||
+        '<div class="se-vide">Aucun BL avec des articles à rendre.</div>');
+      $zone.find("[data-livraison]").on("click", (e) => this.choisirLivraison(message[e.currentTarget.dataset.livraison]));
+    } catch (err) {
+      if (jeton === this.jetons.livraisons) $zone.text("Recherche interrompue. Relancez la recherche.");
+    }
+  }
+
+  carteLivraison(b, i) {
+    const lien = se_lien("Delivery Note", b.name);
+    const action = b.brouillon ? `Retour en brouillon · ${se_lien("Delivery Note", b.brouillon)}`
+      : b.echange ? `Échange · ${se_lien("Delivery Note", b.name, "Ouvrir la fiche du BL")}`
+      : b.colis ? 'Colis Aramex · <a class="se-lien" href="/app/livraison-aramex">Retour reçu avec photo</a>'
+      : `<button type="button" class="btn btn-default btn-block" data-livraison="${i}">Choisir les articles</button>`;
+    return `<div class="se-card"><b>${se_esc(b.client)}</b> · ${se_esc(frappe.datetime.str_to_user(b.date))}
+      <div class="se-info">${lien} · ${se_esc(b.commandes.join(", ") || "Sans commande")}</div>
+      <details><summary>${b.lignes.length} ligne(s) à rendre</summary>
+      ${b.lignes.map((l) => `<div>${se_q_stock(l.maximum)} × ${se_esc(l.item_name || l.item_code)}</div>`).join("")}</details>
+      ${action}</div>`;
+  }
+
+  choisirLivraison(b) {
+    const $zone = this.$r.find("#se-r-choix");
+    this.$r.find("#se-r-chercher, #se-r-bls").hide();
+    const libres = b.lignes.some((l) => !l.impose);
+    const impose = b.lignes.find((l) => l.impose);
+    const options = this.ctx.entrepots.map((w) =>
+      `<option value="${se_esc(w.name)}" ${w.name === this.ctx.magasin ? "selected" : ""}>${se_esc(w.libelle)}</option>`);
+    $zone.html(`<div class="se-card">
+      <button type="button" class="btn btn-default btn-sm" data-changer>← Changer de BL</button>
+      <p><b>${se_esc(b.client)}</b> · ${se_esc(b.name)}</p>
+      ${b.lignes.map((l, i) => `<div class="se-r-ligne">
+        <label><input type="checkbox" data-index="${i}"><span><b>${se_esc(l.item_name || l.item_code)}</b>
+        <div class="se-note">${se_esc(l.item_code)} · ${se_esc(l.against_sales_order || "Sans commande")}</div>
+        <div class="se-note">Reste ${se_q_stock(l.maximum)} ${se_esc(l.uom)}${l.ensemble ? " · Ensemble entier" : ""}
+        ${l.impose ? " · " + se_esc(l.impose) : ""}</div></span></label>
+        <input aria-label="Quantité de ${se_esc(l.item_code)}" class="form-control se-r-qte" inputmode="decimal"
+          disabled value="${String(l.maximum).replace(".", ",")}"></div>`).join("")}
+      ${impose ? `<p>Commande Aramex · le retour rentre au Magasin
+        <b>${se_esc(impose.impose)}</b>. Pour un article défectueux, utilisez ensuite « Transfert ».</p>` : ""}
+      ${libres ? `<label for="se-r-arrivee">Entrepôt d’arrivée${impose ? " hors Aramex" : ""}</label>
+        <select class="form-control se-saisie" id="se-r-arrivee">${options.join("")}</select>` : ""}
+      <label for="se-r-note">Note facultative</label>
+      <textarea class="form-control se-saisie" id="se-r-note" rows="2"></textarea>
+      <button type="button" class="btn btn-primary btn-block" data-resumer disabled>Voir le récapitulatif</button></div>`);
+    $zone.find("[data-changer]").on("click", () => this.quitterLivraison());
+    $zone.find("[data-index]").on("change", (e) => {
+      $(e.currentTarget).closest(".se-r-ligne").find(".se-r-qte").prop("disabled", !e.currentTarget.checked);
+      $zone.find("[data-resumer]").prop("disabled", !$zone.find(":checked[data-index]").length);
+    });
+    $zone.find("[data-resumer]").on("click", () => {
+      const selection = $zone.find(":checked[data-index]").toArray().map((el) => ({
+        article: b.lignes[el.dataset.index],
+        qty: Number($(el).closest(".se-r-ligne").find(".se-r-qte").val().trim().replace(",", ".")),
+      }));
+      this.resumerRetour(b, selection, $zone.find("#se-r-arrivee").val(), $zone.find("#se-r-note").val().trim());
+    });
+  }
+
+  quitterLivraison() {
+    this.$r.find("#se-r-choix").empty();
+    this.$r.find("#se-r-chercher, #se-r-bls").show();
+    this.chercherLivraisons();
+  }
+
+  resumerRetour(b, selection, entrepot, note) {
+    const lignes = [], detail = [];
+    for (const { article: l, qty } of selection) {
+      if (!(qty > 0 && qty <= l.maximum) || (l.ensemble && !Number.isInteger(qty))) {
+        frappe.msgprint(`${se_esc(l.item_code)} · quantité attendue ${l.ensemble ? "entière " : ""}entre 0 et ${se_q_stock(l.maximum)}, hors zéro.`);
+        return;
+      }
+      lignes.push({ dn_detail: l.name, qty });
+      detail.push(`<b>${se_q_stock(qty)} ${se_esc(l.uom)}</b> · ${se_esc(l.item_name || l.item_code)} → ${se_esc(l.impose || entrepot)}`);
+    }
+    const args = { bl: b.name, version: b.version, lignes, entrepot, note };
+    frappe.confirm(`<b>${se_esc(b.client)}</b> · ${se_esc(b.name)}<br><br>${detail.join("<br>")}
+      ${note ? "<br>" + se_esc(note) : ""}<br><br>Un BL de retour sera validé. Le bureau traitera l’avoir séparément.`,
+      async () => {
+        if (this.validationRetour) return;
+        this.validationRetour = true;
+        try {
+          const { message } = await frappe.call({ method: SE_RETOURS + "valider", args, freeze: true });
+          if (!message) return;
+          this.$r.find("#se-r-chercher, #se-r-filtre, #se-r-etat").val("");
+          this.quitterLivraison();
+          this.modeRetour = "suivi";
+          this.ouvrirRetours();
+          frappe.show_alert({ indicator: "green", message: `Retour validé · ${se_esc(message.name)}` });
+        } finally { this.validationRetour = false; }
+      }, null, "Valider le retour", "Modifier");
+  }
+
+  async chargerSuivi(compteur = false) {
+    if (!this.ctx.retours || (compteur && !this.ctx.bureau)) return;
+    const jeton = ++this.jetons.suivi, $liste = this.$r.find("#se-r-liste");
+    if (!compteur) {
+      this.retours = [];
+      $liste.text("Chargement…");
+    }
+    try {
+      const { message } = await frappe.call({ method: SE_RETOURS + "suivi",
+        args: { historique: this.$r.find("#se-r-periode").val(), compteur: Number(compteur) } });
+      if (jeton !== this.jetons.suivi) return;
+      this.$r.find("#se-r-badge").text(message.a_faire || "").toggle(this.ctx.bureau && !!message.a_faire);
+      if (compteur) return;
+      this.retours = message.retours;
+      this.peindreSuivi();
+    } catch (err) {
+      if (!compteur && jeton === this.jetons.suivi) $liste.text("Impossible de charger le suivi. Rouvrez l’onglet.");
+    }
+  }
+
+  peindreSuivi() {
+    const etat = this.$r.find("#se-r-etat").val();
+    const texte = this.$r.find("#se-r-filtre").val().trim().toLowerCase();
+    const resultat = (this.retours || []).filter((r) => {
+      if (etat && etat !== r.etat && !(etat === "Dette à diminuer" && r.dette)
+          && !(etat === "Avoir fait" && r.avoirs.length)) return false;
+      return [r.client, r.commande, r.name, r.bl_rendu, r.articles,
+        ...r.avoirs.map((a) => a.journal_entry)].join(" ").toLowerCase().includes(texte);
+    });
+    const $liste = this.$r.find("#se-r-liste");
+    $liste.html(resultat.map((r, i) => this.carteRetour(r, i)).join("") ||
+      '<div class="se-vide">Aucun retour pour cette recherche et cette période.</div>');
+    $liste.find("[data-avoir]").on("click", (e) => this.creerAvoir(resultat[e.currentTarget.dataset.avoir]));
+  }
+
+  carteRetour(r, i) {
+    const aFaire = r.etat === "Avoir à faire";
+    const etat = r.etat === "Facturée" ? "Facturée : facture à corriger"
+      : aFaire ? `Avoir à faire · ${se_montant(r.propose)}` : r.etat;
+    const journal = (a) => `${se_lien("Journal Entry", a.journal_entry)} · ${se_montant(a.montant)}`;
+    return `<div class="se-card ${aFaire ? "se-r-action" : ""}">
+      <b>${se_esc(r.client)}</b> · ${se_esc(frappe.datetime.str_to_user(r.date))}
+      <div class="se-info">${se_lien("Delivery Note", r.name)}${r.commande ? " · " + se_lien("Sales Order", r.commande) : ""}</div>
+      <div class="se-r-etat">${se_esc(etat)}</div>
+      ${r.raison ? `<div>${se_esc(r.raison)}</div>` : ""}
+      ${r.avoirs.map((a) => `<div>Avoir · ${journal(a)}</div>`).join("")}
+      ${r.dette ? `<div>Dette à diminuer de <b>${se_montant(r.dette)}</b> · à traiter au bureau</div>` : ""}
+      <details><summary>Articles rendus · ${se_montant(r.rendu)}</summary>
+        ${se_esc(r.articles)}
+        ${r.bl_rendu ? `<div>BL livré · ${se_lien("Delivery Note", r.bl_rendu)}</div>` : ""}
+        ${r.commande && !r.facturee ? `<div>Reçu sur la commande · ${se_montant(r.paye)}</div>` : ""}
+      </details>
+      ${r.libres.length ? `<div class="se-note">Avoirs sans retour lié à vérifier · ${r.libres.map(journal).join(", ")}</div>` : ""}
+      ${aFaire && this.ctx.bureau ? `<button type="button" class="btn btn-primary btn-block" data-avoir="${i}">Créer l’avoir</button>` : ""}
+    </div>`;
+  }
+
+  creerAvoir(r) {
+    if (!this.ctx.bureau || r.etat !== "Avoir à faire") return;
+    const d = new frappe.ui.Dialog({
+      title: "Créer l’avoir",
+      fields: [
+        { fieldtype: "HTML", fieldname: "detail", options: `<b>${se_esc(r.client)}</b> · ${se_esc(r.commande)}
+          <p>${se_esc(r.name)} · ${se_esc(r.articles)}</p>
+          <div>Reçu sur la commande · ${se_montant(r.paye)}</div>
+          <div>Rendu · ${se_montant(r.rendu)} · avoir déjà fait · ${se_montant(r.deja)}</div>
+          ${r.dette ? `<p>Dette à diminuer de ${se_montant(r.dette)}. Aucun paiement ne sera modifié.</p>` : ""}
+          ${r.libres.length ? "<p>Vérifiez les avoirs sans retour lié avant de continuer.</p>" : ""}` },
+        { fieldtype: "Currency", fieldname: "amount", reqd: 1, default: r.propose,
+          label: `Montant de l’avoir · maximum ${se_montant(r.reste)}` },
+      ],
+      primary_action_label: "Créer l’avoir",
+      primary_action: async ({ amount }) => {
+        if (!(amount > 0 && amount <= r.reste)) {
+          frappe.msgprint(`Indiquez un montant positif de ${se_montant(r.reste)} au maximum.`);
+          return;
+        }
+        const { message } = await frappe.call({ method: "customization_app.avoir_client.create_avoir_from_sales_order",
+          args: { sales_order: r.commande, bl_retour: r.name, amount, deja_vu: r.deja, propose_vu: r.propose }, freeze: true });
+        if (!message) return;
+        d.hide();
+        frappe.show_alert({ indicator: "green", message: `Avoir créé · ${se_esc(message.journal_entry)}` });
+        this.chargerSuivi();
+      },
+    });
+    d.show();
   }
 
   // ── BL du Magasin : approbation par le magasinier principal, sorties exceptionnelles ───────

@@ -1,6 +1,6 @@
 """Stock par entrepôt — page Stock « stock-entrepots », pensée pour le téléphone (demande du 01/10/2026).
 
-Quatre onglets :
+Onglets :
 - Solde : le stock d'un entrepôt (ou de tous), article par article. Un employé dont la fiche porte un
   entrepôt (Employee.custom_warehouse : le stock de son véhicule) le voit par défaut.
 - Entrées / Sorties : sur une période, les mouvements de stock par article, en deux sous-onglets ; pour
@@ -15,6 +15,7 @@ Quatre onglets :
 - Remise à zéro (responsable magasin) : un entrepôt actif autre que le Magasin (réglage « Config Stock
   Entrepot ») est ramené à zéro par transferts avec le Magasin — les quantités négatives sont apportées
   depuis le Magasin, les positives y retournent. L'écart d'inventaire ne vit plus que sur le Magasin.
+- Retours (responsable magasin) : le BL rentre les articles, le bureau traite l'avoir séparément.
 
 Responsable magasin = rôle « Responsable magasin » (ou System Manager).
 """
@@ -176,6 +177,8 @@ def _refuser_trajet(source: str, cible: str, regle: dict):
 @frappe.whitelist()
 def get_context():
     from customization_app.comptage_mensuel import accessible
+    from customization_app.retours_magasin import acces_retours
+    from customization_app.avoir_client import peut_creer_avoir
     _lecture()
     liste = entrepots()
     actifs = {w["name"] for w in liste}
@@ -191,7 +194,9 @@ def get_context():
         actifs = {w["name"] for w in liste}
         mien = impose if impose in actifs else None
         t = None
+    retours = acces_retours()
     return {"entrepots": liste, "mien": mien, "employe": emp.employee_name if emp else None,
+            "retours": retours, "bureau": retours and peut_creer_avoir(),
             "employe_id": emp.name if emp else None,
             "categories": {w["name"]: categorie(w["name"]) for w in liste},
             "trajets": [[de, vers, double] for (de, vers), double in t.items()] if t is not None else None,

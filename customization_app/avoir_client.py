@@ -29,6 +29,8 @@ en MONTANTS (créés − utilisés), exactement comme les indicateurs « Avoirs
 créés / utilisés / disponibles » de la fiche Client.
 """
 
+import math
+
 import frappe
 from frappe import _
 from frappe.utils import add_days, flt, getdate, nowdate
@@ -39,6 +41,11 @@ DEFAULT_DEBIT_ACCOUNT = "Compte temporaire - compte  d'overture - A&S"
 
 MODE_AVOIR = "Avoir client"
 MODE_DETTE = "Dette non payée"
+ROLES_CREATION_AVOIR = {"Accounts Manager"}
+
+
+def peut_creer_avoir():
+    return bool(ROLES_CREATION_AVOIR.intersection(frappe.get_roles()))
 
 # ── L'avoir né d'une retenue à la source (17/11/2026).
 # Un client règle le TTC entier (traite, chèque, espèces) PUIS déclare une retenue de 1 % : la
@@ -119,23 +126,24 @@ STATUTS_BLOQUANTS = {
 }
 
 
-@frappe.whitelist()
+@frappe.whitelist(methods=["POST"])
 def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
-                                  reference=None, remark=None, posting_date=None, bl_retour=None):
+                                  reference=None, remark=None, posting_date=None, bl_retour=None,
+                                  deja_vu=None, propose_vu=None):
     """Crée (et soumet) un Journal Entry d'avoir pour le client de la commande.
 
     `bl_retour` : le BL de retour que cet avoir solde (29/12/2026, `avoir_retour`). L'avoir lui est
     alors lié, et ne peut pas dépasser ce que ce retour vaut encore. Sans lui : comme avant.
     """
-    if not sales_order:
-        frappe.throw(_("Commande manquante."))
+    if not peut_creer_avoir():
+        frappe.throw(_("Seul le bureau peut créer un avoir."), frappe.PermissionError)
 
-    so = frappe.get_doc("Sales Order", sales_order)
+    so = _commande(sales_order, "read")
     if so.docstatus != 1:
         frappe.throw(_("La commande doit être validée pour créer un avoir."))
 
     amount = flt(amount, 3)
-    if amount <= 0:
+    if not math.isfinite(amount) or amount <= 0:
         frappe.throw(_("Le montant de l'avoir doit être supérieur à 0."))
 
     customer = so.customer
@@ -146,11 +154,12 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
     if not frappe.db.exists("Account", debit_account):
         frappe.throw(_("Compte de contrepartie introuvable : {0}").format(debit_account))
 
+    from customization_app import avoir_retour
     retour = None
     if bl_retour:
-        from customization_app import avoir_retour
-        retour = avoir_retour.verifier(so, bl_retour, amount)
+        retour = avoir_retour.verifier(so, bl_retour, amount, deja_vu=deja_vu, propose_vu=propose_vu)
         remark = (remark or "").strip() or "Retour %s · commande %s" % (bl_retour, so.name)
+    recu = retour["paye"] if retour else avoir_retour._commandes({so.name})[so.name].recu
 
     je = frappe.new_doc("Journal Entry")
     je.voucher_type = "Journal Entry"
@@ -164,12 +173,16 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
         je.set(avoir_retour.CHAMP, bl_retour)
 
     # Ligne 1 : crédit du client → il obtient un avoir réutilisable.
-    je.append("accounts", {
+    credit = je.append("accounts", {
         "account": RECEIVABLE_ACCOUNT,
         "party_type": "Customer",
         "party": customer,
         "credit_in_account_currency": amount,
     })
+    if retour:
+        # Un BL peut solder plusieurs commandes. Garder la part sur la ligne de crédit, sans
+        # référence comptable ni custom_source_sales_order (réservé à la régénération des échéances).
+        credit.user_remark = avoir_retour.PREFIXE_COMMANDE + so.name
     # Ligne 2 : débit du compte de contrepartie (compte temporaire).
     je.append("accounts", {
         "account": debit_account,
@@ -192,7 +205,8 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
         "customer": customer,
         "amount": amount,
         "advance_paid": flt(so.advance_paid, 3),
-        "over_paid": amount > flt(so.advance_paid, 3),
+        "paye": recu,
+        "over_paid": amount > recu,
     }
 
 

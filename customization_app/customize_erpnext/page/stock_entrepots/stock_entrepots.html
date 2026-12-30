@@ -254,6 +254,20 @@
     .se-i-filtres { display: flex; gap: 8px; margin-top: 8px; }
     .se-i-filtres .se-saisie { flex: 1; min-width: 0; }
     .se-i-filtres select { height: 40px; font-size: 13.5px; width: 46%; flex: none; }
+    @media (max-width: 580px) {
+      .se-onglets.se-avec-retours { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .se-avec-retours .se-onglet { padding: 5px 1px; overflow-wrap: anywhere; }
+    }
+    #se-retours { overflow-wrap: anywhere; }
+    #se-retours .se-saisie { margin-bottom: 8px; min-width: 0; }
+    #se-retours summary { cursor: pointer; padding: 5px 0; }
+    #se-retours .btn { min-height: 40px; white-space: normal; }
+    #se-retours .se-r-ligne { display: flex; align-items: center; gap: 8px; padding: 9px 0; border-top: 1px solid var(--border-color); }
+    #se-retours .se-r-ligne label { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; margin: 0; cursor: pointer; }
+    #se-retours input[type=checkbox] { flex: none; width: 19px; height: 19px; }
+    #se-retours .se-r-qte { width: 88px; text-align: right; height: 40px; font-size: 16px; }
+    #se-retours .se-r-etat { font-weight: 600; margin-top: 5px; }
+    #se-retours .se-r-action { border-left: 4px solid #2563eb; }
     @media (max-width: 420px) { .se-onglet { font-size: 11.5px; } .se-qte { font-size: 16px; } .se-i-ligne .case input { width: 64px; } }
     @media (max-width: 420px) {
       .se-c-ligne { gap: 5px; } .se-c-tete { gap: 5px; }
@@ -272,6 +286,7 @@
     <div class="se-onglet" data-onglet="zero"><span class="ic">0️⃣</span>À zéro</div>
     <div class="se-onglet" data-onglet="verif"><span class="ic">✅</span>Vérif.<span class="se-badge-n" id="se-v-badge" style="display:none"></span></div>
     <div class="se-onglet" data-onglet="bl"><span class="ic">🧾</span>BL<span class="se-badge-n" id="se-b-badge" style="display:none"></span></div>
+    <div class="se-onglet" data-onglet="retours" style="display:none"><span class="ic">↩</span>Retours<span class="se-badge-n" id="se-r-badge" style="display:none"></span></div>
   </div>
 
   <div style="display:flex;justify-content:flex-end;margin:-2px 0 4px"><span class="se-lien" id="se-guide" style="font-size:12.5px;cursor:pointer">❓ Guide</span></div>
@@ -305,6 +320,31 @@
   </div>
 
   <div class="se-vue" data-vue="bl" style="display:none"><div id="se-b-contenu"></div></div>
+
+  <div class="se-vue" id="se-retours" data-vue="retours" style="display:none">
+    <div class="se-sous-onglets">
+      <button type="button" class="se-sous" data-mode="nouveau">Faire un retour</button>
+      <button type="button" class="se-sous" data-mode="suivi">Suivi des retours</button>
+    </div>
+    <div id="se-r-nouveau">
+      <input class="form-control se-saisie" type="search" id="se-r-chercher" aria-label="Rechercher une livraison" placeholder="Client, téléphone, commande ou BL">
+      <div id="se-r-bls" aria-live="polite"></div>
+      <div id="se-r-choix"></div>
+    </div>
+    <div id="se-r-suivi">
+      <input class="form-control se-saisie" type="search" id="se-r-filtre" aria-label="Filtrer les retours" placeholder="Client, commande, BL, article ou avoir">
+      <div class="se-ligne-filtres">
+        <select id="se-r-etat" class="form-control se-saisie" aria-label="État">
+          <option value="">Tous les états</option><option>Avoir à faire</option><option>Avoir fait</option>
+          <option>Dette à diminuer</option><option>Rien à rendre</option><option>Facturée</option><option>Avant le suivi</option>
+        </select>
+        <select id="se-r-periode" class="form-control se-saisie" aria-label="Période">
+          <option value="0">90 derniers jours</option><option value="1">Tout l’historique</option>
+        </select>
+      </div>
+      <div id="se-r-liste" aria-live="polite"></div>
+    </div>
+  </div>
 
   <div class="se-vue" data-vue="sorties" style="display:none">
     <div class="se-sous-onglets" id="se-sens">
