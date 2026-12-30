@@ -14,6 +14,7 @@ d'octobre 2026 du comptable).
   solde à la validation : avance_salaire). Paiement par virement.
 """
 import json
+from contextlib import suppress
 from datetime import date, timedelta
 
 import frappe
@@ -508,6 +509,70 @@ def lire_retenues(lignes) -> list[dict]:
     return out
 
 
+def _net_a_payer(doc):
+    return flt(doc.rounded_total or doc.net_pay, 3)
+
+
+def salaires_a_virer(mois, *, exclues=None, verrouiller=False) -> list[dict]:
+    """Lecture serveur réservée à la paie. Le net imprimé inclut déjà les avances et les retenues.
+
+    La banque demande aussi les exclusions pour distinguer « pas encore de fiche » (tarif de
+    secours) de « fiche annulée ou à zéro » (ne surtout pas payer le tarif de secours).
+    """
+    if not est_responsable():
+        return []
+    fiches = frappe.db.get_values(
+        "Salary Slip", {"start_date": get_first_day(getdate(mois))},
+        ["name", "employee", "employee_name", "docstatus", "rounded_total", "net_pay", "modified"],
+        as_dict=True, for_update=verrouiller)
+    salaires = []
+    for f in fiches:
+        salaire = dict(employe=f.employee, nom=f.employee_name, fiche=f.name, docstatus=f.docstatus,
+                       a_payer=_net_a_payer(f), modifie_le=f.modified)
+        if f.docstatus < 2 and salaire["a_payer"] > 0:
+            salaires.append(salaire)
+        elif exclues is not None:
+            exclues.append(salaire)
+    return salaires
+
+
+def synchroniser_virement(doc, method=None):
+    """Après enregistrement de la fiche, y compris via une décision d’avance. Jamais de commit ici."""
+    try:
+        if "bank_retenue_sync" not in frappe.get_installed_apps():
+            return
+        from bank_retenue_sync.expenses.calendrier import synchroniser_fiche
+        synchroniser_fiche(doc.employee, getdate(doc.start_date))
+    except Exception:
+        # La paie reste enregistrable même si la banque ou son journal d’erreurs sont indisponibles.
+        with suppress(Exception):
+            frappe.log_error(title="Paie · virement non synchronisé", message=frappe.get_traceback(),
+                             reference_doctype="Salary Slip", reference_name=doc.name)
+        with suppress(Exception):
+            frappe.msgprint(_("Virement non mis à jour. Vérifiez l’ordre et la période comptable. "
+                              "Le détail figure dans le journal des erreurs."), indicator="orange")
+
+
+def _virements_controle(premier, lignes, jour):
+    """Lecture seule. Une panne de la banque ne doit ni cacher les fiches ni afficher un faux zéro."""
+    try:
+        from bank_retenue_sync.expenses.calendrier import virements_du_controle
+        etats = virements_du_controle(premier, jour)
+    except Exception:
+        with suppress(Exception):
+            frappe.log_error(title="Paie · lecture des virements", message=frappe.get_traceback())
+        for ligne in lignes:
+            ligne["virement"] = _("Vérification indisponible")
+        return None
+    total = 0
+    for ligne in lignes:
+        etat = etats.get(ligne["employe"])
+        ligne["virement"] = etat["texte"] if etat else _("Aucun virement automatique · sans fiche")
+        if etat and not ligne["parti"]:
+            total += etat["montant"]
+    return flt(total, 3)
+
+
 def _ligne_controle(doc) -> dict:
     return {"fiche": doc.name, "docstatus": doc.docstatus, "jours": flt(doc.get("custom_jours_payes")),
             "absences": flt(doc.get("custom_jours_absence")), "brut": flt(doc.gross_pay, 3),
@@ -516,7 +581,7 @@ def _ligne_controle(doc) -> dict:
             "prime": _montant(doc, "Prime exceptionnelle"), "avance": _montant(doc, "Avance sur salaire"),
             "avance_decidee": flt(doc.get("custom_avances_decidees"), 3),
             "retenue": _montant(doc, AUTRE_RETENUE), "retenues": _autres_retenues(doc),
-            "net": flt(doc.net_pay, 3), "a_payer": flt(doc.rounded_total or doc.net_pay, 3)}
+            "net": flt(doc.net_pay, 3), "a_payer": _net_a_payer(doc)}
 
 
 @frappe.whitelist()
@@ -550,7 +615,8 @@ def controle(mois=None) -> dict:
         ligne.update(_ligne_controle(frappe.get_doc("Salary Slip", nom)) if nom else {"fiche": None})
         lignes.append(ligne)
     avec = [l for l in lignes if l.get("fiche")]
-    totaux = {k: flt(sum(flt(l.get(k)) for l in avec), 3) for k in ("brut", "cnss", "irpp", "css", "net", "a_payer")}
+    totaux = {k: flt(sum(flt(l.get(k)) for l in avec), 3) for k in ("brut", "cnss", "irpp", "css", "net")}
+    totaux["a_payer"] = _virements_controle(premier, lignes, aujourd_hui)
     validation = P.fin_du_mois(premier) - timedelta(days=P.JOURS_AVANT_FIN)
     from customization_app import avance_salaire
     return {"avances": avance_salaire.pour_controle(premier, fin),

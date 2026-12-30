@@ -86,9 +86,12 @@ class TestCablage(unittest.TestCase):
         self.assertIn("get_query: () => ({ filters: { status: 'Active' } })", bloc)
 
     def test_hooks(self):
+        from customization_app.hooks import doc_events
+        validations = doc_events["Employee"]["validate"]
+        self.assertIn("customization_app.depart_employe.employee_validate", validations)
+        self.assertIn("customization_app.paie.employe_validate", validations)
         hooks = self._lire("hooks.py")
-        for morceau in ('"validate": "customization_app.depart_employe.employee_validate"',
-                        '"Verification Stock": {"on_update": "customization_app.depart_employe.stock_apres_verification"}',
+        for morceau in ('"Verification Stock": {"on_update": "customization_app.depart_employe.stock_apres_verification"}',
                         '"customization_app.depart_employe.alerte_quotidienne"',
                         '"Employee": "public/js/employee_depart.js"'):
             self.assertIn(morceau, hooks, morceau)

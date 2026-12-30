@@ -223,8 +223,11 @@ doc_events = {
     # Fiche de paie : règles tunisiennes (CNSS, IRPP, CSS, 26 jours) posées APRÈS le calcul HRMS (paie.py).
     # Avance mise sur la fiche par la direction : soldée à la validation, de nouveau due à l'annulation (avance_salaire).
     "Salary Slip": {"validate": "customization_app.paie.calculer_fiche",
+                    "on_update": "customization_app.paie.synchroniser_virement",
+                    "on_update_after_submit": "customization_app.paie.synchroniser_virement",
                     "on_submit": "customization_app.avance_salaire.fiche_validee",
-                    "on_cancel": "customization_app.avance_salaire.fiche_annulee"},
+                    "on_cancel": ["customization_app.avance_salaire.fiche_annulee",
+                                  "customization_app.paie.synchroniser_virement"]},
     # Vérification FINALE du stock d'un employé parti terminée → stock restant au magasin, entrepôt fermé.
     "Verification Stock": {"on_update": "customization_app.depart_employe.stock_apres_verification"},
     "Config Optimisation Tournees": {"on_update": "customization_app.domicile_employe.depuis_config"},

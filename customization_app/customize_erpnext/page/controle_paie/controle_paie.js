@@ -46,6 +46,7 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
         .cp-table th { text-align:left; color:#6b7280; font-weight:600; font-size:11.5px; padding:6px 6px; border-bottom:1px solid #e5e7eb; }
         .cp-table td { padding:8px 6px; border-bottom:1px solid #f1f3f6; vertical-align:middle; }
         .cp-table .n { text-align:right; white-space:nowrap; }
+        .cp-virement { font-weight:600; overflow-wrap:anywhere; }
         .cp-pastille { font-size:11px; font-weight:700; padding:2px 8px; border-radius:999px; color:#fff; white-space:nowrap; }
         .cp-actions { white-space:nowrap; text-align:right; }
         .cp-actions .btn { margin-left:4px; }
@@ -61,9 +62,11 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
         .cp-ret .cp-ret-montant { flex:0 0 96px; width:96px; text-align:right; }
         .cp-ret-bas { display:flex; justify-content:space-between; align-items:center; margin:2px 0 6px; }
         @media (max-width:768px) {
+            .cp-table, .cp-table tbody { display:block; }
             .cp-table thead { display:none; }
             .cp-table tr { display:block; border-bottom:1px solid #e5e7eb; padding:6px 0; }
-            .cp-table td { display:flex; justify-content:space-between; border:none; padding:3px 2px; }
+            .cp-table td { display:flex; flex-wrap:wrap; gap:4px 8px; justify-content:space-between; border:none; padding:3px 2px; }
+            .cp-table .cp-virement { flex:1 1 155px; text-align:right; }
             .cp-table td[data-l]::before { content:attr(data-l); color:#6b7280; font-size:12px; }
             .cp-actions { text-align:left; }
         }`;
@@ -115,6 +118,7 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                     <td class="n" data-l="${__("Avance")}">${l.avance ? dt(l.avance) : "—"}</td>
                     ${avec_retenue ? `<td class="n" data-l="${__("Autre retenue")}">${l.retenue ? dt(l.retenue) : "—"}</td>` : ""}
                     <td class="n" data-l="${__("Net à payer")}"><b>${l.fiche ? dt(l.a_payer) : "—"}</b></td>
+                    <td data-l="${__("Virement")}"><span class="cp-virement">${esc(l.virement || "—")}</span></td>
                     <td data-l="${__("Statut")}"><span class="cp-pastille" style="background:${statut[1]}">${statut[0]}</span></td>
                     <td class="cp-actions">${l.fiche ? `
                         <a class="btn btn-xs btn-default" href="${pdf(l.fiche)}" target="_blank" rel="noopener" title="${__("PDF")}">📄</a>
@@ -145,7 +149,7 @@ frappe.pages["controle-paie"].on_page_show = function (wrapper) {
                     </div></div>
                 <div class="cp-bloc"><div class="cp-titre">👥 ${__("Fiches du mois")}</div>
                     ${lignes ? `<table class="cp-table"><thead><tr><th>${__("Employé")}</th><th class="n">${__("Jours")}</th><th class="n">${__("Brut")}</th>
-                        <th class="n">${__("CNSS et impôts")}</th><th class="n">${__("Avance")}</th>${avec_retenue ? `<th class="n">${__("Autre retenue")}</th>` : ""}<th class="n">${__("Net à payer")}</th><th>${__("Statut")}</th><th></th></tr></thead><tbody>${lignes}</tbody></table>`
+                        <th class="n">${__("CNSS et impôts")}</th><th class="n">${__("Avance")}</th>${avec_retenue ? `<th class="n">${__("Autre retenue")}</th>` : ""}<th class="n">${__("Net à payer")}</th><th>${__("Virement")}</th><th>${__("Statut")}</th><th></th></tr></thead><tbody>${lignes}</tbody></table>`
                         : `<div class="cp-petit">${__("Aucun employé paramétré pour ce mois.")}</div>`}</div>
                 ${a_param ? `<div class="cp-bloc"><div class="cp-titre">⚙️ ${__("À compléter pour avoir des fiches")}</div>${a_param}</div>` : ""}
                 ${sans ? `<div class="cp-bloc"><div class="cp-titre" style="font-size:13px">${__("Sans contrat de paie (aucune fiche)")}</div><div class="cp-petit">${sans}</div></div>` : ""}
