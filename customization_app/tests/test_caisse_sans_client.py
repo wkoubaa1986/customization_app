@@ -119,6 +119,7 @@ class TestTechnicien(unittest.TestCase):
         self.enterContext(patch.object(frappe, "throw", side_effect=refuser))
         self.enterContext(patch.object(frappe.local, "flags", frappe._dict(), create=True))
         self.enterContext(patch.object(frappe.local, "message_log", [], create=True))
+        self.journal = self.enterContext(patch.object(frappe, "log_error"))
         self.enterContext(patch.object(D, "nowdate", return_value=self.jour))
         self.roles = self.enterContext(patch.object(frappe, "only_for"))
         self.enterContext(patch.object(D, "_", str))
@@ -168,33 +169,72 @@ class TestTechnicien(unittest.TestCase):
             D._verifier_reception("ENC", "C", lignes, "Technicien", self.jour, noms)
 
         verifier(["A", "B"])
+        self.journal.assert_not_called()
         self.assertEqual(self.lire.call_args.kwargs["filters"], dict(
             name=["in", ["A", "B"]], party_type="Customer", party="C", docstatus=1,
             payment_type="Receive", posting_date=self.jour, owner="tech"))
         self.db.rollback.assert_not_called()
-        for noms in ([], ["A"], ["A", "A"], ["A", "B", "C"]):
+        for noms, motif in (([], "nombre"), (["A"], "nombre"), (["A", "A"], "double"), (["A", "B", "C"], "nombre")):
             with self.assertRaisesRegex(ValueError, "Encaissement annulé"):
                 verifier(noms)
-        for modif in (dict(reference_no=a.reference_no), dict(paid_to="Banque"), dict(mode_of_payment="Espèces"),
-                      dict(paid_amount=9.999), dict(received_amount=10.001)):
+            self.assertIn(motif, self.journal.call_args.kwargs["message"])
+        for modif, motif in ((dict(reference_no=a.reference_no), "référence"), (dict(paid_to="Banque"), "compte"),
+                             (dict(mode_of_payment="Espèces"), "mode"), (dict(paid_amount=9.999), "montant payé"),
+                             (dict(received_amount=10.001), "montant reçu")):
             self.lire.return_value = [a, frappe._dict(b, **modif)]
             with self.subTest(modif=modif), self.assertRaisesRegex(ValueError, "Encaissement annulé"):
                 verifier(["A", "B"])
+            self.assertEqual(self.journal.call_args.kwargs["message"], f"Client C · ENC · {motif} non conforme")
         self.lire.return_value = [a]
         with self.assertRaises(ValueError):
             verifier(["A", "B"])
+        self.assertIn("relecture", self.journal.call_args.kwargs["message"])
         self.lire.return_value = [a, b]
         self.liens.return_value = {"B": {"cloture": "CLO"}}
         with self.assertRaises(ValueError):
             verifier(["A", "B"])
+        self.assertIn("clôture", self.journal.call_args.kwargs["message"])
         self.liens.return_value = {}
         for modif in (dict(caisse="Bureau"), dict(reception="hier"), dict(jour="demain"), dict(caisse=None)):
             self.attributions.return_value["B"] = dict(self.decision, **modif)
             with self.assertRaises(ValueError):
                 verifier(["A", "B"])
+            self.assertIn(next(iter(modif)), self.journal.call_args.kwargs["message"])
         del self.attributions.return_value["B"]
         with self.assertRaises(ValueError):
             verifier(["A", "B"])
+        self.assertIn("attribution", self.journal.call_args.kwargs["message"])
+        self.assertEqual(self.journal.call_count, self.db.rollback.call_count)
+
+    def test_montants_intervertis_entre_deux_pieces(self):
+        lignes = [dict(mode="Espèces", montant=10), dict(mode="Traite bancaire", montant=35, numero="1234", banque="")]
+        traite = frappe._dict(name="TR", mode_of_payment="Traite bancaire LC", paid_to="Traite Bancaire - A&S",
+                              reference_no="1234", paid_amount=10, received_amount=10)
+        self.lire.return_value = [self.especes, traite]
+        with self.assertRaisesRegex(ValueError, "Encaissement annulé"):
+            D._verifier_reception("ENC", "C", lignes, "Technicien", self.jour, ["PE", "TR"])
+        self.assertIn("association", self.journal.call_args.kwargs["message"])
+        self.attributions.assert_not_called()
+        self.db.rollback.assert_called_once()
+
+    def test_trace_courte_sur_exception_et_annulation_meme_si_le_journal_echoue(self):
+        self.especes.reference_no = "ENC-01"
+        self.attributions.side_effect = RuntimeError("détail confidentiel")
+        secours = self.enterContext(self.assertLogs(D.__name__, level="ERROR"))
+        for panne in (None, OSError("journal indisponible")):
+            self.journal.side_effect = panne
+            frappe.local.message_log.append(dict(message="Message du script"))
+            with self.assertRaisesRegex(ValueError, "^Encaissement annulé"):
+                D._verifier_reception("ENC-01", "C-02", self.lignes, "Technicien", self.jour, ["PE"])
+            trace = self.journal.call_args.kwargs["message"]
+            for attendu in ("ENC-01", "C-02", "RuntimeError"):
+                self.assertIn(attendu, trace)
+            self.assertNotIn("confidentiel", trace)
+            self.assertFalse(frappe.local.message_log)
+        self.assertEqual(len(secours.output), 1)
+        self.assertNotIn("confidentiel", secours.output[0])
+        self.assertEqual(self.db.rollback.call_count, 2)
+        self.db.commit.assert_not_called()
 
     def test_recherche_client_reservee_aux_roles_de_la_caisse(self):
         self.roles.side_effect = frappe.PermissionError
@@ -232,6 +272,7 @@ class TestTechnicien(unittest.TestCase):
     def test_bureau_dispense_et_cinq_modes_sans_controle_de_caisse_mobile(self):
         doc = Mock(flags=frappe._dict())
         doc.name = "ENC"
+        frappe.local.message_log.append(dict(message="Message du bureau"))
         lignes = [dict(mode="Espèces", montant=2),
                   dict(mode="Chèque", montant=2, n_piece="1234567", banque="B"),
                   dict(mode="Traite bancaire", montant=2, n_piece="0123"),
@@ -246,6 +287,8 @@ class TestTechnicien(unittest.TestCase):
         tracer.assert_called_once_with("Encaissement Paiement", doc.name)
         self.assertEqual(preparer.call_args.kwargs["tolerance"], 0.001)
         self.assertIsNone(res["caisse"])
+        self.assertNotIn("messages_techniques", res)
+        self.assertEqual(frappe.local.message_log, [dict(message="Message du bureau")])
         doc.submit.assert_called_once()
         self.attributions.assert_not_called()
         self.db.commit.assert_called_once()
@@ -285,7 +328,8 @@ class TestTechnicien(unittest.TestCase):
         res = D.encaisser(**args)
         self.roles.assert_called_once_with(D.ROLES)
         self.assertEqual(appels, ["insert", "submit", "rapport", "commit"])
-        self.assertEqual(messages, [dict(message="Alerte")])
+        self.assertEqual(res["messages_techniques"], ["Alerte"])
+        self.assertFalse(frappe.local.message_log)
         self.assertEqual((res["jour"], res["caisse"], res["valide"]), (jour, "Technicien", True))
         self.assertEqual(doc.dette_client[0].client, "C")
         self.assertEqual(doc.dettes_a_encaisser[0].emmeteur, "C")
@@ -312,6 +356,9 @@ class TestTechnicien(unittest.TestCase):
         self.enterContext(patch.object(frappe, "new_doc", return_value=doc))
         fichier = self.enterContext(patch("frappe.utils.file_manager.save_file"))
         def soumettre():
+            for i in range(67):
+                frappe.local.message_log.append(frappe._dict(
+                    message=f"Paiement <b>{i}</b> réaffecté", primary_action={"label": "Action"}))
             for p in self.lire.return_value:
                 D.paiement_insere(p)
             D.paiement_insere(frappe._dict(name="DET", mode_of_payment="Dette non payée", paid_to=D.COMPTE_DETTES))
@@ -322,11 +369,15 @@ class TestTechnicien(unittest.TestCase):
         self.db.commit.side_effect = lambda: appels.append("commit")
         def verifier(p):
             appels.append(p["numero"])
+            frappe.local.message_log.append(dict(message="Message après le commit"))
             return ["À contrôler"]
         self.enterContext(patch.object(D, "_verifier_photo", side_effect=verifier))
         res = D.encaisser(**args)
         self.assertEqual(appels, ["commit", "0012", "0001234"])
         self.assertEqual(res["avertissements"], ["À contrôler"] * 2)
+        self.assertEqual(res["messages_techniques"], [f"Paiement {i} réaffecté" for i in range(67)]
+                         + ["Message après le commit"] * 2)
+        self.assertFalse(frappe.local.message_log)
         self.assertEqual((res["total_paiements"], res["restant"]), (50.125, 9.875))
         self.assertEqual([p["piece"] for p in res["allocation"]], ["", "0012", "0001234 - BIAT"])
         self.assertEqual(fichier.call_count, 2)

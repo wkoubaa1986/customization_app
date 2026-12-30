@@ -1575,12 +1575,18 @@ function rcj_dette_technicien(rapport, API, modes, erreur_paiements) {
           d.hide();
           const res = r.message;
           const message = __("{0} encaissés dans ma caisse · {1}", [rcj_dt(res.total_paiements), esc(res.name)]);
-          if (res.avertissements?.length) {
+          const avertissements = res.avertissements || [];
+          const details = res.messages_techniques || [];
+          if (avertissements.length || details.length) {
+            const liste = textes => `<ul style="padding-left:18px;overflow-wrap:anywhere">${textes.map(t =>
+              `<li style="margin:8px 0">${esc(t)}</li>`).join("")}</ul>`;
             frappe.msgprint({
-              title: __("Encaissement enregistré"), indicator: "orange",
-              message: `<b>${message}</b><p style="margin-top:12px">${__("Contrôlez les pièces sans encaisser à nouveau.")}</p>
-                <ul style="padding-left:18px;overflow-wrap:anywhere">${res.avertissements.map(a =>
-                  `<li style="margin:8px 0">${esc(a)}</li>`).join("")}</ul>`,
+              title: __("Encaissement enregistré"), indicator: avertissements.length ? "orange" : "green", clear: true,
+              message: `<b>${message}</b>
+                ${avertissements.length ? `<p style="margin-top:12px">${__("Contrôlez les pièces sans encaisser à nouveau.")}</p>
+                  ${liste(avertissements)}` : ""}
+                ${details.length ? `<details style="margin-top:12px">
+                  <summary>${__("Détail technique")}</summary>${liste(details)}</details>` : ""}`,
             });
           } else {
             frappe.show_alert({ indicator: "green", message }, 8);

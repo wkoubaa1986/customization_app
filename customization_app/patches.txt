@@ -329,3 +329,5 @@ customization_app.patches.caisse_scps_29_12
 # SCPS, second passage : le premier s'est arrêté sans rien écrire (droits personnalisés ignorés pendant un patch) (30/12/2026).
 customization_app.patches.caisse_scps_29_12_bis
 customization_app.patches.caisse_al_buhaira_29_12
+# Ma caisse · limiter le parcours du FOR UPDATE à la caisse et au jour de l’encaissement.
+customization_app.patches.index_cloture_caisse_date

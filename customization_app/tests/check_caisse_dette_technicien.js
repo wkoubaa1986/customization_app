@@ -193,6 +193,26 @@ async function verifier() {
   assert.match(avertissement.title, /enregistré/);
   assert.match(avertissement.message, /35.000.*[\s\S]*&lt;test>.*Contrôle/);
 
+  // Une refacturation peut produire des dizaines de messages. Un seul verdict reste au premier plan.
+  const messages_techniques = Array.from({length: 67}, (_, i) => `Paiement ${i} <img src="exemple">`);
+  for (const avertissements of [[], ["Photo illisible"]]) {
+    avertissement = null;
+    mixte.callback({message: {...succes, avertissements, messages_techniques}});
+    assert(!verdict);
+    assert.equal(avertissement.indicator, avertissements.length ? "orange" : "green");
+    const contenu = parseDocument(avertissement.message);
+    const detail = $("details", contenu);
+    assert.equal($("details[open], img", contenu).elements.length, 0);
+    assert.equal(detail.elements.length, 1);
+    assert.equal(DomUtils.textContent(detail.find("summary").el), "Détail technique");
+    assert.deepEqual(detail.find("li").elements.map(e => DomUtils.textContent(e)), messages_techniques);
+    detail.remove();
+    const visible = DomUtils.textContent(contenu);
+    assert.match(visible, /35\.000 DT.*encaissés dans ma caisse · ENC/);
+    assert.equal(visible.includes("Photo illisible"), !!avertissements.length);
+    assert(!visible.includes("Paiement"));
+  }
+
   $("#rcj-btn-dettes").el.click();
   choisir("B").callback(client);
   mode(0, "Chèque");

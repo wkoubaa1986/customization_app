@@ -24,7 +24,7 @@ import os
 from textwrap import dedent
 import types
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import frappe
 
@@ -524,6 +524,16 @@ class TestAvertissementsApresSoumission(unittest.TestCase):
         CED._verifier_photo = lambda piece: ["chèque n°1234567 : photo illisible."]
         self.assertEqual(CED._avertissements_photos(self.pieces),
                          ["chèque n°1234567 : photo illisible."])
+
+    def test_details_techniques_en_texte_meme_si_un_message_est_illisible(self):
+        illisible = Mock()
+        illisible.__str__ = Mock(side_effect=ValueError("erreur interne"))
+        messages = [dict(message="<a href='/test'>A &amp; B</a>", primary_action={"label": "Ouvrir"}),
+                    dict(message=None), illisible, "Paiement réaffecté"]
+        with patch.object(frappe.local, "message_log", messages, create=True):
+            self.assertEqual(CED._messages_techniques(),
+                             ["A & B", "Message technique illisible.", "Paiement réaffecté"])
+            self.assertEqual(CED._messages_techniques(), [])
 
 
 class TestPurgeDesAvancesMortes(unittest.TestCase):

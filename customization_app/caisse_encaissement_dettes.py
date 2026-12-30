@@ -34,11 +34,12 @@ import math
 import re
 from collections import Counter
 from contextvars import ContextVar
+from html import unescape
 from io import BytesIO
 
 import frappe
 from frappe import _
-from frappe.utils import cint, flt, nowdate
+from frappe.utils import cint, flt, nowdate, strip_html
 
 COMPTE_DETTES = "Dettes - A&S"
 COMPTE_ARAMEX = "Livraison Aramex - A&S"
@@ -623,11 +624,14 @@ def paiement_insere(doc, method=None):
         noms.append(doc.name)
 
 
-def _receptions_conformes(encaissement, client, lignes, caisse, jour, noms):
+def _motif_refus_reception(encaissement, client, lignes, caisse, jour, noms):
+    """Rendre uniquement la condition en défaut, sans valeur de paiement ni donnée de la photo."""
     from customization_app import caisse_garde, caisse_paiements
 
-    if not noms or len(noms) != len(lignes) or len(set(noms)) != len(noms):
-        return False
+    if not noms or len(noms) != len(lignes):
+        return "nombre de pièces créées différent du nombre de paiements"
+    if len(set(noms)) != len(noms):
+        return "pièce créée en double"
     pieces = frappe.get_all("Payment Entry", filters={
         "name": ["in", noms], "party_type": "Customer", "party": client, "docstatus": 1,
         "payment_type": "Receive", "posting_date": jour, "owner": frappe.session.user,
@@ -639,25 +643,40 @@ def _receptions_conformes(encaissement, client, lignes, caisse, jour, noms):
         attendues[(*RECEPTIONS[p["mode"]], reference, p["montant"], p["montant"])] += 1
     recues = Counter((p.mode_of_payment, p.paid_to, p.reference_no, flt(p.paid_amount, 3),
                       flt(p.received_amount, 3)) for p in pieces)
-    if {p.name for p in pieces} != set(noms) or recues != attendues or caisse_paiements.liens(noms):
-        return False
+    if {p.name for p in pieces} != set(noms):
+        return "relecture incomplète des réceptions validées du client, du jour et de l’auteur"
+    if recues != attendues:
+        for i, champ in enumerate(("mode", "compte", "référence", "montant payé", "montant reçu")):
+            if Counter(p[i] for p in recues.elements()) != Counter(p[i] for p in attendues.elements()):
+                return f"{champ} non conforme"
+        return "association des modes, comptes, références et montants non conforme"
+    if caisse_paiements.liens(noms):
+        return "pièce déjà liée à une clôture"
     decisions = caisse_garde.attributions(noms)
     for nom in noms:
-        decision = decisions.get(nom) or {}
-        if (decision.get("caisse") != caisse or decision.get("reception") != jour
-                or decision.get("jour") != jour):
-            return False
-    return True
+        decision = decisions.get(nom)
+        if not decision:
+            return "attribution absente"
+        for champ, attendu in (("caisse", caisse), ("reception", jour), ("jour", jour)):
+            if decision.get(champ) != attendu:
+                return f"attribution non conforme ({champ})"
+    return None
 
 
 def _verifier_reception(encaissement, client, lignes, caisse, jour, noms):
     """Un seul verdict, avant le commit. Une pièce manquante ou incertaine annule tout le lot."""
     try:
-        if _receptions_conformes(encaissement, client, lignes, caisse, jour, noms):
-            return
-    except Exception:
-        logging.getLogger(__name__).exception("Caisse : contrôle de réception impossible")
+        motif = _motif_refus_reception(encaissement, client, lignes, caisse, jour, noms)
+    except Exception as exc:
+        motif = f"contrôle impossible ({type(exc).__name__})"
+    if motif is None:
+        return
     frappe.db.rollback()
+    try:
+        frappe.log_error(title="Caisse · encaissement du technicien annulé",
+                         message=f"Client {client} · {encaissement} · {motif}")
+    except Exception:
+        logging.getLogger(__name__).error("Caisse · trace du refus indisponible · %s", motif)
     frappe.clear_messages()
     frappe.throw(_("Encaissement annulé. Impossible de vérifier chaque paiement dans votre caisse du jour."))
 
@@ -690,6 +709,23 @@ def _pieces_jointes(lignes, mobile):
                    "Carte de crédit": "ticket-tpe", "Virement": "virement"}.get(p["mode"], "piece")
         fichiers.append((p.get("photo_nom") or f"{prefixe}-{p['numero']}.jpg", contenu))
     return fichiers
+
+
+def _messages_techniques():
+    """Après succès sur téléphone, éviter que frappe.request.cleanup remplace le verdict."""
+    messages = frappe.get_message_log()
+    frappe.clear_messages()
+    textes = []
+    for m in messages:
+        # Le paiement est enregistré. Un message illisible ne doit plus faire échouer la réponse.
+        try:
+            valeur = m.get("message") if isinstance(m, dict) else m
+            texte = unescape(strip_html(str(valeur or ""))).strip()
+        except Exception:
+            texte = "Message technique illisible."
+        if texte:
+            textes.append(texte)
+    return textes
 
 
 @frappe.whitelist()
@@ -746,7 +782,7 @@ def encaisser(client, montant=None, mode=None, n_cheque=None, banque=None, dette
     # ⚠️ PAS DE BROUILLON (décision utilisateur 09/09/2026). L'encaissement se valide
     # d'un seul geste : le commit n'intervient qu'APRÈS la soumission. Si le
     # « Traitement des encaissement » échoue, Frappe rembobine tout et il ne reste
-    # RIEN — ni brouillon à reprendre, ni photo, ni paiement à moitié créé. C'est
+    # RIEN en base — ni brouillon à reprendre, ni fiche File, ni paiement à moitié créé. C'est
     # l'inverse de l'ancien enchaînement (insert + commit, puis validation séparée),
     # qui laissait un ENC en brouillon à chaque échec.
     if caisse:
@@ -775,9 +811,12 @@ def encaisser(client, montant=None, mode=None, n_cheque=None, banque=None, dette
     # contrôle la pièce et annule l'encaissement lui-même s'il y a lieu.
     avertissements = _avertissements_photos(lignes_paiement)
 
-    return {"name": doc.name, "jour": jour, "caisse": caisse, "allocation": allocation, "total_dettes": total_selection,
-            "total_paiements": total, "restant": round(total_selection - total, 3),
-            "avertissements": avertissements, "valide": bool(cint(soumettre))}
+    resultat = {"name": doc.name, "jour": jour, "caisse": caisse, "allocation": allocation,
+                "total_dettes": total_selection, "total_paiements": total, "restant": round(total_selection - total, 3),
+                "avertissements": avertissements, "valide": bool(cint(soumettre))}
+    if caisse:
+        resultat["messages_techniques"] = _messages_techniques()
+    return resultat
 
 
 @frappe.whitelist()

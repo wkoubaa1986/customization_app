@@ -195,7 +195,7 @@ def verifier_technicien(navigateur):
     assert valider.is_disabled()
     papier = page.locator(".rcj-paiement").last
     assert papier.locator(".rcj-p-mode").input_value() == "Chèque"
-    assert papier.locator(".rcj-p-mode option").first.is_disabled()
+    assert papier.locator(".rcj-p-mode option").first.evaluate("o => o.disabled")
     papier.locator(".rcj-recu").fill("20")
     papier.locator(".rcj-papier input").fill("000123")
     assert "7 chiffres" in page.locator(".rcj-verdict").inner_text()
@@ -236,12 +236,26 @@ def verifier_technicien(navigateur):
     assert [p["montant"] for p in lignes] == [10, 20, 30]
     assert [(p["banque"], p["n_piece"]) for p in lignes[1:]] == [("BIAT", "0001234"), ("", "0123")]
     assert all(p["photo"].startswith("data:image/png;base64,") for p in lignes[1:])
-    page.evaluate("() => { frappe.msgprint = m => window.avertissement = m; }")
-    page.evaluate("""requete.callback({message:{valide:true, name:"ENC-1", total_paiements:60,
-                     caisse:"Technicien", jour:"2026-12-29", avertissements:["Photo <illisible>", "À vérifier"]}})""")
-    message = page.evaluate("avertissement.message")
-    assert "60.000" in message and "&lt;illisible&gt;" in message and "À vérifier" in message
-    assert "enregistré" in page.evaluate("avertissement.title")
+    # Refacturation simulée. Laisser Frappe exécuter le callback puis request.cleanup comme sur le site.
+    details = [f"Paiement {i} réaffecté · " + "x" * 150 for i in range(67)]
+    page.route("**/api/method/customization_app.caisse_encaissement_dettes.encaisser",
+               lambda route: route.fulfill(json={"message": dict(
+                   valide=True, name="ENC-1", total_paiements=60, caisse="Technicien", jour="2026-12-29",
+                   avertissements=["Photo <illisible>", "À vérifier"], messages_techniques=details)}))
+    page.evaluate("""() => frappe.request.call({type:"POST", url:"/api/method/" + requete.method,
+                     args:requete.args, success:requete.callback})""")
+    verdict = page.locator(".msgprint:visible")
+    verdict.wait_for()
+    assert page.get_by_text("Encaissement enregistré", exact=True).is_visible()
+    texte = verdict.inner_text()
+    assert "60.000" in texte and "encaissés dans ma caisse" in texte
+    assert "Photo <illisible>" in texte and "À vérifier" in texte
+    detail = verdict.locator("details")
+    assert not detail.evaluate("el => el.open")
+    assert not detail.locator("li").first.is_visible()
+    detail.get_by_text("Détail technique").tap()
+    assert detail.locator("li").all_text_contents() == details
+    assert verdict.evaluate("el => el.closest('.modal').scrollWidth <= innerWidth")
     assert page.evaluate("actualise") == dict(caisse="Technicien", du="2026-12-29", au="2026-12-29")
     assert not erreurs, erreurs
     page.close()
