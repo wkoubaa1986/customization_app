@@ -12,7 +12,7 @@
  *    l'écart ne reste que sur le Magasin.
  *  - Inventaire du Magasin (rôle Inventaire Magasin, bouton du Solde) : tous les articles suivis au Magasin,
  *    une case par emplacement (manques négatifs possibles), enregistrement au fil de l'eau et ajustements de stock à la clôture.
- *  - Retours : réception par le magasin, avoir créé séparément par le bureau.
+ *  - Retours : réception par le magasin, avoir créé séparément, par un autre employé.
  */
 
 frappe.pages["stock-entrepots"].on_page_load = function (wrapper) {
@@ -1432,6 +1432,7 @@ class StockEntrepots {
     this.$r.find('[data-onglet="retours"]').show();
     this.modeRetour = this.ctx.bureau ? "suivi" : "nouveau";
     const r = this.$r.find("#se-retours");
+    if (!this.ctx.recevoir) r.find(".se-sous-onglets").remove();   // l'avoir sans la réception : le suivi seul
     r.on("click", "[data-mode]", (e) => {
       this.modeRetour = e.currentTarget.dataset.mode;
       this.ouvrirRetours();
@@ -1549,7 +1550,7 @@ class StockEntrepots {
     }
     const args = { bl: b.name, version: b.version, lignes, entrepot, note };
     frappe.confirm(`<b>${se_esc(b.client)}</b> · ${se_esc(b.name)}<br><br>${detail.join("<br>")}
-      ${note ? "<br>" + se_esc(note) : ""}<br><br>Un BL de retour sera validé. Le bureau traitera l’avoir séparément.`,
+      ${note ? "<br>" + se_esc(note) : ""}<br><br>Un BL de retour sera validé. L’avoir se fait ensuite, dans le suivi.`,
       async () => {
         if (this.validationRetour) return;
         this.validationRetour = true;
@@ -1604,7 +1605,9 @@ class StockEntrepots {
     const aFaire = r.etat === "Avoir à faire";
     const etat = r.etat === "Facturée" ? "Facturée : facture à corriger"
       : aFaire ? `Avoir à faire · ${se_montant(r.propose)}` : r.etat;
-    const journal = (a) => `${se_lien("Journal Entry", a.journal_entry)} · ${se_montant(a.montant)}`;
+    // L'écriture ne s'ouvre qu'avec un droit comptable : sinon son numéro, sans lien vers un refus.
+    const ecriture = (nom) => (frappe.model.can_read("Journal Entry") ? se_lien("Journal Entry", nom) : se_esc(nom));
+    const journal = (a) => `${ecriture(a.journal_entry)} · ${se_montant(a.montant)}`;
     return `<div class="se-card ${aFaire ? "se-r-action" : ""}">
       <b>${se_esc(r.client)}</b> · ${se_esc(frappe.datetime.str_to_user(r.date))}
       <div class="se-info">${se_lien("Delivery Note", r.name)}${r.commande ? " · " + se_lien("Sales Order", r.commande) : ""}</div>

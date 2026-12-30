@@ -211,15 +211,26 @@ class TestProposition(unittest.TestCase):
         def refuser(message, exc):
             raise exc(message)
 
-        with patch.object(frappe, "get_roles", return_value=["Responsable magasin", "System Manager"]), \
+        with patch.object(frappe, "get_roles", return_value=["Responsable magasin", "Magasinier principal"]), \
                 patch.object(frappe, "throw", refuser), patch.object(avoir_client, "_", str), \
                 patch.object(frappe, "get_doc") as lire:
             for bl in ("R1", None):
                 with self.assertRaises(frappe.PermissionError):
                     unwrap(avoir_client.create_avoir_from_sales_order)(SO, 20, bl_retour=bl)
             lire.assert_not_called()
-        with patch.object(frappe, "get_roles", return_value=["Accounts Manager"]):
-            self.assertTrue(avoir_client.peut_creer_avoir())
+
+    def test_tout_employe_sauf_le_magasinier_et_les_techniciens(self):
+        for roles, fiche, attendu in [
+                (["Responsable magasin", "Sales Manager"], "E", True),                  # Jamel, Sadok
+                (["Sales Manager"], "E", True),                                         # Salma, sans le stock
+                (["Magasinier principal", "Responsable magasin"], "E", False),          # Hedi
+                (["Technicien"], "E", False), (["Sous-traitant"], "E", False), (["Partenaire"], "E", False),
+                (["Accounts Manager", "Magasinier principal", "Partenaire"], None, True),  # la direction
+                (["Sales Manager"], None, False)]:                                      # parti, ou sans fiche
+            with patch.object(frappe, "get_roles", return_value=roles), \
+                    patch.object(frappe, "session", frappe._dict(user="u"), create=True), \
+                    patch.object(frappe, "db", Mock(exists=Mock(return_value=fiche))):
+                self.assertEqual(avoir_client.peut_creer_avoir(), attendu, roles)
 
     def test_bureau_cree_un_avoir_sans_reference_comptable_sur_la_bonne_part(self):
         commande = self.commandes[SO]

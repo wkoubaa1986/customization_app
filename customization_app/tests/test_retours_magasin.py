@@ -80,7 +80,8 @@ class TestStock(unittest.TestCase):
     def test_sous_traitant_meme_responsable_et_simple_lecteur(self):
         for responsable, prestataire in ((False, None), (True, "employé")):
             with patch.object(M.S, "est_responsable", return_value=responsable), \
-                    patch.object(M, "sous_traitant_courant", return_value=prestataire):
+                    patch.object(M, "sous_traitant_courant", return_value=prestataire), \
+                    patch.object(M.avoir_client, "peut_creer_avoir", return_value=False):
                 for methode, args in [(M.rechercher, ("BL",)), (M.suivi, ()), (M.valider, ("BL", "-", []))]:
                     with self.assertRaises(frappe.PermissionError):
                         unwrap(methode)(*args)
@@ -134,5 +135,6 @@ class TestStock(unittest.TestCase):
             self.assertEqual(unwrap(M.suivi)(compteur=1), {})
             self.assertEqual(unwrap(M.suivi)(), {"retours": liste[1:]})
             bureau.return_value = True
+            M._responsable.side_effect = AssertionError      # l'avoir ne demande pas le droit sur le stock
             self.assertEqual(unwrap(M.suivi)(compteur=1), {"a_faire": 1})
             self.assertEqual(unwrap(M.suivi)(historique=1)["retours"], liste[::-1])

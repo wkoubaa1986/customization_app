@@ -18,7 +18,7 @@ const contexte = {
   __: (t, args) => t.replace(/\{(\d+)\}/g, (_, i) => args[i]),
   format_currency: (v) => Number(v).toFixed(3) + " DT", flt: Number,
   frappe: {
-    pages: { "stock-entrepots": {} },
+    pages: { "stock-entrepots": {} }, model: { can_read: () => false },
     utils: { get_form_link: (_, nom) => "/app/" + nom, escape_html: (v) => String(v).replaceAll("<", "&lt;") },
     datetime: { str_to_user: String, get_today: () => "2026-12-30" },
     ui: { form: { on() {} }, Dialog: class {
@@ -85,6 +85,9 @@ async function verifier() {
   assert.match(carte, /30,000 DT/);
   assert.match(carte, /Dette à diminuer de.*50,000 DT/);
   assert.match(carte, /data-avoir=/);
+  assert.match(carte, /Avoir · J · 20,000 DT/);          // sans droit comptable : le numéro, pas le lien
+  contexte.frappe.model.can_read = () => true;
+  assert.match(page.carteRetour(retour, 0), /href="\/app\/J"/);
   for (const etat of ["Facturée", "Avoir fait", "Rien à rendre", "Dette à diminuer", "Avant le suivi"]) {
     assert.doesNotMatch(page.carteRetour({ ...retour, etat }, 0), /data-avoir=/);
   }

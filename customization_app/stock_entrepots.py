@@ -15,7 +15,8 @@ Onglets :
 - Remise à zéro (responsable magasin) : un entrepôt actif autre que le Magasin (réglage « Config Stock
   Entrepot ») est ramené à zéro par transferts avec le Magasin — les quantités négatives sont apportées
   depuis le Magasin, les positives y retournent. L'écart d'inventaire ne vit plus que sur le Magasin.
-- Retours (responsable magasin) : le BL rentre les articles, le bureau traite l'avoir séparément.
+- Retours : le responsable magasin rentre les articles par un BL ; l'avoir se fait à part, par un employé
+  autre que le magasinier et les techniciens (« Suivi des retours » seul pour qui ne reçoit pas le stock).
 
 Responsable magasin = rôle « Responsable magasin » (ou System Manager).
 """
@@ -194,9 +195,9 @@ def get_context():
         actifs = {w["name"] for w in liste}
         mien = impose if impose in actifs else None
         t = None
-    retours = acces_retours()
+    recevoir, bureau = acces_retours(), peut_creer_avoir()
     return {"entrepots": liste, "mien": mien, "employe": emp.employee_name if emp else None,
-            "retours": retours, "bureau": retours and peut_creer_avoir(),
+            "retours": recevoir or bureau, "recevoir": recevoir, "bureau": bureau,
             "employe_id": emp.name if emp else None,
             "categories": {w["name"]: categorie(w["name"]) for w in liste},
             "trajets": [[de, vers, double] for (de, vers), double in t.items()] if t is not None else None,

@@ -41,11 +41,21 @@ DEFAULT_DEBIT_ACCOUNT = "Compte temporaire - compte  d'overture - A&S"
 
 MODE_AVOIR = "Avoir client"
 MODE_DETTE = "Dette non payée"
-ROLES_CREATION_AVOIR = {"Accounts Manager"}
+# Qui crée un avoir (décision de Wassim, 31/12/2026) : tout employé, SAUF le magasinier, qui reçoit la
+# marchandise, et ceux qui interviennent chez le client. Le partenaire a une fiche Employé sans en être un.
+# « Responsable magasin » n'exclut personne : Jamel et Sadok le portent aussi.
+ROLES_SANS_AVOIR = {"Magasinier principal", "Technicien", "Sous-traitant", "Partenaire"}
+# La direction porte aussi certains de ces rôles.
+ROLE_DIRECTION = "Accounts Manager"
 
 
 def peut_creer_avoir():
-    return bool(ROLES_CREATION_AVOIR.intersection(frappe.get_roles()))
+    roles = set(frappe.get_roles())
+    if ROLE_DIRECTION in roles:
+        return True
+    if roles & ROLES_SANS_AVOIR:
+        return False
+    return bool(frappe.db.exists("Employee", {"user_id": frappe.session.user, "status": "Active"}))
 
 # ── L'avoir né d'une retenue à la source (17/11/2026).
 # Un client règle le TTC entier (traite, chèque, espèces) PUIS déclare une retenue de 1 % : la
@@ -136,7 +146,8 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
     alors lié, et ne peut pas dépasser ce que ce retour vaut encore. Sans lui : comme avant.
     """
     if not peut_creer_avoir():
-        frappe.throw(_("Seul le bureau peut créer un avoir."), frappe.PermissionError)
+        frappe.throw(_("Le magasinier et les techniciens ne créent pas d’avoir. Demandez à un autre employé."),
+                     frappe.PermissionError)
 
     so = _commande(sales_order, "read")
     if so.docstatus != 1:

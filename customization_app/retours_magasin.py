@@ -1,4 +1,5 @@
-"""Stock par entrepôt · le responsable reçoit la marchandise. Seul le bureau crée l'avoir.
+"""Stock par entrepôt · le responsable reçoit la marchandise. L'avoir est un autre geste, avec un autre
+droit (`avoir_client.peut_creer_avoir`) : le magasinier ne le fait pas, un employé sans le stock le peut.
 
 La recherche et la validation relisent les mêmes BL. La seconde lecture, sous verrou, refait
 le calcul des quantités et des destinations et vérifie que le récapitulatif est encore valable.
@@ -27,8 +28,9 @@ def _responsable():
 @frappe.whitelist()
 def suivi(historique=0, compteur=0):
     """Le badge couvre tous les avoirs à faire, même hors de la période affichée."""
-    _responsable()
     bureau = avoir_client.peut_creer_avoir()
+    if not bureau:
+        _responsable()
     if cint(compteur) and not bureau:
         return {}
     liste, _paye = avoir_retour.lire_retours(S._societe())
