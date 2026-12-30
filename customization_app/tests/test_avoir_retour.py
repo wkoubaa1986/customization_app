@@ -91,16 +91,18 @@ class TestProposition(unittest.TestCase):
             CREATE TABLE `tabSales Invoice Item` (parent, sales_order);
             INSERT INTO `tabSales Invoice` VALUES ('F1',2,0), ('F2',1,0);
             INSERT INTO `tabSales Invoice Item` VALUES ('F1','A'), ('F2','B');
-            CREATE TABLE `tabPayment Entry` (name, party, company, party_type, payment_type, docstatus, mode_of_payment);
+            CREATE TABLE `tabPayment Entry` (name, party, company, party_type, payment_type, docstatus, mode_of_payment, paid_to);
             INSERT INTO `tabPayment Entry` VALUES
-                ('P','X','S','Customer','Receive',1,'Espèces'),
-                ('D','X','S','Customer','Receive',1,'Dette non payée'),
-                ('L','X','S','Customer','Receive',1,'Perte de paiement'),
-                ('N','X','S','Customer','Receive',2,'Carte');
+                ('P','X','S','Customer','Receive',1,'Espèces','Espèces - A&S'),
+                ('D','X','S','Customer','Receive',1,'Dette non payée','Dettes - A&S'),
+                ('T','X','S','Customer','Receive',1,'Dette non payée','Livraison Aramex - A&S'),
+                ('V','X','S','Customer','Receive',1,'Dette non payée','Perte de non paiement - A&S'),
+                ('L','X','S','Customer','Receive',1,'Perte de paiement','Perte de non paiement - A&S'),
+                ('N','X','S','Customer','Receive',2,'Carte','Banque');
             CREATE TABLE `tabPayment Entry Reference` (parent, reference_doctype, reference_name, allocated_amount);
             INSERT INTO `tabPayment Entry Reference` VALUES
                 ('P','Sales Order','A',400), ('P','Sales Order','B',70), ('D','Sales Order','A',30),
-                ('L','Sales Order','A',20), ('N','Sales Order','A',60);
+                ('L','Sales Order','A',20), ('N','Sales Order','A',60), ('T','Sales Order','B',11), ('V','Sales Order','B',7);
             CREATE TABLE `tabJournal Entry` (name, company, mode_of_payment, docstatus);
             INSERT INTO `tabJournal Entry` VALUES ('J','S','Avoir client',1), ('K','S','Avoir client',0);
             CREATE TABLE `tabJournal Entry Account` (parent, party, party_type, reference_type, reference_name,
@@ -117,20 +119,28 @@ class TestProposition(unittest.TestCase):
             commandes = A._commandes({"A", "B"})
         self.assertEqual((commandes["A"].recu, commandes["A"].facturee), (450, False))
         self.assertEqual((commandes["B"].recu, commandes["B"].facturee), (70, True))
+        self.assertEqual((commandes["A"].dette, commandes["A"].aramex), (30, 0))
+        self.assertEqual((commandes["B"].dette, commandes["B"].aramex), (0, 11))
 
     def test_quatre_reglements(self):
-        for recu, avoir, dette in [(500, 100, 0), (450, 50, 50), (200, 0, 100), (0, 0, 0)]:
-            with self.subTest(recu=recu):
-                self.assertEqual(reste_et_proposition(100, 101, 0, ttc=500, recu=recu, cumul_rendu=100),
+        # reçu, dette du client → avoir, dette à diminuer. Le dernier : ni payé ni dû (colis refusé).
+        for recu, due, avoir, dette in [(500, 0, 100, 0), (450, 50, 50, 50), (200, 300, 0, 100), (0, 500, 0, 100),
+                                        (0, 0, 0, 0)]:
+            with self.subTest(recu=recu, due=due):
+                self.assertEqual(reste_et_proposition(100, 101, 0, ttc=500, recu=recu, cumul_rendu=100, dette=due),
                                  dict(reste=101, propose=avoir, dette=dette))
+
+    def test_la_dette_corrigee_par_le_bureau_n_est_plus_a_diminuer(self):
+        for recu, due in [(450, 0), (200, 200), (0, 400)]:
+            self.assertEqual(reste_et_proposition(100, 101, 0, ttc=500, recu=recu, cumul_rendu=100, dette=due)["dette"], 0)
 
     def test_un_avoir_partiel_ne_change_pas_la_dette(self):
         for recu, deja, avoir, dette in [(450, 20, 30, 50), (450, 50, 0, 50), (500, 101, 0, 0)]:
-            self.assertEqual(reste_et_proposition(100, 101, deja, ttc=500, recu=recu, cumul_rendu=100),
+            self.assertEqual(reste_et_proposition(100, 101, deja, ttc=500, recu=recu, cumul_rendu=100, dette=500 - recu),
                              dict(reste=101 - deja, propose=avoir, dette=dette))
 
     def setUp(self):
-        self.commandes = {n: frappe._dict(name=n, customer="C", recu=350, grand_total=500)
+        self.commandes = {n: frappe._dict(name=n, customer="C", recu=350, dette=150, grand_total=500)
                           for n in (SO, "B")}
         self.bls = [frappe._dict(name=n, return_against="BL" + n, customer="C",
                                  posting_date=A.RAPPEL_DEPUIS, total=-100, grand_total=-101)
@@ -180,7 +190,16 @@ class TestProposition(unittest.TestCase):
         r = self.bilan()[1]
         self.assertEqual((r["etat"], r["propose"], r["dette"]), ("Facturée", 0, 0))
         self.assertIn("facturée", erreur_avoir(r, 10))
-        self.commandes[SO].update(facturee=False, recu=0)
+        self.lies["R2", "C"] = [dict(commande=SO, montant=50)]
+        self.assertEqual(self.bilan()[1]["etat"], "Avoir fait")   # facturée après l'avoir
+        self.lies.clear()
+        self.commandes[SO].update(facturee=False, recu=0, dette=500)
+        self.assertEqual([(r["etat"], r["dette"], r["raison"]) for r in self.bilan()], [("Dette à diminuer", 100, "")] * 2)
+        self.commandes[SO].dette = 300
+        self.assertEqual({(r["etat"], r["raison"]) for r in self.bilan()}, {("Rien à rendre", "Dette déjà diminuée")})
+        self.commandes[SO].update(dette=0, aramex=500)
+        self.assertEqual(self.bilan()[1]["raison"], "Paiement attendu d’Aramex")
+        self.commandes[SO].aramex = 0
         self.assertEqual(self.bilan()[1]["raison"], "Commande non payée")
         self.commandes[SO].custom_retour_colis = 1
         self.assertEqual(self.bilan()[1]["raison"], "Colis refusé")

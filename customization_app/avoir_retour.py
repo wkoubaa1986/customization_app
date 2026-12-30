@@ -42,6 +42,7 @@ from frappe.utils import flt
 CHAMP = "custom_bl_retour"
 PREFIXE_COMMANDE = "Avoir de retour · commande "
 TOLERANCE = 0.0005
+COMPTE_PERTE = "Perte de non paiement - A&S"
 # Le rappel sur la commande (« retour sans avoir ») ne remonte pas avant le module : les retours
 # d'avant ont été soldés à la main, sans lien, et un rappel inviterait à créer l'avoir deux fois.
 RAPPEL_DEPUIS = "2026-12-29"
@@ -80,12 +81,16 @@ def valeur_du_retour(lignes, sales_order, total, grand_total, commandes_origine=
     return {"rendu": rendu, "plafond": _millimes(rendu + supplement) if rendu > 0 else 0.0}
 
 
-def reste_et_proposition(rendu, plafond, deja, *, ttc=None, recu=0, cumul_rendu=None):
+def reste_et_proposition(rendu, plafond, deja, *, ttc=None, recu=0, cumul_rendu=None, dette=0):
     """Plafond restant et part payée de ce retour. Le cumul va jusqu'à lui, dans l'ordre des BL.
 
     Ainsi, sur deux retours de 100 avec 150 impayés, le premier réduit la dette de 100 et le
     second de 50. Seul le second propose 50 d'avoir. Un avoir partiel ne recrée pas de dette.
     Sans contexte de commande, conserver le calcul de la valeur résiduelle des articles.
+
+    `dette` : ce que le client doit encore sur la commande (« Dette non payée »). « À diminuer » est
+    ce qui dépasse le TTC conservé : une vente entièrement à crédit en a donc une aussi, et elle
+    disparaît d'elle-même quand le bureau a corrigé la dette.
     """
     resultat = {"reste": _millimes(max(plafond - deja, 0.0))}
     part = rendu
@@ -93,7 +98,13 @@ def reste_et_proposition(rendu, plafond, deja, *, ttc=None, recu=0, cumul_rendu=
         if cumul_rendu is None:
             cumul_rendu = rendu
         part = _millimes(min(rendu, max(0, recu - (ttc - cumul_rendu)))) if recu > 0 else 0
-        resultat["dette"] = _millimes(max(0, rendu - max(part, deja))) if recu > 0 else 0.0
+
+        def en_trop(cumul):
+            conserve = ttc - cumul
+            return max(0, recu + dette - conserve) - max(0, recu - conserve)
+
+        de_ce_retour = en_trop(cumul_rendu) - en_trop(cumul_rendu - rendu)
+        resultat["dette"] = _millimes(max(0, min(de_ce_retour, rendu - max(part, deja))))
     resultat["propose"] = _millimes(max(0, part - deja))
     return resultat
 
@@ -192,7 +203,10 @@ def _avoirs_libres(clients):
 def _commandes(noms, verrou=False):
     """Uniquement les sommes affectées à la commande. Une avance peut couvrir plusieurs ventes.
     Une utilisation d'avoir est un crédit référencé, distinct de l'avoir créé (sans référence).
+    « Dette non payée » : `dette` si le client la doit, `aramex` si l'argent est attendu du transporteur
+    (le règlement devient un virement, donc du reçu, quand Aramex verse). Une perte n'est ni l'un ni l'autre.
     """
+    from customization_app.livraison_aramex import COMPTE_ARAMEX
     if not noms:
         return {}
     params = (tuple(noms),)
@@ -222,8 +236,23 @@ def _commandes(noms, verrou=False):
         GROUP BY a.reference_name
     """, params * 2, as_dict=True):
         recus[r.commande] += flt(r.montant)
+    dus = defaultdict(float)
+    for d in frappe.db.sql("""
+        SELECT ref.reference_name AS commande, pe.paid_to AS compte, SUM(ref.allocated_amount) AS montant
+        FROM `tabPayment Entry Reference` ref
+        JOIN `tabPayment Entry` pe ON pe.name=ref.parent
+        JOIN `tabSales Order` so ON so.name=ref.reference_name AND so.customer=pe.party AND so.company=pe.company
+        WHERE ref.reference_doctype='Sales Order' AND ref.reference_name IN %s
+          AND pe.docstatus=1 AND pe.payment_type='Receive' AND pe.party_type='Customer'
+          AND pe.mode_of_payment='Dette non payée'
+        GROUP BY ref.reference_name, pe.paid_to
+    """, params, as_dict=True):
+        if d.compte != COMPTE_PERTE:
+            dus[d.commande, d.compte == COMPTE_ARAMEX] += flt(d.montant)
     for c in commandes.values():
         c.recu = _millimes(recus[c.name])
+        c.dette = _millimes(dus[c.name, False])
+        c.aramex = _millimes(dus[c.name, True])
         c.facturee = bool(c.facture or flt(c.per_billed) > 0)
     return commandes
 
@@ -232,7 +261,8 @@ def _etat(r):
     if r["date"] < RAPPEL_DEPUIS and not r["avoirs"]:
         return "Avant le suivi"
     if r["facturee"]:
-        return "Facturée"
+        # La facturation du mois passe souvent APRÈS l'avoir : il est fait, il n'y a rien à corriger.
+        return "Avoir fait" if r["avoirs"] else "Facturée"
     if r["propose"] > 0:
         return "Avoir à faire"
     if r["avoirs"]:
@@ -255,22 +285,27 @@ def _bilan(b, lignes, origines, commande, cumul, lies, libres):
     avoirs = [a for a in lies if not a["commande"] or a["commande"] == nom]
     deja = _millimes(sum(a["montant"] for a in avoirs))
     recu = commande.recu if commande else 0
+    dette = flt(commande.get("dette")) if commande else 0
     facturee = bool(commande and commande.facturee)
     raison = ""
     if b.custom_echange_de or not rendu:
         raison = "Reprise d’échange" if b.custom_echange_de else "Articles sans valeur"
     elif not commande:
         raison = "Sans commande unique"
-    elif not facturee and not recu:
-        raison = "Colis refusé" if commande.custom_retour_colis else "Commande non payée"
+    elif not facturee and not recu and not dette:
+        raison = ("Colis refusé" if commande.custom_retour_colis
+                  else "Paiement attendu d’Aramex" if flt(commande.get("aramex")) else "Commande non payée")
     date = str(b.posting_date)
     r = dict(name=b.name, date=date, bl_rendu=b.return_against, client=b.customer_name or b.customer,
              commande=nom, rendu=rendu, plafond=plafond, deja=deja, paye=recu, facturee=facturee,
              articles=resume_articles(lignes_part, maximum=len(lignes_part)), avoirs=avoirs, raison=raison,
              libres=[] if avoirs else [a for a in libres if a["date"] >= date])
     r.update(reste_et_proposition(rendu, plafond, deja, ttc=flt(commande.grand_total) if commande else 0,
-                                  recu=0 if facturee or raison else recu, cumul_rendu=cumul + rendu))
+                                  recu=0 if facturee or raison else recu, cumul_rendu=cumul + rendu,
+                                  dette=0 if facturee or raison else dette))
     r["etat"] = _etat(r)
+    if r["etat"] == "Rien à rendre" and not raison and dette:
+        r["raison"] = "Dette déjà diminuée"
     if r["etat"] == "Avant le suivi":
         r["propose"] = r["dette"] = 0.0
     return r
