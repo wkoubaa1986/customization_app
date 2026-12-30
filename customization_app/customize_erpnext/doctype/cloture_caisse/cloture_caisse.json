@@ -26,6 +26,8 @@
   "total_cheques",
   "total_traites",
   "total_autres_modes",
+  "total_cartes",
+  "detail_cartes",
   "section_rapprochement",
   "cheques_avant",
   "cheques_recus",
@@ -221,6 +223,23 @@
    "label": "Autres modes du jour",
    "precision": "3",
    "read_only": 1
+  },
+  {
+   "fieldname": "total_cartes",
+   "fieldtype": "Currency",
+   "label": "Dont cartes du jour",
+   "depends_on": "eval:doc.detail_cartes",
+   "precision": "3",
+   "read_only": 1,
+   "no_copy": 1
+  },
+  {
+   "fieldname": "detail_cartes",
+   "fieldtype": "Long Text",
+   "label": "Tickets de carte au comptage",
+   "hidden": 1,
+   "read_only": 1,
+   "no_copy": 1
   },
   {
    "description": "Rapprochement figé de la caisse globale : portefeuille chèques/traites (avant + reçus − remis = après) et encours des dettes.",
@@ -559,7 +578,7 @@
  ],
  "index_web_pages_for_search": 0,
  "links": [],
- "modified": "2026-11-27 21:00:00.000000",
+ "modified": "2026-12-30 16:25:00.000000",
  "modified_by": "Administrator",
  "module": "Customize erpnext",
  "name": "Cloture Caisse",

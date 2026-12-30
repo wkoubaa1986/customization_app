@@ -8,7 +8,7 @@ du JSON structuré, rendu par une Page Desk (customize_erpnext/page/rapport_cais
 import re
 
 import frappe
-from frappe.utils import flt, getdate
+from frappe.utils import cint, flt, getdate
 
 from customization_app.caisse_depenses import (
     COMPTE_DECOUVERT, MODE_PAIEMENT_TRAITE, MODE_TRAITE,
@@ -18,6 +18,7 @@ from customization_app.caisse_depenses import TYPE_REGLEMENT as TYPE_REGLEMENT_F
 from customization_app.caisse_paiements import MODES_NON_ENCAISSES, a_compter, total_encaisse
 
 COMPANY = "AquaWorld & Servicing"
+MODE_CARTE = "Carte de crédit"
 
 # Hors caisse (décision utilisateur 19/08) — exclus par IDENTIFIANTS, jamais par nom
 # (Economiq a deux fiches aux orthographes différentes) :
@@ -123,7 +124,8 @@ def _personnel():
     """Même périmètre pour le rapport, le sélecteur et le résumé de la session."""
     exclus_u, exclus_e = _exclusions()
     employees = [e for e in frappe.db.sql(
-        """SELECT e.name AS employee_id, e.employee_name, e.user_id AS user_email, e.status, e.relieving_date
+        """SELECT e.name AS employee_id, e.employee_name, e.user_id AS user_email, e.status, e.relieving_date,
+                  e.custom_sous_traitant, e.custom_ecran_simplifie
            FROM `tabEmployee` e WHERE e.company = %s""", COMPANY, as_dict=True)
         if e.employee_id not in exclus_e and (e.user_email or "") not in exclus_u]
     users = [u for u in frappe.get_all(
@@ -479,6 +481,48 @@ def ne_de_la_validation(cree_le, valide_le, delai=DELAI_VALIDATION_S) -> bool:
     if not cree_le or not valide_le:
         return False
     return abs((cree_le - valide_le).total_seconds()) < delai
+
+
+def _numero_ticket(reference):
+    """Les dettes portent « Ticket TPE … », les ventes ajoutent un tiret même sans banque."""
+    ref = (reference or "").strip()
+    if ref.startswith("Ticket TPE "):
+        return ref.removeprefix("Ticket TPE ").split(" - ", 1)[0].strip()
+    return re.sub(r"^(\d{6})-$", r"\1", ref)
+
+
+def _cartes_saisies(d1, d2, employees, users, roles, garder):
+    """Un ticket par encaissement, même sans vente dans la période, hors du circuit des remises.
+
+    La date de la visite peut décaler la commande au lendemain (08594). Lire directement la pièce,
+    sans jointure aux factures ni aux commandes, couvre aussi les dettes et les paiements ventilés.
+    """
+    from customization_app.avoir_client import COMPTES_PARTENAIRE
+    from customization_app.caisse_garde import caisses_des_auteurs
+
+    bureau = {e.employee_id: e.employee_name for e in employees
+              if not e.custom_sous_traitant and not e.custom_ecran_simplifie}
+    fiches = [frappe._dict(name=e.employee_id, user_id=e.user_email, status=e.status) for e in employees]
+    auteurs = caisses_des_auteurs(fiches, bureau, users, roles)
+    if garder:
+        auteurs = {u: nom for u, nom in auteurs.items() if garder(nom)}
+    if not auteurs:
+        return None
+
+    paiements = frappe.get_all(
+        "Payment Entry",
+        filters={"company": COMPANY, "docstatus": 1, "payment_type": "Receive", "party_type": "Customer",
+                 "mode_of_payment": MODE_CARTE, "owner": ["in", list(auteurs)],
+                 "creation": ["between", [getdate(d1), getdate(d2)]]},
+        fields=["name", "owner", "creation", "party", "party_name", "reference_no",
+                "paid_amount", "paid_to", "custom_exclu_caisse"],
+        order_by="creation, name")
+    # Même règle que _links pour les anciennes pièces dont le drapeau d’exclusion est NULL.
+    return [{"name": p.name, "caisse": auteurs[p.owner], "date": str(p.creation)[:10],
+             "client": p.party_name or p.party or "", "ticket": _numero_ticket(p.reference_no),
+             "montant": flt(p.paid_amount, 3)}
+            for p in paiements if p.owner in auteurs and not cint(p.custom_exclu_caisse)
+            and p.paid_to not in COMPTES_PARTENAIRE]
 
 
 def _paiements_anciennes_commandes(d1, d2, exclude_names):
@@ -1070,7 +1114,8 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True, sans_detail_ven
     # porté par une fiche Employé n'entre pas une seconde fois.
     # 26/11/2026 : sans les comptes techniques (assistants du MCP), ni les employés partis avant la période affichée ;
     # la caisse en cours de consultation reste toujours dans la liste.
-    noms_disponibles = noms_du_selecteur(employees, users, _avec_role_caisse(users), start_date)
+    roles = _avec_role_caisse(users)
+    noms_disponibles = noms_du_selecteur(employees, users, roles, start_date)
     tous_noms = set(noms_du_selecteur(employees, users, {u.name for u in users}))
     for nom in ({employe} if employe and employe != "—" else set()) | choix_multiple:
         if nom not in noms_disponibles and nom in tous_noms:
@@ -1212,6 +1257,8 @@ def _rapport(d1, d2, employe=None, employes=None, *, figer=True, sans_detail_ven
         "employes_choisis": sorted(choix_multiple) if choix_multiple else ([employe] if employe and employe != "—" else []),
         "restreint": restreint,
         "comptages": comptages,
+        # Information bancaire indépendante des prises figées et de l’activité à collecter.
+        "cartes": None if sans_detail_ventes else _cartes_saisies(start_date, end_date, employees, users, roles, garder),
         "anciens": anciens,
         "depenses": {"lignes": depenses,
                      "total": flt(sum(l["montant"] for l in depenses)),

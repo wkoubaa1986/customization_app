@@ -688,7 +688,24 @@ class RapportCaisseJournaliere {
   _render_employees() {
     const $c = $("#rcj-employees").empty();
     const emps = this._data.employees || [];
-    if (!emps.length) {
+    // Une dette ou une visite décalée peut n’avoir aucune vente chez la personne qui a passé la carte.
+    // Les pièces déjà visibles dans sa caisse restent sur leur ligne habituelle.
+    const horsCommandes = new Map((this._data.cartes || []).map(p => [p.name, p]));
+    const deja = (p, caisse) => {
+      if (horsCommandes.get(p.name)?.caisse === caisse) horsCommandes.delete(p.name);
+    };
+    for (const e of emps) {
+      for (const o of e.orders || []) {
+        for (const p of [...(o.payments || []), ...(o.paiements_ailleurs || [])]) deja(p, e.employe);
+      }
+    }
+    for (const p of this._data.anciens?.paiements || []) deja(p, p.saisi_par);
+    if (horsCommandes.size) {
+      $c.append(`<div class="rcj-recap" style="padding:10px;margin-bottom:12px">
+        <b>${__("Cartes hors des commandes de cette caisse")}</b>
+        ${rcj_html_tickets([...horsCommandes.values()], rcj_dt, true)}</div>`);
+    }
+    if (!emps.length && !horsCommandes.size) {
       $c.html('<div class="rcj-muted" style="padding:20px; text-align:center;">Aucune donnée pour cette période.</div>');
       return;
     }
@@ -726,6 +743,7 @@ class RapportCaisseJournaliere {
 
   _destination_paiement(p) {
     const sous = p.compte_sous || {};
+    if (sous.banque && p.mode === "Carte de crédit" && this._data?.cartes) return __("déjà en banque, rien dans le tiroir");
     if (sous.banque) return __("en banque, hors caisse");
     if (!sous.caisse) return __("hors caisse");
     const compte = __("compté chez {0}", [frappe.utils.escape_html(sous.caisse)]);
@@ -4804,6 +4822,38 @@ function rcj_aller_caisse(rapport, caisse, date, ensuite) {
   return Promise.resolve(rapport && rapport._fetch ? rapport._fetch() : null).then(() => { if (ensuite) ensuite(); });
 }
 
+function rcj_html_tickets(cartes, fmt, avecCaisse) {
+  const esc = frappe.utils.escape_html;
+  return `<div class="text-muted" style="font-size:12px;margin:4px 0">${__("Déjà en banque, rien dans le tiroir.")}</div>`
+    + cartes.map(p => `<div style="border-top:1px solid #dfe4ea;padding:6px 0;word-break:break-word;overflow-wrap:anywhere">
+      ${avecCaisse ? `<div class="text-muted">${esc(p.caisse)} · ${frappe.datetime.str_to_user(p.date)}</div>` : ""}
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px">
+        <b style="min-width:0">${esc(p.client || "—")}</b> <b style="white-space:nowrap">${fmt(p.montant)}</b>
+      </div>
+      <span>${__("Ticket n° {0}", [esc(p.ticket || "—")])}</span> ·
+      <a target="_blank" rel="noopener" href="/app/payment-entry/${encodeURIComponent(p.name)}">${esc(p.name)}</a>
+    </div>`).join("");
+}
+
+function rcj_html_modes_cloture(e, fmt) {
+  const ligne = (libelle, montant) => `<tr><td class="text-muted">${libelle}</td>
+    <td class="text-muted" style="text-align:right">${fmt(montant)}</td></tr>`;
+  if (e.total_cartes == null) {
+    return `<tr><td class="text-muted">${__("Chèques du jour")} · ${__("Traites du jour")} · ${__("Autres modes")}</td>
+      <td style="text-align:right" class="text-muted">${fmt(e.total_cheques)} · ${fmt(e.total_traites || 0)} · ${fmt(e.total_autres_modes)}</td></tr>`;
+  }
+  const cartes = e.cartes || [];
+  const autres = Math.round(((e.total_autres_modes || 0) - e.total_cartes) * 1000) / 1000;
+  const nombre = cartes.length === 1 ? __("1 ticket") : __("{0} tickets", [cartes.length]);
+  const titre = `<b>${__("Cartes du jour")}</b> · ${nombre} · <b style="white-space:nowrap">${fmt(e.total_cartes)}</b>`;
+  const detail = cartes.length
+    ? `<details><summary style="cursor:pointer">${titre}</summary>${rcj_html_tickets(cartes, fmt, e.caisse === "Tous les employés")}</details>`
+    : titre;
+  return ligne(__("Chèques du jour"), e.total_cheques) + ligne(__("Traites du jour"), e.total_traites || 0)
+    + `<tr><td colspan="2" class="rcj-cartes-jour" style="background:#f3f4ff;color:#2b2f77">${detail}</td></tr>`
+    + ligne(__("Autres modes"), autres);
+}
+
 function rcj_cloture(rapport, opts) {
   const API = "customization_app.caisse_cloture";
   opts = opts || {};   // { rouvrir: <nom du brouillon> } : réouverture du comptage de l'employé
@@ -5135,9 +5185,7 @@ function rcj_cloture(rapport, opts) {
           <tr><td>${__("Fond de caisse conservé (compté − remis)")}</td>
               <td style="text-align:right;font-weight:700"><span class="rcj-clo-fond">${fmt(0)}</span></td></tr>` : ""}
           ${e.mode_validation === "double" ? rcj_html_pieces_attendues(e.pieces_attendues, fmt) : ""}
-          <tr><td class="text-muted">${__("Chèques du jour")} · ${__("Traites du jour")} · ${__("Autres modes")}</td>
-              <td style="text-align:right" class="text-muted">${fmt(e.total_cheques)} · ${fmt(e.total_traites || 0)} · ${
-                fmt(e.total_autres_modes)}</td></tr>
+          ${rcj_html_modes_cloture(e, fmt)}
         </table>${e.date_depart && d1 >= e.date_depart && e.solde_ouverture === 0
           ? `<div class="text-muted" style="font-size:11px;margin:-4px 0 8px">${__("Caisses remises à zéro depuis le {0} (Config Caisse).",
               [frappe.datetime.str_to_user(e.date_depart)])}</div>` : ""}${rcj_html_rapprochement(e.rapprochement, fmt)}` + "</div>");

@@ -21,6 +21,7 @@ récapitulatif (état, modes, dépenses, détail par employé pour la globale)
 attaché au moment de la validation. Une seule clôture par caisse et par jour.
 """
 
+import json
 import re
 from html import unescape
 
@@ -30,6 +31,7 @@ from frappe.utils import add_days, cint, flt, get_datetime, getdate, now_datetim
 
 from customization_app.rapport_caisse_journaliere import (
     CAISSE_ACCOUNTS_LIKE,
+    MODE_CARTE,
     PEUVENT_VOIR_ECONOMIQ as DIRECTION,
     _exclusions,
     _ma_caisse,
@@ -281,6 +283,14 @@ def _mesures(caisse, date, reprendre=False):
     # Les traites à part (27/11/2026) : elles étaient noyées dans « autres modes » avec les virements et les cartes.
     traites = flt(par_mode.get("Traite bancaire LC"), 3)
     autres = flt(total_encaisse(par_mode) - especes - cheques - traites, 3)
+    # « Autres modes » reste cartes comprises en base. Quelques anciens comptages avaient déjà
+    # pris des cartes, parfois avant une correction de montant. Ne jamais additionner les deux lectures.
+    cartes = data.get("cartes")
+    total_cartes = None
+    if cartes is not None:
+        total_cartes = flt(sum(p["montant"] for p in cartes), 3)
+        if cartes:  # Sans ticket à rapprocher, garder le montant historique des autres modes.
+            autres = flt(autres - flt(par_mode.get(MODE_CARTE)) + total_cartes, 3)
     # APPORTS (26/11/2026) : l'argent entré dans CETTE caisse depuis le coffre (Sabah Espèces) ou une banque, par une
     # écriture de son titulaire — une entrée de la journée, comme un encaissement (argent_liquide.apports). Avant, la
     # clôture l'ignorait : 6 000 DT du coffre le 19/10/2026, la journée est tombée à −3 289 DT.
@@ -292,6 +302,7 @@ def _mesures(caisse, date, reprendre=False):
         "apports": apports,
         "total_cheques": cheques,
         "total_traites": traites,
+        "total_cartes": total_cartes,
         "total_autres_modes": autres,
         "depenses_especes": flt(dep_par_mode.get("Espèces"), 3),
         "debut": str(debut),
@@ -972,6 +983,8 @@ def etat(caisse, date):
         "tiroir": _tiroir_pour_ecran(tiroir),
         "total_cheques": m["total_cheques"],
         "total_traites": m.get("total_traites"),
+        "total_cartes": m.get("total_cartes"),
+        "cartes": m["data"].get("cartes"),
         "total_autres_modes": m["total_autres_modes"],
         # POINTAGE DES PIÈCES (27/11/2026) : ce que ce comptage doit pointer en chèques et en traites — les totaux ne
         # s'affichent qu'APRÈS la saisie ; « main » = tout ce que le collecteur principal a en main.
@@ -1168,6 +1181,13 @@ def valider(caisse, date, especes_comptees=None, note=None, justifications=None,
         **champs_rap,
         **(_champs_tiroir(tiroir) if tiroir else {}),
     }
+    # La collecte peut avoir lieu un autre jour. Figer les tickets avec leur total sans les lier
+    # comme des pièces à remettre. « [] » distingue une journée sans carte d'une ancienne fiche.
+    if (m.get("total_cartes") is not None and frappe.db.has_column("Cloture Caisse", "total_cartes")
+            and frappe.db.has_column("Cloture Caisse", "detail_cartes")):
+        # Un nom de client contenant des chevrons ne doit pas faire traiter le JSON comme du HTML par Frappe.
+        tickets = json.dumps(m["data"]["cartes"], ensure_ascii=False).replace("<", r"\u003c").replace(">", r"\u003e")
+        valeurs.update(total_cartes=m["total_cartes"], detail_cartes=tickets)
     if caisse != CAISSE_GLOBALE:
         from customization_app import caisse_paiements as CP
         paiements = CP.pris_par(m["data"], caisse)
@@ -1643,10 +1663,26 @@ def _html_instantane(doc, data, rap=None):
     if doc.get("echanges"):
         html.append("<h2>Échanges sur la remise</h2><div class='texte'>%s</div>" % esc(sans_emails(doc.echanges)))
 
+    if doc.get("total_cartes") is not None and doc.get("detail_cartes"):
+        cartes = json.loads(doc.detail_cartes)
+        autres = flt(flt(doc.get("total_autres_modes")) - flt(doc.total_cartes), 3)
+        html.append(section(
+            "Cartes du jour · %s ticket%s · %s <span class='droite'>Autres modes · %s</span>" % (
+                len(cartes), "s" if len(cartes) > 1 else "", dt_(doc.total_cartes), dt_(autres)),
+            [("Client", 35), ("N° de ticket", 20), ("Pièce", 26), ("Montant (DT)", 19, 1)],
+            ["<tr style='word-wrap:break-word'><td>%s%s</td><td>%s</td><td>%s</td><td class='n'>%s</td></tr>" % (
+                esc(p["client"]), "<div class='gris petit'>%s</div>" % esc(p["caisse"]) if globale else "",
+                esc(p["ticket"] or "—"), esc(p["name"]), mt(p["montant"])) for p in cartes],
+            vide="Aucun paiement par carte"))
+        if cartes:
+            html.append("<div class='gris'>Déjà en banque, rien dans le tiroir.</div>")
+
     # ── Encaissements du jour par mode : pastilles, 4 par ligne, total en dernier ───────────────────────────────
     cases = ["<div>%s</div><div class='mt'>%s</div>" % (pastille(m), dt_(v))
              for m, v in (recap.get("par_mode") or {}).items() if flt(v)]
-    cases.append("<div class='gris'>Total encaissé</div><div class='mt'>%s</div>" % dt_(total_encaisse(recap.get("par_mode") or {})))
+    libelle_total = "Total en caisse" if doc.get("total_cartes") else "Total encaissé"
+    cases.append("<div class='gris'>%s</div><div class='mt'>%s</div>" % (
+        libelle_total, dt_(total_encaisse(recap.get("par_mode") or {}))))
     rangees = []
     for i in range(0, len(cases), 4):
         bout = cases[i:i + 4]
