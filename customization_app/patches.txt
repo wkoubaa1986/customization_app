@@ -331,3 +331,5 @@ customization_app.patches.caisse_scps_29_12_bis
 customization_app.patches.caisse_al_buhaira_29_12
 # Ma caisse · limiter le parcours du FOR UPDATE à la caisse et au jour de l’encaissement.
 customization_app.patches.index_cloture_caisse_date
+# Congés 2027 et report du reste de 2026 (Hedi Ibidhii : 1,5 jour, tout s'arrête le 31/01/2027) (30/12/2026).
+customization_app.patches.conges_2027
