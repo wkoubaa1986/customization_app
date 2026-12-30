@@ -1490,7 +1490,9 @@ class StockEntrepots {
     return `<div class="se-card"><b>${se_esc(b.client)}</b> · ${se_esc(frappe.datetime.str_to_user(b.date))}
       <div class="se-info">${lien} · ${se_esc(b.commandes.join(", ") || "Sans commande")}</div>
       <details><summary>${b.lignes.length} ligne(s) à rendre</summary>
-      ${b.lignes.map((l) => `<div>${se_q_stock(l.maximum)} × ${se_esc(l.item_name || l.item_code)}</div>`).join("")}</details>
+      ${b.lignes.map((l) => `<div class="se-z-ligne">${se_img(l.image)}<div style="flex:1;min-width:0">
+        <b>${se_q_stock(l.maximum)} ×</b> ${se_esc(l.item_name || l.item_code)}
+        <div class="se-code">${se_esc(l.item_code)}</div></div></div>`).join("")}</details>
       ${action}</div>`;
   }
 
@@ -1503,10 +1505,10 @@ class StockEntrepots {
       `<option value="${se_esc(w.name)}" ${w.name === this.ctx.magasin ? "selected" : ""}>${se_esc(w.libelle)}</option>`);
     $zone.html(`<div class="se-card">
       <button type="button" class="btn btn-default btn-sm" data-changer>← Changer de BL</button>
-      <p><b>${se_esc(b.client)}</b> · ${se_esc(b.name)}</p>
+      <p><b>${se_esc(b.client)}</b> · ${se_esc([b.name, ...b.commandes].join(" · "))}</p>
       ${b.lignes.map((l, i) => `<div class="se-r-ligne">
-        <label><input type="checkbox" data-index="${i}"><span><b>${se_esc(l.item_name || l.item_code)}</b>
-        <div class="se-note">${se_esc(l.item_code)} · ${se_esc(l.against_sales_order || "Sans commande")}</div>
+        <label><input type="checkbox" data-index="${i}">${se_img(l.image)}<span><b>${se_esc(l.item_name || l.item_code)}</b>
+        <div class="se-note">${se_esc(l.item_code)}${b.commandes.length > 1 || !l.against_sales_order ? " · " + se_esc(l.against_sales_order || "Sans commande") : ""}</div>
         <div class="se-note">Reste ${se_q_stock(l.maximum)} ${se_esc(l.uom)}${l.ensemble ? " · Ensemble entier" : ""}
         ${l.impose ? " · " + se_esc(l.impose) : ""}</div></span></label>
         <input aria-label="Quantité de ${se_esc(l.item_code)}" class="form-control se-r-qte" inputmode="decimal"
@@ -1546,10 +1548,11 @@ class StockEntrepots {
         return;
       }
       lignes.push({ dn_detail: l.name, qty });
-      detail.push(`<b>${se_q_stock(qty)} ${se_esc(l.uom)}</b> · ${se_esc(l.item_name || l.item_code)} → ${se_esc(l.impose || entrepot)}`);
+      detail.push(`<div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">${se_img(l.image)}<div style="min-width:0">
+        <b>${se_q_stock(qty)} ${se_esc(l.uom)}</b> · ${se_esc(l.item_name || l.item_code)} → ${se_esc(l.impose || entrepot)}</div></div>`);
     }
     const args = { bl: b.name, version: b.version, lignes, entrepot, note };
-    frappe.confirm(`<b>${se_esc(b.client)}</b> · ${se_esc(b.name)}<br><br>${detail.join("<br>")}
+    frappe.confirm(`<b>${se_esc(b.client)}</b> · ${se_esc(b.name)}<br><br>${detail.join("")}
       ${note ? "<br>" + se_esc(note) : ""}<br><br>Un BL de retour sera validé. L’avoir se fait ensuite, dans le suivi.`,
       async () => {
         if (this.validationRetour) return;

@@ -4,7 +4,8 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const lire = (f) => fs.readFileSync(require.resolve("../" + f), "utf8");
 const livraison = { name: "BL1", version: "-", client: "<Client>", date: "2026-12-30", commandes: ["C"],
-  lignes: [{ name: "L1", maximum: 1.25, item_name: "<Filtre>", item_code: "F", uom: "m", impose: "Magasin" }] };
+  lignes: [{ name: "L1", maximum: 1.25, item_name: "<Filtre>", item_code: "F", uom: "m", impose: "Magasin",
+    image: "/files/F-10%22.jpg" }] };
 const retour = { name: "R", commande: "C", date: livraison.date, client: livraison.client, etat: "Avoir à faire",
   bl_rendu: "BL1", articles: "<Filtre>", rendu: 100, paye: 450, dette: 50, propose: 30, deja: 20,
   plafond: 101, reste: 81, libres: [], avoirs: [{ journal_entry: "J", montant: 20 }] };
@@ -49,6 +50,7 @@ const frm = { layout: { wrapper: div }, doc: { name: "C", advance_paid: 500, cus
 async function verifier() {
   const html = page.carteLivraison(livraison, 0);
   assert.match(html, /Choisir les articles/);
+  assert.match(html, /src="\/files\/F-10%22\.jpg"/);
   assert.doesNotMatch(html, /<Client>|<Filtre>/);
   for (const [cas, lien] of [[{ brouillon: "D" }, "brouillon"], [{ echange: true }, "fiche du BL"], [{ colis: true }, "Retour reçu"]]) {
     const carte = page.carteLivraison({ ...livraison, ...cas }, 0);
@@ -60,6 +62,7 @@ async function verifier() {
   page.resumerRetour(livraison, [{ article: livraison.lignes[0], qty: 0.125 }], "Autre", "<Note>");
   assert.equal(confirmation[3], "Valider le retour");
   assert.match(confirmation[0], /0,125 m.*Magasin/);
+  assert.match(confirmation[0], /src="\/files\/F-10%22\.jpg"/);
   assert.doesNotMatch(confirmation[0], /<Note>|<Client>|<Filtre>|Autre/);
   await Promise.all([confirmation[1](), confirmation[1]()]);
   assert.equal(appels.length, 1);

@@ -156,7 +156,9 @@ def _livraisons(texte="", bl=None):
     bundles = _bundles({l.item_code for l in lignes})
     echanges = bundles_echange(bundles)
     aramex, bloques = _aramex({l.against_sales_order for l in lignes if l.against_sales_order})
+    images = {} if bl else S._images(sorted({l.item_code for l in lignes}))   # pour l'écran, pas pour valider
     for l in lignes:
+        l.image = images.get(l.item_code)
         l.ensemble = bool(packs[l.name] or l.item_code in bundles)
         l.impose = aramex_stock.ENTREPOT_ARAMEX if l.against_sales_order in aramex else None
         articles[l.parent].append(l)
