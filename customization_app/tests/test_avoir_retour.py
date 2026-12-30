@@ -219,6 +219,19 @@ class TestProposition(unittest.TestCase):
                     unwrap(avoir_client.create_avoir_from_sales_order)(SO, 20, bl_retour=bl)
             lire.assert_not_called()
 
+    def test_sans_retour_le_motif_est_obligatoire(self):
+        commande = self.commandes[SO]
+        commande.update(company="S", docstatus=1)
+        with patch.object(avoir_client, "peut_creer_avoir", return_value=True), patch.object(frappe, "db", Mock()), \
+                patch.object(avoir_client, "_commande", return_value=commande), patch.object(avoir_client, "_", str), \
+                patch.object(avoir_client, "flt", lambda v, p: round(float(v), p)), \
+                patch.object(frappe, "new_doc") as creer, \
+                patch.object(frappe, "throw", side_effect=frappe.ValidationError) as refus:
+            with self.assertRaises(frappe.ValidationError):
+                unwrap(avoir_client.create_avoir_from_sales_order)(SO, 20, posting_date=A.RAPPEL_DEPUIS, remark=" ")
+        self.assertIn("motif", refus.call_args.args[0])
+        creer.assert_not_called()
+
     def test_tout_employe_sauf_le_magasinier_et_les_techniciens(self):
         for roles, fiche, attendu in [
                 (["Responsable magasin", "Sales Manager"], "E", True),                  # Jamel, Sadok

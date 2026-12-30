@@ -381,10 +381,18 @@ def retours(so, verrou=False):
 def retours_de_la_commande(sales_order):
     """Pour la fenêtre « Créer un avoir » et le rappel de la commande."""
     from customization_app.avoir_client import _commande, peut_creer_avoir
+    from customization_app.retours_magasin import acces_retours
+    from customization_app.stock_entrepots import _images
     so = _commande(sales_order, "read")
     liste, paye = lire_retours(so.company, so) if champ_pose() else ([], 0.0)
+    bureau = peut_creer_avoir()
     return {
-        "retours": liste, "paye": paye, "bureau": peut_creer_avoir(),
+        "retours": liste, "paye": paye, "bureau": bureau, "recevoir": acces_retours(),
+        # Une commande facturée n'a plus ses règlements : ils sont passés sur la facture (souvent celle du mois).
+        "factures": frappe.db.sql_list("""
+            SELECT DISTINCT f.name FROM `tabSales Invoice Item` i JOIN `tabSales Invoice` f ON f.name=i.parent
+            WHERE i.sales_order=%s AND f.docstatus=1 AND f.is_return=0 ORDER BY f.name""", so.name) if bureau else [],
+        "images": _images(sorted({l.item_code for l in so.items})) if bureau else {},
         "rappels": [r["name"] for r in liste if r["etat"] == "Avoir à faire" and not r["libres"]],
     }
 
@@ -406,13 +414,19 @@ def verifier(so, bl_retour, montant, deja_vu=None, propose_vu=None):
     return retour
 
 
-def tracer(journal_entry, montant, so, retour):
-    """Le BL de retour et la commande disent quel avoir a été créé (commentaires cliquables)."""
+def tracer(journal_entry, montant, so, retour, motif=""):
+    """La commande (et le BL de retour s'il y en a un) dit quel avoir a été créé, et pour quoi."""
     lien_je = frappe.utils.get_link_to_form("Journal Entry", journal_entry)
-    lien_bl = frappe.utils.get_link_to_form("Delivery Note", retour["name"])
-    texte = _("Avoir {0} de {1} créé pour le retour {2} (commande {3}).").format(
-        lien_je, montant_lisible(montant), lien_bl, frappe.utils.get_link_to_form("Sales Order", so.name))
-    for doctype, nom in (("Delivery Note", retour["name"]), ("Sales Order", so.name)):
+    pieces = [("Sales Order", so.name)]
+    if retour:
+        pieces.append(("Delivery Note", retour["name"]))
+        texte = _("Avoir {0} de {1} créé pour le retour {2} (commande {3}).").format(
+            lien_je, montant_lisible(montant), frappe.utils.get_link_to_form("Delivery Note", retour["name"]),
+            frappe.utils.get_link_to_form("Sales Order", so.name))
+    else:
+        texte = _("Avoir {0} de {1} créé. {2}").format(
+            lien_je, montant_lisible(montant), frappe.utils.escape_html(motif))
+    for doctype, nom in pieces:
         try:
             frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": doctype,
                             "reference_name": nom, "content": texte}).insert(ignore_permissions=True)

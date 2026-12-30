@@ -170,6 +170,9 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
     if bl_retour:
         retour = avoir_retour.verifier(so, bl_retour, amount, deja_vu=deja_vu, propose_vu=propose_vu)
         remark = (remark or "").strip() or "Retour %s · commande %s" % (bl_retour, so.name)
+    elif not (remark or "").strip():
+        # Sans retour, rien d'autre ne dit pour quoi le client a été crédité (5 des derniers avoirs n'ont aucun motif).
+        frappe.throw(_("Indiquez le motif de cet avoir."))
     recu = retour["paye"] if retour else avoir_retour._commandes({so.name})[so.name].recu
 
     je = frappe.new_doc("Journal Entry")
@@ -207,8 +210,7 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
         # second avoir pour le même retour.
         je.db_set(avoir_retour.CHAMP, bl_retour, update_modified=False)
     je.submit()
-    if retour:
-        avoir_retour.tracer(je.name, amount, so, retour)
+    avoir_retour.tracer(je.name, amount, so, retour, je.user_remark)
 
     return {
         "journal_entry": je.name,

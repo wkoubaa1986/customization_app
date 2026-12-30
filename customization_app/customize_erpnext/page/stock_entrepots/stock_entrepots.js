@@ -24,6 +24,7 @@ frappe.pages["stock-entrepots"].on_page_show = function (wrapper) {
   if (!(wrapper.se && wrapper.se.pret)) return;
   if (wrapper.se.appliquerRouteInventaire()) return;
   if (wrapper.se.appliquerRoutePilotage()) return;
+  if (wrapper.se.appliquerRouteRetour()) return;
   // Page déjà ouverte : un lien « ?verif=… » (Ma journée) mène quand même à la vérification.
   const verif = frappe.route_options && frappe.route_options.verif;
   if (verif) { frappe.route_options = null; wrapper.se.comptage = verif; wrapper.se.montrer("verif"); return; }
@@ -178,7 +179,7 @@ class StockEntrepots {
     $(document).off("click.seAnalyse").on("click.seAnalyse", ".se-voir-analyse", (ev) => { const n = $(ev.currentTarget).attr("data-name"); $(ev.currentTarget).closest(".modal").modal("hide"); this.voirAnalyse(n); });
     this.pret = true;
     // Ouverture directe sur un onglet (bandeau du magasinier : frappe.route_options = { onglet: "bl" }).
-    if (!this.appliquerRouteInventaire() && !this.appliquerRoutePilotage()) {
+    if (!this.appliquerRouteInventaire() && !this.appliquerRoutePilotage() && !this.appliquerRouteRetour()) {
       const onglet = frappe.route_options && frappe.route_options.onglet;
       if (onglet) frappe.route_options = null;
       const autorise = r.find(".se-onglet").toArray().some((el) => el.getAttribute("data-onglet") === onglet);
@@ -1447,6 +1448,19 @@ class StockEntrepots {
     r.find("#se-r-filtre, #se-r-etat").on("input change", () => this.peindreSuivi());
     r.find("#se-r-periode").on("change", () => this.chargerSuivi());
     this.jetons.livraisons = this.jetons.suivi = 0;
+  }
+
+  /** Depuis « Créer un avoir » d'une commande sans retour : ses livraisons, prêtes à être rendues. */
+  appliquerRouteRetour() {
+    const commande = frappe.route_options && frappe.route_options.retour_de;
+    if (!commande || !this.ctx.recevoir) return false;
+    frappe.route_options = null;
+    this.modeRetour = "nouveau";
+    this.$r.find("#se-r-choix").empty();
+    this.$r.find("#se-r-bls").show();
+    this.$r.find("#se-r-chercher").show().val(commande);
+    this.montrer("retours");
+    return true;
   }
 
   ouvrirRetours() {

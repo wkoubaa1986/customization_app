@@ -93,10 +93,6 @@ function rappeler_retours_sans_avoir(frm) {
 function detail_retour_html(frm, ctx, r) {
   const esc = frappe.utils.escape_html;
   const devise = frm.doc.currency;
-  if (!r) {
-    return `<div style="color:#6b7280;font-size:12px;margin-bottom:6px;">
-      ${__("Avoir sans retour de marchandise (geste commercial) : il ne sera lié à aucun bon de livraison.")}</div>`;
-  }
   const lien = (doctype, nom) =>
     `<a href="/app/${doctype}/${encodeURIComponent(nom)}" target="_blank">${esc(nom)}</a>`;
   const morceaux = [
@@ -313,59 +309,130 @@ function open_utiliser_avoir_dialog(frm, ctx) {
   d.show();
 }
 
+const RAISON_RETOUR = "retour";
+const RAISON_SANS = "sans";
+
+// Un avoir dit d'abord POUR QUOI : un article rendu (le retour donne les articles et le montant), ou autre
+// chose, et alors on montre les articles de la commande (31/12/2026, « par rapport à quel article, c'est flou »).
 function open_avoir_dialog(frm, ctx, bl_choisi) {
+  const esc = frappe.utils.escape_html;
+  const montant = (v) => format_currency(v, frm.doc.currency);
   const paid = flt(ctx.paye);
+  const factures = ctx.factures || [];
   const retours = ctx.retours.filter((r) => !r.facturee);
   const par_nom = Object.fromEntries(retours.map((r) => [r.name, r]));
   // Retour proposé d'office : celui demandé par le rappel, sinon le seul qui attend encore un avoir.
   const en_attente = retours.filter((r) => r.etat === "Avoir à faire");
   const d_office = bl_choisi && par_nom[bl_choisi] ? bl_choisi : en_attente.length === 1 ? en_attente[0].name : "";
-  const SANS = __("Aucun — avoir sans retour");
   const libelle = (r) =>
-    `${r.name} · ${frappe.datetime.str_to_user(r.date) || r.date} · ${format_currency(r.rendu, frm.doc.currency).replace(/<[^>]*>/g, "")}` +
+    `${r.name} · ${frappe.datetime.str_to_user(r.date) || r.date} · ${montant(r.rendu).replace(/<[^>]*>/g, "")}` +
     (flt(r.deja) > 0 ? ` · ${__("avoir déjà fait")}` : "");
   const motif_auto = (nom) => (nom ? `Retour ${nom} · commande ${frm.doc.name}` : "");
+  const articles = frm.doc.items || [];
+  const SAISIE = "eval:doc.raison=='sans' || (doc.raison=='retour' && doc.bl_retour)";
   let d = null;                 // déclarée avant les champs : leur « onchange » s'en sert
-  const champs_retour = retours.length
-    ? [
-        {
-          fieldname: "bl_retour",
-          label: __("BL de retour concerné"),
-          fieldtype: "Select",
-          options: [{ value: "", label: SANS }].concat(retours.map((r) => ({ value: r.name, label: libelle(r) }))),
-          default: d_office,
-          onchange() {
-            if (!d) return;
-            const nom = d.get_value("bl_retour") || "";
-            const r = par_nom[nom];
-            d.fields_dict.detail_retour.$wrapper.html(detail_retour_html(frm, ctx, r));
-            d.set_value("amount", r ? r.propose || null : paid || null);
-            // Le motif suit le retour tant que personne ne l'a réécrit.
-            const actuel = d.get_value("remark") || "";
-            if (!actuel || /^Retour \S+ · commande /.test(actuel)) d.set_value("remark", motif_auto(nom));
-          },
-        },
-        { fieldname: "detail_retour", fieldtype: "HTML" },
-      ]
-    : [];
-  d = new frappe.ui.Dialog({
-    title: __("Créer un avoir client"),
-    fields: champs_retour.concat([
-      {
-        fieldname: "info",
-        fieldtype: "HTML",
-        options: `<div style="margin-bottom:8px;color:#6b7280;font-size:12px;">
-          Client : <b>${frappe.utils.escape_html(frm.doc.customer || "")}</b>
-          &nbsp;·&nbsp; Total payé : <b>${format_currency(paid, frm.doc.currency)}</b><br>
-          Crédite le client (Débiteurs) — avoir réutilisable comme paiement.</div>`,
+
+  const detail_retour = (nom) => {
+    if (nom) return detail_retour_html(frm, ctx, par_nom[nom]);
+    if (retours.length) return `<p style="color:#6b7280;">${__("Choisissez le retour concerné.")}</p>`;
+    if (factures.length) {
+      return `<p><b>${__("Commande facturée")}</b> (${factures.map(esc).join(", ")}).
+        ${__("Un article rendu se corrige sur la facture : pas d’avoir ici, le client serait crédité deux fois.")}</p>`;
+    }
+    return `<p><b>${__("Aucun retour enregistré pour cette commande.")}</b><br>
+      ${__("Enregistrez d’abord les articles rendus. Le montant de l’avoir sera proposé tout seul.")}</p>
+      ${ctx.recevoir
+        ? `<button type="button" class="btn btn-default btn-sm so-avoir-stock">↩ ${__("Enregistrer le retour dans Stock")}</button>`
+        : `<p>${__("Demandez au magasin de le faire dans « Stock par entrepôt », onglet Retours.")}</p>`}`;
+  };
+  const liste_articles = `<div style="margin-bottom:4px;">${__("Article concerné, s’il y en a un")}</div>
+    <div style="max-height:240px;overflow:auto;border:1px solid var(--border-color);border-radius:8px;margin-bottom:6px;">
+    ${articles.map((l, i) => {
+      const image = (ctx.images || {})[l.item_code];
+      return `<label style="display:flex;align-items:center;gap:8px;padding:6px 8px;margin:0;cursor:pointer;border-bottom:1px solid var(--border-color);">
+        <input type="checkbox" class="so-avoir-article" data-i="${i}" style="flex:none;">
+        ${image ? `<img src="${esc(image)}" loading="lazy" style="width:40px;height:40px;object-fit:contain;flex:none;">`
+          : `<span style="width:40px;text-align:center;flex:none;">📦</span>`}
+        <span style="flex:1;min-width:0;"><b>${esc(l.item_name || l.item_code)}</b><br>
+          <span style="color:#6b7280;font-size:12px;">${esc(l.item_code)} · ${flt(l.qty)} × ${montant(l.rate)}</span></span>
+        <span style="white-space:nowrap;">${montant(l.amount)}</span></label>`;
+    }).join("")}</div>
+    <div class="so-avoir-valeur" style="color:#6b7280;font-size:12px;margin-bottom:8px;"></div>`;
+  const coches = () => d.fields_dict.articles.$wrapper.find(".so-avoir-article:checked").toArray()
+    .map((el) => articles[el.dataset.i]);
+
+  // Le bouton reste éteint tant qu'il n'y a rien à créer (article rendu, mais retour pas encore enregistré).
+  const actualiser = () => {
+    const rendu = d.get_value("raison") === RAISON_RETOUR;
+    const nom = d.get_value("bl_retour") || "";
+    d.fields_dict.detail_retour.$wrapper.html(detail_retour(nom));
+    d.get_primary_btn().prop("disabled", rendu && !nom);
+  };
+
+  const champs = [
+    {
+      fieldname: "info",
+      fieldtype: "HTML",
+      options: `<div style="margin-bottom:8px;color:#6b7280;font-size:12px;">
+        <b>${esc(frm.doc.customer || "")}</b> · ${esc(frm.doc.name)}<br>
+        ${factures.length
+          ? __("Commande facturée ({0}) : ses paiements se lisent sur la facture.", [factures.map(esc).join(", ")])
+          : `${__("Reçu sur la commande")} : <b>${montant(paid)}</b>`}<br>
+        ${__("L’avoir est un crédit que le client utilise sur une prochaine commande.")}</div>`,
+    },
+    {
+      fieldname: "raison",
+      label: __("Pourquoi cet avoir ?"),
+      fieldtype: "Select",
+      reqd: 1,
+      options: [
+        { value: "", label: "" },
+        { value: RAISON_RETOUR, label: __("Le client a rendu un article") },
+        { value: RAISON_SANS, label: __("Sans retour : erreur de prix, trop-payé, geste commercial") },
+      ],
+      default: d_office ? RAISON_RETOUR : "",
+      onchange() {
+        if (!d) return;
+        if (d.get_value("raison") === RAISON_SANS && d.get_value("bl_retour")) d.set_value("bl_retour", "");
+        actualiser();
       },
-      {
-        fieldname: "amount",
-        label: __("Montant de l'avoir"),
-        fieldtype: "Currency",
-        reqd: 1,
-        default: d_office ? par_nom[d_office].propose || null : retours.length ? null : paid || null,
+    },
+  ];
+  if (retours.length) {
+    champs.push({
+      fieldname: "bl_retour",
+      label: __("Retour concerné"),
+      fieldtype: "Select",
+      depends_on: "eval:doc.raison=='retour'",
+      options: [{ value: "", label: "" }].concat(retours.map((r) => ({ value: r.name, label: libelle(r) }))),
+      default: d_office,
+      onchange() {
+        if (!d) return;
+        const nom = d.get_value("bl_retour") || "";
+        d.set_value("amount", nom ? par_nom[nom].propose || null : null);
+        // Le motif suit le retour tant que personne ne l'a réécrit.
+        const actuel = d.get_value("remark") || "";
+        if (!actuel || /^Retour \S+ · commande /.test(actuel)) d.set_value("remark", motif_auto(nom));
+        actualiser();
       },
+    });
+  }
+  champs.push(
+    { fieldname: "detail_retour", fieldtype: "HTML", depends_on: "eval:doc.raison=='retour'" },
+    { fieldname: "articles", fieldtype: "HTML", depends_on: "eval:doc.raison=='sans'", options: liste_articles },
+    {
+      fieldname: "amount",
+      label: __("Montant de l'avoir"),
+      fieldtype: "Currency",
+      depends_on: SAISIE,
+      default: d_office ? par_nom[d_office].propose || null : null,
+    },
+    { fieldname: "remark", label: __("Motif"), fieldtype: "Small Text", depends_on: SAISIE, default: motif_auto(d_office) },
+    { fieldname: "posting_date", label: __("Date"), fieldtype: "Date", depends_on: SAISIE, default: frappe.datetime.get_today() }
+  );
+  if (frappe.user.has_role("Accounts Manager")) {
+    champs.push(
+      { fieldname: "compta", fieldtype: "Section Break", label: __("Comptabilité"), collapsible: 1 },
       {
         fieldname: "debit_account",
         label: __("Compte de contrepartie (débit)"),
@@ -374,48 +441,36 @@ function open_avoir_dialog(frm, ctx, bl_choisi) {
         default: "Compte temporaire - compte  d'overture - A&S",
         get_query: () => ({ filters: { is_group: 0, company: frm.doc.company } }),
       },
-      {
-        fieldname: "reference",
-        label: __("Référence"),
-        fieldtype: "Data",
-        default: "Avoir " + (frm.doc.customer || ""),
-      },
-      {
-        fieldname: "remark",
-        label: __("Motif"),
-        fieldtype: "Small Text",
-        default: motif_auto(d_office),
-      },
-      {
-        fieldname: "posting_date",
-        label: __("Date"),
-        fieldtype: "Date",
-        default: frappe.datetime.get_today(),
-      },
-    ]),
+      { fieldname: "reference", label: __("Référence"), fieldtype: "Data", default: "Avoir " + (frm.doc.customer || "") }
+    );
+  }
+
+  d = new frappe.ui.Dialog({
+    title: __("Créer un avoir client"),
+    fields: champs,
     primary_action_label: __("Créer l'avoir"),
     primary_action(values) {
-      const r = par_nom[values.bl_retour || ""];
+      const refuser = (message) => frappe.msgprint({ title: __("Avoir refusé"), indicator: "red", message });
+      const r = values.raison === RAISON_RETOUR ? par_nom[values.bl_retour || ""] : null;
+      if (values.raison === RAISON_RETOUR && !r) return;
+      if (!(flt(values.amount) > 0)) return refuser(__("Indiquez le montant de l’avoir."));
+      values.bl_retour = r ? r.name : null;
       values.deja_vu = r ? r.deja : null;
       values.propose_vu = r ? r.propose : null;
       if (r && flt(values.amount) > flt(r.reste) + 0.0005) {
-        frappe.msgprint({
-          title: __("Avoir refusé"),
-          indicator: "red",
-          message: __("L’avoir ({0}) dépasse ce qui reste à rendre pour le retour {1} : {2}.", [
-            format_currency(values.amount, frm.doc.currency),
-            r.name,
-            format_currency(r.reste, frm.doc.currency),
-          ]),
-        });
-        return;
+        return refuser(
+          __("L’avoir ({0}) dépasse ce qui reste à rendre pour le retour {1} : {2}.", [montant(values.amount), r.name, montant(r.reste)])
+        );
+      }
+      if (!r) {
+        const motif = (values.remark || "").trim();
+        if (!motif) return refuser(__("Indiquez le motif : erreur de prix, trop-payé, geste commercial…"));
+        const noms = coches().map((l) => `${flt(l.qty)} × ${l.item_code}`).join(", ");
+        values.remark = ["Sans retour", noms, motif, `commande ${frm.doc.name}`].filter(Boolean).join(" · ");
       }
       if (flt(values.amount) > paid && paid > 0) {
         frappe.confirm(
-          __("Le montant ({0}) dépasse le total payé ({1}). Continuer ?", [
-            format_currency(values.amount, frm.doc.currency),
-            format_currency(paid, frm.doc.currency),
-          ]),
+          __("Le montant ({0}) dépasse le total payé ({1}). Continuer ?", [montant(values.amount), montant(paid)]),
           () => submit_avoir(frm, d, values)
         );
       } else {
@@ -423,7 +478,17 @@ function open_avoir_dialog(frm, ctx, bl_choisi) {
       }
     },
   });
-  if (retours.length) d.fields_dict.detail_retour.$wrapper.html(detail_retour_html(frm, ctx, par_nom[d_office]));
+  d.fields_dict.articles.$wrapper.on("change", ".so-avoir-article", () => {
+    const choisis = coches();
+    d.fields_dict.articles.$wrapper.find(".so-avoir-valeur").html(choisis.length
+      ? `${__("Valeur des articles cochés")} : <b>${montant(choisis.reduce((s, l) => s + flt(l.amount), 0))}</b>` : "");
+  });
+  d.fields_dict.detail_retour.$wrapper.on("click", ".so-avoir-stock", () => {
+    d.hide();
+    frappe.route_options = { retour_de: frm.doc.name };
+    frappe.set_route("stock-entrepots");
+  });
+  actualiser();
   d.show();
 }
 
@@ -454,7 +519,8 @@ function submit_avoir(frm, d, values) {
         message: __("Avoir de {0} créé pour {1} : {2}", [
           format_currency(r.message.amount, frm.doc.currency),
           frappe.utils.escape_html(r.message.customer || ""),
-          `<a href="/app/journal-entry/${encodeURIComponent(je)}" target="_blank">${je}</a>`,
+          frappe.model.can_read("Journal Entry")
+            ? `<a href="/app/journal-entry/${encodeURIComponent(je)}" target="_blank">${je}</a>` : je,
         ]),
       });
     },
