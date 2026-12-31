@@ -329,16 +329,19 @@
       $c.html(`<div class="hc-wrap hc-dossier" id="${id}">
         ${tete(h)}${resume(h)}${a_suivre(h)}
         <div class="hc-onglets" role="tablist" aria-label="Rubriques du dossier client">
-          ${[["historique", "Historique"], ["entretien", "Entretien & pièces"], ["commandes", "Commandes & bons"]].map(([nom, lib]) =>
+          ${[["historique", "Historique"], ["entretien", "Entretien & pièces"],
+            ["commandes", (h.retours || []).length ? "Commandes, retours & bons" : "Commandes & bons"]].map(([nom, lib]) =>
             `<button type="button" class="hc-onglet" role="tab" id="${id}-tab-${nom}" aria-controls="${id}-${nom}"
               aria-selected="${etat.onglet === nom}" data-hc-tab="${nom}">${esc(lib)}</button>`).join("")}
         </div>
         <section role="tabpanel" id="${id}-historique" aria-labelledby="${id}-tab-historique" data-hc-panel="historique">
           <div class="hc-section-titre"><h4>Les derniers échanges</h4><span class="m">Du plus récent au plus ancien</span></div>
           <div class="hc-filtres" role="group" aria-label="Filtrer l’historique">
-            ${[["tout", "Tout"], ["appels", "Appels"], ["interventions", "Interventions"], ["commandes", "Commandes"], ["notes", "Notes & relances"], ...((h.atelier || {}).autorise ? [["atelier", "Atelier"]] : [])].map(([nom, lib]) =>
+            ${[["tout", "Tout"], ["appels", "Appels"], ["interventions", "Interventions"], ["commandes", "Commandes"],
+              ...((h.retours || []).length ? [["retours", "Retours"]] : []), ["notes", "Notes & relances"], ...((h.atelier || {}).autorise ? [["atelier", "Atelier"]] : [])].map(([nom, lib]) =>
               `<button type="button" class="hc-filtre" data-hc-filtre="${nom}" aria-pressed="${etat.filtre === nom}">${esc(lib)}</button>`).join("")}
           </div>
+          ${h.retours_indisponibles ? '<div class="m">Les retours sont momentanément indisponibles.</div>' : ""}
           <div data-hc-evenements></div>
           <div class="hc-note"><label for="${id}-note">Ajouter une note d’appel</label>
             <textarea id="${id}-note" data-hc-note placeholder="Réponse du client, précision pour la prochaine visite…" maxlength="5000"></textarea>
@@ -350,6 +353,7 @@
           ${a_venir(h)}${equipements(h)}${pieces(h)}${echeancier(h)}
         </section>
         <section role="tabpanel" id="${id}-commandes" aria-labelledby="${id}-tab-commandes" data-hc-panel="commandes" hidden>
+          ${window.historique_retours_html(h.retours, h.total_retours, h.pagination)}
           ${achats(h)}<div class="hc-bons">${bons(h) || '<h5>Bons de réduction</h5><div class="hc-vide">Aucun bon enregistré.</div>'}</div>
           ${avis(h) ? `<div class="hc-bons">${avis(h)}</div>` : ""}
         </section>
@@ -766,6 +770,9 @@
       texte: `${(c.articles || []).map((a) => `${a.qte || 0} × ${a.nom || a.code}`).join(" · ")} — ${monnaie(c.total, c.devise)}`,
       photos: `<div class="hc-evenement-photos">${(c.articles || []).slice(0, 3).map((a) => photo_article(article_reference(h, a.code, a.nom))).join("")}${(c.articles || []).length > 3 ? `<span>+ ${c.articles.length - 3} article(s) dans les détails</span>` : ""}</div>`,
       details: carte_commande(c, h) }));
+    (h.retours || []).forEach((r, i) => resultat.push({ cle: `retour-${String(i).padStart(6, "0")}`, date: r.date,
+      categorie: "retours", icone: "↩", titre: `Retour · ${monnaie(r.rendu)}`, badge: "Retour", couleur: "hc-bleu",
+      texte: [r.articles, r.verdict].filter(Boolean).join("\n"), details: liens_retour(r) }));
     // L'avis après entretien (06/12/2026) : dans le fil, à la date de la réponse, sinon à celle du SMS d'avis.
     (h.avis || []).forEach((a, i) => {
       const [couleur, badge, icone] = a.reponse === "Content" ? ["hc-ok", "Content", "☺"]
@@ -802,7 +809,7 @@
   function limites(h) {
     const p = h.pagination;
     if (!p || !p.sources) return "";
-    const noms = { appels: "appels et notes", interventions: "interventions", achats: "commandes", atelier: "événements atelier" };
+    const noms = { appels: "appels et notes", interventions: "interventions", achats: "commandes", retours: "retours", atelier: "événements atelier" };
     const partiels = Object.entries(p.sources).filter(([, v]) => v.has_more).map(([k, v]) => `${v.affiches} / ${v.total} ${noms[k] || k}`);
     if (!partiels.length) return "";
     return `<div class="hc-pagination">Données chargées : ${esc(partiels.join(" · "))}.${p.limite >= p.maximum ? " Limite d’affichage atteinte ; les documents restent accessibles depuis ERPNext." : ""}</div>`;
@@ -931,6 +938,37 @@
           `<tr><td class="nw">${jour(j.date)}</td><td>${esc(j.texte)}</td></tr>`).join("")}</tbody></table></details>` : "";
     return `<h5>🗓 Échéancier d’entretien</h5>${blocs}${journal}`;
   }
+
+  function liens_retour(r) {
+    return [lien("Delivery Note", r.name, `BL de retour ${r.name}`),
+      ...r.commandes.map((nom) => lien("Sales Order", nom, `Commande ${nom}`))].join(" · ");
+  }
+
+  // Même section dans le tableau de bord Client et dans l’onglet des commandes.
+  window.historique_retours_html = function (retours, total, pagination) {
+    if (!retours || !retours.length) return "";
+    const page = pagination && pagination.sources && pagination.sources.retours;
+    const nombre = page ? page.total : retours.length;
+    const ligne = (r) => `<div style="padding:8px 0;border-top:1px solid var(--border-color)">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px">
+        <span>${esc(jour(r.date))}</span><b>${esc(monnaie(r.rendu))}</b>
+      </div>
+      <div>${esc(r.articles)}</div>
+      <div style="font-weight:600">${esc(r.verdict)}</div>
+      <div style="font-size:12px">${liens_retour(r)}</div>
+    </div>`;
+    const suite = retours.length - 5;
+    return `<section aria-label="Retours accordés" style="margin-bottom:12px;font-size:13px;line-height:1.5;white-space:normal;overflow-wrap:anywhere">
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;margin:0 20px 6px 0">
+        <b>Retours accordés (${esc(nombre)})</b><b>Total · ${esc(monnaie(total))}</b>
+      </div>
+      ${retours.slice(0, 5).map(ligne).join("")}
+      ${suite > 0 ? `<details><summary style="cursor:pointer">Voir ${suite === 1 ? "le retour précédent" : `les ${suite} retours précédents`}</summary>
+        ${retours.slice(5).map(ligne).join("")}</details>` : ""}
+      ${page && page.has_more ? `<div>${retours.length} sur ${nombre} retours chargés</div>
+        ${pagination.limite < pagination.maximum ? '<button type="button" class="btn btn-sm btn-default" data-hc-plus>Charger les retours plus anciens</button>' : ""}` : ""}
+    </section>`;
+  };
 
   function achats(h) {
     const l = h.achats || [];

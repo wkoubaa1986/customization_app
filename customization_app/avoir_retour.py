@@ -461,13 +461,15 @@ def _dossiers(bls, commandes, lignes, origines, lies, libres):
     return resultat
 
 
-def lire_retours(societe, so=None, verrou=False, commandes=None):
-    """Même lecture groupée pour l'onglet et la commande. Filtrer la période APRÈS les cumuls."""
+def lire_retours(societe, so=None, verrou=False, commandes=None, *, client=None):
+    """Même lecture groupée pour le stock, la commande et la fiche. Filtrer la période APRÈS les cumuls."""
     restriction = """
-        AND dn.customer = %(client)s AND EXISTS (
+        AND EXISTS (
             SELECT 1 FROM `tabDelivery Note Item` i WHERE i.against_sales_order = %(so)s
               AND i.parent IN (dn.name, dn.return_against))
     """ if so else ""
+    if so or client is not None:
+        restriction += " AND dn.customer = %(client)s"
     bls = frappe.db.sql(f"""
         SELECT dn.name, dn.posting_date, dn.total, dn.grand_total, dn.return_against,
                dn.customer, dn.customer_name, dn.custom_echange_de
@@ -475,7 +477,9 @@ def lire_retours(societe, so=None, verrou=False, commandes=None):
         WHERE dn.company=%(societe)s AND dn.docstatus=1 AND dn.is_return=1 {restriction}
         ORDER BY dn.posting_date, dn.creation, dn.name
         {"FOR UPDATE" if verrou else ""}
-    """, {"so": so.name if so else None, "client": so.customer if so else None, "societe": societe}, as_dict=True)
+    """, {"so": so.name if so else None, "client": so.customer if so else client, "societe": societe}, as_dict=True)
+    if not bls and not so:
+        return [], 0.0
     noms = tuple(b.name for b in bls)
     lignes, origines = defaultdict(list), defaultdict(set)
     if noms:
@@ -502,8 +506,13 @@ def lire_retours(societe, so=None, verrou=False, commandes=None):
     paye = commandes[so.name].recu if so and so.name in commandes else 0.0
     if not bls:
         return [], paye
-    liste = _dossiers(bls, commandes, lignes, origines, _avoirs_lies(noms, verrou),
-                      _avoirs_libres({b.customer for b in bls}))
+    # La fiche ne rapproche jamais un geste commercial d’un BL d’après sa seule date.
+    libres = defaultdict(list) if client is not None else _avoirs_libres({b.customer for b in bls})
+    liste = _dossiers(bls, commandes, lignes, origines, _avoirs_lies(noms, verrou), libres)
+    if client is not None:
+        for r in liste:
+            if r["commande"]:
+                r["ttc_commande"] = flt(commandes[r["commande"]].grand_total)
     if so:
         liste = [r for r in liste if r["commande"] == so.name and r["rendu"] > 0]
     return liste, paye

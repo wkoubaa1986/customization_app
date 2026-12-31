@@ -297,7 +297,9 @@ class TestPaginationEtResume(unittest.TestCase):
         appels = [{"genre": "note", "date": "2026-12-04 08:00:00"} for i in range(65)]
         appels += [{"genre": "appel", "date": "2026-12-02 10:00:00", "par": "salma"}]
         appels += [{"genre": "liste", "date": "2026-05-01", "source": "ANCIENNE_LISTE_A_APPELER"}]
+        retours = [{"name": "BL-%s" % i, "rendu": 10} for i in range(65)]
         with ExitStack() as stack:
+            lecture = stack.enter_context(patch.object(H.fiche_retours, "lire", return_value={"retours": retours, "total": 650}))
             for nom, resultat in (("_guard", None), ("_taches", taches), ("achats", []),
                                   ("entete", {}), ("appels_et_commentaires", appels), ("echeancier", {}), ("_bons", []), ("_avis", []),
                                   ("lire_atelier", {"autorise": False, "dossiers": [], "evenements": [], "taches": {}})):
@@ -306,6 +308,10 @@ class TestPaginationEtResume(unittest.TestCase):
             stack.enter_context(patch.object(H.frappe, "get_all", return_value=[]))
             stack.enter_context(patch.object(H, "now_datetime", return_value=datetime.datetime(2026, 12, 4, 12)))
             resultat = H.get_historique.__wrapped__("CLIENT-1", limite=60)
+        lecture.assert_called_once_with("CLIENT-1")
+        self.assertEqual(resultat["retours"], retours[:60])
+        self.assertEqual(resultat["total_retours"], 650)
+        self.assertEqual(resultat["pagination"]["sources"]["retours"], {"total": 65, "affiches": 60, "has_more": True})
         self.assertEqual(len(resultat["appels"]), 60)
         self.assertEqual(len(resultat["interventions"]), 60)
         self.assertEqual(resultat["pagination"]["sources"]["interventions"]["total"], 67)
@@ -342,6 +348,7 @@ class TestIntegrationAtelier(unittest.TestCase):
 
     def _endpoint(self, taches, atelier, limite=60):
         with ExitStack() as stack:
+            stack.enter_context(patch.object(H.fiche_retours, "lire", return_value={"retours": []}))
             for nom, resultat in (("_guard", None), ("_taches", taches), ("achats", []), ("entete", {}),
                                   ("appels_et_commentaires", []), ("echeancier", {}), ("_bons", []), ("_avis", []),
                                   ("lire_atelier", atelier)):
@@ -482,6 +489,7 @@ class TestPhotosArticles(unittest.TestCase):
         items = [H.frappe._dict(name="VISIBLE", item_name="Article commandé", image="/files/article.jpg"),
                  H.frappe._dict(name="MACHINE", item_name="Machine suivie", image="")]
         with ExitStack() as stack:
+            stack.enter_context(patch.object(H.fiche_retours, "lire", return_value={"retours": []}))
             for nom, valeur in (("_guard", None), ("_taches", []), ("achats", commandes),
                                 ("entete", {}), ("appels_et_commentaires", []), ("_bons", []), ("_avis", []),
                                 ("lire_atelier", {"autorise": False, "dossiers": [], "evenements": [], "taches": {}})):
@@ -579,6 +587,7 @@ class TestEntretienPropose(unittest.TestCase):
         propositions = {"mineral": {"articles": [{"code": "F-T33-M", "source": "catalogue"}], "message": ""}}
         reference = {"MACHINE": {"code": "MACHINE", "nom": "Machine", "image": "/files/machine.jpg"}}
         with ExitStack() as stack:
+            stack.enter_context(patch.object(H.fiche_retours, "lire", return_value={"retours": [], "indisponible": True}))
             for nom, resultat in (("_guard", None), ("_taches", []), ("achats", []), ("entete", {}),
                                   ("appels_et_commentaires", []), ("echeancier", {}), ("_bons", []), ("_avis", []),
                                   ("lire_atelier", {"autorise": False, "dossiers": [], "evenements": [], "taches": {}}),
@@ -588,6 +597,8 @@ class TestEntretienPropose(unittest.TestCase):
             stack.enter_context(patch.object(H.frappe, "get_all", return_value=[]))
             stack.enter_context(patch.object(H, "now_datetime", return_value=datetime.datetime(2026, 12, 4, 12)))
             resultat = H.get_historique.__wrapped__("CLIENT-1")
+        self.assertTrue(resultat["retours_indisponibles"])
+        self.assertEqual(resultat["retours"], [])
         self.assertEqual(resultat["entretien_propose"], propositions)
         self.assertEqual(set(resultat["articles"]), {"MACHINE", "F-T33-M"})
         self.assertEqual(resultat["articles"]["F-T33-M"]["image"], "/files/mineral.jpg")

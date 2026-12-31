@@ -31,7 +31,7 @@ import frappe
 from frappe import _
 from frappe.utils import cint, get_datetime, getdate, now_datetime, nowdate, strip_html
 
-from customization_app import pieces_a_changer as PC
+from customization_app import fiche_retours, pieces_a_changer as PC
 
 PLACEHOLDER_RAPPORT = "Indiquez vos remarques sur l'intervention et le client:"
 TYPES_HORS_CLIENT = ("Congé", "Jour de récupération", "Tournée commerciale")
@@ -668,6 +668,7 @@ def propositions_entretien(pieces: dict, planning: dict) -> tuple[dict, dict]:
 @frappe.whitelist()
 def get_historique(client: str, limite=LIMITE) -> dict:
     _guard(client)
+    retours = fiche_retours.lire(client)
     taches = _taches(client)
     a_venir, passees = interventions(taches, limite=None)
     liste_achats = achats(client, limite=None)
@@ -680,7 +681,7 @@ def get_historique(client: str, limite=LIMITE) -> dict:
     resume = resume_historique(appels, a_venir, passees)
     suivi = {"interventions": [t for t in passees if t.get("status") in ("Non réalisée", "Open")],
              "appels": [a for a in appels if a.get("genre") == "liste"]}
-    sources = {"appels": appels, "interventions": passees, "achats": liste_achats,
+    sources = {"appels": appels, "interventions": passees, "achats": liste_achats, "retours": retours["retours"],
                "atelier": atelier.get("evenements") or []}
     pages, pagination = paginer_historique(sources, limite)
     atelier["evenements"] = pages["atelier"]
@@ -696,6 +697,9 @@ def get_historique(client: str, limite=LIMITE) -> dict:
         "interventions": pages["interventions"],
         "echeancier": planning,
         "achats": pages["achats"],
+        "retours": pages["retours"],
+        "total_retours": retours.get("total"),
+        "retours_indisponibles": retours.get("indisponible", False),
         "articles": articles,
         "entretien_propose": entretien_propose,
         "atelier": atelier,
