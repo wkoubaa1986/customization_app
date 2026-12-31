@@ -337,3 +337,5 @@ customization_app.patches.conges_2027
 customization_app.patches.ensure_remise_retour_field
 customization_app.patches.quantites_rendues_onglet_retours
 customization_app.patches.versionner_cron_facturation_mensuelle #2026-12-31
+# Une demande de vacances peut prendre sur le report N-1 et sur l'année en cours.
+customization_app.patches.groupe_conges_vacances

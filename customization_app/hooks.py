@@ -243,16 +243,21 @@ doc_events = {
         "on_trash": "customization_app.reunion_activite.signaler_reunion",
     },
     "Leave Application": {
-        "on_submit": ["customization_app.conges_recuperations.leave_application_on_submit",
+        "before_validate": "customization_app.conges_vacances.verifier_groupe",
+        "before_cancel": "customization_app.conges_vacances.verifier_groupe",
+        "on_submit": ["customization_app.conges_vacances.completer_presence",
+                      "customization_app.conges_recuperations.leave_application_on_submit",
                       # Jour de récupération gardé puis redemandé : utilisé, ou de nouveau gardé si la demande est refusée.
                       "customization_app.recuperation_jours.demande_traitee",
                       "customization_app.conges_recuperations.signaler_changement"],
-        "on_cancel": ["customization_app.conges_recuperations.leave_application_on_cancel",
+        "on_cancel": ["customization_app.conges_vacances.annuler_autres_parts",
+                      "customization_app.conges_recuperations.leave_application_on_cancel",
                       "customization_app.conges_recuperations.signaler_changement"],
         # Barre « demandes de congé à valider » des valideurs : à jour dès qu'une demande naît ou change (24/11/2026).
         "after_insert": "customization_app.conges_recuperations.signaler_changement",
         "on_update": "customization_app.conges_recuperations.signaler_changement",
-        "on_trash": ["customization_app.recuperation_jours.demande_supprimee",
+        "on_trash": ["customization_app.conges_vacances.verifier_groupe",
+                     "customization_app.recuperation_jours.demande_supprimee",
                      "customization_app.conges_recuperations.signaler_changement"],
     },
     "Mes Interventions Employe": {

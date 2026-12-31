@@ -35,6 +35,8 @@ import frappe
 from frappe import _
 from frappe.utils import add_days, cint, flt, get_last_day, getdate, nowdate
 
+from customization_app import conges_vacances as vacances
+
 TYPE_RECUP = "Récupération (quinzaine)"
 TYPE_TACHE_RECUP = "Jour de récupération"
 TYPE_TACHE_CONGE = "Congé"
@@ -120,9 +122,12 @@ def _absences(debut, fin, employee=None) -> list[dict]:
     filtres = {"docstatus": 1, "status": "Approved", "from_date": ["<=", fin], "to_date": [">=", debut]}
     if employee:
         filtres["employee"] = employee
-    return frappe.get_all("Leave Application", filters=filtres, order_by="from_date",
-                          fields=["name", "employee", "employee_name", "leave_type", "from_date", "to_date",
-                                  "half_day", "half_day_date", "total_leave_days", "description"])
+    champs = ["name", "employee", "employee_name", "leave_type", "from_date", "to_date",
+              "half_day", "half_day_date", "total_leave_days", "description"]
+    lignes = vacances.lire(champs, filters=filtres, order_by="from_date")
+    for a in lignes:
+        a.groupe = a.pop(vacances.CHAMP, None) or ""
+    return lignes
 
 
 def _types_conges() -> list[str]:
@@ -181,8 +186,9 @@ def get_context(annee=None, mois=None, employee=None):
             while d <= fin_a:
                 sd = str(d)
                 if sd not in feries:
+                    partage = a.groupe and cases.get(sd, {}).get("groupe") == a.groupe
                     cases[sd] = {"name": a.name, "type": a.leave_type, "lettre": lettre_type(a.leave_type),
-                                 "demi": bool(cint(a.half_day) and str(a.half_day_date) == sd)}
+                                 "groupe": a.groupe, "demi": bool(not partage and cint(a.half_day) and str(a.half_day_date) == sd)}
                 d = add_days(d, 1)
         planning.append({"employee": e.name, "employee_name": e.employee_name, "image": e.image or "",
                          "feries": feries, "cases": cases})
@@ -273,13 +279,7 @@ def _poser_absence(employee, leave_type, from_date, to_date, half_day=0, half_da
 @frappe.whitelist()
 def annuler_absence(name):
     _verifier_acces()
-    doc = frappe.get_doc("Leave Application", name)
-    doc.flags.ignore_permissions = True
-    if doc.docstatus == 1:
-        doc.cancel()
-    elif doc.docstatus == 0:
-        doc.delete(ignore_permissions=True)
-    return True
+    return {"annulees": vacances.annuler(name)}
 
 
 # --------------------------------------------------------------------------- droits (allocations)
@@ -605,9 +605,9 @@ def approbateur_de(employee: str) -> str | None:
     return get_leave_approver(employee) or (APPROBATEUR_PAR_DEFAUT if frappe.db.exists("User", APPROBATEUR_PAR_DEFAUT) else None)
 
 
-def _demandes_ouvertes(limit=None) -> list:
-    return frappe.get_all("Leave Application", filters={"docstatus": 0, "status": "Open"}, fields=CHAMPS_DEMANDE,
-                          order_by="from_date asc", limit_page_length=limit or 0)
+def _demandes_ouvertes() -> list:
+    return vacances.regrouper(vacances.lire(CHAMPS_DEMANDE, filters={"docstatus": 0, "status": "Open"},
+                                            order_by="from_date asc"))
 
 
 def _solde_avant(employee, leave_type, date, to_date=None):
@@ -630,10 +630,15 @@ def demandes_a_valider() -> list[dict]:
     _verifier_acces()
     out = []
     for d in _demandes_ouvertes():
-        out.append(dict(d, solde=_solde_avant(d.employee, d.leave_type, d.from_date),
+        for p in d.parts:
+            p["solde"] = _solde_avant(d.employee, p["leave_type"], p["from_date"], p["to_date"])
+        out.append(dict(d, solde=d.parts[0]["solde"],
                         approbateur=frappe.utils.get_fullname(d.leave_approver) if d.leave_approver else None))
     from customization_app.recuperation_jours import annulations_a_valider
-    return out + annulations_a_valider()
+    for a in annulations_a_valider():
+        a["parts"] = [{k: a[k] for k in (*vacances.CHAMPS_PART, "solde")}]
+        out.append(a)
+    return out
 
 
 @frappe.whitelist(methods=["POST"])
@@ -643,19 +648,23 @@ def traiter_demande(name, decision, motif=None) -> dict:
     _verifier_acces()
     if decision not in ("Approved", "Rejected"):
         frappe.throw(_("Décision inconnue."))
-    doc = frappe.get_doc("Leave Application", name)
-    if doc.docstatus != 0 or doc.status != "Open":
-        frappe.throw(_("Cette demande est déjà traitée ({0}).").format(_(doc.status)))
-    doc.status = decision
-    doc.leave_approver = doc.leave_approver or frappe.session.user
-    doc.flags.ignore_permissions = True
-    doc.submit()
+    docs = vacances.documents(name)
+    for doc in docs:
+        if doc.docstatus != 0 or doc.status != "Open":
+            frappe.throw(_("Cette demande est déjà traitée ({0}).").format(_(doc.status)))
     motif = (motif or "").strip()
-    if motif:
-        doc.add_comment("Comment", _("Motif ({0}) : {1}").format(_("refus") if decision == "Rejected" else _("accord"), motif))
-        # HRMS prévient déjà l'employé de la décision (application RH, et mail) — mais sans le motif : on l'envoie.
-        _prevenir_employe(doc, motif)
-    return {"name": doc.name, "statut": doc.status}
+    with vacances.operation(docs[0].get(vacances.CHAMP)):
+        for doc in docs:
+            doc.status = decision
+            doc.leave_approver = doc.leave_approver or frappe.session.user
+            doc.flags.ignore_permissions = True
+            doc.submit()
+            if motif:
+                doc.add_comment("Comment", _("Motif ({0}) : {1}").format(_("refus") if decision == "Rejected" else _("accord"), motif))
+        if motif:
+            # Un seul complément pour le motif, sur toute la période.
+            _prevenir_employe(vacances.regrouper([d.as_dict() for d in docs])[0], motif)
+    return {"name": docs[0].name, "statut": decision}
 
 
 def _prevenir_employe(doc, motif=None):

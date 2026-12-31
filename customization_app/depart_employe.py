@@ -194,15 +194,16 @@ def _inventaire(employe: str) -> dict:
     emp = frappe.get_doc("Employee", employe)
     auj = nowdate()
     from customization_app.conges_recuperations import jours_planifies_a_venir
+    from customization_app import conges_vacances
     from customization_app.stock_entrepots import OUVERTS, VERIF
 
     taches = frappe.get_all(DOCTYPE_TACHE, filters={"custom_choix_du_staff": employe, "status": "Open"},
                             fields=["name", "starts_on", "custom_type_dintervention", "custom_client", "titre", "subject"],
                             order_by="starts_on", limit_page_length=0)
     classes = classer_taches(taches, auj)
-    conges = frappe.get_all("Leave Application", filters={"employee": employe, "docstatus": ["<", 2],
-                                                           "to_date": [">=", auj]},
-                            fields=["name", "leave_type", "from_date", "to_date", "docstatus"], order_by="from_date")
+    conges = conges_vacances.regrouper(conges_vacances.lire(
+        ["name", "leave_type", "from_date", "to_date", "docstatus", "total_leave_days", "half_day", "half_day_date", "creation"],
+        filters={"employee": employe, "docstatus": ["<", 2], "to_date": [">=", auj]}, order_by="from_date"))
     verifs = frappe.get_all(VERIF, filters={"employe": employe, "statut": ["in", OUVERTS]}, fields=["name", "statut", "date"])
     reparations = frappe.get_all("Machine Reparation", filters={"responsable": employe,
                                                                 "statut": ["not in", STATUTS_REPARATION_FINIS]},
@@ -294,16 +295,12 @@ def _nettoyer_calendrier(employe: str, conges: list[dict], journal: list[str]):
     """Congés et récupérations À VENIR hors du calendrier : demandes annulées (le hook retire la tâche et la
     trace), jours planifiés annulés, règle supprimée, tâches d'absence orphelines supprimées."""
     from customization_app.conges_recuperations import annuler_planifies
+    from customization_app import conges_vacances
 
     annules, echecs = 0, []
     for c in conges:
         try:
-            doc = frappe.get_doc("Leave Application", c["name"])
-            if doc.docstatus == 1:
-                doc.flags.ignore_permissions = True
-                doc.cancel()
-            elif doc.docstatus == 0:
-                doc.delete(ignore_permissions=True)
+            conges_vacances.annuler(c["name"], employe)
             annules += 1
         except Exception as e:
             echecs.append("%s (%s)" % (c["name"], str(e)[:80]))
@@ -320,6 +317,11 @@ def _nettoyer_calendrier(employe: str, conges: list[dict], journal: list[str]):
     orphelines = frappe.get_all(DOCTYPE_TACHE, filters={"custom_choix_du_staff": employe, "status": "Open",
                                                         "custom_type_dintervention": ["in", TYPES_ABSENCE],
                                                         "starts_on": [">=", nowdate()]}, pluck="name")
+    if echecs and orphelines:
+        # Une annulation refusée laisse les présences et leurs tâches en place.
+        liees = frappe.get_all("Attendance", filters={"docstatus": 1, "custom_lien_in_calendrier": ["in", orphelines]},
+                               pluck="custom_lien_in_calendrier")
+        orphelines = [nom for nom in orphelines if nom not in liees]
     for nom in orphelines:
         frappe.delete_doc(DOCTYPE_TACHE, nom, ignore_permissions=True, force=True)
     if orphelines:
