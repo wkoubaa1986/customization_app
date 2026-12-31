@@ -174,6 +174,17 @@ i = 1
 for customer in CP_SL:
     try:
         BL_list = CP_SL[customer]
+        if target is None:
+            # Imprimer le PDF du client précédent a validé la transaction (journal d'accès de Frappe) et rendu
+            # le verrou : le reprendre, et laisser les BL facturés entre-temps depuis Clients Pro.
+            frappe.db.get_value("Server Script", "Facturation Autoaitque Compte Pro", "name", for_update=True)
+            deja = frappe.db.sql("""
+                SELECT sii.delivery_note FROM `tabSales Invoice Item` sii
+                JOIN `tabSales Invoice` si ON si.name=sii.parent
+                WHERE sii.delivery_note IN %s AND si.docstatus<2 FOR UPDATE
+            """, (tuple(BL_list),), as_dict=True)
+            deja = [ligne.delivery_note for ligne in deja]
+            BL_list = [BL for BL in BL_list if BL not in deja]
 
         invoice_items = []
 

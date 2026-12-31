@@ -105,6 +105,9 @@ class Base:
             return [row[0] for row in self.conn.execute("SELECT name FROM tabItem WHERE disabled=1") if row[0] in args[0]]
         if "NOT EXISTS" in sql:
             assert sql.count("FOR UPDATE") >= 2
+        if "delivery_note IN %s" in sql:
+            assert "FOR UPDATE" in sql
+            sql, args = sql.replace("IN %s", "IN (" + ",".join(["%s"] * len(args[0])) + ")"), args[0]
         cursor = self.conn.execute(sql.replace("%s", "?").replace("FOR UPDATE", ""), tuple(map(
             lambda v: str(v) if v is not None else None, args)))
         return [frappe._dict(zip([c[0] for c in cursor.description], row)) for row in cursor]
@@ -305,18 +308,49 @@ class TestFacturation(unittest.TestCase):
         self.assertEqual(b.factures(), [])
         self.assertFalse(b.conn.execute("SELECT * FROM `tabSales Invoice`").fetchall())
 
-    def test_commit_intermediaire_interdit_et_messages_des_hooks_isoles(self):
+    def test_commit_du_pdf_differe_et_messages_des_hooks_isoles(self):
+        """Frappe valide la transaction en imprimant (journal d'accès) : rien ne doit rester si la suite échoue."""
         self.base.livraison("Unique")
 
-        def hook(doc):
+        def imprimer(**_):
             frappe.local.message_log.append("technique")
             frappe.db.commit()
+            return {}
 
-        self.base.soumission.side_effect = hook
-        self.assertIn("erreur", page.apercu_facture_mensuelle("A"))
+        self.pdf.side_effect = imprimer
+        a = self.apercu()
+        self.sms.side_effect = ValueError("panne après l'impression")
+        self.assertIn("erreur", page.facturer_maintenant("A", a["empreinte"], 1))
         self.assertFalse(self.base.conn.execute("SELECT * FROM `tabSales Invoice`").fetchall())
+        self.sms.side_effect = None
+        self.assertEqual(page.facturer_maintenant("A", a["empreinte"], 1)["email"], "contact@example.com")
         self.assertEqual(frappe.local.message_log, [])
         self.base.commit.assert_not_called()
+
+    def test_cron_reprend_le_verrou_et_laisse_un_bl_facture_entre_deux_clients(self):
+        self.base.livraison("BL-A")
+        self.base.livraison("BL-B1", client="B")
+        self.base.livraison("BL-B2", client="B")
+
+        def facturer_ailleurs(**_):
+            if len(self.base.factures()) == 1:  # pendant l'e-mail de A, B1 est facturé depuis Clients Pro
+                self.base.conn.execute("INSERT INTO `tabSales Invoice` VALUES ('AUTRE',1)")
+                self.base.conn.execute("INSERT INTO `tabSales Invoice Item` VALUES ('AUTRE','BL-B1')")
+                self.base.verrou = False
+            return True
+
+        self.envoi.side_effect = facturer_ailleurs
+        lot = mensuelle.run("2026-12", dry_run=0, send_emails=1)
+        self.assertEqual([c["delivery_notes"] for c in lot["created"]], [["BL-A"], ["BL-B2"]])
+        self.assertEqual(sorted(f[0] for f in self.base.factures()), ["BL-A", "BL-B1", "BL-B2"])
+
+    def test_agent_ia_ne_facture_pas(self):
+        self.base.livraison("Unique")
+        with patch.object(frappe.local, "session", frappe._dict(user="agent-ia@aquaworld.local", data={})):
+            for appel in (lambda: page.apercu_facture_mensuelle("A"), lambda: page.facturer_maintenant("A", "0" * 64, 1)):
+                with self.assertRaises(frappe.PermissionError):
+                    appel()
+        self.assertEqual(self.base.factures(), [])
 
     def test_verrou_occupe_et_client_different_ne_declenchent_rien(self):
         self.base.livraison("Unique")

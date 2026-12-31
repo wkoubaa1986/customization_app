@@ -26,8 +26,11 @@ def script_source():
     return (Path(__file__).parent / "scripts" / "facturation_mensuelle.py").read_text()
 
 
-def _commit_interdit():
-    raise RuntimeError("Validation intermédiaire interdite pendant la facturation.")
+def _commit_differe():
+    """Imprimer le PDF fait valider la transaction par le journal d'accès de Frappe (make_access_log).
+
+    Ici la requête valide tout à la fin, ou rien : une erreur après l'impression n'en laisse aucune trace.
+    """
 
 
 def _annuler(db):
@@ -59,7 +62,7 @@ def _operation(formulaire, simulation):
     conserver = False
     try:
         # Ces objets appartiennent à cette connexion. Aucun changement global de frappe.enqueue ou de l'utilisateur.
-        db.commit = _commit_interdit
+        db.commit = _commit_differe
         for k in callbacks:
             setattr(db, k, CallbackManager())
         frappe.local.form_dict = frappe._dict(formulaire)

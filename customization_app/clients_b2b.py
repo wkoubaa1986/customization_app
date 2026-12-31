@@ -178,9 +178,16 @@ def _guard():
         frappe.throw(_("Réservé aux rôles : {0}.").format(", ".join(ROLES)), frappe.PermissionError)
 
 
+def _guard_facturation():
+    """Une facture validée et envoyée au client reste le geste d'une personne, jamais celui de l'agent IA."""
+    _guard()
+    if frappe.session.user.startswith("agent-ia"):
+        frappe.throw(_("Réservé à une personne."), frappe.PermissionError)
+
+
 @frappe.whitelist(methods=["POST"])
 def apercu_facture_mensuelle(client):
-    _guard()
+    _guard_facturation()
     from customization_app.facturation_mensuelle import facturer_client
 
     return facturer_client(client)
@@ -188,7 +195,7 @@ def apercu_facture_mensuelle(client):
 
 @frappe.whitelist(methods=["POST"])
 def facturer_maintenant(client, empreinte="", envoyer=0):
-    _guard()
+    _guard_facturation()
     from customization_app.facturation_mensuelle import facturer_client
 
     return facturer_client(client, empreinte=empreinte or "", envoyer=envoyer)
