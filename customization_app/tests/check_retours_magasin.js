@@ -139,7 +139,10 @@ async function verifier() {
   assert.match(fenetre.apercu_html(effet), /diminue de.*60,000.*60,000 DT → <b>0,000.*prochaine commande.*40,000.*27&lt;55/s);
   assert.doesNotMatch(fenetre.apercu_html(effet), /<C>/);
   assert.match(fenetre.apercu_html(effet, "<C>"), /&lt;C> · 2026-12-30 · cette vente.*D2 · 2026-11-30 · même facture/s);
-  assert.match(fenetre.apercu_html({ ...effet, dette_diminuee: 0, avoir: 0, raison: "Rien n’a été payé" }), /Rien n’a été payé/);
+  assert.match(fenetre.apercu_html({ ...effet, dette_diminuee: 0, avoir: 0, raison: "Rien <n’a> été payé" }), /Rien à rendre au client.*Rien &lt;n’a> été payé/s);
+  const rien = { ...effet, dette_diminuee: 0, avoir: 0, raison: "" };
+  assert.match(fenetre.apercu_html(rien, "C", true), /articles rentrent en stock/);     // le stock seul reste possible
+  assert.doesNotMatch(fenetre.apercu_html(rien, "C", false), /articles rentrent en stock/);
   assert.equal(fenetre.libelle_bouton(base, effet), "Valider le retour, diminuer la dette et créer l’avoir");
   assert.equal(fenetre.libelle_bouton({ ...base, source: "R" }, { ...effet, dette_diminuee: 0 }), "Créer l’avoir");
   console.log("OK · recherche, renvois, récapitulatif, double clic, rôles, et une seule fenêtre de règlement pour les deux écrans");

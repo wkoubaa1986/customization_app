@@ -191,6 +191,7 @@ def _commandes(noms, verrou=False):
     visent les mêmes commandes. Ne jamais donner le reçu de toute la facture à chaque commande.
     """
     from customization_app import avoir_client as AC, badges_client, perte_dette, relance_retenue
+    from customization_app.caisse_impayes import IMPAYES
     from customization_app.livraison_aramex import COMPTE_ARAMEX
 
     if not noms:
@@ -231,7 +232,7 @@ def _commandes(noms, verrou=False):
           AND (r.reference_name IN %(docs)s OR (pe.mode_of_payment=%(dette)s AND pe.paid_to=%(compte)s))
         ORDER BY pe.posting_date, pe.name, r.idx, r.name
     """ + fin, params, as_dict=True)
-    recus, aramex, dus = defaultdict(float), defaultdict(float), defaultdict(float)
+    recus, aramex, dus, en_main = defaultdict(float), defaultdict(float), defaultdict(float), defaultdict(float)
     dettes, non_affectees = defaultdict(dict), set()
     for p in pieces:
         cle = p.party, p.company, p.document
@@ -260,6 +261,9 @@ def _commandes(noms, verrou=False):
             recus[cle] += montant
             if p.type == "Sales Invoice":
                 recus[cle, p.source or p.reference_no] += montant
+        elif p.mode_of_payment in ("Chèque", "Traite bancaire LC") and p.paid_to not in (
+                IMPAYES, COMPTE_PERTE, perte_dette.COMPTE_DETTE):
+            en_main[cle] += montant          # dans le portefeuille : ni une dette, ni encore de l’argent reçu
 
     emis, imputations = defaultdict(dict), defaultdict(float)
     for j in frappe.db.sql("""
@@ -306,6 +310,7 @@ def _commandes(noms, verrou=False):
             c.dettes = [d for d in c.dettes if c.name in (d["document"], d["origine"])]
         c.dette = _millimes(sum(dus[c.customer, c.company, n] for n in [c.name, *fs]))
         c.aramex = _millimes(sum(aramex[c.customer, c.company, n] for n in [c.name, *fs]))
+        c.en_main = _millimes(sum(en_main[c.customer, c.company, n] for n in [c.name, *fs]))
     return commandes
 
 
@@ -325,6 +330,8 @@ def raison_sans_valeur(c):
         return "Paiement attendu d’Aramex"
     if c.get("emis"):
         return "Vente déjà réglée par un avoir"
+    if c.get("en_main"):
+        return "Payée par un chèque ou une traite pas encore encaissé"
     return "Commande non payée"
 
 

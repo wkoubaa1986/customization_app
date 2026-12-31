@@ -246,6 +246,9 @@ class TestProposition(unittest.TestCase):
         self.assertEqual(self.bilan()[1]["raison"], "Paiement attendu d’Aramex")
         self.commandes[SO].aramex = 0
         self.assertEqual(self.bilan()[1]["raison"], "Commande non payée")
+        self.commandes[SO].en_main = 80
+        self.assertEqual(self.bilan()[1]["raison"], "Payée par un chèque ou une traite pas encore encaissé")
+        self.commandes[SO].en_main = 0
         self.commandes[SO].custom_retour_colis = 1
         self.assertEqual(self.bilan()[1]["raison"], "Colis refusé")
         self.bls[1].custom_echange_de = "BL"

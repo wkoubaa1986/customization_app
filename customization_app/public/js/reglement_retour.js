@@ -79,10 +79,12 @@ frappe.provide("aqua");
         <span style="display:block;${gris}">${esc(l.item_code)} · ${+l.qty} × ${dt(l.rate)}</span></span></label>`).join("")}</div>`;
   }
 
-  function apercu_html(a, commande) {
+  // `nouveau` : le stock peut rentrer même quand il n'y a rien à rendre au client.
+  function apercu_html(a, commande, nouveau) {
     if (!a.dette_diminuee && !a.avoir) {
       return `<div style="padding:8px 10px;border-left:4px solid #d46b08;background:var(--bg-orange,#fff7e6);">
-        ${esc(a.raison || __("Rien à régler."))}</div>`;
+        <b>${__("Rien à rendre au client pour l’instant")}</b> : ${esc(a.raison || __("aucun montant à régler."))}
+        ${nouveau ? `<div style="${gris}">${__("Vous pouvez quand même valider le retour : les articles rentrent en stock, sans toucher à sa dette ni créer d’avoir.")}</div>` : ""}</div>`;
     }
     const dettes = a.dettes.map((d) => `<div style="${gris}">${esc(d.commande || d.document)} · ${jour(d.date)}${[d.commande, d.document].includes(commande) ? " · " + __("cette vente")
       : d.cette_vente ? " · " + __("même facture") : ""} :
@@ -153,20 +155,25 @@ frappe.provide("aqua");
       ["entrepot", "note"].forEach((c) => cacher(c, !(nouveau && choix.lignes.length)));
       if (nouveau && choix.lignes.length && !d.get_value("entrepot")) d.fields_dict.entrepot.set_input(ctx.magasin);
       const vide = choix.raison === RETOUR && (nouveau ? !choix.lignes.length : !choix.source);
-      cacher("montant", !choix.raison || vide);
-      if (choix.raison === SANS) d.fields_dict.montant.set_description("");
+      if (!choix.raison || vide) cacher("montant", true);
+      if (choix.raison === SANS) { cacher("montant", false); d.fields_dict.montant.set_description(""); }
       bouton(false);
-      if (!args) { $z("apercu").empty(); return; }
+      if (!args) {
+        $z("apercu").html(manuel && choix.raison === RETOUR && !choix.fausse && !vide
+          ? `<div style="${gris}">${__("Indiquez la valeur à rendre au client pour voir le résultat.")}</div>` : "");
+        return;
+      }
       $z("apercu").html(`<div style="${gris}">${__("Calcul…")}</div>`);
       let a;
       try { a = (await frappe.call({ method: API + "apercu", args })).message; } catch (e) { a = null; }
       if (mien !== jeton) return;
       if (!a) { $z("apercu").empty(); return; }
       if (choix.raison === RETOUR) {
-        d.fields_dict.montant.set_description(__("Calculée d’après les articles. Vous pouvez la baisser ; maximum {0}.", [dt(a.maximum)]));
+        cacher("montant", !(a.maximum > 0));       // rien à rendre : la raison suffit, pas de case à zéro
+        d.fields_dict.montant.set_description(__("Elle diminue sa dette ; ce qui reste devient un avoir. Calculée d’après les articles, vous pouvez la baisser (article abîmé, par exemple). Maximum {0}.", [dt(a.maximum)]));
         if (!manuel) d.fields_dict.montant.set_input(a.valeur);
       }
-      $z("apercu").html(apercu_html(a, ctx.commande));
+      $z("apercu").html(apercu_html(a, ctx.commande, nouveau));
       vu = { args, empreinte: a.empreinte, choix };
       bouton(a.dette_diminuee > 0 || a.avoir > 0 || nouveau, a);
     }
@@ -190,7 +197,7 @@ frappe.provide("aqua");
         { fieldname: "entrepot", label: __("Où rentre la marchandise"), fieldtype: "Select", hidden: 1,
           options: ctx.entrepots.map((w) => ({ value: w.name, label: w.libelle })) },
         { fieldname: "note", label: __("Note facultative"), fieldtype: "Data", hidden: 1 },
-        { fieldname: "montant", label: __("Valeur"), fieldtype: "Currency", hidden: 1 },
+        { fieldname: "montant", label: __("Valeur à rendre au client"), fieldtype: "Currency", hidden: 1 },
         { fieldname: "motif", label: __("Motif"), fieldtype: "Data", depends_on: "eval:doc.raison=='sans'" },
         { fieldname: "apercu", fieldtype: "HTML" },
       ],
