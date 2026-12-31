@@ -51,6 +51,8 @@ def lire_trace(remarque):
 
 def proteger(doc, method=None):
     """Hook d'annulation : l'avoir annulé seul, à la main, laisserait la dette diminuée."""
+    from customization_app.remise_retour import proteger_avoir
+    proteger_avoir(doc)
     if not doc.flags.reglement_defait and any(lire_trace(l.user_remark) for l in doc.accounts):
         frappe.throw("Cet avoir règle un retour et ses dettes ensemble. La direction l’annule avec le bouton "
                      "« Annuler ce règlement », en haut de l’écriture %s." % doc.name)

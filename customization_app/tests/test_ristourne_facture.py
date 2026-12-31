@@ -21,7 +21,7 @@ class TestOrderDiscounts(unittest.TestCase):
             items=[frappe._dict(sales_order="A"), frappe._dict(sales_order="A"),
                    frappe._dict(sales_order="B")],
             currency="TND", company="Company", discount_amount=0,
-            additional_discount_percentage=0, apply_discount_on="Grand Total",
+            additional_discount_percentage=0, apply_discount_on="Grand Total", flags=frappe._dict(),
         )
         self.doc.get_doc_before_save = Mock(return_value=None)
         self.doc.calculate_taxes_and_totals = Mock()
@@ -46,6 +46,38 @@ class TestOrderDiscounts(unittest.TestCase):
         self.doc.discount_amount = amount
         self.doc.get_doc_before_save.return_value = frappe._dict(
             custom_ristourne_commandes=json.dumps({"amount": amount, "orders": ["A", "B"]}))
+
+    def test_facture_recreee_a_l_identique(self):
+        """Encaisser une dette recrée la facture : ni remise recalculée, ni suivi perdu."""
+        self.doc.flags.facture_recreee = True
+        self.doc.update(discount_amount=397.844, custom_remise_retour="SUIVI", custom_ristourne_commandes="R")
+        rf.apply_order_discounts(self.doc)
+        self.assertEqual((self.doc.discount_amount, self.doc.custom_remise_retour, self.doc.custom_ristourne_commandes),
+                         (397.844, "SUIVI", "R"))
+        self.db.sql.assert_not_called()
+
+    def test_ristourne_et_remise_de_retour_ensemble(self):
+        retour = {"montant": 40, "parts": [{"montant": 40, "bl": "R1", "avoir": "J", "ecriture": "U"}], "regles_ailleurs": {}}
+        self.doc.grand_total = 500
+        with patch.object(rf.remise_retour, "calculer", return_value=retour) as calcul:
+            rf.apply_order_discounts(self.doc)
+            self.assertEqual(self.doc.discount_amount, 105.8)
+            self.assertEqual(calcul.call_args[0][1], 434.2)
+            # Nouvel enregistrement : toujours automatique. Remise changée à la main : gardée, suivi retiré.
+            self.doc.get_doc_before_save.return_value = frappe._dict(self.doc)
+            rf.apply_order_discounts(self.doc)
+            self.assertEqual(self.doc.discount_amount, 105.8)
+            self.doc.discount_amount = 90
+            rf.apply_order_discounts(self.doc)
+        self.assertEqual((self.doc.discount_amount, self.doc.custom_remise_retour), (90, None))
+
+    def test_creer_facture_recopie_la_ristourne(self):
+        """« Créer > Facture » pose déjà la ristourne : la remise de retour s’y ajoute."""
+        self.doc.update(discount_amount=65.8, grand_total=434.2)
+        with patch.object(rf.remise_retour, "calculer", return_value={"montant": 40, "parts": [{"montant": 40}],
+                                                                       "regles_ailleurs": {}}):
+            rf.apply_order_discounts(self.doc)
+        self.assertEqual(self.doc.discount_amount, 105.8)
 
     def test_reallocates_advances_after_discount_without_exceeding_total(self):
         self.doc.allocate_advances_automatically = 1

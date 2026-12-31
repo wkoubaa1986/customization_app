@@ -249,6 +249,14 @@ def _selection(livraison, lignes, entrepot=None, actifs=None):
     return choix
 
 
+def ristourne_rendue(doc, items):
+    """ERPNext reprend la ristourne ENTIÈRE du BL, même pour un seul article rendu (et refuse alors le retour) :
+    la ramener à la part des articles rendus."""
+    total = flt(frappe.db.get_value("Delivery Note", doc.return_against, "total"))
+    rendu = abs(sum(flt(l.qty) * flt(l.rate) for l in items))
+    return round(doc.discount_amount * rendu / total, 3) if total else 0
+
+
 def _preparer(doc, choix, note):
     items = []
     destinations = {c["entrepot"] for c in choix.values()}
@@ -267,6 +275,8 @@ def _preparer(doc, choix, note):
     if {l.dn_detail for l in items} != set(choix):
         frappe.throw(_("Le BL a changé. Recherchez-le à nouveau."))
     doc.set("items", items)
+    if doc.get("discount_amount"):
+        doc.discount_amount = ristourne_rendue(doc, items)
     # La validation native reconstitue la liste depuis les seuls ensembles retenus.
     doc.set("packed_items", [])
 
@@ -321,6 +331,9 @@ def valider(bl, version, lignes, entrepot=None, note=None):
     cible = frappe.new_doc("Delivery Note")
     cible.flags.ignore_permissions = True
     doc = make_return_doc("Delivery Note", livraison["name"], target_doc=cible)
+    # ERPNext décide à la CRÉATION de l'objet de compter les quantités rendues sur la commande. Celui-ci est né BL
+    # ordinaire : le refaire en retour, sinon la commande retombe « livrée en partie » (31/12/2026).
+    doc = frappe.get_doc(doc.as_dict())
     _preparer(doc, choix, note)
     doc.insert(ignore_permissions=True)
     _verifier_bl(doc, livraison, choix)

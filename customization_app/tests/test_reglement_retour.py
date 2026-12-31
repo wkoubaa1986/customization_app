@@ -233,7 +233,7 @@ class TestApercu(unittest.TestCase):
             for remarque, defait, refuse in [("Avoir ancien", False, False), (trace, False, True), (trace, True, False),
                                              (trace.replace("{}", "[]"), False, False)]:
                 je = SimpleNamespace(name="J", flags=frappe._dict(reglement_defait=defait),
-                                     accounts=[SimpleNamespace(user_remark=None), SimpleNamespace(user_remark=remarque)])
+                                     accounts=[frappe._dict(user_remark=None), frappe._dict(user_remark=remarque)])
                 if refuse:
                     with self.assertRaisesRegex(frappe.ValidationError, "Annuler ce règlement"):
                         D.proteger(je)

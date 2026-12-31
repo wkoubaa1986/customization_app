@@ -24,10 +24,15 @@ CP_SL = frappe.db.sql("""
     JOIN `tabCustomer` Cust ON Cust.name=dn.customer AND Cust.disabled=0
     JOIN `tabDelivery Note Item` dni ON dni.parent=dn.name
     LEFT JOIN `tabSales Order` so ON so.name=dni.against_sales_order
-    WHERE dn.docstatus=1 AND dn.status!='Completed'
+    WHERE dn.docstatus=1 AND dn.is_return=0 AND dn.status!='Completed'
       AND Cust.customer_group IN ('Technicien', 'Compte Pro', 'Quincaillerie', 'Pro Grand Rayon')
       AND Cust.custom_generation_facture_mensuelle='Oui'
       AND ((so.docstatus=1 AND so.status!='Closed' AND so.delivery_status='Fully Delivered')
+           -- Avec un retour, la commande peut être « livrée en partie » : ce que le client garde reste à facturer.
+           -- Jamais une commande clôturée : ERPNext la refuse, et le lot de tous les clients serait annulé.
+           OR (so.docstatus=1 AND so.status!='Closed' AND EXISTS (
+               SELECT 1 FROM `tabDelivery Note` ret
+               WHERE ret.return_against=dn.name AND ret.docstatus=1 AND ret.is_return=1))
            OR COALESCE(dn.custom_reconciliation_stock, '')!='')
       AND MONTH(dn.posting_date)=MONTH(%s) AND YEAR(dn.posting_date)=YEAR(%s)
       AND NOT EXISTS (
@@ -169,6 +174,17 @@ for icus in CP_SL:
         # ------------------------------------------------------------------
         for BL in BL_list:
             BL_i = frappe.get_doc("Delivery Note", BL)
+            # Un article rendu n'est pas facturé (31/12/2026) : la quantité gardée, par ligne du BL.
+            rendus = frappe.call("customization_app.remise_retour.quantites_rendues", bl=BL)
+            gardes = []
+            valeur_rendue = 0
+            for item in BL_i.items:
+                rendu = frappe.utils.flt(rendus.get(item.name))
+                valeur_rendue += rendu * frappe.utils.flt(item.rate)
+                if not rendu or rendu < item.qty:
+                    gardes.append((item, item.qty - rendu))
+            if not gardes:
+                continue
             info = get_direct_payments_for_sales_order_of_delivery_note(BL)
 
             if not info:
@@ -181,6 +197,8 @@ for icus in CP_SL:
 
             date_i = frappe.utils.getdate(BL_i.posting_date)
             BL_TTC = BL_i.grand_total
+            if valeur_rendue:
+                BL_TTC = frappe.utils.flt(BL_i.grand_total * (1 - valeur_rendue / BL_i.total), 3)
 
             template_BL = """
             <p>
@@ -209,10 +227,10 @@ for icus in CP_SL:
             # --------------------------------------------------------------
             # Items de BL vers facture
             # --------------------------------------------------------------
-            for item in BL_i.items:
+            for item, qte in gardes:
                 item_i = {
                     "item_code": item.item_code,
-                    "qty": item.qty,
+                    "qty": qte,
                     "rate": item.rate,
                     "sales_order": item.against_sales_order,
                     "delivery_note": BL_i.name,
@@ -229,6 +247,10 @@ for icus in CP_SL:
                 invoice_items.append(item_i)
 
         # ------------------------------------------------------------------
+        # Tout a été rendu : rien à facturer à ce client.
+        if not invoice_items:
+            continue
+
         # 5.2 Message dette, si nécessaire
         # ------------------------------------------------------------------
         # ------------------------------------------------------------------
@@ -294,20 +316,23 @@ for icus in CP_SL:
         # Facture validée automatiquement : plus de brouillon à soumettre à la main, plus de doublon possible.
         new_invoice.submit()
         total_discount_amount = new_invoice.discount_amount
+        mention_retour = frappe.call("customization_app.remise_retour.mention", invoice=new_invoice.name)
 
         # ------------------------------------------------------------------
         # 5.3.2 Résumé total des ristournes pour l'email
         # ------------------------------------------------------------------
         template_discount_summary = """
         <p>
-            <strong>Total ristourne appliquée :</strong> {{ context.total_discount }} TND<br>
-            <strong>Total facture TTC après ristourne :</strong> {{ context.invoice_total }} TND
+            <strong>Total des remises appliquées :</strong> {{ context.total_discount }} TND<br>
+            {% if context.mention_retour %}{{ context.mention_retour }}<br>{% endif %}
+            <strong>Total facture TTC après remise :</strong> {{ context.invoice_total }} TND
         </p>
         """
 
         context_discount_summary = {
             "total_discount": str(frappe.utils.flt(total_discount_amount, 3)),
             "invoice_total": str(frappe.utils.flt(new_invoice.grand_total, 3)),
+            "mention_retour": mention_retour,
         }
 
         html_discount_summary = frappe.render_template(

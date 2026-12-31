@@ -98,7 +98,7 @@ class TestNumerosPrisParDAutresMois(unittest.TestCase):
         self.assertLess(s.index("RESERVED_OUTSIDE_MONTH = get_reserved_numbers_outside_month("),
                         s.index("initial_gaps = left_invoices("))
         self.assertIn('"reserved_outside_month_count"', s[s.index("if PREVIEW:"):])
-        self.assertIn('SCRIPT_VERSION = "v10-', s)
+        self.assertIn('SCRIPT_VERSION = "v11-', s)
 
     def test_ni_trou_ni_suite(self):
         ns = _fonctions_numerotation(self.script)

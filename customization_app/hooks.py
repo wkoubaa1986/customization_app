@@ -853,6 +853,9 @@ override_doctype_class = {
     # lignes composants d'un échange (BL et facture).
     "Delivery Note": "customization_app.retour_echange.DeliveryNoteEchange",
     "Sales Invoice": "customization_app.retour_echange.SalesInvoiceEchange",
+    # Commande facturée avec une remise de retour : son paiement peut encore être refait (paiement_commande_remisee).
+    "Payment Entry": "customization_app.paiement_commande_remisee.PaymentEntryRemise",
+    "Journal Entry": "customization_app.paiement_commande_remisee.JournalEntryRemise",
 }
 
 override_doctype_dashboards = {

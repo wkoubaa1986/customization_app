@@ -108,9 +108,11 @@ class TestStock(unittest.TestCase):
                               name="R", return_against="BL", is_return=1, issue_credit_note=1,
                               flags=frappe._dict(), insert=Mock())
         doc.set = lambda key, value: setattr(doc, key, value)
+        doc.get, doc.as_dict = lambda key: getattr(doc, key, None), lambda: doc
         with patch.object(M, "_responsable"), patch.object(M, "_livraisons", return_value=[livraison]), \
                 patch.object(M.S, "entrepots", return_value=[{"name": "D"}]), \
                 patch.object(frappe, "new_doc", return_value=doc) as creation, \
+                patch.object(frappe, "get_doc", return_value=doc) as relu, \
                 patch.object(erp, "make_return_doc", return_value=doc) as mapper, \
                 patch.object(M, "nowdate", return_value="2026-12-30"), patch.object(M, "nowtime", return_value="12:00"), \
                 patch.object(retour_aramex, "_valider_bl_retour") as soumettre, \
@@ -118,12 +120,23 @@ class TestStock(unittest.TestCase):
             resultat = unwrap(M.valider)("BL", "-", [dict(dn_detail="L1", qty=0.25)], "D", " Note ")
         creation.assert_called_once_with("Delivery Note")
         mapper.assert_called_once_with("Delivery Note", "BL", target_doc=doc)
+        # ERPNext compte la quantité rendue sur la commande seulement si les lignes sont relues.
+        relu.assert_called_once_with(doc)
         doc.insert.assert_called_once_with(ignore_permissions=True)
         soumettre.assert_called_once_with(doc)
         avoir.assert_not_called()
         self.assertEqual(resultat, {"name": "R"})
         self.assertEqual((doc.items, doc.issue_credit_note, doc.instructions, doc.packed_items), ([ligne], 0, "Note", []))
         self.assertEqual((ligne.qty, ligne.warehouse, ligne.dn_detail), (-0.25, "D", "L1"))
+
+    def test_ristourne_ramenee_a_la_part_rendue(self):
+        """BL de 850 avec 54,843 de ristourne : rendre 2,5 ne doit pas reprendre toute la ristourne."""
+        doc = SimpleNamespace(return_against="BL", discount_amount=-54.843)
+        with patch.object(M, "frappe", Mock(db=Mock(get_value=Mock(return_value=850)))):
+            self.assertAlmostEqual(M.ristourne_rendue(doc, [frappe._dict(qty=-1, rate=2.5)]), -0.161, 3)
+            self.assertAlmostEqual(M.ristourne_rendue(doc, [frappe._dict(qty=-1, rate=850)]), -54.843, 3)
+        with patch.object(M, "frappe", Mock(db=Mock(get_value=Mock(return_value=0)))):
+            self.assertEqual(M.ristourne_rendue(doc, []), 0)
 
     def test_badge_bureau_seul_et_periode(self):
         liste = [dict(etat="Avant le suivi", date="2025-01-01"), dict(etat="À régler", date="2026-12-30")]

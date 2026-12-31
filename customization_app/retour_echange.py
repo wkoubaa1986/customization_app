@@ -595,6 +595,12 @@ class SalesInvoiceEchange(SalesInvoice):
 
         apres_valeurs_manquantes(self)
 
+    def get_advance_entries(self, include_unallocated=True):
+        # Un avoir devenu remise sur cette facture n'en est plus un règlement (remise_retour).
+        from customization_app.remise_retour import sans_les_avoirs_deduits
+
+        return sans_les_avoirs_deduits(self, super().get_advance_entries(include_unallocated))
+
     def so_dn_required(self):
         if self.is_return or not _lignes_composants(self):
             return super().so_dn_required()
