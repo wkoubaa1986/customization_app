@@ -2,7 +2,7 @@
  * Régler un retour (31/12/2026, n° 176) : UNE fenêtre pour la commande et pour Stock par entrepôt.
  *
  * Règle de Wassim : on choisit les articles rendus, donc la valeur ; si le client a encore une dette, elle
- * diminue ; ce qui reste devient un avoir. Le serveur (`reglement_retour.py`) calcule et écrit tout : cette
+ * diminue ; ce qui reste devient un avoir, une fois encaissé le chèque ou la traite qui a payé la vente. Le serveur (`reglement_retour.py`) calcule et écrit tout : cette
  * fenêtre ne fait que montrer son aperçu, et ne valide que l'aperçu affiché (`empreinte`).
  */
 frappe.provide("aqua");
@@ -44,8 +44,9 @@ frappe.provide("aqua");
   function info_html(ctx) {
     const vente = ctx.factures.length ? ctx.factures.map(nom_facture).join(", ")
       : __("reçu sur la commande {0}", [dt(ctx.recu)]);
+    const papier = ctx.en_main ? ` · ${__("chèque ou traite pas encore encaissé {0}", [`<b>${dt(ctx.en_main)}</b>`])}` : "";
     return `<div style="margin-bottom:8px;"><b>${esc(ctx.client)}</b> · ${esc(ctx.commande)}
-      <div style="${gris}">${vente} · ${__("dette du client {0}", [`<b>${dt(ctx.dette_client)}</b>`])}</div></div>`;
+      <div style="${gris}">${vente}${papier} · ${__("dette du client {0}", [`<b>${dt(ctx.dette_client)}</b>`])}</div></div>`;
   }
 
   function articles_html(ctx) {
@@ -82,8 +83,11 @@ frappe.provide("aqua");
   // `nouveau` : le stock peut rentrer même quand il n'y a rien à rendre au client.
   function apercu_html(a, commande, nouveau) {
     if (!a.dette_diminuee && !a.avoir) {
+      const raison = a.attend
+        ? `${__("la vente est payée par un chèque ou une traite pas encore encaissé.")}<div>⏳ ${__("{0} à régler dès l’encaissement : le retour reste affiché dans « Stock par entrepôt », onglet Retours.", [`<b>${dt(a.attend)}</b>`])}</div>`
+        : esc(a.raison || __("aucun montant à régler."));
       return `<div style="padding:8px 10px;border-left:4px solid #d46b08;background:var(--bg-orange,#fff7e6);">
-        <b>${__("Rien à rendre au client pour l’instant")}</b> : ${esc(a.raison || __("aucun montant à régler."))}
+        <b>${__("Rien à rendre au client pour l’instant")}</b> : ${raison}
         ${nouveau ? `<div style="${gris}">${__("Vous pouvez quand même valider le retour : les articles rentrent en stock, sans toucher à sa dette ni créer d’avoir.")}</div>` : ""}</div>`;
     }
     const dettes = a.dettes.map((d) => `<div style="${gris}">${esc(d.commande || d.document)} · ${jour(d.date)}${[d.commande, d.document].includes(commande) ? " · " + __("cette vente")
@@ -92,7 +96,9 @@ frappe.provide("aqua");
     return `<div style="padding:10px;border-left:4px solid #1677ff;background:var(--control-bg);border-radius:6px;">
       ${a.dette_diminuee ? `<div>${__("Sa dette diminue de")} <b>${dt(a.dette_diminuee)}</b></div>${dettes}` : `<div>${__("Aucune dette à diminuer.")}</div>`}
       <div style="margin-top:6px;">${a.avoir
-        ? `${__("Avoir pour une prochaine commande")} : <b>${dt(a.avoir)}</b>` : __("Pas d’avoir : tout a servi à diminuer la dette.")}</div>
+        ? `${__("Avoir pour une prochaine commande")} : <b>${dt(a.avoir)}</b>`
+        : a.attend ? __("Pas encore d’avoir.") : __("Pas d’avoir : tout a servi à diminuer la dette.")}</div>
+      ${a.attend ? `<div style="margin-top:6px;">⏳ ${__("{0} attendent l’encaissement du chèque ou de la traite. Ensuite, le retour redevient « À régler » pour ce reste.", [`<b>${dt(a.attend)}</b>`])}</div>` : ""}
       ${(a.factures || []).length ? `<div style="margin-top:6px;">⚠ ${__("Déjà facturé ({0}) : la facture ne change pas, à signaler au comptable.",
         [a.factures.map(nom_facture).join(", ")])}</div>` : ""}</div>`;
   }
@@ -169,7 +175,7 @@ frappe.provide("aqua");
       if (mien !== jeton) return;
       if (!a) { $z("apercu").empty(); return; }
       if (choix.raison === RETOUR) {
-        cacher("montant", !(a.maximum > 0));       // rien à rendre : la raison suffit, pas de case à zéro
+        cacher("montant", !(a.dette_diminuee || a.avoir));   // rien à rendre maintenant : la raison suffit
         d.fields_dict.montant.set_description(__("Elle diminue sa dette ; ce qui reste devient un avoir. Calculée d’après les articles, vous pouvez la baisser (article abîmé, par exemple). Maximum {0}.", [dt(a.maximum)]));
         if (!manuel) d.fields_dict.montant.set_input(a.valeur);
       }
@@ -224,7 +230,8 @@ frappe.provide("aqua");
           d.hide();
           const faits = [(message.bl_retours || []).length ? __("Retour {0}", [message.bl_retours.join(", ")]) : "",
             message.dette_diminuee ? __("dette diminuée de {0}", [dt(message.dette_diminuee)]) : "",
-            message.avoir ? __("avoir de {0}", [dt(message.avoir)]) : ""].filter(Boolean);
+            message.avoir ? __("avoir de {0}", [dt(message.avoir)]) : "",
+            message.attend ? __("{0} attendent l’encaissement", [dt(message.attend)]) : ""].filter(Boolean);
           frappe.show_alert({ indicator: "green", message: esc(faits.join(" · ")) }, 8);
           if (options.apres) options.apres(message);
         } catch (e) {                // refusé par le serveur, qui l'a dit : relire avant de réessayer

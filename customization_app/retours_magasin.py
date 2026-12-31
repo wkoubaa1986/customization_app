@@ -27,7 +27,7 @@ def _responsable():
 
 @frappe.whitelist()
 def suivi(historique=0, compteur=0):
-    """Le badge couvre tous les retours à régler, même hors de la période affichée."""
+    """Le badge couvre tous les retours à régler. Ce qui reste dû au client s’affiche quelle que soit la période."""
     bureau = avoir_client.peut_creer_avoir()
     if not bureau:
         _responsable()
@@ -39,7 +39,8 @@ def suivi(historique=0, compteur=0):
         resultat["a_faire"] = sum(r["etat"] == "À régler" for r in liste)
     if not cint(compteur):
         depuis = "" if cint(historique) else str(add_days(nowdate(), -89))
-        resultat["retours"] = [r for r in reversed(liste) if r["date"] >= depuis]
+        resultat["retours"] = [r for r in reversed(liste)
+                               if r["date"] >= depuis or r["etat"] in ("À régler", avoir_retour.ATTEND)]
         _verifications(resultat["retours"])
     return resultat
 

@@ -59,7 +59,7 @@ function rappeler_retours_sans_avoir(frm) {
     if (ctx.bureau) {
       frm.add_custom_button(__("Retour ou avoir"), () => ouvrir_reglement(frm), __("Avoir"));
     }
-    const a_faire = (ctx.retours || []).filter((r) => (ctx.rappels || []).includes(r.name));
+    const a_faire = (ctx.retours || []).filter((r) => (ctx.rappels || []).includes(r.name) || (r.attend && !r.libres.length));
     if (!a_faire.length) return;
     const esc = frappe.utils.escape_html;
     const lignes = a_faire
@@ -67,8 +67,9 @@ function rappeler_retours_sans_avoir(frm) {
         (r) => `<div style="margin-bottom:2px;">
           ↩ ${__("Retour")} <a href="/app/delivery-note/${encodeURIComponent(r.name)}" style="font-weight:700;">${esc(r.name)}</a>
           <span style="color:#6b7280;">(${esc(frappe.datetime.str_to_user(r.date) || r.date)} · ${esc(r.articles || "")})</span> :
-          ${__("À régler")} <b>${format_currency(r.a_regler, frm.doc.currency)}</b>
-          ${ctx.bureau ? `&nbsp;<a href="#" class="so-retour-creer" data-bl="${esc(r.name)}" style="font-weight:700;">${__("Régler le retour")}</a>` : ""}
+          ${r.a_regler ? `${__("À régler")} <b>${format_currency(r.a_regler, frm.doc.currency)}</b>` : ""}
+          ${r.attend ? `⏳ <b>${format_currency(r.attend, frm.doc.currency)}</b> ${__("à l’encaissement du chèque ou de la traite")}` : ""}
+          ${ctx.bureau && r.a_regler ? `&nbsp;<a href="#" class="so-retour-creer" data-bl="${esc(r.name)}" style="font-weight:700;">${__("Régler le retour")}</a>` : ""}
         </div>`
       )
       .join("");

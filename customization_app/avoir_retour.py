@@ -3,6 +3,10 @@
 Le suivi et l’aperçu lisent les mêmes montants, y compris les paiements passés sur
 une facture mensuelle. Le règlement est réalisé par reglement_retour. Les anciens
 avoirs partiels restent déductibles et les avoirs libres sont signalés au bureau.
+
+Vente payée par un chèque ou une traite pas encore encaissé (Wassim, 31/12/2026) : les dettes du
+client diminuent tout de suite, l’avoir attend l’encaissement. Ce reste est montré dans le suivi et
+redevient « À régler » de lui-même quand la pièce arrive en banque.
 """
 
 from collections import defaultdict
@@ -19,6 +23,7 @@ COMPTE_PERTE = "Perte de non paiement - A&S"
 # Le rappel sur la commande (« retour sans avoir ») ne remonte pas avant le module : les retours
 # d'avant ont été soldés à la main, sans lien, et un rappel inviterait à créer l'avoir deux fois.
 RAPPEL_DEPUIS = "2026-12-29"
+ATTEND = "Attend l’encaissement"
 
 
 # ───────────────────────────── Décisions pures ─────────────────────────────
@@ -157,7 +162,8 @@ def _avoirs_lies(noms_bl, verrou):
         entree = dict(journal_entry=l.journal_entry, date=str(l.date), montant=_millimes(l.montant), commande=commande)
         trace = lire_trace(l.trace)
         if trace and l.journal_entry in trace["parts"]:
-            entree["dette_diminuee"] = trace["parts"][l.journal_entry]["dette"]
+            part = trace["parts"][l.journal_entry]
+            entree.update(dette_diminuee=part["dette"], cible=part.get("cible"))
         lies[l.bl, l.client].append(entree)
     return lies
 
@@ -184,6 +190,22 @@ def _avoirs_libres(clients):
     return libres
 
 
+def _impayes_regularises(pieces, fin):
+    """Le chèque impayé reste sur sa pièce d’origine : c’est un transfert qui dit que le client l’a remplacé.
+    -> {pièce: [(part réglée, compte)]}"""
+    from customization_app.caisse_impayes import IMPAYES
+    regles = defaultdict(list)
+    if pieces:
+        for t in frappe.db.sql("""
+            SELECT COALESCE(NULLIF(custom_impaye_origine, ''), reference_no) AS origine, paid_to, paid_amount
+            FROM `tabPayment Entry` WHERE docstatus=1 AND payment_type='Internal Transfer' AND paid_from=%s
+              AND COALESCE(NULLIF(custom_impaye_origine, ''), reference_no) IN %s
+        """ + fin, (IMPAYES, tuple(pieces)), as_dict=True):
+            if t.paid_to != COMPTE_PERTE and flt(pieces[t.origine]) > 0:
+                regles[t.origine].append((flt(t.paid_amount) / flt(pieces[t.origine]), t.paid_to))
+    return regles
+
+
 def _commandes(noms, verrou=False):
     """Lecture commune au suivi et à l’aperçu, par lots quel que soit le nombre de retours.
 
@@ -193,6 +215,7 @@ def _commandes(noms, verrou=False):
     from customization_app import avoir_client as AC, badges_client, perte_dette, relance_retenue
     from customization_app.caisse_impayes import IMPAYES
     from customization_app.livraison_aramex import COMPTE_ARAMEX
+    from customization_app.politique_paiement import PORTEFEUILLES
 
     if not noms:
         return {}
@@ -232,7 +255,15 @@ def _commandes(noms, verrou=False):
           AND (r.reference_name IN %(docs)s OR (pe.mode_of_payment=%(dette)s AND pe.paid_to=%(compte)s))
         ORDER BY pe.posting_date, pe.name, r.idx, r.name
     """ + fin, params, as_dict=True)
-    recus, aramex, dus, en_main = defaultdict(float), defaultdict(float), defaultdict(float), defaultdict(float)
+    # `couverts` : le reçu, plus les chèques et traites que nous tenons sans les avoir encore encaissés.
+    recus, couverts, aramex, dus = (defaultdict(float) for _i in range(4))
+
+    def verser(cle, origine, montant, encaisse=True):
+        for sommes in (recus, couverts) if encaisse else (couverts,):
+            sommes[cle] += montant
+            sommes[cle, origine] += montant
+
+    regularises = _impayes_regularises({p.piece: p.paid_amount for p in pieces if p.paid_to == IMPAYES}, fin)
     dettes, non_affectees = defaultdict(dict), set()
     for p in pieces:
         cle = p.party, p.company, p.document
@@ -258,12 +289,12 @@ def _commandes(noms, verrou=False):
               and p.paid_to != perte_dette.COMPTE_DETTE and not (
                   p.mode_of_payment in ("Chèque", "Traite bancaire LC")
                   and p.paid_to not in (AC.COMPTE_PAR_DEFAUT, "BIAT - A&S"))):
-            recus[cle] += montant
-            if p.type == "Sales Invoice":
-                recus[cle, p.source or p.reference_no] += montant
-        elif p.mode_of_payment in ("Chèque", "Traite bancaire LC") and p.paid_to not in (
-                IMPAYES, COMPTE_PERTE, perte_dette.COMPTE_DETTE):
-            en_main[cle] += montant          # dans le portefeuille : ni une dette, ni encore de l’argent reçu
+            verser(cle, p.source or p.reference_no, montant)
+        elif p.paid_to in PORTEFEUILLES:
+            verser(cle, p.source or p.reference_no, montant, encaisse=False)
+        elif p.paid_to == IMPAYES:
+            for part, compte in regularises[p.piece]:
+                verser(cle, p.source or p.reference_no, montant * part, encaisse=compte not in PORTEFEUILLES)
 
     emis, imputations = defaultdict(dict), defaultdict(float)
     for j in frappe.db.sql("""
@@ -285,8 +316,7 @@ def _commandes(noms, verrou=False):
                 # augmenter ce que le client a réellement versé.
                 imputations[j.party, j.company, origine] += flt(j.montant)
                 continue
-            recus[cle] += flt(j.montant)
-            recus[cle, j.source] += flt(j.montant)
+            verser(cle, j.source, flt(j.montant))
 
     comptoir = badges_client.clients_de_passage()
     for c in commandes.values():
@@ -294,13 +324,18 @@ def _commandes(noms, verrou=False):
         c.factures = [dict(name=nom, numero=f["numero"]) for nom, f in fs.items()]
         c.facturee = bool(fs or flt(c.per_billed) > 0)
         cle = c.customer, c.company, c.name
-        paye = recus[cle]
-        for nom, f in fs.items():
-            ref = c.customer, c.company, nom
-            # Sans commande d’origine, seule la part qui dépasse le reste de la facture est certaine.
-            part = min(f["ttc"], max(0, f["part"]))
-            paye += min(part, max(recus[ref, c.name], recus[ref] - (f["ttc"] - part), 0))
-        c.recu = _millimes(paye)
+
+        def part_de_la_vente(sommes):
+            paye = sommes[cle]
+            for nom, f in fs.items():
+                ref = c.customer, c.company, nom
+                # Sans commande d’origine, seule la part qui dépasse le reste de la facture est certaine.
+                part = min(f["ttc"], max(0, f["part"]))
+                paye += min(part, max(sommes[ref, c.name], sommes[ref] - (f["ttc"] - part), 0))
+            return paye
+
+        c.recu = _millimes(part_de_la_vente(recus))
+        c.en_main = _millimes(part_de_la_vente(couverts) - c.recu)
         c.emis = emis[cle]
         c.compense = _millimes(imputations[cle])
         c.dettes = list(dettes[c.customer, c.company].values())
@@ -310,17 +345,25 @@ def _commandes(noms, verrou=False):
             c.dettes = [d for d in c.dettes if c.name in (d["document"], d["origine"])]
         c.dette = _millimes(sum(dus[c.customer, c.company, n] for n in [c.name, *fs]))
         c.aramex = _millimes(sum(aramex[c.customer, c.company, n] for n in [c.name, *fs]))
-        c.en_main = _millimes(sum(en_main[c.customer, c.company, n] for n in [c.name, *fs]))
     return commandes
 
 
-def disponible(c):
+def disponible(c, encaisse=True):
     """Les utilisations sur cette vente remplacent la dette à montant constant. En déduire
-    les règlements déjà émis (y compris les gestes sans BL), pour ne jamais les rendre deux fois."""
+    les règlements déjà émis (y compris les gestes sans BL), pour ne jamais les rendre deux fois.
+    `encaisse=False` : en comptant aussi les chèques et traites pas encore encaissés."""
     if not c:
         return 0.0
-    couverture = flt(c.recu) + flt(c.dette) + flt(c.get("compense"))
+    couverture = flt(c.recu) + flt(c.dette) + flt(c.get("compense")) + (0 if encaisse else flt(c.get("en_main")))
     return max(0.0, _millimes(min(flt(c.grand_total), couverture) - sum((c.get("emis") or {}).values())))
+
+
+def reglable(c, valeur):
+    """Ce qui se règle tout de suite sur cette valeur. Une dette du client diminue toujours ; un avoir
+    demande de l’argent encaissé. Le reste attend le chèque ou la traite."""
+    if not flt(c.get("en_main")):
+        return valeur
+    return min(valeur, max(_millimes(sum(d["avant"] for d in c.get("dettes") or [])), disponible(c)))
 
 
 def raison_sans_valeur(c):
@@ -340,7 +383,9 @@ def _etat(r):
         return "Avant le suivi"
     if r["a_regler"] > 0:
         return "À régler"
-    if r["avoirs"]:
+    if r["attend"] > 0:
+        return ATTEND
+    if r["avoirs"] and not r["non_solde"]:
         return "Réglé"
     return "Rien à rendre"
 
@@ -365,26 +410,32 @@ def _bilan(b, lignes, origines, commande, cumul, lies, libres):
         raison = "Reprise d’échange" if b.custom_echange_de else "Articles sans valeur"
     elif not commande:
         raison = "Sans commande unique"
-    elif not disponible(commande) and not avoirs:
+    elif not disponible(commande, encaisse=False) and not avoirs:
         raison = raison_sans_valeur(commande)
     date = str(b.posting_date)
     r = dict(name=b.name, date=date, bl_rendu=b.return_against, client=b.customer_name or b.customer,
              commande=nom, rendu=rendu, plafond=plafond, deja=deja, paye=recu, facturee=facturee,
              articles=resume_articles(lignes_part, maximum=len(lignes_part)), avoirs=avoirs, raison=raison,
              libres=[] if avoirs else [a for a in libres if a["date"] >= date])
-    # Le montant choisi dans le nouveau circuit solde le BL, même si le bureau l’a baissé.
-    solde = any("dette_diminuee" in a for a in avoirs)
-    restant = max(0, _millimes(disponible(commande) - cumul))
-    maximum = 0 if raison or solde else min(restant, max(0, _millimes(plafond - deja)))
-    a_regler = min(maximum, max(0, _millimes(rendu - deja)))
+    # Le montant choisi dans le nouveau circuit solde le BL, même si le bureau l’a baissé. `cible` est ce
+    # montant, règlements précédents compris : la part qui attendait le chèque reste due, et annuler l’un
+    # des deux règlements ne fait pas oublier l’autre.
+    cibles = [deja if a.get("cible") is None else a["cible"] for a in avoirs if "dette_diminuee" in a]
+    voulu = max(0, _millimes((min(cibles) if cibles else rendu) - deja))
+    restant = max(0, _millimes(disponible(commande, encaisse=False) - cumul))
+    maximum = 0 if raison else min(restant, voulu if cibles else max(0, _millimes(plafond - deja)))
+    valeur = min(maximum, voulu)
+    a_regler = _millimes(reglable(commande, cumul + valeur) - reglable(commande, cumul)) if valeur else 0
     diminuee = _millimes(sum(a.get("dette_diminuee", 0) for a in avoirs))
-    r.update(reste=maximum, a_regler=a_regler, dette_diminuee=diminuee, avoir=_millimes(deja - diminuee),
+    r.update(reste=maximum, a_regler=a_regler, attend=_millimes(valeur - a_regler), dette_diminuee=diminuee,
+             avoir=_millimes(deja - diminuee), non_solde=bool(cibles and voulu),
              factures=commande.get("factures") or [] if commande else [])
     r["etat"] = _etat(r)
     if r["etat"] == "Rien à rendre" and not raison:
-        r["raison"] = "La somme de cette vente est déjà affectée aux autres retours."
+        r["raison"] = ("Chèque ou traite non encaissé : le reste sera dû quand le client aura payé." if r["non_solde"]
+                       else "La somme de cette vente est déjà affectée aux autres retours.")
     if r["etat"] == "Avant le suivi":
-        r["a_regler"] = r["reste"] = 0.0
+        r["a_regler"] = r["attend"] = r["reste"] = 0.0
     # Compatibilité avec les lecteurs du n° 175.
     r["dette"] = min(r["a_regler"], max(0, _millimes(dette - cumul)))
     r["propose"] = _millimes(r["a_regler"] - r["dette"])
@@ -405,7 +456,7 @@ def _dossiers(bls, commandes, lignes, origines, lies, libres):
             r = _bilan(b, items, origine, c, cumul[c.name] if c else 0,
                        lies[b.name, b.customer], libres[b.customer])
             if c:
-                cumul[c.name] = _millimes(cumul[c.name] + r["a_regler"])
+                cumul[c.name] = _millimes(cumul[c.name] + r["a_regler"] + r["attend"])
             resultat.append(r)
     return resultat
 
@@ -491,6 +542,8 @@ def verifier(so, bl_retour, montant, deja_vu=None, propose_vu=None):
                        "(migration à passer). Créez l'avoir sans choisir de retour."))
     retour = next((r for r in retours(so, verrou=True) if r["name"] == bl_retour), None)
     erreur = erreur_avoir(retour, flt(montant))
+    if not erreur and retour.get("attend") and flt(montant) > retour["a_regler"]:
+        erreur = "Le chèque ou la traite de cette vente n’est pas encore encaissé : l’avoir attend."
     if erreur:
         frappe.throw(_(erreur), title=_("Avoir refusé"))
     for champ, vu in (("deja", deja_vu), ("propose", propose_vu)):
@@ -499,7 +552,7 @@ def verifier(so, bl_retour, montant, deja_vu=None, propose_vu=None):
     return retour
 
 
-def tracer(journal_entry, montant, so, retour, motif="", dette_diminuee=None):
+def tracer(journal_entry, montant, so, retour, motif="", dette_diminuee=None, attend=0):
     """La commande (et le BL de retour s'il y en a un) dit quel avoir a été créé, et pour quoi."""
     lien_je = frappe.utils.get_link_to_form("Journal Entry", journal_entry)
     pieces = [("Sales Order", so.name)]
@@ -514,6 +567,8 @@ def tracer(journal_entry, montant, so, retour, motif="", dette_diminuee=None):
     if dette_diminuee is not None:
         texte += _(" Dette diminuée de {0}. Avoir disponible sur ce règlement · {1}.").format(
             montant_lisible(dette_diminuee), montant_lisible(montant - dette_diminuee))
+    if attend:
+        texte += _(" Reste {0}, dû quand le chèque ou la traite sera encaissé.").format(montant_lisible(attend))
     for doctype, nom in pieces:
         try:
             frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": doctype,

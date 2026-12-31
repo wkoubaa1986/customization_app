@@ -301,7 +301,9 @@ def _empreinte(mouvements):
     return hashlib.sha256(_json(etat).encode()).hexdigest()
 
 
-def enregistrer(so, plan, avoirs):
+def enregistrer(so, plan, avoirs, cibles=None):
+    """`cibles` : la valeur décidée pour le BL de chaque écriture. La trace la garde, car une part peut
+    attendre l’encaissement du chèque (voir `avoir_retour._bilan`)."""
     par_piece = defaultdict(list)
     for d in plan["dettes"]:
         par_piece[d["piece"]].append(d)
@@ -318,8 +320,10 @@ def enregistrer(so, plan, avoirs):
         montant = dt(je.total_credit)
         dette = min(reste, montant)
         parts[je.name] = dict(bl=je.get(A.CHAMP), montant=montant, dette=dette)
+        if je.name in (cibles or {}):
+            parts[je.name]["cible"] = cibles[je.name]
         reste = dt(reste - dette)
-    _verifier(not reste and dt(sum(p["montant"] for p in parts.values())) == plan["valeur"])
+    _verifier(not reste and dt(sum(p["montant"] for p in parts.values())) == dt(plan["dette_diminuee"] + plan["avoir"]))
     trace = _json(dict(commande=so.name, client=so.customer, parts=parts, mouvements=mouvements,
                        deja_utilise=dt(avant["utilise"] + plan["dette_diminuee"]), solde_avant=disponible,
                        controle=_empreinte(mouvements), factures=plan["factures"], avoir=plan["avoir"]))

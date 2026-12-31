@@ -109,7 +109,7 @@ class TestApercu(unittest.TestCase):
             for fn, args in [(R.apercu, ("C",)), (R.regler, ("C", "ancienne"))]:
                 with self.assertRaises(frappe.PermissionError):
                     unwrap(fn)(*args, bl_retour="R")
-        self.retours.append(dict(name="R", etat="À régler", reste=101, a_regler=100, raison="", deja=0))
+        self.retours.append(dict(name="R", etat="À régler", reste=101, a_regler=100, attend=0, raison="", deja=0))
         with patch.object(M, "acces_retours", return_value=False):
             self.assertEqual(unwrap(R.preparer)("C")["livraisons"], [])
             for fn, args in [(R.apercu, ("C",)), (R.regler, ("C", "ancienne"))]:
@@ -156,7 +156,7 @@ class TestApercu(unittest.TestCase):
         b = unwrap(R.apercu)("C", self.lignes)
         self.assertEqual((b["dette_diminuee"], b["avoir"]), (50, 50))
         self.assertEqual(A.disponible(v), 400)
-        self.retours.append(dict(name="R", etat="Réglé", a_regler=0))
+        self.retours.append(dict(name="R", etat="Réglé", a_regler=0, attend=0))
         with self.assertRaisesRegex(frappe.ValidationError, "déjà réglé"):
             unwrap(R.apercu)("C", bl_retour="R")
 
@@ -173,6 +173,59 @@ class TestApercu(unittest.TestCase):
         self.assertEqual([x.args[0] for x in valider.call_args_list], ["1", "2"])
         self.assertEqual([x.args[1] for x in je.call_args_list], [66.667, 133.333])
         ecrire.assert_called_once()
+
+    def _cheque(self, autre=0, recu=0, en_main=500):
+        v = self.ventes["C"] = _vente(recu, autres=[_dette(autre, "B")] if autre else [])
+        v.en_main = en_main
+        return v
+
+    def test_cheque_pas_encore_encaisse_la_dette_diminue_l_avoir_attend(self):
+        for autre, recu, montant, diminuee, avoir, attend in [
+                (60, 0, None, 60, 0, 40), (0, 0, None, 0, 0, 100), (150, 0, None, 100, 0, 0),
+                (0, 30, None, 0, 30, 70), (60, 30, None, 60, 0, 40), (20, 30, None, 20, 10, 70),
+                (60, 0, 50, 50, 0, 0), (60, 0, 80, 60, 0, 20)]:
+            self._cheque(autre, recu, 500 - recu)
+            a = unwrap(R.apercu)("C", self.lignes, montant=montant)
+            self.assertEqual((a["dette_diminuee"], a["avoir"], a["attend"], a["raison"]), (diminuee, avoir, attend, ""),
+                             (autre, recu, montant))
+            self.assertEqual(a["valeur"], montant or 100)
+        # Une dette mal affectée ne bloque que la création d'un avoir.
+        self._cheque().non_affectee = True
+        self.assertEqual(unwrap(R.apercu)("C", self.lignes)["attend"], 100)
+
+    def test_cheque_sans_retour_seulement_ce_qui_se_regle_maintenant(self):
+        self._cheque(60)
+        self.assertEqual(unwrap(R.apercu)("C", montant=60)["dette_diminuee"], 60)
+        with self.assertRaisesRegex(frappe.ValidationError, "60,000.*encaissement"):
+            unwrap(R.apercu)("C", montant=61)
+
+    def test_cheque_l_ecriture_garde_la_valeur_decidee(self):
+        lignes = self.lignes + [dict(dn_detail="L2", qty=2)]
+
+        def regler(autre, montant=None, choix=lignes, **autres):
+            self._cheque(autre)
+            a = unwrap(R.apercu)("C", choix, montant=montant, **autres)
+            with patch.object(M, "valider", side_effect=[dict(name="R1"), dict(name="R2")]), \
+                    patch.object(A, "retours", return_value=[dict(name="R1", plafond=100), dict(name="R2", plafond=200)]), \
+                    patch.object(AC, "_brouillon", side_effect=lambda so, m, bl, *args, **kw: frappe._dict(
+                        name="J" + bl["name"], total_credit=m, custom_bl_retour=bl["name"])), \
+                    patch.object(D, "enregistrer", side_effect=lambda so, plan, js, cibles: {j.name: {"dette": 0} for j in js}) \
+                    as ecrire, patch.object(A, "tracer") as tracer:
+                fait = unwrap(R.regler)("C", a["empreinte"], choix, montant=montant, versions='{"1":"-","2":"-"}', **autres)
+            ecrit = ecrire.call_args
+            return fait, ecrit and ({j.name: j.total_credit for j in ecrit.args[2]}, ecrit.args[3]), \
+                [t.kwargs["attend"] for t in tracer.call_args_list]
+
+        self.assertEqual(regler(130)[1:], (({"JR1": 100, "JR2": 30}, {"JR1": 100, "JR2": 200}), [0, 170]))
+        self.assertEqual(regler(60)[1:], (({"JR1": 60}, {"JR1": 100}), [40]))       # R2 reste entier dans le suivi
+        fait, ecrit, _ = regler(0)
+        self.assertEqual((fait["bl_retours"], fait["journal_entries"], fait["attend"], ecrit), (["R1", "R2"], [], 300, None))
+        with self.assertRaisesRegex(frappe.ValidationError, "séparément"):
+            regler(60, 200)
+        # Second règlement du même BL : la valeur décidée compte ce qui a déjà été fait.
+        self.retours.append(dict(name="R1", etat="À régler", reste=40, a_regler=25, attend=15, raison="", deja=60))
+        fait, ecrit, attend = regler(25, choix=None, bl_retour="R1")
+        self.assertEqual((fait["valeur"], ecrit, attend), (40, ({"JR1": 25}, {"JR1": 100}), [15]))
 
     def test_l_avoir_ne_s_annule_pas_sans_ses_dettes(self):
         with patch.object(D, "get_secret", return_value="s"):
@@ -397,6 +450,11 @@ class TestEcritures(unittest.TestCase):
             D.defaire(self.so, trace)
         self.assertEqual((self.avoir.docstatus, deuxieme.docstatus), (2, 2))
         self.assertEqual(self._disponible("X")["disponible"], 0)
+
+    def test_la_part_qui_attend_le_cheque_est_dans_la_trace_pas_dans_l_ecriture(self):
+        self.plan.update(valeur=300, attend=195)
+        D.enregistrer(self.so, self.plan, [self.avoir], {"J": 300})
+        self.assertEqual(D.trace_du_reglement("J")["parts"]["J"], dict(bl="BL", montant=105, dette=105, cible=300))
 
     def test_ecart_de_grand_livre_fait_echouer_la_transaction(self):
         with patch.object(D, "_grand_livre", side_effect=[361.1, 256.101]), self.assertRaises(frappe.ValidationError):

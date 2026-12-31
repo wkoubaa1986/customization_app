@@ -160,6 +160,32 @@ class TestProposition(unittest.TestCase):
                 self.assertEqual(A._commandes({"B"})["B"].dettes, [])
                 db.execute("UPDATE `tabPayment Entry` SET reference_no='B' WHERE name='D'")
                 self.assertEqual([d["origine"] for d in A._commandes({"B"})["B"].dettes], ["B", "B"])
+            # Chèque tenu, encaissé, revenu impayé, puis remplacé par le client (transfert à part).
+            db.executescript("""
+                ALTER TABLE `tabPayment Entry` ADD paid_from;
+                ALTER TABLE `tabPayment Entry` ADD custom_impaye_origine;
+                INSERT INTO `tabSales Order` VALUES ('C','Y','S',500,1,0,0);
+                INSERT INTO `tabPayment Entry` (name, party, company, party_type, payment_type, docstatus, mode_of_payment,
+                    paid_to, paid_amount) VALUES ('Q','Y','S','Customer','Receive',1,'Chèque','Chèques - A&S',500);
+                INSERT INTO `tabPayment Entry Reference` (parent, reference_doctype, reference_name, allocated_amount)
+                    VALUES ('Q','Sales Order','C',400);
+            """)
+
+            def lu():
+                c = A._commandes({"C"})["C"]
+                return c.recu, c.en_main
+
+            self.assertEqual(lu(), (0, 400))
+            for compte, attendu in [("Economiq Aqua Solution - A&S", (0, 0)), ("Traite Bancaire - A&S", (0, 400)),
+                                    ("BIAT - A&S", (400, 0)), ("Chèques sans provision - A&S", (0, 0))]:
+                db.execute("UPDATE `tabPayment Entry` SET paid_to=? WHERE name='Q'", (compte,))
+                self.assertEqual(lu(), attendu, compte)
+            for nom, compte, montant in [("T1", "Espèces - A&S", 100), ("T2", "Chèques - A&S", 300),
+                                         ("T3", A.COMPTE_PERTE, 100)]:
+                db.execute("""INSERT INTO `tabPayment Entry` (name, payment_type, docstatus, paid_from, paid_to, paid_amount,
+                    custom_impaye_origine) VALUES (?,'Internal Transfer',1,'Chèques sans provision - A&S',?,?,'Q')""",
+                           (nom, compte, montant))
+            self.assertEqual(lu(), (80, 240))
         self.assertEqual((commandes["A"].recu, commandes["A"].facturee), (450, False))
         self.assertEqual((commandes["B"].recu, commandes["B"].facturee), (70, True))
         self.assertEqual((commandes["A"].dette, commandes["A"].aramex), (30, 0))
@@ -223,6 +249,46 @@ class TestProposition(unittest.TestCase):
         r = self.bilan()[0]
         self.assertEqual((r["etat"], r["propose"], r["commande"]), ("Rien à rendre", 0, None))
 
+    def _etats(self):
+        return [(r["etat"], r["a_regler"], r["attend"]) for r in self.bilan()]
+
+    def test_vente_payee_par_un_cheque_pas_encore_encaisse(self):
+        # Wassim, 31/12/2026 : les dettes diminuent tout de suite, l'avoir attend l'argent.
+        v = self.commandes[SO]
+        v.update(recu=0, dette=0, dettes=[], en_main=500)
+        self.assertEqual(self._etats(), [(A.ATTEND, 0, 100)] * 2)
+        self.assertEqual([r["raison"] for r in self.bilan()], ["", ""])
+        v.dettes = [dict(avant=130)]                       # une autre vente du client : la dette sert dans l'ordre des BL
+        self.assertEqual(self._etats(), [("À régler", 100, 0), ("À régler", 30, 70)])
+        v.update(recu=50, en_main=450)                     # un acompte en espèces ne s'ajoute pas à une dette plus grande
+        self.assertEqual(self._etats(), [("À régler", 100, 0), ("À régler", 30, 70)])
+        v.update(recu=500, en_main=0)                      # encaissé
+        self.assertEqual(self._etats(), [("À régler", 100, 0)] * 2)
+        v.update(recu=0, en_main=80)
+        self.assertEqual(self._etats(), [("À régler", 80, 0), ("Rien à rendre", 0, 0)])
+
+    def test_le_reste_qui_attend_le_cheque_n_est_jamais_oublie(self):
+        v = self.commandes[SO]
+        self.bls = self.bls[:1]
+        un = dict(commande=SO, montant=60, dette_diminuee=60, cible=100)
+        deux = dict(commande=SO, montant=40, dette_diminuee=0, cible=100)
+        baisse = dict(commande=SO, montant=30, dette_diminuee=0, cible=90)
+        v.update(dette=0, dettes=[], recu=0, en_main=500, emis={"J": 60})
+        self.lies["R1", "C"] = [un]
+        self.assertEqual(self._etats(), [(A.ATTEND, 0, 40)])
+        v.update(recu=500, en_main=0)
+        self.assertEqual(self._etats(), [("À régler", 40, 0)])
+        self.assertEqual(self.bilan()[0]["reste"], 40)     # la valeur décidée ne remonte pas
+        v.update(recu=0)                                   # chèque rendu au client, vente jamais payée
+        r = self.bilan()[0]
+        self.assertEqual((r["etat"], r["raison"]), ("Rien à rendre",
+                         "Chèque ou traite non encaissé : le reste sera dû quand le client aura payé."))
+        v.update(recu=500)
+        for avoirs, attendu in [([un, deux], ("Réglé", 0, 0)), ([un, baisse], ("Réglé", 0, 0)),
+                                ([deux], ("À régler", 60, 0)), ([baisse], ("À régler", 60, 0))]:
+            self.lies["R1", "C"], v.emis = avoirs, {str(i): a["montant"] for i, a in enumerate(avoirs)}
+            self.assertEqual(self._etats(), [attendu], avoirs)
+
     def test_ancien_retour_avec_avoirs_libres(self):
         self.bls[0].posting_date = "2026-12-28"
         self.commandes[SO].recu = 500
@@ -246,9 +312,6 @@ class TestProposition(unittest.TestCase):
         self.assertEqual(self.bilan()[1]["raison"], "Paiement attendu d’Aramex")
         self.commandes[SO].aramex = 0
         self.assertEqual(self.bilan()[1]["raison"], "Commande non payée")
-        self.commandes[SO].en_main = 80
-        self.assertEqual(self.bilan()[1]["raison"], "Payée par un chèque ou une traite pas encore encaissé")
-        self.commandes[SO].en_main = 0
         self.commandes[SO].custom_retour_colis = 1
         self.assertEqual(self.bilan()[1]["raison"], "Colis refusé")
         self.bls[1].custom_echange_de = "BL"

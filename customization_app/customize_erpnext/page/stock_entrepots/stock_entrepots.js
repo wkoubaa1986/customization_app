@@ -1619,7 +1619,8 @@ class StockEntrepots {
     return `<div class="se-card ${aRegler ? "se-r-action" : ""}">
       <b>${se_esc(r.client)}</b> · ${se_esc(frappe.datetime.str_to_user(r.date))}
       <div class="se-info">${se_lien("Delivery Note", r.name)}${r.commande ? " · " + se_lien("Sales Order", r.commande) : ""}</div>
-      <div class="se-r-etat">${se_esc(r.etat)}${aRegler ? ` · ${se_montant(r.a_regler)}` : ""}</div>
+      <div class="se-r-etat">${se_esc(r.etat)}${aRegler ? ` · ${se_montant(r.a_regler)}` : r.attend ? ` · ${se_montant(r.attend)}` : ""}</div>
+      ${r.attend ? `<div>⏳ ${aRegler ? `Puis <b>${se_montant(r.attend)}</b> à l’encaissement du chèque ou de la traite.` : "Vente payée par un chèque ou une traite : à régler dès l’encaissement."}</div>` : ""}
       ${r.raison ? `<div>${se_esc(r.raison)}</div>` : ""}
       ${r.dette_diminuee ? `<div>Dette diminuée de <b>${se_montant(r.dette_diminuee)}</b></div>` : ""}
       ${r.avoir ? `<div>Avoir de <b>${se_montant(r.avoir)}</b></div>` : ""}

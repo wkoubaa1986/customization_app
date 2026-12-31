@@ -95,6 +95,11 @@ async function verifier() {
   contexte.frappe.model.can_read = () => true;
   assert.match(page.carteRetour(retour, 0), /href="\/app\/J"/);
   assert.match(page.carteRetour({ ...retour, dette_diminuee: 50 }, 0), /Dette diminuée de <b>50,000 DT/);
+  // Vente payée par un chèque pas encore encaissé : le reste dû se voit, sans bouton tant que l'argent n'est pas là.
+  assert.match(page.carteRetour({ ...retour, attend: 40 }, 0), /À régler · .*Puis <b>40,000 DT<\/b> à l’encaissement/s);
+  const attente = page.carteRetour({ ...retour, etat: "Attend l’encaissement", a_regler: 0, attend: 40 }, 0);
+  assert.match(attente, /Attend l’encaissement · 40,000 DT.*à régler dès l’encaissement/s);
+  assert.doesNotMatch(attente, /data-regler=/);
   const verifie = (v) => page.carteRetour({ ...retour, verification: v }, 0);
   assert.match(verifie({ etat: "À vérifier" }), /à vérifier par le magasinier/);
   assert.match(verifie({ etat: "Conforme", par: "<H>" }), /vérifiés par &lt;H>/);
@@ -143,6 +148,9 @@ async function verifier() {
   const rien = { ...effet, dette_diminuee: 0, avoir: 0, raison: "" };
   assert.match(fenetre.apercu_html(rien, "C", true), /articles rentrent en stock/);     // le stock seul reste possible
   assert.doesNotMatch(fenetre.apercu_html(rien, "C", false), /articles rentrent en stock/);
+  assert.match(fenetre.apercu_html({ ...effet, avoir: 0, attend: 40 }), /60,000.*Pas encore d’avoir.*40,000 DT<\/b> attendent l’encaissement/s);
+  assert.doesNotMatch(fenetre.apercu_html(effet), /encaissement/);
+  assert.match(fenetre.apercu_html({ ...rien, attend: 100 }, "C", true), /pas encore encaissé.*100,000 DT.*dès l’encaissement.*articles rentrent en stock/s);
   assert.equal(fenetre.libelle_bouton(base, effet), "Valider le retour, diminuer la dette et créer l’avoir");
   assert.equal(fenetre.libelle_bouton({ ...base, source: "R" }, { ...effet, dette_diminuee: 0 }), "Créer l’avoir");
   console.log("OK · recherche, renvois, récapitulatif, double clic, rôles, et une seule fenêtre de règlement pour les deux écrans");

@@ -81,7 +81,7 @@ def preparer(sales_order):
             livraisons.append(dict(name=b["name"], date=b["date"], version=b["version"],
                                     motif_refus=b.get("motif_refus"), lignes=lignes))
     return dict(client=so.customer_name or so.customer, commande=so.name, recevoir=recevoir, regler=regler,
-                recu=vente.recu, dette_client=dt(sum(d["avant"] for d in vente.dettes)),
+                recu=vente.recu, en_main=vente.get("en_main") or 0, dette_client=dt(sum(d["avant"] for d in vente.dettes)),
                 magasin=S.magasin() if recevoir else None, factures=vente.factures,
                 entrepots=[dict(name=w["name"], libelle=w["libelle"]) for w in S.entrepots()] if recevoir else [],
                 livraisons=livraisons, retours=retours)
@@ -143,11 +143,14 @@ def _repartir(vente, valeur):
                            avant=d["avant"], diminution=diminution, apres=dt(d["avant"] - diminution),
                            cette_vente=d["document"] in documents))
         reste = dt(reste - diminution)
-    if reste and vente.get("non_affectee"):
+    diminuee = dt(valeur - reste)
+    avoir = dt(A.reglable(vente, valeur) - diminuee)
+    if avoir and vente.get("non_affectee"):
         frappe.throw("Une dette de ce client n’est affectée à aucune vente. Vérifiez-la avant de créer l’avoir.")
-    if reste > vente.recu:
+    if avoir > vente.recu:
         frappe.throw("Le solde de l’avoir dépasse le montant reçu sur cette vente.")
-    return dict(dettes=dettes, dette_diminuee=dt(valeur - reste), avoir=reste)
+    # Payé par un chèque pas encore encaissé : ce reste n’est pas écrit, le suivi du retour le garde.
+    return dict(dettes=dettes, dette_diminuee=diminuee, avoir=avoir, attend=dt(reste - avoir))
 
 
 def _calcul(sales_order, lignes, bl_retour, montant, *, verrou=False):
@@ -161,7 +164,10 @@ def _calcul(sales_order, lignes, bl_retour, montant, *, verrou=False):
     commandes = A._commandes({so.name}, verrou)
     vente = commandes[so.name]
     groupes, retour, proposition = [], None, 0
-    maximum = A.disponible(vente)
+    maximum = total = A.disponible(vente, encaisse=False)
+    if not bl_retour and lignes is None:
+        # Sans BL, aucun suivi ne garderait la part qui attend le chèque : seulement ce qui se règle maintenant.
+        maximum = A.reglable(vente, total)
     raison = A.raison_sans_valeur(vente) if not maximum else ""
     if bl_retour or lignes is not None:
         retours, _ = A.lire_retours(so.company, so, verrou, commandes)
@@ -169,11 +175,11 @@ def _calcul(sales_order, lignes, bl_retour, montant, *, verrou=False):
             retour = next((r for r in retours if r["name"] == bl_retour), None)
             if not retour or retour["etat"] in ("Réglé", "Avant le suivi"):
                 frappe.throw(CHANGE if verrou else "Retour inconnu, antérieur au suivi ou déjà réglé.")
-            maximum, proposition = retour["reste"], retour["a_regler"]
+            maximum, proposition = retour["reste"], dt(retour["a_regler"] + retour["attend"])
             raison = retour["raison"] or raison
         else:
             groupes = _choisir(so, lignes, verrou)
-            libre = dt(maximum - sum(r["a_regler"] for r in retours))
+            libre = dt(maximum - sum(r["a_regler"] + r["attend"] for r in retours))
             maximum = proposition = min(max(libre, 0), dt(sum(g["valeur"] for g in groupes)))
             if not maximum and not raison:
                 raison = "Articles sans valeur ou montant déjà réservé à un autre retour."
@@ -181,12 +187,14 @@ def _calcul(sales_order, lignes, bl_retour, montant, *, verrou=False):
         frappe.throw("Indiquez le montant de l’avoir sans retour.")
     valeur = _montant(montant) if montant is not None else proposition
     if valeur > maximum:
-        frappe.throw(CHANGE if verrou else "La valeur dépasse le plafond de %s." % AC.montant_lisible(maximum))
-    plan = dict(valeur=valeur, maximum=maximum, raison=raison, factures=vente.factures, **_repartir(vente, valeur))
+        frappe.throw(CHANGE if verrou else "La valeur dépasse le plafond de %s.%s" % (
+            AC.montant_lisible(maximum), " Le reste attend l’encaissement du chèque ou de la traite."
+            if maximum < total and not bl_retour and lignes is None else ""))
+    plan = dict(valeur=valeur, maximum=maximum, raison=raison, factures=vente.factures,
+                deja=retour["deja"] if retour else 0, **_repartir(vente, valeur))
     # Les émissions sans BL changent aussi le jeton, même si le plafond de la prochaine
     # demande reste le même. Les quantités, versions et prix lient l’aperçu au choix exact.
-    contexte = [so.name, so.customer, plan, groupes, bl_retour, vente.emis, vente.recu, vente.dettes,
-                retour["deja"] if retour else None]
+    contexte = [so.name, so.customer, plan, groupes, bl_retour, vente.emis, vente.recu, vente.dettes]
     plan["empreinte"] = hashlib.sha256(json.dumps(contexte, sort_keys=True, default=str).encode()).hexdigest()
     return so, plan, groupes
 
@@ -207,6 +215,18 @@ def _parts(groupes, valeur):
             frappe.throw("Le montant ne permet pas de régler chaque BL. Traitez les BL séparément.")
         yield (cible - attribue) / 1000
         attribue = cible
+
+
+def _regler_maintenant(parts, fait, baisse):
+    """-> {bl: part réglée}, dans l’ordre des BL. Le reste de chaque part attend le chèque."""
+    faits = {}
+    for bl, part in parts.items():
+        faits[bl] = min(part, fait)
+        fait = dt(fait - faits[bl])
+        if baisse and part and not faits[bl]:
+            # Sans écriture, rien ne garderait la valeur baissée de ce BL.
+            frappe.throw("Le montant ne permet pas de régler chaque BL. Traitez les BL séparément.")
+    return faits
 
 
 def _recevoir(groupes, valeur, versions, entrepot, note):
@@ -241,8 +261,10 @@ def regler(sales_order, empreinte, lignes=None, bl_retour=None, montant=None, en
     parts = (_recevoir(groupes, plan["valeur"], versions, entrepot, note)
              if groupes else {bl_retour: plan["valeur"]})
     plan.update(bl_retours=[bl for bl in parts if bl], journal_entry=None, journal_entries=[])
-    if not plan["valeur"]:
-        return plan  # Stock seul, par exemple un colis refusé.
+    fait = dt(plan["dette_diminuee"] + plan["avoir"])
+    if not fait:
+        return plan  # Stock seul, par exemple un colis refusé, ou un chèque pas encore encaissé.
+    faits = _regler_maintenant(parts, fait, plan["valeur"] < dt(sum(g["valeur"] for g in groupes)))
     if groupes:
         retours = {r["name"]: r for r in A.retours(so, verrou=True)}
         for bl, part in parts.items():
@@ -251,20 +273,23 @@ def regler(sales_order, empreinte, lignes=None, bl_retour=None, montant=None, en
             if part and (bl not in retours or part > retours[bl]["plafond"] or retours[bl].get("deja")):
                 frappe.throw(CHANGE)
     avoirs = []
-    for bl, montant_bl in parts.items():
+    cibles = {}
+    for bl, montant_bl in faits.items():
         if not montant_bl:
             continue
         remarque = "Retour %s · commande %s" % (bl, so.name) if bl else motif.strip()
         je = AC._brouillon(so, montant_bl, {"name": bl} if bl else None, remarque, nowdate(),
                            "Avoir " + so.customer, marquer_commande=True)
         avoirs.append(je)
+        if bl:
+            cibles[je.name] = dt(plan["deja"] + parts[bl])
     plan["journal_entries"] = [j.name for j in avoirs]
     plan["journal_entry"] = avoirs[0].name
-    ventilation = D.enregistrer(so, plan, avoirs)
+    ventilation = D.enregistrer(so, plan, avoirs, cibles)
     for je in avoirs:
         bl = je.get(A.CHAMP)
         A.tracer(je.name, je.total_credit, so, {"name": bl} if bl else None, je.user_remark,
-                 dette_diminuee=ventilation[je.name]["dette"])
+                 dette_diminuee=ventilation[je.name]["dette"], attend=dt(parts[bl] - faits[bl]) if bl else 0)
     _commenter(plan["factures"], so.name, avoirs[0].name)
     return plan
 
