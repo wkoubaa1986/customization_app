@@ -32,6 +32,21 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
     const MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"];
     const mois_fr = (iso) => { const [a, m] = String(iso).split("-"); return MOIS[+m - 1] + " " + a; };
     const dinars = (v) => (Math.round((v || 0) * 1000) / 1000).toLocaleString("fr-FR", { minimumFractionDigits: 3, maximumFractionDigits: 3 }) + " DT";
+    // Report de l'année passée : son nom complet ne tient pas sur un téléphone.
+    const court = (type) => (/^Report\b/.test(type || "") ? __("Report N-1") : type);
+    // Un même droit peut servir en plusieurs morceaux : on montre un total par droit.
+    const regrouper = (parts) => {
+        const m = new Map();
+        parts.forEach((p) => m.set(p.leave_type, (m.get(p.leave_type) || 0) + (p.jours == null ? p.total_leave_days : p.jours)));
+        return [...m].map(([leave_type, jours]) => ({ leave_type, jours }));
+    };
+    const partage = (parts) => ((parts || []).some((p) => court(p.leave_type) !== p.leave_type)
+        ? regrouper(parts).map((p) => `${nb(p.jours)} ${__("j.")} ${esc(court(p.leave_type))}`).join(" + ") : "");
+    const dimanches = (du, au) => {
+        let n = 0;
+        for (const j = new Date(du + "T12:00:00"), fin = new Date(au + "T12:00:00"); j <= fin && n < 60; j.setDate(j.getDate() + 1)) if (j.getDay() === 0) n++;
+        return n;
+    };
     const GROUPES = { attente: "En attente", avenir: "À venir", passe: "Passées" };
 
     function poser_css() {
@@ -49,6 +64,13 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
         .rh-pastille { font-size:11.5px; font-weight:700; padding:2px 8px; border-radius:999px; color:#fff; white-space:nowrap; }
         .rh-gros { min-height:48px; font-size:15px; font-weight:700; width:100%; }
         .rh-vide { color:#6b7280; font-size:13px; padding:6px 0; }
+        .rh-apercu { background:#f0fdf4; border:1px solid #86efac; border-radius:12px; padding:10px 12px; margin:4px 0 14px; font-size:13.5px; }
+        .rh-apercu-non { background:#fef2f2; border-color:#fca5a5; }
+        .rh-apercu b { white-space:nowrap; }
+        .rh-apercu-non > b { white-space:normal; }
+        .rh-apercu-n { font-size:15px; }
+        .rh-apercu-pris { margin-top:4px; }
+        .rh-apercu-l { display:flex; justify-content:space-between; gap:8px; padding:2px 0; }
         .rh-avance-ok { background:#f0fdfa; border:1px solid #0f766e; border-radius:12px; padding:10px 12px; margin-bottom:10px; }
         @media (max-width:768px) { .rh-bloc { border-radius:12px; } }`;
         document.head.appendChild(s);
@@ -121,8 +143,9 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
                     ? `<div class="text-muted" style="font-size:11.5px;font-weight:700;text-transform:uppercase;margin-top:8px">${__(GROUPES[d.groupe])}</div>` : "";
                 groupe_prec = d.groupe;
                 return `${titre}<div class="rh-ligne">
-                    <div><div><b>${esc(d.leave_type)}</b> · ${nb(d.total_leave_days)} ${__("j.")}</div>
-                         <div class="text-muted" style="font-size:12px">${dt(d.from_date)}${d.to_date !== d.from_date ? " → " + dt(d.to_date) : ""}${d.half_day ? " · " + __("demi-journée") : ""}</div></div>
+                    <div><div><b>${esc(court(d.leave_type))}</b> · ${nb(d.total_leave_days)} ${__("j.")}</div>
+                         <div class="text-muted" style="font-size:12px">${dt(d.from_date)}${d.to_date !== d.from_date ? " → " + dt(d.to_date) : ""}${d.half_day ? " · " + __("demi-journée") : ""}</div>${
+                         partage(d.parts) ? `<div class="text-muted" style="font-size:12px">${partage(d.parts)}</div>` : ""}</div>
                     <div style="display:flex;gap:6px;align-items:center"><span class="rh-pastille" style="background:${couleur}">${__(lib)}</span>
                         ${d.annulable && !e.apercu ? `<button class="btn btn-xs btn-default rh-annuler" data-name="${esc(d.name)}">✕</button>` : ""}</div>
                 </div>`;
@@ -254,25 +277,56 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
             return question ? new Promise((ok) => frappe.confirm(question, () => faire().then(ok))) : faire();
         }
 
+        /** La demande (31/12/2026) : les droits sont ceux DU JOUR DEMANDÉ, pas d'aujourd'hui (Salma ne voyait pas son report
+         *  pour le 2 janvier), et des vacances prennent d'abord le report N-1. Le serveur calcule, l'écran montre. */
         demander(type) {
-            const types = (this.etat.soldes || []).map((s) => s.type).concat((this.etat.recup || {}).gardes ? [this.etat.type_recup] : []);
-            if (!types.length) { frappe.msgprint(__("Aucun droit à congé ne vous est attribué : voyez avec votre responsable.")); return; }
-            const d = new frappe.ui.Dialog({
+            const connus = (this.etat.soldes || []).map((s) => s.type).concat((this.etat.recup || {}).gardes ? [this.etat.type_recup] : []);
+            const auj = frappe.datetime.get_today();
+            let depart = auj, tour = 0, d = null;
+            const arguments_de = (v) => ({ leave_type: v.leave_type, from_date: v.from_date, to_date: v.to_date, half_day: v.half_day ? 1 : 0,
+                half_day_date: v.half_day ? (v.half_day_date || v.from_date) : null });
+            const envoi = (permis) => d.get_primary_btn().prop("disabled", !permis);
+            const peindre = (html) => d.fields_dict.apercu.$wrapper.html(html);
+            const calculer = async () => {
+                if (!d) return;                                // un champ posé pendant la construction de la fenêtre
+                const v = d.get_values(true) || {}, moi = ++tour;
+                if (!v.from_date || !v.to_date) { peindre(""); return; }
+                envoi(false);
+                let a = null;
+                try { a = (await frappe.call({ method: API + ".apercu_demande", args: arguments_de(v) })).message; } catch (e) { /* le message du serveur est déjà affiché */ }
+                if (moi !== tour) return;                      // une date plus récente est en cours de calcul
+                if (!a) { peindre(""); envoi(true); return; }  // sans aperçu, l'envoi reste possible : le serveur vérifie tout
+                const types = (a.types || []).map((t) => t.type);
+                if (!types.length) { peindre(`<div class="rh-apercu rh-apercu-non">${__("Aucun droit à congé ouvert à cette date : voyez avec votre responsable.")}</div>`); return; }
+                const champ = d.fields_dict.leave_type;
+                if (JSON.stringify(champ.df.options) !== JSON.stringify(types)) { champ.df.options = types; champ.refresh(); }
+                if (!types.includes(v.leave_type)) { d.set_value("leave_type", types[0]); return; }   // recalcule avec ce type
+                peindre(RhTechnicien.apercu_html(a, v));
+                envoi(!(a.manque > 0));
+            };
+            d = new frappe.ui.Dialog({
                 title: __("Demander un congé"),
                 fields: [
-                    { fieldtype: "Select", fieldname: "leave_type", label: __("Type de congé"), options: types.join("\n"), default: type || types[0], reqd: 1 },
-                    { fieldtype: "Date", fieldname: "from_date", label: __("Du"), reqd: 1, default: frappe.datetime.get_today() },
-                    { fieldtype: "Date", fieldname: "to_date", label: __("Jusqu'au"), reqd: 1, default: frappe.datetime.get_today() },
-                    { fieldtype: "Check", fieldname: "half_day", label: __("Demi-journée") },
-                    { fieldtype: "Date", fieldname: "half_day_date", label: __("Date de la demi-journée"), depends_on: "half_day" },
+                    { fieldtype: "Date", fieldname: "from_date", label: __("Du"), reqd: 1, default: auj, onchange: () => {
+                        // « Jusqu'au » suit « Du » tant qu'on ne l'a pas choisi : un seul jour reste un seul jour.
+                        if (!d) return;
+                        const du = d.get_value("from_date"), au = d.get_value("to_date");
+                        const suivre = du && (!au || au === depart || au < du);
+                        depart = du || depart;
+                        if (suivre && au !== du) d.set_value("to_date", du); else calculer();
+                    } },
+                    { fieldtype: "Date", fieldname: "to_date", label: __("Jusqu'au"), reqd: 1, default: auj, onchange: () => calculer() },
+                    { fieldtype: "Select", fieldname: "leave_type", label: __("Type de congé"), options: connus, default: type || connus[0], reqd: 1, onchange: () => calculer() },
+                    { fieldtype: "Check", fieldname: "half_day", label: __("Demi-journée"), onchange: () => calculer() },
+                    { fieldtype: "Date", fieldname: "half_day_date", label: __("Date de la demi-journée"), depends_on: "half_day", onchange: () => calculer() },
+                    { fieldtype: "HTML", fieldname: "apercu" },
                     { fieldtype: "Small Text", fieldname: "motif", label: __("Motif (facultatif)") },
                 ],
                 primary_action_label: __("Envoyer la demande"),
                 primary_action: (v) => {
                     frappe.call({
                         method: API + ".demander_conge",
-                        args: { leave_type: v.leave_type, from_date: v.from_date, to_date: v.to_date, half_day: v.half_day ? 1 : 0,
-                                half_day_date: v.half_day ? (v.half_day_date || v.from_date) : null, motif: v.motif },
+                        args: Object.assign(arguments_de(v), { motif: v.motif }),
                         freeze: true,
                         callback: (r) => {
                             d.hide();
@@ -283,6 +337,21 @@ frappe.pages["rh-technicien"].on_page_show = function (wrapper) {
                 },
             });
             d.show();
+            calculer();
+        }
+
+        static apercu_html(a, v) {
+            const t = (a.types || []).find((x) => x.type === v.leave_type) || {};
+            const droits = (t.detail || []).map((x) => `<div class="rh-apercu-l"><span>${esc(court(x.type))}${
+                x.jusqu_au ? ` <span class="text-muted">${__("jusqu’au")} ${dt(x.jusqu_au)}</span>` : ""}</span><b>${nb(x.restants)} ${__("j.")}</b></div>`).join("");
+            if (a.manque > 0) return `<div class="rh-apercu rh-apercu-non"><b>${esc(a.message || __("Vos droits ne suffisent pas."))}</b>${droits}</div>`;
+            const parts = a.parts || [];
+            const dim = dimanches(v.from_date, v.to_date);
+            const pris = parts.length && (t.detail || []).length
+                ? `<div class="rh-apercu-pris">${__("Seront pris sur")} : ${regrouper(parts).map((p) => `<b>${nb(p.jours)} ${__("j.")}</b> ${esc(court(p.leave_type))}`).join(" + ")}</div>` : "";
+            return `<div class="rh-apercu"><div class="rh-apercu-n">${__("Vous demandez")} <b>${nb(a.jours)} ${__("j.")}</b>${
+                dim && a.jours > 1 ? ` <span class="text-muted">(${dim > 1 ? __("dont {0} dimanches", [dim]) : __("dont 1 dimanche")})</span>` : ""}</div>${pris}
+                ${droits ? `<div class="text-muted" style="font-size:12px;margin-top:6px">${__("Vos droits au")} ${dt(v.from_date)}</div>${droits}` : ""}</div>`;
         }
 
         annuler(name) {

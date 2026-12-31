@@ -41,12 +41,13 @@ class CongesRecuperations {
       this.$dem.html(`<div class="cr-title">🏖️ Demandes à valider <span class="cr-sub">aucune demande en attente</span></div>`).toggle(!!defiler);
       return;
     }
+    const partagee = (d) => this._parts(d).length > 1;
     const lignes = liste.map((d) => `<tr>
         <td><b>${esc(d.employee_name)}</b><div class="cr-hint" style="margin:0">demandé le ${jour(d.posting_date)}${d.approbateur ? " · approbateur : " + esc(d.approbateur) : ""}</div></td>
-        <td>${esc(d.leave_type)}</td>
+        <td>${this._parts(d).map((p) => `<div>${partagee(d) ? `<b>${this._fmt(p.total_leave_days)}</b> j. · ` : ""}${esc(p.leave_type)}</div>`).join("")}</td>
         <td>${jour(d.from_date)}${d.to_date !== d.from_date ? " → " + jour(d.to_date) : ""}${d.half_day ? " (demi-journée)" : ""}</td>
         <td class="num"><b>${this._fmt(d.total_leave_days)}</b> j.</td>
-        <td class="num">${d.solde == null ? "—" : this._fmt(d.solde) + " j."}</td>
+        <td class="num">${this._parts(d).map((p) => `<div>${p.solde == null ? "—" : this._fmt(p.solde) + " j."}</div>`).join("")}</td>
         <td>${esc(d.description || "")}${d.travail ? `<div class="cr-hint" style="margin:0">${esc(d.travail)}</div>` : ""}</td>
         <td style="white-space:nowrap;text-align:right">${d.annulation ? `
           <button class="btn btn-xs btn-success" data-name="${esc(d.name)}" data-annulation="1">✅ Accepter, jour gardé</button>
@@ -341,8 +342,21 @@ class CongesRecuperations {
     dlg.show();
   }
 
-  _annuler_absence(name) {
-    frappe.confirm(`Annuler l’absence ${name} ? Les jours reviennent au solde.`, async () => {
+  // Une demande de vacances peut prendre sur deux droits, le report N-1 puis l'année (31/12/2026) : une part par droit.
+  _parts(d) {
+    if (!(d.parts || []).length) return [d];
+    const m = new Map();
+    d.parts.forEach((p) => {
+      const x = m.get(p.leave_type);
+      if (x) x.total_leave_days += p.total_leave_days; else m.set(p.leave_type, Object.assign({}, p));
+    });
+    return [...m.values()];
+  }
+
+  _annuler_absence(name, groupe) {
+    const a = ((this._data || {}).absences_annee || []).find((x) => x.name === name);
+    const suite = groupe || (a && a.groupe) ? " Cette demande est partagée entre le report N-1 et l’année : tout est annulé ensemble." : "";
+    frappe.confirm(`Annuler l’absence ${name} ? Les jours reviennent au solde.${suite}`, async () => {
       await frappe.call({ method: "customization_app.conges_recuperations.annuler_absence", args: { name }, freeze: true });
       frappe.show_alert({ message: "Absence annulée", indicator: "orange" });
       this._fetch();
