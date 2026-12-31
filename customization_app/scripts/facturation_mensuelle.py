@@ -1,30 +1,37 @@
-today = frappe.form_dict.get("facturation_month_end") or frappe.utils.nowdate()
+target = frappe.form_dict.get("facturation_customer")
+today = frappe.utils.nowdate() if target is not None else (frappe.form_dict.get("facturation_month_end") or frappe.utils.nowdate())
 SEND_EMAILS = frappe.form_dict.get("facturation_send_emails", "1") == "1"
 SEND_SMS = SEND_EMAILS and frappe.form_dict.get("facturation_send_sms", "1") == "1"
 created_invoices = []
 ADMIN_EMAIL = "koubaawassim@gmail.com"
 
-disabled_items = frappe.get_all(
-    "Item",
-    filters={"disabled": 1},
-    pluck="name"
-)
+# La même ligne, jusqu'à la fin de la transaction du scheduler ou de la requête.
+# Les lectures verrouillantes voient aussi la facture d'un passage qu'on vient d'attendre.
+if not frappe.db.get_value("Server Script", "Facturation Autoaitque Compte Pro", "name",
+                           for_update=True, wait=target is None):
+    raise Exception("Script de facturation mensuelle introuvable.")
 
-for name in disabled_items:
-    frappe.db.set_value("Item", name, "disabled", 0, update_modified=False)
+disabled_items = []
+if target is not None:
+    # Fonction interne fournie uniquement par le serveur de la page Clients Pro.
+    verifier_client(target)
+else:
+    disabled_items = frappe.get_all("Item", filters={"disabled": 1}, pluck="name")
+    for name in disabled_items:
+        frappe.db.set_value("Item", name, "disabled", 0, update_modified=False)
 
 
 # ----------------------------------------------------------------------
 # 1) Récupérer les clients "Compte Pro" à facturer mensuellement
 # ----------------------------------------------------------------------
-CP_SL = frappe.db.sql("""
-    SELECT dn.customer,
-           GROUP_CONCAT(DISTINCT dn.name ORDER BY dn.name SEPARATOR ',') AS delivery_notes_list
+livraisons = frappe.db.sql("""
+    SELECT DISTINCT dn.customer, dn.name
     FROM `tabDelivery Note` dn
     JOIN `tabCustomer` Cust ON Cust.name=dn.customer AND Cust.disabled=0
     JOIN `tabDelivery Note Item` dni ON dni.parent=dn.name
     LEFT JOIN `tabSales Order` so ON so.name=dni.against_sales_order
     WHERE dn.docstatus=1 AND dn.is_return=0 AND dn.status!='Completed'
+      AND (%s IS NULL OR dn.customer=%s)
       AND Cust.customer_group IN ('Technicien', 'Compte Pro', 'Quincaillerie', 'Pro Grand Rayon')
       AND Cust.custom_generation_facture_mensuelle='Oui'
       AND ((so.docstatus=1 AND so.status!='Closed' AND so.delivery_status='Fully Delivered')
@@ -34,16 +41,29 @@ CP_SL = frappe.db.sql("""
                SELECT 1 FROM `tabDelivery Note` ret
                WHERE ret.return_against=dn.name AND ret.docstatus=1 AND ret.is_return=1))
            OR COALESCE(dn.custom_reconciliation_stock, '')!='')
-      AND MONTH(dn.posting_date)=MONTH(%s) AND YEAR(dn.posting_date)=YEAR(%s)
+      AND dn.posting_date BETWEEN %s AND %s
       AND NOT EXISTS (
           SELECT 1 FROM `tabSales Invoice Item` sii
           JOIN `tabSales Invoice` si ON si.name=sii.parent
-          WHERE sii.delivery_note=dn.name AND si.docstatus<2
+          WHERE sii.delivery_note=dn.name AND si.docstatus<2 FOR UPDATE
       )
-    GROUP BY dn.customer ORDER BY dn.customer
-""", (today, today), as_dict=True)
+    ORDER BY dn.customer, dn.name FOR UPDATE
+""", (target, target, frappe.utils.get_first_day(today),
+      today if target is not None else frappe.utils.get_last_day(today)), as_dict=True)
 
-log(CP_SL)
+# Une ligne par BL, sans troncature ni découpage des noms par GROUP_CONCAT.
+CP_SL = {}
+for livraison in livraisons:
+    if target is not None and livraison.customer != target:
+        raise Exception("Le client du bon de livraison a changé.")
+    CP_SL.setdefault(livraison.customer, []).append(livraison.name)
+
+pris = []
+ecartes = []
+if target is not None:
+    ecartes = expliquer_ecarts(target, today, CP_SL.get(target, []))
+else:
+    log(CP_SL)
 
 
 # ----------------------------------------------------------------------
@@ -110,7 +130,7 @@ def send_email_with_attachment(doctype, docname, recipients, subject, message):
         )
     ]
 
-    frappe.sendmail(
+    return frappe.sendmail(
         recipients=recipients_list,
         cc=recipients_list,
         sender="aquaworld.servicing@gmail.com",
@@ -124,17 +144,18 @@ def send_email_with_attachment(doctype, docname, recipients, subject, message):
 # ----------------------------------------------------------------------
 # 4) Récupérer le dernier numéro de facture mensuelle
 # ----------------------------------------------------------------------
-Max_invoice = frappe.db.sql("""
-    SELECT MAX(CAST(custom_numero_facture AS UNSIGNED)) AS max_invoice_number
-    FROM `tabSales Invoice` so
-    WHERE
-        so.docstatus = 1
-        AND MONTH(so.posting_date) = MONTH(%s)
-        AND YEAR(so.posting_date) = YEAR(%s)
-""", (today, today), as_dict=True)
+if target is None:
+    Max_invoice = frappe.db.sql("""
+        SELECT MAX(CAST(custom_numero_facture AS UNSIGNED)) AS max_invoice_number
+        FROM `tabSales Invoice` so
+        WHERE
+            so.docstatus = 1
+            AND so.posting_date BETWEEN %s AND %s
+        FOR UPDATE
+    """, (frappe.utils.get_first_day(today), frappe.utils.get_last_day(today)), as_dict=True)
 
-max_val = Max_invoice[0]["max_invoice_number"] if Max_invoice and Max_invoice[0].get("max_invoice_number") else 0
-Max_invoice = int(max_val)
+    max_val = Max_invoice[0]["max_invoice_number"] if Max_invoice and Max_invoice[0].get("max_invoice_number") else 0
+    Max_invoice = int(max_val)
 
 # La série repart à 1 chaque 1er janvier (17/12/2026) : un numéro n'est « déjà pris » que par une
 # facture de la MÊME année. Sans cette borne, janvier 2027 sauterait par-dessus les 1, 2, 3… de 2025
@@ -150,12 +171,9 @@ i = 1
 # ----------------------------------------------------------------------
 # 5) Boucle clients
 # ----------------------------------------------------------------------
-for icus in CP_SL:
-    customer = icus["customer"]
-
+for customer in CP_SL:
     try:
-        BL_list = icus["delivery_notes_list"].split(",")
-        log(BL_list)
+        BL_list = CP_SL[customer]
 
         invoice_items = []
 
@@ -174,6 +192,8 @@ for icus in CP_SL:
         # ------------------------------------------------------------------
         for BL in BL_list:
             BL_i = frappe.get_doc("Delivery Note", BL)
+            if target is not None and BL_i.customer != target:
+                raise Exception("Le client du bon de livraison a changé.")
             # Un article rendu n'est pas facturé (31/12/2026) : la quantité gardée, par ligne du BL.
             rendus = frappe.call("customization_app.remise_retour.quantites_rendues", bl=BL)
             gardes = []
@@ -184,6 +204,8 @@ for icus in CP_SL:
                 if not rendu or rendu < item.qty:
                     gardes.append((item, item.qty - rendu))
             if not gardes:
+                if target is not None:
+                    ecartes.append({"bl": BL, "date": str(BL_i.posting_date), "motif": "Tous les articles ont été rendus"})
                 continue
             info = get_direct_payments_for_sales_order_of_delivery_note(BL)
 
@@ -192,6 +214,9 @@ for icus in CP_SL:
                 # ou BL offert (total 0) : aucun paiement à chercher, on l'inclut et on le signale.
                 if frappe.utils.flt(BL_i.grand_total) == 0 or BL_i.get("custom_reconciliation_stock"):
                     info = [{"mode_of_payment": "Échange / offert", "allocated_amount": 0}]
+                elif target is not None:
+                    ecartes.append({"bl": BL, "date": str(BL_i.posting_date), "motif": "Aucun paiement trouvé"})
+                    continue
                 else:
                     raise Exception(f"Aucun paiement trouvé pour le BL {BL}")
 
@@ -219,7 +244,10 @@ for icus in CP_SL:
             html_message_i = frappe.render_template(template_BL, {"context": context_bl})
             template_total_BL = template_total_BL + html_message_i
 
-            log(info)
+            if target is not None:
+                pris.append({"bl": BL, "date": str(date_i), "montant": BL_TTC})
+            else:
+                log(info)
 
             if info[0]["mode_of_payment"] == "Dette non payée":
                 Total_NP += info[0]["allocated_amount"]
@@ -256,10 +284,13 @@ for icus in CP_SL:
         # ------------------------------------------------------------------
         # 5.3 Création de la facture
         # ------------------------------------------------------------------
+        if target is not None:
+            activer_articles(invoice_items)
         new_invoice = frappe.new_doc("Sales Invoice")
         new_invoice.customer = customer
         # Lignes d'échange sans commande liée : ERPNext exige une commande sauf si le client y est autorisé.
-        if not frappe.db.get_value("Customer", customer, "so_required"):
+        so_required = frappe.db.get_value("Customer", customer, "so_required", for_update=target is not None)
+        if not so_required:
             frappe.db.set_value("Customer", customer, "so_required", 1, update_modified=False)
         new_invoice.company = "Aquaworld & Servicing"
         new_invoice.posting_date = today
@@ -297,24 +328,44 @@ for icus in CP_SL:
         new_invoice.insert()
         new_invoice.set_advances()
 
-        while frappe.db.exists("Sales Invoice", {
-            "custom_numero_facture": str(Max_invoice + i), "docstatus": ["<", 2],
-            "name": ["!=", new_invoice.name],
-            "posting_date": ["between", [debut_serie, fin_serie]]
-        }):
-            i = i + 1
-        new_invoice.custom_numero_facture = str(Max_invoice + i)
+        # Le bouton conserve le numéro annuel du hook, comme une saisie manuelle.
+        if target is not None:
+            if not new_invoice.custom_numero_facture:
+                raise Exception("Numéro de facture indisponible.")
+            # La requête HTTP peut avoir ouvert sa vue de lecture avant le verrou. Relire le
+            # numéro choisi par le hook dans l'état courant, brouillons compris.
+            if frappe.db.get_value("Sales Invoice", {
+                "custom_numero_facture": new_invoice.custom_numero_facture, "docstatus": ["<", 2],
+                "name": ["!=", new_invoice.name],
+                "posting_date": ["between", [debut_serie, fin_serie]]
+            }, "name", for_update=True):
+                raise Exception("Numéro de facture déjà pris.")
+        else:
+            while frappe.db.exists("Sales Invoice", {
+                "custom_numero_facture": str(Max_invoice + i), "docstatus": ["<", 2],
+                "name": ["!=", new_invoice.name],
+                "posting_date": ["between", [debut_serie, fin_serie]]
+            }):
+                i = i + 1
+            new_invoice.custom_numero_facture = str(Max_invoice + i)
 
         # Recalcul final après allocation des avances
         new_invoice.calculate_taxes_and_totals()
         new_invoice.save()
-        prior_credit = frappe.call(
-            "customization_app.facturation_credits.apply_available_credits",
-            invoice=new_invoice.name,
-        )
+        if target is not None:
+            prior_credit = affecter_credits(new_invoice.name)
+        else:
+            prior_credit = frappe.call(
+                "customization_app.facturation_credits.apply_available_credits",
+                invoice=new_invoice.name,
+            )
         new_invoice.reload()
         # Facture validée automatiquement : plus de brouillon à soumettre à la main, plus de doublon possible.
         new_invoice.submit()
+        if target is not None:
+            if not so_required:
+                frappe.db.set_value("Customer", customer, "so_required", so_required, update_modified=False)
+            new_invoice.reload()
         total_discount_amount = new_invoice.discount_amount
         mention_retour = frappe.call("customization_app.remise_retour.mention", invoice=new_invoice.name)
 
@@ -364,12 +415,12 @@ for icus in CP_SL:
 
         contact_details = frappe.db.sql(sql_query, (customer,), as_dict=1)
 
-        if SEND_EMAILS and not contact_details:
+        if target is None and SEND_EMAILS and not contact_details:
             raise Exception(f"Aucun contact trouvé pour le client {customer}")
 
         contact = contact_details[0] if contact_details else {}
 
-        if SEND_EMAILS and not contact.get("emails"):
+        if target is None and SEND_EMAILS and not contact.get("emails"):
             raise Exception(f"Aucun email pour le client {customer}")
 
         emails = (contact.get("emails") or "").split("/*/")
@@ -390,8 +441,12 @@ for icus in CP_SL:
 
             <p>
                 Nous espérons que ce message vous trouve bien.
+                {% if context.anticipee %}
+                Veuillez trouver ci-joint la facture des livraisons du mois jusqu’au {{ context.date }} inclus.
+                {% else %}
                 Veuillez trouver ci-joint la facture pour le mois de
                 [{{ context.mois }}/{{ context.annee }}], couvrant les produits fournis pendant cette période :
+                {% endif %}
             </p>
 
             <p>
@@ -400,7 +455,11 @@ for icus in CP_SL:
                 <strong>Montant Total TTC :</strong> {{ context.total_ttc }} TND
             </p>
 
+            {% if context.anticipee %}
+            <p>Voici les livraisons comprises dans cette facture :</p>
+            {% else %}
             <p>Voici les détails de vos commandes pour le mois de [{{ context.mois }}/{{ context.annee }}] :</p>
+            {% endif %}
             {{ context.BL }}
 
             {{ context.discount_summary }}
@@ -422,6 +481,7 @@ for icus in CP_SL:
         """
 
         context_mail = {
+            "anticipee": target is not None,
             "name": contact.get("first_name") or customer,
             "mois": str(date_i.month).zfill(2),
             "annee": date_i.year,
@@ -431,14 +491,15 @@ for icus in CP_SL:
             "discount_summary": html_discount_summary,
             "total_ttc": str(frappe.utils.flt(new_invoice.grand_total, 3)),
             "nomFac": Nom_fac,
-            "payment_summary": frappe.call(
+            "payment_summary": resume_paiements(new_invoice.name, Nom_fac, prior_credit) if target is not None else frappe.call(
                 "customization_app.facturation_paiements.invoice_payment_summary",
                 invoice=new_invoice.name, prior_credit=prior_credit,
             ),
         }
 
         html_message = frappe.render_template(template_email, {"context": context_mail})
-        log(html_message)
+        if target is None:
+            log(html_message)
 
         iemail = emails[0]
 
@@ -447,23 +508,27 @@ for icus in CP_SL:
         # ------------------------------------------------------------------
         # 5.5 Envoi de l'email avec la facture
         # ------------------------------------------------------------------
-        send_email_with_attachment(
-            "Sales Invoice",
-            new_invoice.name,
-            iemail,
-            Nom_fac,
-            html_message,
-        )
+        # Le bouton vérifie l'aperçu et les destinataires avant d'utiliser ce même envoi.
+        if target is None:
+            send_email_with_attachment(
+                "Sales Invoice",
+                new_invoice.name,
+                iemail,
+                Nom_fac,
+                html_message,
+            )
 
-        if SEND_SMS:
-            frappe.call("customization_app.facturation_sms.enqueue_invoice_ready", invoice=new_invoice.name)
+            if SEND_SMS:
+                frappe.call("customization_app.facturation_sms.enqueue_invoice_ready", invoice=new_invoice.name)
 
         created_invoices.append({"name": new_invoice.name, "customer": customer,
             "grand_total": new_invoice.grand_total, "discount_amount": new_invoice.discount_amount,
             "outstanding_amount": new_invoice.outstanding_amount,
-            "delivery_notes": BL_list, "docstatus": new_invoice.docstatus})
+            "delivery_notes": BL_list if target is None else [p["bl"] for p in pris], "docstatus": new_invoice.docstatus})
 
     except Exception as e:
+        if target is not None:
+            raise
         frappe.log_error(
             str(e),
             f"Erreur génération facture mensuelle Compte Pro - Client {customer}"

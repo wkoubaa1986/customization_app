@@ -17,33 +17,43 @@ def message_facture(doc):
 @frappe.whitelist()
 def enqueue_invoice_ready(invoice):
     frappe.only_for('System Manager')
+    _enqueue_invoice_ready(invoice)
+
+
+def _enqueue_invoice_ready(invoice, numbers=None):
     doc = frappe.get_doc('Sales Invoice', invoice)
     doc.check_permission('read')
     if doc.docstatus != 1:
         frappe.throw('La facture doit etre validee avant notification.')
     frappe.enqueue(
         'customization_app.facturation_sms.send_invoice_ready',
-        invoice=invoice, enqueue_after_commit=True,
+        invoice=invoice, enqueue_after_commit=True, numbers=numbers,
     )
 
 
-def send_invoice_ready(invoice):
-    # Un worker dev ne doit jamais contacter la passerelle de production.
-    if frappe.conf.developer_mode:
-        return {'skipped': 'developer_mode'}
-    from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import (
-        traiter_numero_tel, envoyer_sms_verifie,
-    )
-    doc = frappe.get_doc('Sales Invoice', invoice)
-    if doc.docstatus != 1:
-        return {'skipped': 'invoice_not_submitted'}
+def mobiles_client(customer):
+    from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import traiter_numero_tel
+
     phones = frappe.db.sql('''
         SELECT DISTINCT cp.phone FROM `tabContact Phone` cp
         JOIN `tabDynamic Link` dl ON dl.parent=cp.parent AND dl.parenttype='Contact'
         WHERE dl.link_doctype='Customer' AND dl.link_name=%s
         ORDER BY cp.phone
-    ''', doc.customer, pluck=True)
-    numbers = traiter_numero_tel(','.join(phones))
+    ''', customer, pluck=True)
+    return traiter_numero_tel(','.join(phones))
+
+
+def send_invoice_ready(invoice, numbers=None):
+    # Un worker dev ne doit jamais contacter la passerelle de production.
+    if frappe.conf.developer_mode:
+        return {'skipped': 'developer_mode'}
+    from customization_app.customize_erpnext.doctype.compagne_sms.compagne_sms import envoyer_sms_verifie
+    doc = frappe.get_doc('Sales Invoice', invoice)
+    if doc.docstatus != 1:
+        return {'skipped': 'invoice_not_submitted'}
+    # Un contact ajouté après confirmation n'a pas été présenté au responsable.
+    current = mobiles_client(doc.customer)
+    numbers = current if numbers is None else [number for number in current if number in numbers]
     if not numbers:
         frappe.throw(f'Aucun mobile valide pour la facture {invoice}')
     message = message_facture(doc)

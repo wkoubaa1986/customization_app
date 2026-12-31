@@ -19,6 +19,11 @@ def plan_credits(entries, remaining, precision=3):
 @frappe.whitelist()
 def apply_available_credits(invoice):
     frappe.only_for('System Manager')
+    return _apply_available_credits(invoice)
+
+
+def _apply_available_credits(invoice):
+    """Interne aussi au bouton B2B, sur le brouillon qu'il vient d'insérer."""
     doc = frappe.get_doc('Sales Invoice', invoice)
     doc.check_permission('write')
     if doc.docstatus != 0:

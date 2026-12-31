@@ -47,8 +47,7 @@ def render_summary(reference, total, summary, prior_credit=0):
             'La dette non payée est exclue des paiements reçus.</p>')
 
 
-@frappe.whitelist()
-def invoice_payment_summary(invoice, prior_credit=0):
+def _invoice_payments(invoice):
     doc = frappe.get_doc('Sales Invoice', invoice)
     doc.check_permission('read')
     payments = frappe.db.sql('''
@@ -65,6 +64,12 @@ def invoice_payment_summary(invoice, prior_credit=0):
         WHERE je.docstatus=1 AND jea.reference_type='Sales Invoice'
           AND jea.reference_name=%s AND jea.party_type='Customer' AND jea.party=%s
     ''', (invoice, doc.customer))[0][0]
+    return doc, summarize(payments, doc.outstanding_amount, adjustments)
+
+
+@frappe.whitelist()
+def invoice_payment_summary(invoice, prior_credit=0):
+    doc, summary = _invoice_payments(invoice)
     date = frappe.utils.getdate(doc.posting_date)
     reference = f'FAC-{date:%m-%Y}-{str(doc.custom_numero_facture).zfill(5)}'
-    return render_summary(reference, doc.grand_total, summarize(payments, doc.outstanding_amount, adjustments), prior_credit=prior_credit)
+    return render_summary(reference, doc.grand_total, summary, prior_credit=prior_credit)

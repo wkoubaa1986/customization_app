@@ -1342,7 +1342,8 @@ function plafond_ligne_html(l, selectionne = false) {
         ${l.remarque ? `<p>Motif : ${e(l.remarque)}</p>` : ""}${l.manuel_modifie_par ? `<p>Réglé par ${e(l.manuel_modifie_par)} · ${e(l.manuel_modifie_le)}</p>` : ""}</div></details></td>
     <td class="num" data-label="Dette livrée"><strong>${e(plafond_m(l.dette_livree))}</strong>${l.taux_utilisation != null ? `<div class="b2b-muted">${e(l.taux_utilisation)} % utilisé</div>` : ""}</td>
     <td class="num" data-label="Disponible"><strong>${e(plafond_m(l.marge))}</strong></td>
-    <td class="bp-reglage" data-label="Facturation mensuelle"><span>${plafond_binaire(l.facture_mensuelle)}</span>${modifier("peut_modifier_facturation", "facture_mensuelle", "la facturation mensuelle")}</td>
+    <td class="bp-reglage" data-label="Facturation mensuelle"><span>${plafond_binaire(l.facture_mensuelle)}</span>${modifier("peut_modifier_facturation", "facture_mensuelle", "la facturation mensuelle")}
+      ${plafond_oui(l.facture_mensuelle) ? `<button type="button" class="btn btn-xs btn-default bp-facturer" aria-label="Facturer maintenant pour ${e(nom)}">🧾 Facturer maintenant</button>` : ""}</td>
     <td class="bp-reglage" data-label="Accès B2B"><span>${plafond_binaire(l.acces_b2b)}</span>${modifier("peut_modifier_acces", "acces_b2b", "l’accès B2B")}</td>
     <td class="bp-situation" data-label="Situation"><span class="b2b-badge ${l.atteint ? "a3" : l.a_rapprocher > .001 ? "a2" : "ok"}">${e(etat)}</span>
       <div class="b2b-muted">Ristourne ${l.ristourne_suspendue ? "suspendue" : "utilisable si disponible"}</div>
@@ -1352,6 +1353,81 @@ function plafond_ligne_html(l, selectionne = false) {
         ${l.dette_livree_non_datee ? `<p>Dont affecté à la commande, sans BL daté : ${e(plafond_m(l.dette_livree_non_datee))}</p>` : ""}
         ${(l.anomalies || []).length ? `<ul>${l.anomalies.map(a => `<li>${e(a)}</li>`).join("")}</ul>` : ""}</div></details>` : ""}</td>
   </tr>`;
+}
+
+function facture_contacts(f) {
+  const mobiles = f.mobiles?.length ? f.mobiles.join(", ") : "aucun mobile valide";
+  return f.email ? `E-mail · ${b2b_esc(f.email)}<br>SMS · ${b2b_esc(mobiles)}` : "";
+}
+
+function facture_apercu(f) {
+  const e = b2b_esc, montant = v => e(b2b_m3(v)), n = f.pris.length;
+  const details = (libelle, lignes) => lignes.length ? `
+    <details style="margin:10px 0"><summary style="cursor:pointer">${libelle} (${lignes.length})</summary>
+      ${lignes.map(l => `<div style="padding:6px 0;border-bottom:1px solid var(--border-color)">
+        <b>${e(l.bl)}</b> · ${e(b2b_date(l.date))}<br>${l.motif ? e(l.motif) : montant(l.montant)}</div>`).join("")}
+    </details>` : "";
+  return `<div style="overflow-wrap:anywhere">
+    <p><strong>${n ? montant(f.ttc) + " TTC · " + n + " BL" : "Rien à facturer ce mois-ci"}</strong>
+      <br>${e(f.client)} · au ${e(b2b_date(f.date))}</p>
+    ${n ? `<p>Remise · ${montant(f.remise)}${f.mention ? "<br>" + e(f.mention) : ""}
+      <br>Déjà payé · ${montant(f.paye)}${f.credit ? "<br>dont crédit antérieur · " + montant(f.credit) : ""}
+      ${f.ajustements ? "<br>Autres règlements · " + montant(f.ajustements) : ""}
+      <br><strong>Reste à payer · ${montant(f.reste)}</strong></p>` : ""}
+    ${details("BL retenus", f.pris)}${details("BL écartés et motifs", f.ecartes)}
+    ${n ? `<p>Les prochaines livraisons pourront faire l’objet d’une deuxième facture en fin de mois.</p>
+      <p><b>La confirmation valide et numérote définitivement la facture.</b></p>
+      ${f.email ? `<p>Si la case est cochée, la facture sera envoyée par e-mail avec son PDF.
+        ${f.mobiles.length ? "Le client sera prévenu par SMS." : "Aucun SMS ne partira."}<br>${facture_contacts(f)}</p>`
+        : "<p>Sans adresse e-mail valide, vous pouvez facturer sans envoi. Aucun SMS ne partira.</p>"}` : ""}
+  </div>`;
+}
+
+async function facturer_client_pro(client) {
+  const appel = async (methode, args) => (await frappe.call({
+    method: B2B_API + "." + methode, args, type: "POST", freeze: true, silent: true
+  })).message;
+  const erreur = texte => frappe.msgprint({title: "Facturation mensuelle", indicator: "red", message: b2b_esc(texte)});
+  let f;
+  try {
+    f = await appel("apercu_facture_mensuelle", {client});
+    if (f.erreur) return erreur(f.erreur);
+    if (f.client !== client || (f.pris.length && !f.empreinte)) throw new Error();
+  } catch {
+    return erreur("Aperçu indisponible. Vérifiez vos droits et réessayez.");
+  }
+  const champs = [{fieldtype: "HTML", fieldname: "apercu"}];
+  if (f.pris.length && f.email) {
+    champs.push({fieldtype: "Check", fieldname: "envoyer", default: 1, label: "Envoyer au client (e-mail et SMS)"});
+  }
+  const d = new frappe.ui.Dialog({title: "Facturation mensuelle", fields: champs});
+  d.fields_dict.apercu.$wrapper.html(facture_apercu(f));
+  d.fields_dict.envoyer?.$input.on("change", () => {
+    d.get_primary_btn().text(d.get_value("envoyer") ? "Valider et envoyer" : "Valider sans envoi");
+  });
+  let confirme = false;
+  if (f.pris.length) {
+    d.set_primary_action(f.email ? "Valider et envoyer" : "Valider sans envoi", async valeurs => {
+      if (confirme) return;
+      confirme = true;
+      d.get_primary_btn().prop("disabled", true);
+      const envoyer = f.email && valeurs.envoyer ? 1 : 0;
+      try {
+        const r = await appel("facturer_maintenant", {client, empreinte: f.empreinte, envoyer});
+        d.hide();
+        if (r.erreur) return erreur(r.erreur);
+        if (!r.facture || !r.numero) throw new Error();
+        frappe.msgprint({title: "Facture validée", indicator: "green", message:
+          `<div style="overflow-wrap:anywhere"><a href="/app/sales-invoice/${encodeURIComponent(r.facture)}"><b>${b2b_esc(r.numero)}</b></a>
+          · ${b2b_esc(b2b_m3(r.ttc))} TTC<br>${b2b_esc(client)}<hr>
+          ${r.email ? "Envoi en file d’attente<br>" + facture_contacts(r) : "Facture créée sans envoi."}</div>`});
+      } catch {
+        d.hide();
+        erreur("Résultat non confirmé. Vérifiez les factures du client avant de réessayer.");
+      }
+    });
+  }
+  d.show();
 }
 
 class PlafondsB2B {
@@ -1390,6 +1466,7 @@ class PlafondsB2B {
     $root.find("#b2b-reglages-selection").on("click", () => this.dialogue_reglages([...this.selection]));
     $root.on("click", ".bp-modifier-plafond", e => this.dialogue_plafond([e.currentTarget.closest("tr").dataset.client]));
     $root.on("click", ".bp-modifier-reglages", e => this.dialogue_reglages([e.currentTarget.closest("tr").dataset.client], e.currentTarget.dataset.champ));
+    $root.on("click", ".bp-facturer", e => facturer_client_pro(e.currentTarget.closest("tr").dataset.client));
   }
   ligne(client) { return this.donnees?.lignes.find(l => l.client === client); }
   selection_autorisee(droit, clients = [...this.selection]) {
@@ -1402,7 +1479,7 @@ class PlafondsB2B {
   changer_vue(raison) { this.vider_selection("Sélection effacée après changement " + raison + "."); this.page = 1; this.rendre(); }
   verrouiller() {
     const busy = this.chargement || this.ecriture;
-    this.$root.find("#b2b-plafonds-rafraichir, #b2b-plafonds-pilotage select, #b2b-plafonds-recherche, .bp-trier, .bp-modifier-plafond, .bp-modifier-reglages, #b2b-plafonds-liste .b2b-profil-client").prop("disabled", busy);
+    this.$root.find("#b2b-plafonds-rafraichir, #b2b-plafonds-pilotage select, #b2b-plafonds-recherche, .bp-trier, .bp-modifier-plafond, .bp-modifier-reglages, .bp-facturer, #b2b-plafonds-liste .b2b-profil-client").prop("disabled", busy);
     this.$root.find(".bp-selection").each((_i, el) => { el.disabled = busy || !plafond_selectionnable(this.ligne(el.closest("tr").dataset.client)); });
     if (busy) this.$root.find("#b2b-page-precedente, #b2b-page-suivante").prop("disabled", true);
     this.etat_selection();

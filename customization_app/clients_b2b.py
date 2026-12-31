@@ -25,8 +25,8 @@ Dans l'autre, chaque ligne lit ses « Visite Commerciale » : dernière visite r
 action, relance), prochaine visite planifiée, et l'alerte « relance dépassée ». La clôture d'une visite dans Ma Tournée
 met déjà à jour la dernière visite du client (tournee._maj_derniere_visite).
 
-LECTURE SEULE, sauf `visite_faite` (date de dernière visite + commentaire), `rattacher_commercial` et
-`planifier_visites`.
+LECTURE SEULE, sauf `visite_faite` (date de dernière visite + commentaire), `rattacher_commercial`,
+`planifier_visites` et la confirmation de la facture mensuelle.
 """
 from __future__ import annotations
 
@@ -176,6 +176,22 @@ def score(codes: list) -> int:
 def _guard():
     if not set(frappe.get_roles()) & set(ROLES):
         frappe.throw(_("Réservé aux rôles : {0}.").format(", ".join(ROLES)), frappe.PermissionError)
+
+
+@frappe.whitelist(methods=["POST"])
+def apercu_facture_mensuelle(client):
+    _guard()
+    from customization_app.facturation_mensuelle import facturer_client
+
+    return facturer_client(client)
+
+
+@frappe.whitelist(methods=["POST"])
+def facturer_maintenant(client, empreinte="", envoyer=0):
+    _guard()
+    from customization_app.facturation_mensuelle import facturer_client
+
+    return facturer_client(client, empreinte=empreinte or "", envoyer=envoyer)
 
 
 def _debut_periode(periode: str, aujourd_hui: date) -> date:

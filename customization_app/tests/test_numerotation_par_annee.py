@@ -173,7 +173,7 @@ class TestScriptFacturationAuto(unittest.TestCase):
         return ns
 
     def test_version(self):
-        self.assertIn('SCRIPT_VERSION = "v10-serie-par-annee-', self.script)
+        self.assertIn('SCRIPT_VERSION = "v11-sans-articles-rendus-2026-12-31"', self.script)
 
     def test_janvier_part_de_zero(self):
         def sql(*a, **k):
@@ -242,6 +242,8 @@ class TestFacturationMensuelleComptesPro(unittest.TestCase):
     def test_le_script_en_base_est_remis_a_jour(self):
         patches = _lire("patches.txt").splitlines()
         self.assertIn("customization_app.patches.versionner_cron_facturation_mensuelle #2026-12-17", patches)
+        self.assertLess(patches.index("customization_app.patches.versionner_cron_facturation_mensuelle #2026-12-31"),
+                        patches.index("customization_app.patches.versionner_cron_facturation_mensuelle #2026-12-31-181"))
 
 
 if __name__ == "__main__":
