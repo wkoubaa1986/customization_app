@@ -12,6 +12,8 @@ from pypdf import PdfWriter
 
 from customization_app import demandes_sourcing as S
 
+HEDI = "hedi.ibidhi@gmail.com"          # magasinier en titre (Config Stock Entrepot) : c'est le poste qui ouvre le droit
+
 
 class TestDemandesSourcing(unittest.TestCase):
     def setUp(self):
@@ -19,7 +21,7 @@ class TestDemandesSourcing(unittest.TestCase):
         self.jamel = "jimmyks007@gmail.com"
         self.autre = "badissenasri123@gmail.com"
         if not all(frappe.db.exists("Employee", {"user_id": u, "status": "Active"})
-                   for u in (self.jamel, self.autre, S.ACHETEUR)):
+                   for u in (self.jamel, self.autre, HEDI)):
             self.skipTest("Recette des profils de caisse AquaWorld.")
         frappe.db.savepoint("demande_sourcing")
 
@@ -80,7 +82,7 @@ class TestDemandesSourcing(unittest.TestCase):
             S.detail(demande)
         with self.assertRaises(frappe.PermissionError):
             S.envoyer([nouveau], cle)
-        frappe.set_user(S.ACHETEUR)
+        frappe.set_user(HEDI)
         self.assertIn(demande, [d.name for d in S.lister(1)])
         self.assertIn("suggestions", S.detail(demande, 1)["articles"][0])
         self.assertNotIn("suggestions", S.detail(demande)["articles"][0])
@@ -111,7 +113,7 @@ class TestDemandesSourcing(unittest.TestCase):
         self.assertFalse(frappe.get_doc("File", {"file_url": offre2}).is_downloadable())
 
     def test_suggestions_par_ligne(self):
-        frappe.set_user(S.ACHETEUR)
+        frappe.set_user(HEDI)
         fiches = [frappe._dict(name=code, item_name=code, item_group="Filtres", variant_of=None, brand="Acme")
                   for code in ("Filtre A", "Filtre B")]
         articles = [frappe._dict(name="ligne1", article="Filtre A"),

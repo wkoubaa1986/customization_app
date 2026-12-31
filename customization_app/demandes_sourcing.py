@@ -12,12 +12,13 @@ from customization_app.sous_traitant import CHAMP_FLAG
 from customization_app.zones_magasin import _societe
 
 DEMANDE = "Demande Sourcing"
-ACHETEUR = "hedi.ibidhi@gmail.com"
 IMAGES = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".heic", ".heif", ".bmp", ".tif", ".tiff"}
 
 
 def _peut_deposer():
-    return frappe.session.user in ("Administrator", ACHETEUR)
+    """Le poste, pas la personne : le magasinier en titre du réglage « responsable magasin »."""
+    from customization_app.sorties_magasin import magasinier_en_titre
+    return frappe.session.user == "Administrator" or frappe.session.user == magasinier_en_titre()
 
 
 def _identite():
@@ -225,7 +226,7 @@ def detail(demande: str, pilotage: int = 0):
 def _demande_acheteur(demande):
     _access()
     if not _peut_deposer():
-        frappe.throw("L’enregistrement des réponses fournisseurs est réservé à Hedi.", frappe.PermissionError)
+        frappe.throw("L’enregistrement des réponses fournisseurs est réservé au magasinier.", frappe.PermissionError)
     doc = frappe.get_doc(DEMANDE, demande, for_update=True)
     doc.check_permission("read")
     return doc

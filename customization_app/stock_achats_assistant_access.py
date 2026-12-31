@@ -1,4 +1,4 @@
-"""Accès nominatif à l’assistant ; les droits métier restent vérifiés séparément."""
+"""Accès nominatif à l’assistant, plus le poste de magasinier ; les droits métier restent vérifiés séparément."""
 
 import frappe
 from frappe import _
@@ -11,9 +11,17 @@ ALLOWED_USERS = frozenset({
 })
 
 
+def _magasinier():
+    """Le remplaçant de Hedi au poste de magasinier entre sans toucher au code (31/12/2026)."""
+    from customization_app.sorties_magasin import magasinier_en_titre
+    return magasinier_en_titre()
+
+
 def is_allowed(user=None):
     user = user if user is not None else getattr(frappe.session, "user", "Guest")
-    return isinstance(user, str) and user in ALLOWED_USERS
+    if not isinstance(user, str) or user in ("", "Guest"):
+        return False
+    return user in ALLOWED_USERS or user == _magasinier()
 
 
 def require_access(user=None):

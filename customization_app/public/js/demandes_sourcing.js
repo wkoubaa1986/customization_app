@@ -257,7 +257,7 @@ frappe.provide("customization_app.sourcing");
     const dialog = new frappe.ui.Dialog({
       title:"Valider la demande d’achat", no_focus:true, fields:[{fieldtype:"HTML",fieldname:"lignes"}],
       secondary_action_label:"Retour à la liste", secondary_action:() => dialog.hide(),
-      primary_action_label:"Envoyer à Hedi", primary_action:envoyer
+      primary_action_label:"Envoyer au magasinier", primary_action:envoyer
     });
     dialog.$wrapper.addClass("sourcing-saisie");
     const zone = dialog.fields_dict.lignes.$wrapper;
@@ -381,7 +381,7 @@ frappe.provide("customization_app.sourcing");
         articles.length = 0;
         liste.empty();
         identifiant = frappe.utils.get_random(32);
-        frappe.show_alert({message:"Demande " + esc(nom) + " envoyée à Hedi.", indicator:"green"});
+        frappe.show_alert({message:"Demande " + esc(nom) + " envoyée au magasinier.", indicator:"green"});
         changerVue(true);
       });
     }

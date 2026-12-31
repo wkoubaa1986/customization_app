@@ -93,6 +93,12 @@ class CommonAssistantTest(AssistantTest):
                 self.assertIs(boot["stock_achats_assistant_allowed"], allowed)
                 self.assertEqual(boot["existing_hook_value"], "preserved")
                 self.assertEqual(set(boot), {"existing_hook_value", "stock_achats_assistant_allowed"})
+            # Le magasinier en titre entre par son poste ; jamais Guest, même si le réglage est vide.
+            self.magasinier.return_value = "someone@example.test"
+            self.assertTrue(policy.is_allowed("someone@example.test"))
+            self.assertFalse(policy.is_allowed("autre@example.test"))
+            self.magasinier.return_value = None
+            self.assertFalse(policy.is_allowed(""))
 
     def test_context_rejects_privileged_fields_and_keeps_selected_screen(self):
         ctx = A._context({"screen": "purchase_invoice", "doctype": "Purchase Invoice", "name": "PI-1",

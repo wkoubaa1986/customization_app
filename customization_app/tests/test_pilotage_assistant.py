@@ -13,6 +13,8 @@ from customization_app import pilotage_assistant as A
 
 class AssistantTest(unittest.TestCase):
     def setUp(self):
+        from customization_app import stock_achats_assistant_access
+        self.magasinier = self.enterContext(patch.object(stock_achats_assistant_access, "_magasinier", return_value=None))
         missing = object()
         previous_flags = getattr(frappe.local, "flags", missing)
 

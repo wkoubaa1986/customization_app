@@ -66,6 +66,8 @@ class Document:
 
 class TestAssistantActions(unittest.TestCase):
     def setUp(self):
+        from customization_app import stock_achats_assistant_access
+        self.enterContext(patch.object(stock_achats_assistant_access, "_magasinier", return_value=None))
         missing = object()
         original_flags = getattr(frappe.local, "flags", missing)
 
