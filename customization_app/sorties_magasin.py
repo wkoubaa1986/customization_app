@@ -13,7 +13,12 @@ Jusqu'ici n'importe qui pouvait approuver (patch workflow_bl_approve_tous du 27/
   bouton de l'onglet BL de la page Stock) : le BL est validé, le stock sort, et la sortie est TRACÉE sur le BL
   (`custom_sortie_verification` = « À vérifier », sorti par, le). Le magasinier retrouve ces sorties dans l'onglet BL
   et les vérifie à son retour : « Conforme » ou « Écart » (note), l'employé étant prévenu d'un écart.
-Un BL approuvé par un magasinier principal n'est pas à vérifier. Les BL de retour ne sont pas concernés.
+Un BL approuvé par un magasinier principal n'est pas à vérifier.
+
+RETOURS (31/12/2026, « si moi je fais un retour, comment Hedi valide derrière ? ») : un BL de retour dont les articles
+rentrent au local, validé par quelqu'un d'autre que le magasinier en titre, passe par la même vérification : le stock
+rentre tout de suite, le magasinier compte, puis « Conforme » ou « Écart ». Tout suit le POSTE, jamais un nom : le
+remplaçant de Hedi = le rôle Magasinier principal + l'employé du réglage « responsable magasin ».
 """
 
 from __future__ import annotations
@@ -53,15 +58,20 @@ def principaux() -> list[str]:
     return frappe.get_all("User", filters={"name": ["in", porteurs], "enabled": 1}, pluck="name", order_by="name")
 
 
+def magasinier_en_titre() -> str | None:
+    """L'utilisateur du poste : l'employé du réglage « responsable magasin », s'il porte le rôle."""
+    emp = frappe.db.get_single_value(S.CONFIG, "responsable_verification")
+    user = frappe.db.get_value("Employee", emp, "user_id") if emp else None
+    return user if user and user in principaux() else None
+
+
 def alertes_pour() -> list[str]:
     """Qui reçoit le bandeau, la cloche et les relances : le MAGASINIER EN TITRE seulement — l'employé du réglage
     « responsable magasin » (Config Stock Entrepot, Hedi), s'il porte le rôle. Wassim, lui aussi magasinier principal,
     garde le droit d'approuver sans être alerté (« pour moi je veux pas avoir ça », 27/10). Réglage vide ou employé
     sans le rôle : tous les magasiniers principaux."""
-    tous = principaux()
-    emp = frappe.db.get_single_value(S.CONFIG, "responsable_verification")
-    user = frappe.db.get_value("Employee", emp, "user_id") if emp else None
-    return [user] if user and user in tous else tous
+    user = magasinier_en_titre()
+    return [user] if user else principaux()
 
 
 def est_principal(user: str | None = None) -> bool:
@@ -100,6 +110,8 @@ def delivery_note_on_update(doc, method=None):
 def delivery_note_on_submit(doc, method=None):
     """on_submit : qui a fait sortir les articles. Un magasinier principal = approbation normale ; quelqu'un
     d'autre (sortie exceptionnelle, ou validation automatique de la caisse / d'un retour Aramex) = sortie À VÉRIFIER."""
+    if cint(doc.get("is_return")):
+        return _retour_rentre(doc)
     if not _concerne(doc):
         return
     user = frappe.session.user
@@ -115,6 +127,33 @@ def delivery_note_on_submit(doc, method=None):
     _prevenir([u for u in alertes_pour() if u != user],
               _("⚠️ Sortie exceptionnelle {0} par {1} : {2} article(s) à vérifier")
               .format(doc.name, frappe.utils.get_fullname(user), len(doc.items)), doc.name)
+
+
+def _au_local(doc) -> int:
+    """Combien d'articles suivis en stock rentrent là où le magasinier travaille (Magasin, Hall, défectueux).
+    Un retour vers un véhicule ne passe pas devant lui."""
+    lignes = [*doc.items, *(doc.get("packed_items") or [])]
+    local = {w for w in {l.warehouse for l in lignes if l.warehouse}
+             if S.categorie(w) in (S.CAT_MAGASIN, S.HALL, S.DEFECTUEUX)}
+    codes = {l.item_code for l in lignes if l.warehouse in local}
+    return frappe.db.count("Item", {"name": ["in", list(codes)], "is_stock_item": 1}) if codes else 0
+
+
+def _retour_rentre(doc):
+    """on_submit d'un BL de retour : à vérifier s'il n'est pas fait par le magasinier en titre. La pièce reprise d'un
+    échange n'est pas concernée : il l'a confirmée en approuvant le BL (ou le BL est lui-même à vérifier)."""
+    if not _champs():
+        return
+    user, titulaires = frappe.session.user, alertes_pour()
+    echange = doc.get("custom_echange_de") or doc.flags.retour_echange
+    nb = 0 if echange or not titulaires or user in titulaires else _au_local(doc)
+    # ERPNext recopie ces champs depuis le BL livré : toujours les réécrire.
+    doc.db_set({CHAMP_VERIF: A_VERIFIER if nb else None, CHAMP_SORTI_PAR: user if nb else None,
+                CHAMP_SORTI_LE: now_datetime() if nb else None, CHAMP_VERIFIE_PAR: None, CHAMP_VERIFIE_LE: None,
+                CHAMP_NOTE: (doc.get("instructions") or "").strip() or None if nb else None}, update_modified=False)
+    if nb:
+        _prevenir(titulaires, _("↩️ Retour {0} ({1}) enregistré par {2} : {3} article(s) à vérifier")
+                  .format(doc.name, doc.get("customer_name") or doc.customer, frappe.utils.get_fullname(user), nb), doc.name)
 
 
 def _prevenir(users: list[str], sujet: str, name: str):
@@ -198,7 +237,7 @@ def echange_a_confirmer(reprises: list[dict] | None, confirme) -> bool:
 
 
 CHAMPS_BL = ["name", "customer", "customer_name", "posting_date", "creation", "owner", "workflow_state", "docstatus",
-             "custom_commande", "custom_livré_par", CHAMP_VERIF, CHAMP_SORTI_PAR, CHAMP_SORTI_LE,
+             "custom_commande", "custom_livré_par", "is_return", "return_against", CHAMP_VERIF, CHAMP_SORTI_PAR, CHAMP_SORTI_LE,
              CHAMP_VERIFIE_PAR, CHAMP_VERIFIE_LE, CHAMP_NOTE]
 
 
@@ -236,12 +275,15 @@ def _bls(filtres: dict, order_by: str = "creation asc", limite: int | None = Non
     out = []
     for e in entetes:
         ls = lignes.get(e.name, [])
+        if e.is_return:                          # un retour porte des quantités négatives : on montre ce qui rentre
+            ls = [{**l, "qte": -l["qte"]} for l in ls]
         commande = commandes[e.name]
         livre = frappe.db.get_value("Employee", e.get("custom_livré_par"), "employee_name") if e.get("custom_livré_par") else None
         quand = e.get(CHAMP_SORTI_LE) or e.creation
         out.append({"name": e.name, "client": e.customer_name or e.customer, "date": str(e.posting_date),
                     "creation": str(e.creation)[:16], "par": nom(e.owner), "commande": commande, "livre_par": livre,
                     "statut": e.workflow_state, "docstatus": e.docstatus,
+                    "retour": bool(e.is_return), "retour_de": e.return_against,
                     "tache_future": futures.get(commande) if e.docstatus == 0 else None,
                     "lignes": ls, "nb": len(ls), "unites": flt(sum(l["qte"] for l in ls), 6),
                     "reprises": reprises.get(e.name, []),
@@ -268,6 +310,7 @@ def compteur():
     return {"a_approuver": frappe.db.count("Delivery Note", {"docstatus": 0, "workflow_state": EN_ATTENTE, CHAMP_FLAG: 1,
                                                              "is_return": 0}),
             "a_verifier": frappe.db.count("Delivery Note", {"docstatus": 1, CHAMP_VERIF: A_VERIFIER}),
+            "retours": frappe.db.count("Delivery Note", {"docstatus": 1, CHAMP_VERIF: A_VERIFIER, "is_return": 1}),
             "ecarts": frappe.db.count("Delivery Note", {"docstatus": 1, CHAMP_VERIF: ECART})}
 
 
@@ -280,12 +323,16 @@ def etat():
         frappe.throw(_("Champs de vérification absents : lancer le patch ensure_sorties_magasin (bench migrate)."))
     principal = est_principal()
     out = {"principal": principal, "principaux": [frappe.utils.get_fullname(u) for u in principaux()],
+           "titulaires": [frappe.utils.get_fullname(u) for u in alertes_pour()],
+           "titulaire": frappe.session.user in alertes_pour(),
            "a_approuver": _en_attente(), "a_verifier": [], "ecarts": [], "historique": [], "miennes": []}
     if principal:
         out["a_verifier"] = _bls({"docstatus": 1, CHAMP_VERIF: A_VERIFIER})
         out["ecarts"] = _bls({"docstatus": 1, CHAMP_VERIF: ECART}, "creation desc")
         out["historique"] = _bls({"docstatus": 1, CHAMP_FLAG: 1, "is_return": 0, CHAMP_SORTI_PAR: ["is", "set"],
                                   CHAMP_VERIF: ["in", ["", CONFORME]]}, f"{CHAMP_SORTI_LE} desc", LIMITE_HISTO)
+        retours = _bls({"docstatus": 1, "is_return": 1, CHAMP_VERIF: CONFORME}, f"{CHAMP_SORTI_LE} desc", LIMITE_HISTO)
+        out["historique"] = sorted(out["historique"] + retours, key=lambda b: b["sorti_le"] or "", reverse=True)[:LIMITE_HISTO]
     else:
         out["miennes"] = _bls({"docstatus": 1, CHAMP_SORTI_PAR: frappe.session.user,
                                CHAMP_VERIF: ["in", [A_VERIFIER, CONFORME, ECART]]}, f"{CHAMP_SORTI_LE} desc", LIMITE_HISTO)
@@ -400,14 +447,20 @@ def sortie_exceptionnelle(name, motif=None):
 
 @frappe.whitelist(methods=["POST"])
 def verifier(name, resultat, note=None):
-    """Le magasinier principal vérifie une sortie exceptionnelle : Conforme, ou Écart (note obligatoire) — un écart
-    reste listé jusqu'à ce qu'il soit passé Conforme (réglé). L'employé est prévenu d'un écart."""
+    """Le magasinier principal vérifie une sortie exceptionnelle ou un retour fait par un autre : Conforme, ou Écart
+    (note obligatoire) — un écart reste listé jusqu'à ce qu'il soit passé Conforme (réglé). L'employé est prévenu
+    d'un écart. Personne ne vérifie son propre retour, sauf le magasinier en titre."""
     _principal()
     if resultat not in (CONFORME, ECART):
         frappe.throw(_("Résultat inconnu : {0}").format(resultat))
     doc = frappe.get_doc("Delivery Note", name)
     if doc.docstatus != 1 or doc.get(CHAMP_VERIF) not in (A_VERIFIER, ECART):
-        frappe.throw(_("{0} n’est pas une sortie exceptionnelle à vérifier.").format(name))
+        frappe.throw(_("{0} n’est pas à vérifier.").format(name))
+    retour = cint(doc.get("is_return"))
+    user = frappe.session.user
+    if retour and doc.get(CHAMP_VERIF) == A_VERIFIER and doc.get(CHAMP_SORTI_PAR) == user and user not in alertes_pour():
+        frappe.throw(_("Vous avez fait ce retour : c’est au magasinier de le vérifier."))
+    objet = _("Retour vérifié") if retour else _("Sortie exceptionnelle vérifiée")
     note = (note or "").strip()
     if resultat == ECART and not note:
         frappe.throw(_("Décrivez l’écart constaté."))
@@ -415,11 +468,12 @@ def verifier(name, resultat, note=None):
     texte = note if not ancienne or note == ancienne else (f"{ancienne}\n{note}" if note else ancienne)
     doc.db_set({CHAMP_VERIF: resultat, CHAMP_VERIFIE_PAR: frappe.session.user, CHAMP_VERIFIE_LE: now_datetime(),
                 CHAMP_NOTE: texte or None}, update_modified=False)
-    doc.add_comment("Comment", (_("Sortie exceptionnelle vérifiée : conforme.") if resultat == CONFORME
-                                else _("Sortie exceptionnelle vérifiée : ÉCART — {0}").format(note)))
+    doc.add_comment("Comment", (_("{0} : conforme.").format(objet) if resultat == CONFORME
+                                else _("{0} : ÉCART — {1}").format(objet, note)))
     sorti_par = doc.get(CHAMP_SORTI_PAR)
     if resultat == ECART and sorti_par and sorti_par != frappe.session.user:
-        _prevenir([sorti_par], _("⚠️ Écart sur votre sortie exceptionnelle {0} : {1}").format(name, note[:120]), name)
+        _prevenir([sorti_par], (_("⚠️ Écart sur votre retour {0} : {1}") if retour
+                                else _("⚠️ Écart sur votre sortie exceptionnelle {0} : {1}")).format(name, note[:120]), name)
     return _bls({"name": name})[0]
 
 
@@ -442,5 +496,5 @@ def relance_quotidienne():
     if attente:
         morceaux.append(_("{0} BL du Magasin à approuver").format(attente))
     if verif:
-        morceaux.append(_("{0} sortie(s) exceptionnelle(s) à vérifier").format(verif))
+        morceaux.append(_("{0} sortie(s) exceptionnelle(s) ou retour(s) à vérifier").format(verif))
     _prevenir(users, "⏰ " + " · ".join(morceaux), "")

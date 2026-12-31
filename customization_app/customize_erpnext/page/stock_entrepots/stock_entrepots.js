@@ -34,6 +34,9 @@ frappe.pages["stock-entrepots"].on_page_show = function (wrapper) {
   // le bouton « Vérifier les quantités et valider » ne faisait rien si la page avait déjà été ouverte (24/11/2026).
   const valider = frappe.route_options && frappe.route_options.valider;
   if (valider) { frappe.route_options = null; wrapper.se.ouvrirValidation(valider); return; }
+  // Bandeau du magasinier (BL, retours et sorties à vérifier) : même raison.
+  const onglet = frappe.route_options && frappe.route_options.onglet;
+  if (onglet && wrapper.se.$r.find(`.se-onglet[data-onglet="${onglet}"]`).length) { frappe.route_options = null; wrapper.se.montrer(onglet); return; }
   wrapper.se.rafraichir();
   if (wrapper.se.onglet !== "retours") wrapper.se.chargerSuivi(true);
 };
@@ -1620,6 +1623,8 @@ class StockEntrepots {
       ${r.raison ? `<div>${se_esc(r.raison)}</div>` : ""}
       ${r.dette_diminuee ? `<div>Dette diminuée de <b>${se_montant(r.dette_diminuee)}</b></div>` : ""}
       ${r.avoir ? `<div>Avoir de <b>${se_montant(r.avoir)}</b></div>` : ""}
+      ${r.verification ? `<div>${{ "À vérifier": "⏳ Articles à vérifier par le magasinier", Conforme: `✅ Articles vérifiés par ${se_esc(r.verification.par)}`,
+        "Écart": `<b class="neg">⚠️ Écart relevé par ${se_esc(r.verification.par)}</b> · ${se_esc(r.verification.note)}` }[r.verification.etat] || ""}</div>` : ""}
       ${(r.factures || []).length ? `<div class="se-note">⚠ Facture ${r.factures.map((f) => se_esc(f.numero || f.name)).join(", ")} : à signaler au comptable</div>` : ""}
       <details><summary>Articles rendus · ${se_montant(r.rendu)}</summary>
         ${se_esc(r.articles)}
@@ -1676,12 +1681,12 @@ class StockEntrepots {
       ? `<small class="st ${l.stock < 0 ? "neg" : ""}">stock après : <b>${se_q(l.stock)}</b></small>`
       : `<small class="st ${l.stock - l.qte < 0 ? "neg" : ""}">stock ${se_q(l.stock)} → <b>${se_q(l.stock - l.qte)}</b></small>`;
     const lignes = (b) => b.lignes.map((l) => `<div class="se-b-ligne">${se_img(l.image)}<div style="min-width:0"><div class="se-nom">${se_esc(l.item_name || l.item_code)}</div><div class="se-code">${se_esc(l.item_code)}</div></div>
-        <span class="q">${se_q(l.qte)}<small> ${se_esc(l.uom || "")}</small></span><span class="w">${se_esc(se_court(l.entrepot || ""))}${stock(b, l)}</span></div>`).join("");
+        <span class="q">${b.retour ? "+" : ""}${se_q(l.qte)}<small> ${se_esc(l.uom || "")}</small></span><span class="w">${se_esc(se_court(l.entrepot || ""))}${stock(b, l)}</span></div>`).join("");
     // Échange : la pièce reprise RENTRE en stock (BL retour créé à l'approbation) — affichée sous les lignes, en vert.
     const reprises = (b) => (b.reprises || []).map((r) => `<div class="se-b-ligne reprise">${se_img(r.image)}<div style="min-width:0"><div class="se-nom">↩️ ${se_esc(r.item_name || r.item_code)}</div><div class="se-code">${se_esc(r.item_code)} · pièce reprise, rentre en stock</div></div>
         <span class="q">+${se_q(r.qte)}<small> ${se_esc(r.uom || "")}</small></span><span class="w">${se_esc(se_court(r.entrepot || ""))}${r.suivi && r.stock != null ? `<small class="st">stock ${se_q(r.stock)} → <b>${se_q(r.stock + r.qte)}</b></small>` : ""}</span></div>`).join("");
-    const entete = (b, extra) => `<div class="t">🧾 ${se_lien("Delivery Note", b.name)} — ${se_esc(b.client)}</div>
-        <div class="d">${b.commande ? `${se_lien("Sales Order", b.commande, "commande " + b.commande)} · ` : ""}créé par ${se_esc(b.par || "")} le ${se_esc(b.creation || "")}${b.livre_par ? ` · livré par ${se_esc(b.livre_par)}` : ""}${b.remarque ? ` · ${se_esc(b.remarque)}` : ""}${extra || ""}</div>`;
+    const entete = (b, extra) => `<div class="t">${b.retour ? "↩️ Retour" : "🧾"} ${se_lien("Delivery Note", b.name)} — ${se_esc(b.client)}</div>
+        <div class="d">${b.commande ? `${se_lien("Sales Order", b.commande, "commande " + b.commande)} · ` : ""}${b.retour ? "enregistré" : "créé"} par ${se_esc(b.par || "")} le ${se_esc(b.creation || "")}${b.livre_par ? ` · livré par ${se_esc(b.livre_par)}` : ""}${b.remarque ? ` · ${se_esc(b.remarque)}` : ""}${extra || ""}</div>`;
     const tag = (b) => b.verification === "À vérifier" ? `<span class="se-b-tag v">⏳ à vérifier</span>` : b.verification === "Conforme" ? `<span class="se-b-tag c">✅ conforme</span>` : b.verification === "Écart" ? `<span class="se-b-tag e">⚠️ écart</span>` : "";
     const vieux = (b) => (b.age_h != null && b.age_h > 24 ? ` · <b class="neg">depuis ${Math.round(b.age_h / 24)} j</b>` : "");
     // Jaune = la commande a encore une tâche ouverte à venir (pas urgent) ; rouge = rien de prévu ou tâche passée.
@@ -1690,22 +1695,27 @@ class StockEntrepots {
         <div class="se-b-actions">${P ? `<button type="button" class="btn btn-primary btn-sm" data-approuver="${se_esc(b.name)}">✅ Approuver la sortie</button>
           <button type="button" class="btn btn-default btn-sm" data-rejeter="${se_esc(b.name)}">✖️ Rejeter</button>`
           : `<button type="button" class="btn btn-warning btn-sm" data-exceptionnelle="${se_esc(b.name)}">⚠️ Sortie exceptionnelle (magasinier absent)</button>`}</div></div>`).join("");
-    const verifier = e.a_verifier.map((b) => `<div class="se-b-carte verif">${entete(b, ` · <b>sorti par ${se_esc(b.sorti_par || "")} le ${se_esc(b.sorti_le || "")}</b>${vieux(b)}${b.note ? `<br>📝 ${se_esc(b.note)}` : ""}`)}${lignes(b)}
+    // Retour fait par un autre : le stock est déjà rentré, le magasinier compte. Personne ne vérifie son propre retour.
+    const sien = (b) => b.retour && !e.titulaire && b.sorti_par_user === frappe.session.user;
+    const verifier = e.a_verifier.map((b) => sien(b) ? `<div class="se-b-carte verif">${entete(b, ` · <b>votre retour</b>${vieux(b)}`)}${lignes(b)}
+        <div class="se-note">⏳ ${se_esc(e.titulaires.join(", "))} doit compter ces articles.</div></div>` : `<div class="se-b-carte verif">${entete(b, `${b.retour ? "" : ` · <b>sorti par ${se_esc(b.sorti_par || "")} le ${se_esc(b.sorti_le || "")}</b>`}${vieux(b)}${b.note ? `<br>📝 ${se_esc(b.note)}` : ""}`)}${lignes(b)}
+        ${b.retour ? `<div class="se-note">Comptez les articles reçus. Il en manque, ou un article est abîmé ? Appuyez sur « Écart ».</div>` : ""}
         <div class="se-b-actions"><button type="button" class="btn btn-primary btn-sm" data-conforme="${se_esc(b.name)}">✅ Conforme</button>
           <button type="button" class="btn btn-danger btn-sm" data-ecart="${se_esc(b.name)}">⚠️ Écart constaté</button></div></div>`).join("");
-    const ecarts = e.ecarts.map((b) => `<div class="se-b-carte ecart">${entete(b, ` · sorti par ${se_esc(b.sorti_par || "")} le ${se_esc(b.sorti_le || "")} · écart relevé par ${se_esc(b.verifie_par || "")} le ${se_esc(b.verifie_le || "")}<br>📝 ${se_esc(b.note || "")}`)}${lignes(b)}
+    const ecarts = e.ecarts.map((b) => `<div class="se-b-carte ecart">${entete(b, `${b.retour ? "" : ` · sorti par ${se_esc(b.sorti_par || "")} le ${se_esc(b.sorti_le || "")}`} · écart relevé par ${se_esc(b.verifie_par || "")} le ${se_esc(b.verifie_le || "")}<br>📝 ${se_esc(b.note || "")}`)}${lignes(b)}
+        ${b.retour ? `<div class="se-note">Pour corriger : « Annuler ce règlement » dans le suivi des retours, annuler le BL de retour, puis refaire le retour avec la bonne quantité.</div>` : ""}
         <div class="se-b-actions"><button type="button" class="btn btn-default btn-sm" data-regle="${se_esc(b.name)}">✅ Écart réglé</button></div></div>`).join("");
     const histo = (liste) => liste.map((b) => `<div class="se-v-h" style="cursor:default"><span class="d">${se_esc(b.sorti_le || b.creation || "")}</span>
-        <span class="n">${tag(b) || `<span class="se-b-tag c">✅ approuvé</span>`} ${se_lien("Delivery Note", b.name)} · ${se_esc(b.client)} · ${b.nb} art.${b.sorti_par ? ` · ${se_esc(b.sorti_par)}` : ""}${b.verifie_par ? ` · vérifié par ${se_esc(b.verifie_par)}` : ""}${b.note ? `<div class="se-note">📝 ${se_esc(b.note)}</div>` : ""}</span></div>`).join("");
+        <span class="n">${tag(b) || `<span class="se-b-tag c">✅ approuvé</span>`} ${b.retour ? "↩️ " : ""}${se_lien("Delivery Note", b.name)} · ${se_esc(b.client)} · ${b.nb} art.${b.sorti_par ? ` · ${se_esc(b.sorti_par)}` : ""}${b.verifie_par ? ` · vérifié par ${se_esc(b.verifie_par)}` : ""}${b.note ? `<div class="se-note">📝 ${se_esc(b.note)}</div>` : ""}</span></div>`).join("");
     $c.html(`<div class="se-card se-v-stock"><div class="t">🧾 BL du Magasin</div>
         <div class="plan">${P ? `Vous êtes <b>magasinier principal</b> : vous seul approuvez les sorties du Magasin. En votre absence, un employé peut faire une <b>sortie exceptionnelle</b> : elle est tracée ici pour votre vérification.`
           : `Les BL contenant des articles du Magasin attendent l’approbation du magasinier principal (${se_esc((e.principaux || []).join(", "))}). S’il est absent, vous pouvez faire une <b>sortie exceptionnelle</b> : le stock sort, et la sortie sera vérifiée à son retour.`}</div></div>
       <div class="se-titre">📥 À approuver (${e.a_approuver.length})</div>
       ${approuver || `<div class="se-vide">Aucun BL en attente.</div>`}
-      ${P ? `<div class="se-titre">⚠️ Sorties exceptionnelles à vérifier (${e.a_verifier.length})</div>${verifier || `<div class="se-vide">Rien à vérifier.</div>`}
+      ${P ? `<div class="se-titre">⚠️ Sorties exceptionnelles et retours à vérifier (${e.a_verifier.length})</div>${verifier || `<div class="se-vide">Rien à vérifier.</div>`}
         ${e.ecarts.length ? `<div class="se-titre">❗ Écarts à régler (${e.ecarts.length})</div>${ecarts}` : ""}
-        <div class="se-titre">🕘 Dernières sorties</div><div class="se-card">${histo(e.historique) || `<div class="se-note">Aucune.</div>`}</div>`
-        : `<div class="se-titre">🕘 Mes sorties exceptionnelles</div><div class="se-card">${histo(e.miennes) || `<div class="se-note">Aucune.</div>`}</div>`}`);
+        <div class="se-titre">🕘 Dernières sorties et retours vérifiés</div><div class="se-card">${histo(e.historique) || `<div class="se-note">Aucune.</div>`}</div>`
+        : `<div class="se-titre">🕘 Mes sorties exceptionnelles et mes retours</div><div class="se-card">${histo(e.miennes) || `<div class="se-note">Aucune.</div>`}</div>`}`);
     const geste = async (method, args, confirmation, apres) => {
       const faire = async () => { try { await frappe.call({ method: SE_BL + method, args, freeze: true }); frappe.show_alert({ message: apres, indicator: "green" }, 4); } finally { this.chargerBL(); } };
       confirmation ? frappe.confirm(confirmation, faire) : faire();

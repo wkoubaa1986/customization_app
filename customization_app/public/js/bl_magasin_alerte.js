@@ -1,5 +1,5 @@
 // Bandeau rouge du MAGASINIER PRINCIPAL (rôle « Magasinier principal ») sur toutes les pages du Desk : tant qu'un BL
-// du Magasin attend son approbation, ou qu'une sortie exceptionnelle attend sa vérification, le bandeau reste en haut
+// du Magasin attend son approbation, ou qu'une sortie exceptionnelle ou un retour attend sa vérification, le bandeau reste en haut
 // de l'écran (clic → onglet BL de la page Stock). Chaque nouveauté fait un bip et une notification du navigateur.
 // Rafraîchi par l'événement temps réel `sm_bl_magasin` (sorties_magasin._prevenir) et toutes les 2 minutes.
 // Pour les autres utilisateurs, l'API répond null : rien n'est affiché.
@@ -23,11 +23,22 @@
   const texte = (c) => {
     const m = [];
     if (c.a_approuver) m.push(`${c.a_approuver} BL du Magasin à approuver`);
-    if (c.a_verifier) m.push(`${c.a_verifier} sortie${c.a_verifier > 1 ? "s" : ""} exceptionnelle${c.a_verifier > 1 ? "s" : ""} à vérifier`);
+    const retours = c.retours || 0, sorties = (c.a_verifier || 0) - retours;
+    if (retours) m.push(`${retours} retour${retours > 1 ? "s" : ""} à vérifier`);
+    if (sorties) m.push(`${sorties} sortie${sorties > 1 ? "s" : ""} exceptionnelle${sorties > 1 ? "s" : ""} à vérifier`);
     if (c.ecarts) m.push(`${c.ecarts} écart${c.ecarts > 1 ? "s" : ""} à régler`);
-    return m.join(" · ");
+    if (m.length < 2 || window.innerWidth >= 768) return m.join(" · ");
+    // Téléphone : le bandeau fait deux petites lignes, on dit le total et de quoi il s'agit.
+    const quoi = [c.a_approuver && "BL", retours && "retours", sorties && "sorties", c.ecarts && "écarts"].filter(Boolean);
+    return `${(c.a_approuver || 0) + (c.a_verifier || 0) + (c.ecarts || 0)} à traiter : ${quoi.join(", ")}`;
   };
-  const ouvrir = () => { frappe.route_options = { onglet: "bl" }; frappe.set_route("stock-entrepots"); };
+  const ouvrir = () => {
+    const page = frappe.pages["stock-entrepots"], se = page && page.se;
+    // Déjà sur la page : la route ne change pas, donc rien ne s'ouvrirait.
+    if (se && se.pret && frappe.get_route()[0] === "stock-entrepots") return se.montrer("bl");
+    frappe.route_options = { onglet: "bl" };
+    frappe.set_route("stock-entrepots");
+  };
   const bip = () => {
     try {
       const ctx = new (window.AudioContext || window.webkitAudioContext)(), o = ctx.createOscillator(), g = ctx.createGain();

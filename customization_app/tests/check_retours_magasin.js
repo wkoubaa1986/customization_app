@@ -95,6 +95,10 @@ async function verifier() {
   contexte.frappe.model.can_read = () => true;
   assert.match(page.carteRetour(retour, 0), /href="\/app\/J"/);
   assert.match(page.carteRetour({ ...retour, dette_diminuee: 50 }, 0), /Dette diminuée de <b>50,000 DT/);
+  const verifie = (v) => page.carteRetour({ ...retour, verification: v }, 0);
+  assert.match(verifie({ etat: "À vérifier" }), /à vérifier par le magasinier/);
+  assert.match(verifie({ etat: "Conforme", par: "<H>" }), /vérifiés par &lt;H>/);
+  assert.match(verifie({ etat: "Écart", par: "H", note: "<b>1 fêlé" }), /Écart relevé par H.*&lt;b>1 fêlé/s);
   for (const etat of ["Réglé", "Rien à rendre", "Avant le suivi"]) {
     assert.doesNotMatch(page.carteRetour({ ...retour, etat }, 0), /data-regler=/);
     page.reglerRetour({ ...retour, etat });

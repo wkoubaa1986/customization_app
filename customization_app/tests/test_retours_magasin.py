@@ -128,7 +128,7 @@ class TestStock(unittest.TestCase):
     def test_badge_bureau_seul_et_periode(self):
         liste = [dict(etat="Avant le suivi", date="2025-01-01"), dict(etat="À régler", date="2026-12-30")]
         with patch.object(M, "_responsable"), patch.object(M.S, "_societe", return_value="A"), \
-                patch.object(M, "nowdate", return_value="2026-12-30"), \
+                patch.object(M, "nowdate", return_value="2026-12-30"), patch.object(M, "_verifications"), \
                 patch.object(M.avoir_retour, "lire_retours", return_value=(liste, 0)), \
                 patch.object(M.avoir_client, "peut_creer_avoir") as bureau:
             bureau.return_value = False

@@ -40,7 +40,23 @@ def suivi(historique=0, compteur=0):
     if not cint(compteur):
         depuis = "" if cint(historique) else str(add_days(nowdate(), -89))
         resultat["retours"] = [r for r in reversed(liste) if r["date"] >= depuis]
+        _verifications(resultat["retours"])
     return resultat
+
+
+def _verifications(retours):
+    """Le magasinier a-t-il compté les articles ? (sorties_magasin, posé à la validation du retour)"""
+    from customization_app import sorties_magasin as V
+    if not retours or not V._champs():
+        return
+    faits = {b.name: b for b in frappe.get_all("Delivery Note", filters={
+        "name": ["in", list({r["name"] for r in retours})], V.CHAMP_VERIF: ["in", [V.A_VERIFIER, V.CONFORME, V.ECART]]},
+        fields=["name", V.CHAMP_VERIF, V.CHAMP_VERIFIE_PAR, V.CHAMP_NOTE])}
+    for r in retours:
+        if b := faits.get(r["name"]):
+            par = b.get(V.CHAMP_VERIFIE_PAR)
+            r["verification"] = dict(etat=b.get(V.CHAMP_VERIF), par=frappe.utils.get_fullname(par) if par else None,
+                                     note=b.get(V.CHAMP_NOTE))
 
 
 def _aramex(commandes):
