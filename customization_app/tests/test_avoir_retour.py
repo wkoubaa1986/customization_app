@@ -11,7 +11,7 @@ from inspect import unwrap
 from unittest.mock import Mock, patch
 
 import frappe
-from customization_app import avoir_client, avoir_retour as A
+from customization_app import avoir_client, avoir_retour as A, badges_client, relance_retenue
 
 from customization_app.avoir_retour import (
     erreur_avoir,
@@ -111,12 +111,50 @@ class TestProposition(unittest.TestCase):
                 ('J','X','Customer',NULL,NULL,50), ('K','X','Customer','Sales Order','A',40);
         """)
 
-        def executer(sql, params, as_dict):
-            curseur = db.execute(sql.replace("%s", "(?,?)"), [n for noms in params for n in noms])
-            return [frappe._dict(dict(r)) for r in curseur]
+        db.executescript("""
+            ALTER TABLE `tabSales Invoice` ADD customer DEFAULT 'X';
+            ALTER TABLE `tabSales Invoice` ADD company DEFAULT 'S';
+            ALTER TABLE `tabSales Invoice` ADD custom_numero_facture DEFAULT '2755';
+            ALTER TABLE `tabSales Invoice` ADD grand_total DEFAULT 500;
+            ALTER TABLE `tabSales Invoice Item` ADD amount DEFAULT 500;
+            ALTER TABLE `tabPayment Entry` ADD posting_date DEFAULT '2026-01-01';
+            ALTER TABLE `tabPayment Entry` ADD modified;
+            ALTER TABLE `tabPayment Entry` ADD paid_amount;
+            ALTER TABLE `tabPayment Entry` ADD reference_no;
+            ALTER TABLE `tabPayment Entry` ADD custom_source_sales_order;
+            ALTER TABLE `tabPayment Entry Reference` ADD idx;
+            ALTER TABLE `tabPayment Entry Reference` ADD name;
+            ALTER TABLE `tabJournal Entry` ADD custom_source_sales_order;
+            ALTER TABLE `tabJournal Entry Account` ADD user_remark;
+        """)
 
-        with patch.object(frappe, "db", Mock(sql=executer)):
+        def executer(sql, params, as_dict):
+            def citer(valeur):
+                if isinstance(valeur, tuple):
+                    return "(" + ",".join(map(citer, valeur)) + ")"
+                return db.execute("SELECT quote(?)", (valeur,)).fetchone()[0]
+            args = {k: citer(v) for k, v in params.items()} if isinstance(params, dict) else tuple(map(citer, params))
+            return [frappe._dict(dict(r)) for r in db.execute(sql % args)]
+
+        with patch.object(frappe, "db", Mock(sql=executer)), patch.object(relance_retenue, "detecter", return_value={}), \
+                patch.object(badges_client, "clients_de_passage", return_value=set()):
             commandes = A._commandes({"A", "B"})
+            self.assertEqual(commandes["B"].factures, [dict(name="F2", numero="2755")])
+            self.assertEqual(len(commandes["B"].dettes), 1)
+            with patch.object(badges_client, "clients_de_passage", return_value={"X"}):
+                comptoir = A._commandes({"A", "B"})
+                self.assertEqual(comptoir["B"].dettes, [])
+                self.assertEqual(len(comptoir["A"].dettes), 1)
+            with patch.object(relance_retenue, "detecter", return_value={
+                    "X": [dict(piece_doctype="Sales Order", piece="A")]}):
+                self.assertEqual(A._commandes({"A"})["A"].dettes, [])
+            db.executescript("""
+                INSERT INTO `tabPayment Entry Reference` (parent, reference_doctype, reference_name, allocated_amount)
+                    VALUES ('D','Sales Invoice','F2',12),('D','Sales Invoice','F2',8),('P','Sales Invoice','F2',10);
+            """)
+            facture = A._commandes({"B"})["B"]
+            self.assertEqual((facture.dette, facture.recu), (20, 80))
+            self.assertEqual({d["document"]: d["avant"] for d in facture.dettes}, {"A": 30, "F2": 20})
         self.assertEqual((commandes["A"].recu, commandes["A"].facturee), (450, False))
         self.assertEqual((commandes["B"].recu, commandes["B"].facturee), (70, True))
         self.assertEqual((commandes["A"].dette, commandes["A"].aramex), (30, 0))
@@ -155,13 +193,15 @@ class TestProposition(unittest.TestCase):
 
     def test_deux_bl_successifs_la_part_payee_n_est_proposee_qu_une_fois(self):
         a, b = self.bilan()
-        self.assertEqual((a["etat"], a["propose"], a["dette"]), ("Dette à diminuer", 0, 100))
-        self.assertEqual((b["etat"], b["propose"], b["dette"]), ("Avoir à faire", 50, 50))
+        self.assertEqual((a["etat"], a["propose"], a["dette"]), ("À régler", 0, 100))
+        self.assertEqual((b["etat"], b["propose"], b["dette"]), ("À régler", 50, 50))
         self.lies["R2", "C"] = [dict(commande=SO, montant=20)]
         b = self.bilan()[1]
         self.assertEqual((b["reste"], b["propose"], b["dette"]), (81, 30, 50))
         self.lies["R2", "C"].append(dict(commande=SO, montant=30))
-        self.assertEqual(self.bilan()[1]["etat"], "Avoir fait")
+        self.assertEqual(self.bilan()[1]["a_regler"], 50)
+        self.lies["R2", "C"].append(dict(commande=SO, montant=50, dette_diminuee=50))
+        self.assertEqual(self.bilan()[1]["etat"], "Réglé")
 
     def test_un_retour_de_deux_commandes_ne_decompte_pas_l_avoir_de_l_autre(self):
         self.lignes["R2"].append(frappe._dict(ligne(-200, "B")))
@@ -188,15 +228,15 @@ class TestProposition(unittest.TestCase):
     def test_facture_et_raisons_sans_avoir(self):
         self.commandes[SO].facturee = True
         r = self.bilan()[1]
-        self.assertEqual((r["etat"], r["propose"], r["dette"]), ("Facturée", 0, 0))
-        self.assertIn("facturée", erreur_avoir(r, 10))
-        self.lies["R2", "C"] = [dict(commande=SO, montant=50)]
-        self.assertEqual(self.bilan()[1]["etat"], "Avoir fait")   # facturée après l'avoir
+        self.assertEqual((r["etat"], r["propose"], r["dette"]), ("À régler", 50, 50))
+        self.assertIsNone(erreur_avoir(r, 10))
+        self.lies["R2", "C"] = [dict(commande=SO, montant=50, dette_diminuee=20)]
+        self.assertEqual(self.bilan()[1]["etat"], "Réglé")   # facturée après l'avoir
         self.lies.clear()
         self.commandes[SO].update(facturee=False, recu=0, dette=500)
-        self.assertEqual([(r["etat"], r["dette"], r["raison"]) for r in self.bilan()], [("Dette à diminuer", 100, "")] * 2)
-        self.commandes[SO].dette = 300
-        self.assertEqual({(r["etat"], r["raison"]) for r in self.bilan()}, {("Rien à rendre", "Dette déjà diminuée")})
+        self.assertEqual([(r["etat"], r["dette"], r["raison"]) for r in self.bilan()], [("À régler", 100, "")] * 2)
+        self.commandes[SO].dette = 130
+        self.assertEqual([r["a_regler"] for r in self.bilan()], [100, 30])
         self.commandes[SO].update(dette=0, aramex=500)
         self.assertEqual(self.bilan()[1]["raison"], "Paiement attendu d’Aramex")
         self.commandes[SO].aramex = 0

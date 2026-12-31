@@ -27,7 +27,7 @@ def _responsable():
 
 @frappe.whitelist()
 def suivi(historique=0, compteur=0):
-    """Le badge couvre tous les avoirs à faire, même hors de la période affichée."""
+    """Le badge couvre tous les retours à régler, même hors de la période affichée."""
     bureau = avoir_client.peut_creer_avoir()
     if not bureau:
         _responsable()
@@ -36,7 +36,7 @@ def suivi(historique=0, compteur=0):
     liste, _paye = avoir_retour.lire_retours(S._societe())
     resultat = {}
     if bureau:
-        resultat["a_faire"] = sum(r["etat"] == "Avoir à faire" for r in liste)
+        resultat["a_faire"] = sum(r["etat"] == "À régler" for r in liste)
     if not cint(compteur):
         depuis = "" if cint(historique) else str(add_days(nowdate(), -89))
         resultat["retours"] = [r for r in reversed(liste) if r["date"] >= depuis]
@@ -74,9 +74,14 @@ def _aramex(commandes):
     return aramex_stock.commandes_aramex(commandes), bloques
 
 
-def _entetes(texte, bl):
+def _entetes(texte, bl, commande=None, verrou=False):
     params = {"societe": S._societe(), "bl": bl}
-    if bl:
+    if commande:
+        params.update(commande=commande.name, client=commande.customer)
+        condition = """AND d.customer=%(client)s AND EXISTS (
+            SELECT 1 FROM `tabDelivery Note Item` i WHERE i.parent=d.name AND i.against_sales_order=%(commande)s)
+            ORDER BY d.name""" + (" FOR UPDATE" if verrou else "")
+    elif bl:
         condition = "AND d.name=%(bl)s FOR UPDATE"
     else:
         params["motif"] = f"%{texte}%"
@@ -103,7 +108,7 @@ def _entetes(texte, bl):
             ORDER BY d.posting_date DESC, d.creation DESC LIMIT {S.LIMITE_RECHERCHE}"""
     return frappe.db.sql(f"""
         SELECT d.name, d.customer_name, d.posting_date, d.custom_echange_de, d.custom_retour_echange
-        FROM `tabDelivery Note` d {"" if bl else "LEFT JOIN `tabCustomer` c ON c.name=d.customer"}
+        FROM `tabDelivery Note` d {"" if bl or commande else "LEFT JOIN `tabCustomer` c ON c.name=d.customer"}
         WHERE d.company=%(societe)s AND d.docstatus=1 AND d.is_return=0 {condition}
     """, params, as_dict=True)
 
@@ -125,15 +130,15 @@ def _quantites(lignes, retours):
         l.stock_disponible = round(par_code[l.item_code], 6)
 
 
-def _livraisons(texte="", bl=None):
+def _livraisons(texte="", bl=None, commande=None, verrou=False):
     """Lectures groupées. En écriture, lire l'état courant après le verrou du BL d'origine."""
     from customization_app.retour_echange import _bundles, bundles_echange
 
-    entetes = _entetes(texte, bl)
+    entetes = _entetes(texte, bl, commande, verrou)
     if not entetes:
         return []
     noms = (tuple(d.name for d in entetes),)
-    verrou = " FOR UPDATE" if bl else ""
+    verrou = " FOR UPDATE" if bl or verrou else ""
     retours, articles = defaultdict(list), defaultdict(list)
     for r in frappe.db.sql("""
             SELECT d.return_against, d.name, d.docstatus, i.dn_detail, i.item_code, i.stock_qty
@@ -144,7 +149,7 @@ def _livraisons(texte="", bl=None):
         retours[r.return_against].append(r)
     lignes = frappe.db.sql("""
         SELECT l.parent, l.name, l.item_code, l.item_name, l.qty, l.stock_qty, l.conversion_factor, l.uom,
-               l.against_sales_order, l.custom_echange_composant
+               l.against_sales_order, l.so_detail, l.rate, l.custom_echange_composant
         FROM `tabDelivery Note Item` l WHERE l.parent IN %s ORDER BY l.parent, l.idx
     """ + verrou, noms, as_dict=True)
     packs = defaultdict(list)
@@ -156,7 +161,7 @@ def _livraisons(texte="", bl=None):
     bundles = _bundles({l.item_code for l in lignes})
     echanges = bundles_echange(bundles)
     aramex, bloques = _aramex({l.against_sales_order for l in lignes if l.against_sales_order})
-    images = {} if bl else S._images(sorted({l.item_code for l in lignes}))   # pour l'écran, pas pour valider
+    images = {} if bl or verrou else S._images(sorted({l.item_code for l in lignes}))   # pour l'écran, pas pour valider
     for l in lignes:
         l.image = images.get(l.item_code)
         l.ensemble = bool(packs[l.name] or l.item_code in bundles)
@@ -195,7 +200,7 @@ def rechercher(texte):
     return _livraisons(texte=texte) if texte else []
 
 
-def _selection(livraison, lignes, entrepot, actifs):
+def _selection(livraison, lignes, entrepot=None, actifs=None):
     """Relire les seules clés et quantités demandées. Le navigateur ne fournit ni articles ni tarifs."""
     lignes = frappe.parse_json(lignes) if isinstance(lignes, str) else lignes
     if not isinstance(lignes, list) or not lignes:
@@ -217,7 +222,7 @@ def _selection(livraison, lignes, entrepot, actifs):
         if l.ensemble and qte != int(qte):
             frappe.throw(_("Un ensemble se rend entier, avec tous ses composants."))
         destination = l.impose or entrepot
-        if not isinstance(destination, str) or destination not in actifs:
+        if actifs is not None and (not isinstance(destination, str) or destination not in actifs):
             frappe.throw(_("Choisissez un entrepôt d’arrivée actif."))
         stock = round(float(qte) * (flt(l.conversion_factor) or 1), 6)
         cumul[l.item_code] += stock

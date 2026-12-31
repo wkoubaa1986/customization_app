@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import types
 import unittest
+from unittest.mock import patch
 
 from customization_app import paiement_references as PR
 
@@ -12,6 +13,7 @@ def _l(nom, montant, doctype="Sales Invoice", terme=None):
                                  payment_term=terme, payment_request=None, idx=0)
 
 
+@patch("frappe.get_system_settings", new=lambda *args: None)  # arrondi par défaut hors site
 class TestFusion(unittest.TestCase):
     def test_trois_lignes_vers_la_meme_facture_deviennent_une(self):
         """ACC-PAY-2026-07487 : 249,4 + 829,8 + 198,129 sur ACC-SINV-2026-01556."""
@@ -31,13 +33,19 @@ class TestFusion(unittest.TestCase):
 
     def test_un_paiement_valide_n_est_jamais_touche(self):
         doc = types.SimpleNamespace(docstatus=1, references=[_l("F1", 10), _l("F1", 20)],
-                                    get=lambda k: getattr(doc, k), set=lambda k, v: setattr(doc, k, v))
+                                    get=lambda k: getattr(doc, k, None), set=lambda k, v: setattr(doc, k, v))
         PR.before_validate(doc)
         self.assertEqual(len(doc.references), 2)
 
     def test_un_brouillon_est_compacte_et_renumerote(self):
         doc = types.SimpleNamespace(docstatus=0, references=[_l("F1", 10), _l("F1", 20), _l("F2", 1)],
-                                    get=lambda k: getattr(doc, k), set=lambda k, v: setattr(doc, k, v))
+                                    get=lambda k: getattr(doc, k, None), set=lambda k, v: setattr(doc, k, v))
         PR.before_validate(doc)
         self.assertEqual([(r.reference_name, r.allocated_amount, r.idx) for r in doc.references],
                          [("F1", 30, 1), ("F2", 1, 2)])
+
+    def test_reliquat_de_dix_references_sur_une_facture(self):
+        doc = types.SimpleNamespace(docstatus=0, references=[_l("F1", 25.61) for _ in range(10)],
+                                    get=lambda k: getattr(doc, k, None), set=lambda k, v: setattr(doc, k, v))
+        PR.before_validate(doc)
+        self.assertEqual([(r.reference_name, r.allocated_amount, r.idx) for r in doc.references], [("F1", 256.1, 1)])

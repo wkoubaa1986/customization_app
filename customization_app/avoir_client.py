@@ -3,12 +3,13 @@ Avoir client : création, solde disponible et imputation sur une commande.
 
 Le process complet, en trois temps :
   1. BL de retour (Delivery Note négatif) — la marchandise revient.
-  2. « Avoir > Créer un avoir » sur la commande d'origine : une écriture de
+  2. « Avoir > Retour ou avoir » sur la commande d'origine : une écriture de
      journal FLOTTANTE crédite le client.
        - CRÉDIT  « Débiteurs - A&S » (party = client) → le client gagne un avoir.
        - DÉBIT   « Compte temporaire - compte  d'overture - A&S »
        - Journal Entry simple (voucher_type "Journal Entry"), réf. « Avoir <client> ».
-     Aucun lien avec une commande : c'est un crédit client réutilisable.
+     reglement_retour impute d’abord cet avoir sur les dettes du client.
+     Seul le reste est réutilisable.
   3. « Avoir > Utiliser un avoir » sur une AUTRE commande : on ajoute à son
      échéancier une ligne au mode « Avoir client » et on diminue d'autant une
      échéance encore due (cf. `MODES_REDUCTIBLES` : dette, chèque ou traite non
@@ -136,7 +137,6 @@ STATUTS_BLOQUANTS = {
 }
 
 
-@frappe.whitelist(methods=["POST"])
 def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
                                   reference=None, remark=None, posting_date=None, bl_retour=None,
                                   deja_vu=None, propose_vu=None):
@@ -175,6 +175,27 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
         frappe.throw(_("Indiquez le motif de cet avoir."))
     recu = retour["paye"] if retour else avoir_retour._commandes({so.name})[so.name].recu
 
+    je = _brouillon(so, amount, retour, remark, posting_date, reference, debit_account)
+    je.submit()
+    avoir_retour.tracer(je.name, amount, so, retour, je.user_remark)
+
+    return {
+        "journal_entry": je.name,
+        "bl_retour": bl_retour if retour else None,
+        "customer": customer,
+        "amount": amount,
+        "advance_paid": flt(so.advance_paid, 3),
+        "paye": recu,
+        "over_paid": amount > recu,
+    }
+
+
+def _brouillon(so, amount, retour, remark, posting_date, reference, debit_account=DEFAULT_DEBIT_ACCOUNT,
+               *, marquer_commande=False):
+    """Crédit flottant commun. Seul reglement_retour.regler est exposé au navigateur."""
+    from customization_app import avoir_retour
+    customer = so.customer
+    bl_retour = retour["name"] if retour else None
     je = frappe.new_doc("Journal Entry")
     je.voucher_type = "Journal Entry"
     je.company = so.company
@@ -193,7 +214,7 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
         "party": customer,
         "credit_in_account_currency": amount,
     })
-    if retour:
+    if retour or marquer_commande:
         # Un BL peut solder plusieurs commandes. Garder la part sur la ligne de crédit, sans
         # référence comptable ni custom_source_sales_order (réservé à la régénération des échéances).
         credit.user_remark = avoir_retour.PREFIXE_COMMANDE + so.name
@@ -209,18 +230,7 @@ def create_avoir_from_sales_order(sales_order, amount, debit_account=None,
         # après une migration), l'insertion l'aurait laissé vide — et le lien est ce qui empêche un
         # second avoir pour le même retour.
         je.db_set(avoir_retour.CHAMP, bl_retour, update_modified=False)
-    je.submit()
-    avoir_retour.tracer(je.name, amount, so, retour, je.user_remark)
-
-    return {
-        "journal_entry": je.name,
-        "bl_retour": bl_retour if retour else None,
-        "customer": customer,
-        "amount": amount,
-        "advance_paid": flt(so.advance_paid, 3),
-        "paye": recu,
-        "over_paid": amount > recu,
-    }
+    return je
 
 
 # ───────────────────────── Solde d'avoir du client ─────────────────────────

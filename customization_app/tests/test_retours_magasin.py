@@ -126,7 +126,7 @@ class TestStock(unittest.TestCase):
         self.assertEqual((ligne.qty, ligne.warehouse, ligne.dn_detail), (-0.25, "D", "L1"))
 
     def test_badge_bureau_seul_et_periode(self):
-        liste = [dict(etat="Avant le suivi", date="2025-01-01"), dict(etat="Avoir à faire", date="2026-12-30")]
+        liste = [dict(etat="Avant le suivi", date="2025-01-01"), dict(etat="À régler", date="2026-12-30")]
         with patch.object(M, "_responsable"), patch.object(M.S, "_societe", return_value="A"), \
                 patch.object(M, "nowdate", return_value="2026-12-30"), \
                 patch.object(M.avoir_retour, "lire_retours", return_value=(liste, 0)), \
