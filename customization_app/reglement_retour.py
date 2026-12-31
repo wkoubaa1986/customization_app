@@ -128,15 +128,20 @@ def _montant(montant):
 
 
 def _repartir(vente, valeur):
-    """Une part de dette par pièce et destination, la vente d’abord, puis les plus anciennes."""
+    """Une part de dette par pièce et destination : la dette née de cette commande, puis celles de la même
+    facture, puis les autres dettes du client ; à chaque rang, la plus ancienne d’abord."""
     documents = {vente.name, *(f["name"] for f in vente.factures)}
     reste, dettes = valeur, []
-    for d in sorted(vente.dettes, key=lambda d: (d["document"] not in documents, d["date"], d["piece"], d["document"])):
+    def rang(d):
+        return 0 if vente.name in (d["document"], d["origine"]) else 1 if d["document"] in documents else 2
+
+    for d in sorted(vente.dettes, key=lambda d: (rang(d), d["date"], d["piece"], d["document"])):
         if not reste:
             break
         diminution = min(reste, d["avant"])
-        dettes.append(dict(piece=d["piece"], document=d["document"], date=d["date"], avant=d["avant"],
-                           diminution=diminution, apres=dt(d["avant"] - diminution), cette_vente=d["document"] in documents))
+        dettes.append(dict(piece=d["piece"], document=d["document"], commande=d["origine"], date=d["date"],
+                           avant=d["avant"], diminution=diminution, apres=dt(d["avant"] - diminution),
+                           cette_vente=d["document"] in documents))
         reste = dt(reste - diminution)
     if reste and vente.get("non_affectee"):
         frappe.throw("Une dette de ce client n’est affectée à aucune vente. Vérifiez-la avant de créer l’avoir.")

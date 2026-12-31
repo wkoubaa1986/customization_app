@@ -222,7 +222,9 @@ def _commandes(noms, verrou=False):
     pieces = frappe.db.sql("""
         SELECT pe.party, pe.company, pe.name AS piece, pe.posting_date AS date, pe.modified,
                pe.mode_of_payment, pe.paid_to, pe.paid_amount, pe.custom_source_sales_order AS source,
-               pe.reference_no, r.reference_doctype AS type, r.reference_name AS document,
+               pe.reference_no, (SELECT so.name FROM `tabSales Order` so
+                   WHERE so.name=COALESCE(NULLIF(pe.custom_source_sales_order, ''), pe.reference_no)) AS origine,
+               r.reference_doctype AS type, r.reference_name AS document,
                r.allocated_amount AS montant
         FROM `tabPayment Entry` pe LEFT JOIN `tabPayment Entry Reference` r ON r.parent=pe.name
         WHERE pe.party IN %(clients)s AND pe.docstatus=1 AND pe.payment_type='Receive' AND pe.party_type='Customer'
@@ -248,7 +250,7 @@ def _commandes(noms, verrou=False):
             # Dix références sur la même facture forment une seule diminution. Une pièce
             # partagée entre plusieurs factures garde une part par destination.
             ligne = dettes[p.party, p.company].setdefault((p.piece, p.type, p.document), dict(
-                piece=p.piece, document=p.document, type=p.type, date=str(p.date), avant=0,
+                piece=p.piece, document=p.document, type=p.type, origine=p.origine, date=str(p.date), avant=0,
                 version=str(p.modified), total=_millimes(p.paid_amount)))
             ligne["avant"] = _millimes(ligne["avant"] + montant)
         elif (p.mode_of_payment != perte_dette.MODE_PERTE and p.paid_to != COMPTE_PERTE
@@ -300,7 +302,8 @@ def _commandes(noms, verrou=False):
         c.dettes = list(dettes[c.customer, c.company].values())
         c.non_affectee = c.customer not in comptoir and (c.customer, c.company) in non_affectees
         if c.customer in comptoir:
-            c.dettes = [d for d in c.dettes if d["document"] == c.name or d["document"] in fs]
+            # Compte partagé : une facture du mois y réunit des personnes différentes.
+            c.dettes = [d for d in c.dettes if c.name in (d["document"], d["origine"])]
         c.dette = _millimes(sum(dus[c.customer, c.company, n] for n in [c.name, *fs]))
         c.aramex = _millimes(sum(aramex[c.customer, c.company, n] for n in [c.name, *fs]))
     return commandes
@@ -525,8 +528,9 @@ def before_cancel_bl(doc, method=None):
     if not avoirs:
         return
     frappe.throw(
-        _("Ce retour a donné un avoir au client : {0}. Annulez d'abord l'avoir — sinon le client "
-          "garderait un crédit pour une marchandise qu'il n'a pas rendue.").format(
+        _("Ce retour a été réglé au client : {0}. Annulez d'abord cette écriture (bouton « Annuler ce règlement » "
+          "s'il y est, sinon Annuler) — sinon le client garderait un crédit pour une marchandise qu'il n'a pas "
+          "rendue.").format(
             ", ".join("%s (%s)" % (frappe.utils.get_link_to_form("Journal Entry", a.name),
                                    montant_lisible(a.total_credit)) for a in avoirs)),
         title=_("Retour lié à un avoir"))

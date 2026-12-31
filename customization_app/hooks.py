@@ -552,6 +552,8 @@ doc_events = {
         # Sortie d'argent d'une avance sur salaire annulée depuis la caisse : l'avance suit (26/12/2026).
         "on_cancel": ["customization_app.caisse_depenses.je_annuler_ordre_traite",
                       "customization_app.avance_salaire.ecriture_annulee"],
+        # L'avoir d'un retour réglé ne s'annule qu'avec ses dettes (31/12/2026, n° 176).
+        "before_cancel": "customization_app.dette_reglement_retour.proteger",
     },
     "Payment Entry": {
         # Conserver la réception initiale du chèque/de la traite avant sa copie bancaire.
@@ -714,6 +716,8 @@ app_include_js = [_js("stock_achats_assistant.js"),
                   # suivis en stock (AP-M…) sont proposés (query.stock_item_query).
                   _js("stock_item_query_override.js"),
                   _js("calendrier_rdv_button.js"),
+                  # Retour d'un article ou avoir : une seule fenêtre pour la commande et pour Stock (n° 176).
+                  _js("reglement_retour.js"),
                   _js("sales_order_avoir.js"),
                   # La case « Appliquer Ristourne » doublée dans « Termes de paiement », liée à celle d'en haut.
                   _js("sales_order_ristourne_miroir.js"),

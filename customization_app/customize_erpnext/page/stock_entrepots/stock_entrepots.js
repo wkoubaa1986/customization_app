@@ -12,7 +12,7 @@
  *    l'écart ne reste que sur le Magasin.
  *  - Inventaire du Magasin (rôle Inventaire Magasin, bouton du Solde) : tous les articles suivis au Magasin,
  *    une case par emplacement (manques négatifs possibles), enregistrement au fil de l'eau et ajustements de stock à la clôture.
- *  - Retours : réception par le magasin, avoir créé séparément, par un autre employé.
+ *  - Retours : réception par le magasin, puis le client réglé (dette, avoir) par un employé autre que le magasinier.
  */
 
 frappe.pages["stock-entrepots"].on_page_load = function (wrapper) {
@@ -24,7 +24,6 @@ frappe.pages["stock-entrepots"].on_page_show = function (wrapper) {
   if (!(wrapper.se && wrapper.se.pret)) return;
   if (wrapper.se.appliquerRouteInventaire()) return;
   if (wrapper.se.appliquerRoutePilotage()) return;
-  if (wrapper.se.appliquerRouteRetour()) return;
   // Page déjà ouverte : un lien « ?verif=… » (Ma journée) mène quand même à la vérification.
   const verif = frappe.route_options && frappe.route_options.verif;
   if (verif) { frappe.route_options = null; wrapper.se.comptage = verif; wrapper.se.montrer("verif"); return; }
@@ -179,7 +178,7 @@ class StockEntrepots {
     $(document).off("click.seAnalyse").on("click.seAnalyse", ".se-voir-analyse", (ev) => { const n = $(ev.currentTarget).attr("data-name"); $(ev.currentTarget).closest(".modal").modal("hide"); this.voirAnalyse(n); });
     this.pret = true;
     // Ouverture directe sur un onglet (bandeau du magasinier : frappe.route_options = { onglet: "bl" }).
-    if (!this.appliquerRouteInventaire() && !this.appliquerRoutePilotage() && !this.appliquerRouteRetour()) {
+    if (!this.appliquerRouteInventaire() && !this.appliquerRoutePilotage()) {
       const onglet = frappe.route_options && frappe.route_options.onglet;
       if (onglet) frappe.route_options = null;
       const autorise = r.find(".se-onglet").toArray().some((el) => el.getAttribute("data-onglet") === onglet);
@@ -1450,19 +1449,6 @@ class StockEntrepots {
     this.jetons.livraisons = this.jetons.suivi = 0;
   }
 
-  /** Depuis « Créer un avoir » d'une commande sans retour : ses livraisons, prêtes à être rendues. */
-  appliquerRouteRetour() {
-    const commande = frappe.route_options && frappe.route_options.retour_de;
-    if (!commande || !this.ctx.recevoir) return false;
-    frappe.route_options = null;
-    this.modeRetour = "nouveau";
-    this.$r.find("#se-r-choix").empty();
-    this.$r.find("#se-r-bls").show();
-    this.$r.find("#se-r-chercher").show().val(commande);
-    this.montrer("retours");
-    return true;
-  }
-
   ouvrirRetours() {
     if (!this.ctx.retours) return;
     const r = this.$r.find("#se-retours"), suivi = this.modeRetour === "suivi";
@@ -1472,8 +1458,9 @@ class StockEntrepots {
     });
     r.find("#se-r-nouveau").toggle(!suivi);
     r.find("#se-r-suivi").toggle(suivi);
-    this.chargerSuivi(!suivi);
+    const charge = this.chargerSuivi(!suivi);
     if (!suivi && !r.find("#se-r-choix").children().length) this.chercherLivraisons();
+    return charge;
   }
 
   async chercherLivraisons() {
@@ -1567,7 +1554,7 @@ class StockEntrepots {
     }
     const args = { bl: b.name, version: b.version, lignes, entrepot, note };
     frappe.confirm(`<b>${se_esc(b.client)}</b> · ${se_esc(b.name)}<br><br>${detail.join("")}
-      ${note ? "<br>" + se_esc(note) : ""}<br><br>Un BL de retour sera validé. L’avoir se fait ensuite, dans le suivi.`,
+      ${note ? "<br>" + se_esc(note) : ""}<br><br>Un BL de retour sera validé. ${this.ctx.bureau ? "Vous réglez le client juste après." : "Le client est réglé ensuite, par un autre employé."}`,
       async () => {
         if (this.validationRetour) return;
         this.validationRetour = true;
@@ -1577,8 +1564,11 @@ class StockEntrepots {
           this.$r.find("#se-r-chercher, #se-r-filtre, #se-r-etat").val("");
           this.quitterLivraison();
           this.modeRetour = "suivi";
-          this.ouvrirRetours();
           frappe.show_alert({ indicator: "green", message: `Retour validé · ${se_esc(message.name)}` });
+          await this.ouvrirRetours();
+          // Qui a les deux droits enchaîne ; un BL de plusieurs commandes se règle commande par commande, dans la liste.
+          const parts = (this.retours || []).filter((r) => r.name === message.name);
+          if (parts.length === 1) this.reglerRetour(parts[0]);
         } finally { this.validationRetour = false; }
       }, null, "Valider le retour", "Modifier");
   }
@@ -1607,70 +1597,58 @@ class StockEntrepots {
     const etat = this.$r.find("#se-r-etat").val();
     const texte = this.$r.find("#se-r-filtre").val().trim().toLowerCase();
     const resultat = (this.retours || []).filter((r) => {
-      if (etat && etat !== r.etat && !(etat === "Dette à diminuer" && r.dette)
-          && !(etat === "Avoir fait" && r.avoirs.length)) return false;
+      if (etat && etat !== r.etat) return false;
       return [r.client, r.commande, r.name, r.bl_rendu, r.articles,
         ...r.avoirs.map((a) => a.journal_entry)].join(" ").toLowerCase().includes(texte);
     });
     const $liste = this.$r.find("#se-r-liste");
     $liste.html(resultat.map((r, i) => this.carteRetour(r, i)).join("") ||
       '<div class="se-vide">Aucun retour pour cette recherche et cette période.</div>');
-    $liste.find("[data-avoir]").on("click", (e) => this.creerAvoir(resultat[e.currentTarget.dataset.avoir]));
+    $liste.find("[data-defaire]").on("click", (e) => this.defaireReglement(resultat[e.currentTarget.dataset.defaire]));
+    $liste.find("[data-regler]").on("click", (e) => this.reglerRetour(resultat[e.currentTarget.dataset.regler]));
   }
 
   carteRetour(r, i) {
-    const aFaire = r.etat === "Avoir à faire";
-    const etat = r.etat === "Facturée" ? "Facturée : facture à corriger"
-      : aFaire ? `Avoir à faire · ${se_montant(r.propose)}` : r.etat;
+    const aRegler = r.etat === "À régler";
     // L'écriture ne s'ouvre qu'avec un droit comptable : sinon son numéro, sans lien vers un refus.
     const ecriture = (nom) => (frappe.model.can_read("Journal Entry") ? se_lien("Journal Entry", nom) : se_esc(nom));
     const journal = (a) => `${ecriture(a.journal_entry)} · ${se_montant(a.montant)}`;
-    return `<div class="se-card ${aFaire ? "se-r-action" : ""}">
+    return `<div class="se-card ${aRegler ? "se-r-action" : ""}">
       <b>${se_esc(r.client)}</b> · ${se_esc(frappe.datetime.str_to_user(r.date))}
       <div class="se-info">${se_lien("Delivery Note", r.name)}${r.commande ? " · " + se_lien("Sales Order", r.commande) : ""}</div>
-      <div class="se-r-etat">${se_esc(etat)}</div>
+      <div class="se-r-etat">${se_esc(r.etat)}${aRegler ? ` · ${se_montant(r.a_regler)}` : ""}</div>
       ${r.raison ? `<div>${se_esc(r.raison)}</div>` : ""}
-      ${r.avoirs.map((a) => `<div>Avoir · ${journal(a)}</div>`).join("")}
-      ${r.dette ? `<div>Dette à diminuer de <b>${se_montant(r.dette)}</b> · à traiter au bureau</div>` : ""}
+      ${r.dette_diminuee ? `<div>Dette diminuée de <b>${se_montant(r.dette_diminuee)}</b></div>` : ""}
+      ${r.avoir ? `<div>Avoir de <b>${se_montant(r.avoir)}</b></div>` : ""}
+      ${(r.factures || []).length ? `<div class="se-note">⚠ Facture ${r.factures.map((f) => se_esc(f.numero || f.name)).join(", ")} : à signaler au comptable</div>` : ""}
       <details><summary>Articles rendus · ${se_montant(r.rendu)}</summary>
         ${se_esc(r.articles)}
         ${r.bl_rendu ? `<div>BL livré · ${se_lien("Delivery Note", r.bl_rendu)}</div>` : ""}
-        ${r.commande && !r.facturee ? `<div>Reçu sur la commande · ${se_montant(r.paye)}</div>` : ""}
+        ${r.avoirs.map((a) => `<div>Écriture · ${journal(a)}</div>`).join("")}
+        ${this.reglementDefaisable(r) ? `<button type="button" class="btn btn-default btn-sm" data-defaire="${i}">Annuler ce règlement</button>` : ""}
       </details>
       ${r.libres.length ? `<div class="se-note">Avoirs sans retour lié à vérifier · ${r.libres.map(journal).join(", ")}</div>` : ""}
-      ${aFaire && this.ctx.bureau ? `<button type="button" class="btn btn-primary btn-block" data-avoir="${i}">Créer l’avoir</button>` : ""}
+      ${aRegler && this.ctx.bureau ? `<button type="button" class="btn btn-primary btn-block" data-regler="${i}">Régler le retour</button>` : ""}
     </div>`;
   }
 
-  creerAvoir(r) {
-    if (!this.ctx.bureau || r.etat !== "Avoir à faire") return;
-    const d = new frappe.ui.Dialog({
-      title: "Créer l’avoir",
-      fields: [
-        { fieldtype: "HTML", fieldname: "detail", options: `<b>${se_esc(r.client)}</b> · ${se_esc(r.commande)}
-          <p>${se_esc(r.name)} · ${se_esc(r.articles)}</p>
-          <div>Reçu sur la commande · ${se_montant(r.paye)}</div>
-          <div>Rendu · ${se_montant(r.rendu)} · avoir déjà fait · ${se_montant(r.deja)}</div>
-          ${r.dette ? `<p>Dette à diminuer de ${se_montant(r.dette)}. Aucun paiement ne sera modifié.</p>` : ""}
-          ${r.libres.length ? "<p>Vérifiez les avoirs sans retour lié avant de continuer.</p>" : ""}` },
-        { fieldtype: "Currency", fieldname: "amount", reqd: 1, default: r.propose,
-          label: `Montant de l’avoir · maximum ${se_montant(r.reste)}` },
-      ],
-      primary_action_label: "Créer l’avoir",
-      primary_action: async ({ amount }) => {
-        if (!(amount > 0 && amount <= r.reste)) {
-          frappe.msgprint(`Indiquez un montant positif de ${se_montant(r.reste)} au maximum.`);
-          return;
-        }
-        const { message } = await frappe.call({ method: "customization_app.avoir_client.create_avoir_from_sales_order",
-          args: { sales_order: r.commande, bl_retour: r.name, amount, deja_vu: r.deja, propose_vu: r.propose }, freeze: true });
-        if (!message) return;
-        d.hide();
-        frappe.show_alert({ indicator: "green", message: `Avoir créé · ${se_esc(message.journal_entry)}` });
-        this.chargerSuivi();
-      },
-    });
-    d.show();
+  /** Direction seule, et seulement un règlement fait par cette fenêtre : le serveur sait alors quoi remettre. */
+  reglementDefaisable(r) {
+    return frappe.user.has_role("Accounts Manager") && r.avoirs.find((a) => a.dette_diminuee !== undefined);
+  }
+
+  defaireReglement(r) {
+    const a = this.reglementDefaisable(r);
+    if (!a) return;
+    aqua.annuler_reglement(a.journal_entry, `<b>${se_esc(r.client)}</b> · ${se_esc(r.name)}<br>
+      ${r.dette_diminuee ? `Sa dette remonte de ${se_montant(r.dette_diminuee)}.<br>` : ""}
+      ${r.avoir ? `Son avoir de ${se_montant(r.avoir)} disparaît.<br>` : ""}`, () => this.chargerSuivi());
+  }
+
+  /** Dette du client d'abord, avoir pour le reste : la même fenêtre que sur la commande (reglement_retour.js). */
+  reglerRetour(r) {
+    if (!this.ctx.bureau || !r || r.etat !== "À régler") return;
+    aqua.regler_retour({ commande: r.commande, bl_retour: r.name, apres: () => this.chargerSuivi() });
   }
 
   // ── BL du Magasin : approbation par le magasinier principal, sorties exceptionnelles ───────

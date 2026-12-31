@@ -155,6 +155,11 @@ class TestProposition(unittest.TestCase):
             facture = A._commandes({"B"})["B"]
             self.assertEqual((facture.dette, facture.recu), (20, 80))
             self.assertEqual({d["document"]: d["avant"] for d in facture.dettes}, {"A": 30, "F2": 20})
+            # Comptoir : sur la facture commune, la dette d'une autre commande est celle d'une autre personne.
+            with patch.object(badges_client, "clients_de_passage", return_value={"X"}):
+                self.assertEqual(A._commandes({"B"})["B"].dettes, [])
+                db.execute("UPDATE `tabPayment Entry` SET reference_no='B' WHERE name='D'")
+                self.assertEqual([d["origine"] for d in A._commandes({"B"})["B"].dettes], ["B", "B"])
         self.assertEqual((commandes["A"].recu, commandes["A"].facturee), (450, False))
         self.assertEqual((commandes["B"].recu, commandes["B"].facturee), (70, True))
         self.assertEqual((commandes["A"].dette, commandes["A"].aramex), (30, 0))

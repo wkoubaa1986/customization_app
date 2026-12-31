@@ -49,6 +49,13 @@ def lire_trace(remarque):
     return json.loads(texte)
 
 
+def proteger(doc, method=None):
+    """Hook d'annulation : l'avoir annulé seul, à la main, laisserait la dette diminuée."""
+    if not doc.flags.reglement_defait and any(lire_trace(l.user_remark) for l in doc.accounts):
+        frappe.throw("Cet avoir règle un retour et ses dettes ensemble. La direction l’annule avec le bouton "
+                     "« Annuler ce règlement », en haut de l’écriture %s." % doc.name)
+
+
 def trace_du_reglement(nom):
     je = frappe.get_doc("Journal Entry", nom, for_update=True)
     trace = lire_trace(je.accounts[1].user_remark) if len(je.accounts) == 2 else None
@@ -373,6 +380,7 @@ def defaire(so, trace):
         _restaurer(m["echeance"])
         pieces.append(_emettre(frappe.copy_doc(original), _affectations(original.references)))
     for je in avoirs:
+        je.flags.reglement_defait = True
         _annuler(je)
     _verifier(dt(_grand_livre(pieces) - solde) == dt(sum(m["montant"] for m in mouvements)))
     _verifier(dt(disponible - AC._calcul_avoirs(so.customer)["disponible"]) == trace["avoir"])

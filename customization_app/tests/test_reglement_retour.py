@@ -15,8 +15,8 @@ def _refuser(message, exc=frappe.ValidationError, **kwargs):
     raise exc(message)
 
 
-def _dette(montant, document="C", jour="2026-10-10", piece="P"):
-    return dict(avant=montant, document=document, date=jour, piece=piece)
+def _dette(montant, document="C", jour="2026-10-10", piece="P", origine=None):
+    return dict(avant=montant, document=document, date=jour, piece=piece, origine=origine)
 
 
 def _vente(recu=500, dette=0, autres=()):
@@ -68,6 +68,15 @@ class TestApercu(unittest.TestCase):
         self.assertEqual([(d["document"], d["apres"], d["cette_vente"]) for d in a["dettes"]],
                          [("F", 0, True), ("A", 0, False), ("B", 4.995, False)])
         self.assertEqual((a["maximum"], a["valeur"], a["avoir"]), (100, 50.005, 0))
+
+    def test_facture_du_mois_la_dette_de_cette_commande_d_abord(self):
+        # BEN Sassi, 31/12/2026 : dix commandes sur une facture, la plus ancienne dette venait d'une autre commande.
+        v = _vente(0, autres=[_dette(20, "F", "2026-11-13", "Q", "AUTRE"), _dette(60, "F", "2026-12-15", "R", "C"),
+                              _dette(500, "Z", "2026-01-01", "S", "Z")])
+        v.factures, v.dette = [dict(name="F", numero="2755")], 80
+        self.ventes["C"] = v
+        a = unwrap(R.apercu)("C", montant=80)
+        self.assertEqual([(d["commande"], d["diminution"]) for d in a["dettes"]], [("C", 60), ("AUTRE", 20)])
 
     def test_aramex_aucun_reglement_mais_stock_autorise(self):
         self.ventes["C"] = _vente(0)
@@ -164,6 +173,19 @@ class TestApercu(unittest.TestCase):
         self.assertEqual([x.args[0] for x in valider.call_args_list], ["1", "2"])
         self.assertEqual([x.args[1] for x in je.call_args_list], [66.667, 133.333])
         ecrire.assert_called_once()
+
+    def test_l_avoir_ne_s_annule_pas_sans_ses_dettes(self):
+        with patch.object(D, "get_secret", return_value="s"):
+            trace = D.TRACE + D._signature('{"parts":{}}') + ' {"parts":{}}'
+            for remarque, defait, refuse in [("Avoir ancien", False, False), (trace, False, True), (trace, True, False),
+                                             (trace.replace("{}", "[]"), False, False)]:
+                je = SimpleNamespace(name="J", flags=frappe._dict(reglement_defait=defait),
+                                     accounts=[SimpleNamespace(user_remark=None), SimpleNamespace(user_remark=remarque)])
+                if refuse:
+                    with self.assertRaisesRegex(frappe.ValidationError, "Annuler ce règlement"):
+                        D.proteger(je)
+                else:
+                    D.proteger(je)
 
     def test_seule_la_direction_peut_defaire(self):
         with patch.object(frappe, "get_roles", return_value=["Accounts User"]), self.assertRaises(frappe.PermissionError):

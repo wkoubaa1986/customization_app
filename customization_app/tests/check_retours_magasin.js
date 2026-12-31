@@ -6,15 +6,14 @@ const lire = (f) => fs.readFileSync(require.resolve("../" + f), "utf8");
 const livraison = { name: "BL1", version: "-", client: "<Client>", date: "2026-12-30", commandes: ["C"],
   lignes: [{ name: "L1", maximum: 1.25, item_name: "<Filtre>", item_code: "F", uom: "m", impose: "Magasin",
     image: "/files/F-10%22.jpg" }] };
-const retour = { name: "R", commande: "C", date: livraison.date, client: livraison.client, etat: "Avoir à faire",
-  bl_rendu: "BL1", articles: "<Filtre>", rendu: 100, paye: 450, dette: 50, propose: 30, deja: 20,
-  plafond: 101, reste: 81, libres: [], avoirs: [{ journal_entry: "J", montant: 20 }] };
-let confirmation, dialogue, erreur, bandeau, bouton, valeurs, eteint, coches = [];
-const appels = [];
-let detail;
-const div = { find() { return this; }, html() {}, toArray: () => coches, remove() {}, first() { return this; },
+const retour = { name: "R", commande: "C", date: livraison.date, client: livraison.client, etat: "À régler",
+  bl_rendu: "BL1", articles: "<Filtre>", rendu: 100, a_regler: 80, dette_diminuee: 0, avoir: 20, libres: [],
+  factures: [{ name: "FAC", numero: "27<55" }], avoirs: [{ journal_entry: "J", montant: 20 }] };
+let confirmation, erreur, bandeau, bouton;
+const appels = [], reglements = [];
+const div = { find() { return this; }, html() {}, remove() {}, first() { return this; },
   on() {}, prependTo() {}, val() { return this; } };
-const reponse = { retours: [retour], paye: 450, rappels: ["R"], bureau: false, recevoir: true, factures: [], images: {} };
+const reponse = { retours: [retour], rappels: ["R"], bureau: false };
 const contexte = {
   $: (html) => { bandeau = html; return div; },
   __: (t, args) => t.replace(/\{(\d+)\}/g, (_, i) => args[i]),
@@ -24,17 +23,7 @@ const contexte = {
     utils: { get_form_link: (_, nom) => "/app/" + nom, escape_html: (v) => String(v).replaceAll("<", "&lt;") },
     user: { has_role: () => false },
     datetime: { str_to_user: String, get_today: () => "2026-12-30" },
-    ui: { form: { on() {} }, Dialog: class {
-      constructor(options) {
-        dialogue = options;
-        this.fields_dict = { articles: { $wrapper: div }, detail_retour: { $wrapper: { on() {}, html(h) { detail = h; } } } };
-        valeurs = Object.fromEntries(options.fields.map((f) => [f.fieldname, f.default]));
-      }
-      get_value(champ) { return valeurs[champ]; }
-      get_primary_btn() { return { prop: (_, v) => { eteint = v; } }; }
-      show() {}
-      hide() {}
-    } },
+    ui: { form: { on() {} } }, provide(nom) { contexte[nom] = contexte[nom] || {}; },
     confirm(...args) { confirmation = args; }, show_alert() {}, msgprint(s) { erreur = s; },
     call({ method, args, callback }) {
       if (method.endsWith("retours_de_la_commande")) return callback({ message: reponse });
@@ -45,12 +34,15 @@ const contexte = {
 };
 const page = vm.runInNewContext(lire("customize_erpnext/page/stock_entrepots/stock_entrepots.js") +
   "\nObject.create(StockEntrepots.prototype)", contexte);
+vm.runInNewContext(lire("public/js/reglement_retour.js"), contexte);
 vm.runInNewContext(lire("public/js/sales_order_avoir.js"), contexte);
-page.ctx = { bureau: false };
+const fenetre = contexte.aqua.regler_retour.interne;
+contexte.aqua.regler_retour = (options) => reglements.push(options);
+page.ctx = { bureau: false, recevoir: true };
 page.$r = div;
 page.quitterLivraison = page.ouvrirRetours = page.chargerSuivi = () => {};
-const frm = { layout: { wrapper: div }, doc: { name: "C", advance_paid: 500, customer: livraison.client,
-  items: [{ item_code: "F", item_name: "<Filtre>", qty: 2, rate: 10, amount: 20 }] },
+const frm = { layout: { wrapper: div }, reload_doc() {}, doc: { name: "C", customer: livraison.client,
+  items: [{ item_code: "F", item_name: "<Filtre>", qty: 2, rate: 10 }] },
   add_custom_button(label, action) { bouton = action; } };
 
 async function verifier() {
@@ -70,73 +62,82 @@ async function verifier() {
   assert.match(confirmation[0], /0,125 m.*Magasin/);
   assert.match(confirmation[0], /src="\/files\/F-10%22\.jpg"/);
   assert.doesNotMatch(confirmation[0], /<Note>|<Client>|<Filtre>|Autre/);
+  assert.match(confirmation[0], /réglé ensuite, par un autre employé/);
   await Promise.all([confirmation[1](), confirmation[1]()]);
   assert.equal(appels.length, 1);
   assert.equal(appels[0].method, "customization_app.retours_magasin.valider");
   assert.equal(JSON.stringify(appels[0].args.lignes), '[{"dn_detail":"L1","qty":0.125}]');
   assert.equal(appels[0].args.version, "-");
+  assert.equal(reglements.length, 0);                      // Hedi reçoit, il ne règle pas
 
+  // Sans le droit de régler : le montant se lit, aucun geste.
   contexte.rappeler_retours_sans_avoir(frm);
-  assert.match(bandeau, /Avoir à faire.*30.000 DT/);
+  assert.match(bandeau, /À régler.*80.000 DT/s);
   assert.doesNotMatch(bandeau, /so-retour-creer/);
   assert.equal(bouton, undefined);
-  assert.doesNotMatch(page.carteRetour(retour, 0), /data-avoir=|<Client>|<Filtre>/);
-  page.creerAvoir(retour);
-  assert.equal(dialogue, undefined);
+  assert.doesNotMatch(page.carteRetour(retour, 0), /data-regler=|<Client>|<Filtre>|27<55/);
+  page.reglerRetour(retour);
+  assert.equal(reglements.length, 0);
 
+  // Avec le droit : la commande et Stock ouvrent la même fenêtre.
   reponse.bureau = page.ctx.bureau = true;
   contexte.rappeler_retours_sans_avoir(frm);
   assert.match(bandeau, /so-retour-creer/);
   bouton();
-  assert.equal(dialogue.fields.find((f) => f.fieldname === "amount").default, 30);
-  assert.match(dialogue.fields.find((f) => f.fieldname === "info").options, /450.000 DT/);
+  assert.equal(reglements[0].commande, "C");
+  assert.equal(reglements[0].bl_retour, undefined);
   const carte = page.carteRetour(retour, 0);
-  assert.match(carte, /30,000 DT/);
-  assert.match(carte, /Dette à diminuer de.*50,000 DT/);
-  assert.match(carte, /data-avoir=/);
-  assert.match(carte, /Avoir · J · 20,000 DT/);          // sans droit comptable : le numéro, pas le lien
+  assert.match(carte, /À régler · 80,000 DT/);
+  assert.match(carte, /Avoir de <b>20,000 DT/);
+  assert.match(carte, /Écriture · J · 20,000 DT/);         // sans droit comptable : le numéro, pas le lien
+  assert.match(carte, /Facture 27&lt;55 : à signaler au comptable/);
+  assert.match(carte, /data-regler=/);
   contexte.frappe.model.can_read = () => true;
   assert.match(page.carteRetour(retour, 0), /href="\/app\/J"/);
-  for (const etat of ["Facturée", "Avoir fait", "Rien à rendre", "Dette à diminuer", "Avant le suivi"]) {
-    assert.doesNotMatch(page.carteRetour({ ...retour, etat }, 0), /data-avoir=/);
+  assert.match(page.carteRetour({ ...retour, dette_diminuee: 50 }, 0), /Dette diminuée de <b>50,000 DT/);
+  for (const etat of ["Réglé", "Rien à rendre", "Avant le suivi"]) {
+    assert.doesNotMatch(page.carteRetour({ ...retour, etat }, 0), /data-regler=/);
+    page.reglerRetour({ ...retour, etat });
   }
-  page.creerAvoir(retour);
-  assert.equal(dialogue.fields.find((f) => f.fieldname === "amount").default, 30);
-  await dialogue.primary_action({ amount: 82 });
-  assert.equal(appels.length, 1);
-  await dialogue.primary_action({ amount: 15 });
-  assert.equal(appels[1].method, "customization_app.avoir_client.create_avoir_from_sales_order");
-  assert.deepEqual({ ...appels[1].args }, { sales_order: "C", amount: 15, bl_retour: "R", deja_vu: 20, propose_vu: 30 });
+  assert.equal(reglements.length, 1);
+  // Après « Faire un retour » : un seul retour à régler s'ouvre ; un BL de deux commandes reste dans la liste.
+  for (const [retours, ouvertes] of [[[retour], 2], [[retour, { ...retour, commande: "D" }], 2]]) {
+    page.retours = retours;
+    page.resumerRetour(livraison, [{ article: livraison.lignes[0], qty: 1 }], "Autre", "");
+    assert.match(confirmation[0], /Vous réglez le client juste après/);
+    await confirmation[1]();
+    assert.equal(reglements.length, ouvertes);
+  }
+  assert.equal(reglements[1].bl_retour, "R");
 
-  // La commande sans retour : le retour d'abord, et rien à créer tant qu'il n'est pas enregistré.
-  reponse.retours = []; reponse.rappels = [];
-  bouton();
-  assert.equal(valeurs.raison, "");
-  assert.equal(valeurs.amount, null);
-  assert.ok(!dialogue.fields.some((f) => ["bl_retour", "debit_account"].includes(f.fieldname)));
-  const choisir = (raison) => { valeurs.raison = raison; dialogue.fields.find((f) => f.fieldname === "raison").onchange(); };
-  choisir("retour");
-  assert.ok(eteint);
-  assert.match(detail, /Aucun retour enregistré.*so-avoir-stock/s);
-  dialogue.primary_action({ raison: "retour", amount: 5 });
-  assert.equal(appels.length, 2);
-  choisir("sans");
-  assert.ok(!eteint);
-  const liste = dialogue.fields.find((f) => f.fieldname === "articles").options;
-  assert.match(liste, /Filtre.*2 × 10\.000 DT.*20\.000 DT/s);
-  assert.doesNotMatch(liste, /<Filtre>/);
-  coches = [{ dataset: { i: 0 } }];
-  dialogue.primary_action({ raison: "sans", amount: 5, remark: " " });
-  assert.equal(appels.length, 2);                          // sans motif, rien ne part
-  dialogue.primary_action({ raison: "sans", amount: 5, remark: "Erreur de prix" });
-  assert.equal(appels[2].args.remark, "Sans retour · 2 × F · Erreur de prix · commande C");
-  assert.equal(appels[2].args.bl_retour, null);
-  reponse.factures = ["FAC"]; reponse.recevoir = false;
-  bouton();
-  assert.match(dialogue.fields.find((f) => f.fieldname === "info").options, /Commande facturée \(FAC\)/);
-  choisir("retour");
-  assert.match(detail, /se corrige sur la facture/);
-  assert.doesNotMatch(detail, /so-avoir-stock/);
-  console.log("OK · recherche, renvois, récapitulatif, double clic, rôles, plafond et avoir sur les deux écrans");
+  // La fenêtre : ce qui part au serveur, et rien tant que le choix n'est pas complet.
+  const ctx = { commande: "C" }, base = { raison: "retour", source: "nouveau", lignes: [{ dn_detail: "L1", qty: 1 }], montant: null };
+  const args = (c) => JSON.stringify(fenetre.demande(ctx, { ...base, ...c }));
+  assert.equal(args({}), '{"sales_order":"C","lignes":[{"dn_detail":"L1","qty":1}]}');
+  assert.equal(args({ montant: 5 }), '{"sales_order":"C","montant":5,"lignes":[{"dn_detail":"L1","qty":1}]}');
+  assert.equal(args({ source: "R" }), '{"sales_order":"C","bl_retour":"R"}');
+  assert.equal(args({ raison: "sans", montant: 5 }), '{"sales_order":"C","montant":5}');
+  for (const c of [{ lignes: [] }, { source: "" }, { raison: "" }, { montant: 0 }, { montant: NaN }, { raison: "sans" }]) {
+    assert.equal(args(c), "null");
+  }
+  const [article] = livraison.lignes;
+  assert.equal(fenetre.erreur_quantite(article, 1.25), "");
+  for (const [l, qty] of [[article, 0], [article, NaN], [article, 1.3], [{ ...article, ensemble: true }, 0.5]]) {
+    assert.ok(fenetre.erreur_quantite(l, qty));
+  }
+  const html_articles = fenetre.articles_html({ recevoir: true, livraisons: [{ ...livraison, motif_refus: "<Refus>" }] });
+  assert.match(html_articles, /&lt;Refus>.*disabled.*F-10%22/s);
+  assert.doesNotMatch(html_articles, /<Refus>|<Filtre>/);
+  assert.match(fenetre.articles_html({ recevoir: false, livraisons: [livraison] }), /Le magasin enregistre d’abord/);
+  const effet = { dettes: [{ document: "<C>", date: "2026-12-30", avant: 60, apres: 0, cette_vente: true },
+    { document: "F", commande: "D2", date: "2026-11-30", avant: 9, apres: 8, cette_vente: true }],
+    dette_diminuee: 60, avoir: 40, factures: retour.factures };
+  assert.match(fenetre.apercu_html(effet), /diminue de.*60,000.*60,000 DT → <b>0,000.*prochaine commande.*40,000.*27&lt;55/s);
+  assert.doesNotMatch(fenetre.apercu_html(effet), /<C>/);
+  assert.match(fenetre.apercu_html(effet, "<C>"), /&lt;C> · 2026-12-30 · cette vente.*D2 · 2026-11-30 · même facture/s);
+  assert.match(fenetre.apercu_html({ ...effet, dette_diminuee: 0, avoir: 0, raison: "Rien n’a été payé" }), /Rien n’a été payé/);
+  assert.equal(fenetre.libelle_bouton(base, effet), "Valider le retour, diminuer la dette et créer l’avoir");
+  assert.equal(fenetre.libelle_bouton({ ...base, source: "R" }, { ...effet, dette_diminuee: 0 }), "Créer l’avoir");
+  console.log("OK · recherche, renvois, récapitulatif, double clic, rôles, et une seule fenêtre de règlement pour les deux écrans");
 }
 verifier().catch((e) => { console.error(e); process.exitCode = 1; });
