@@ -124,8 +124,8 @@ def _ajouter_ligne(single: str, enfant: str, valeurs: dict) -> str:
     return "ajouté"
 
 
-def _poser_reglages(emp, user: str | None, params: dict, journal: list[str]):
-    for single, enfant, fabrique in REGLAGES:
+def poser_reglages(reglages, emp, user: str | None, params: dict, journal: list[str]):
+    for single, enfant, fabrique in reglages:
         valeurs = fabrique(emp, user, params)
         if not valeurs:
             continue
@@ -180,15 +180,74 @@ def _direction() -> list[str]:
     return _direction()
 
 
-@frappe.whitelist()
-def options_arrivee() -> dict:
-    """Ce que le dialogue propose : les approbateurs de congés possibles et les employés actifs (calendrier)."""
-    frappe.only_for(ROLES)
+def controler_identite(nom: str, email: str, telephone: str | None) -> str | None:
+    """Refuse, avant de rien créer, un compte, un employé ou un téléphone déjà pris. -> le téléphone nettoyé."""
+    if frappe.db.exists("User", email):
+        frappe.throw(_("L'utilisateur {0} existe déjà.").format(email))
+    if frappe.db.exists("Employee", {"employee_name": nom, "status": "Active"}):
+        frappe.throw(_("Un employé actif s'appelle déjà {0}.").format(nom))
+    # Un numéro de mobile n'appartient qu'à UN utilisateur (contrainte unique de Frappe). Le 26/11/2026, le 51511964 (celui
+    # de Radhouan Sifi) a été saisi pour Badisse Nasri : la base a refusé l'utilisateur, sous un message trompeur
+    # (« n'a aucun rôle activé » puis « Mobile No doit être unique »). On le dit avant de rien créer, avec le nom.
+    telephone = (telephone or "").strip() or None
+    if telephone:
+        deja = frappe.db.get_value("User", {"mobile_no": telephone}, ["name", "full_name"], as_dict=True)
+        if deja:
+            frappe.throw(_("Le téléphone {0} est déjà celui de {1} ({2}) : un numéro ne peut appartenir qu'à un seul "
+                           "utilisateur. Saisissez son propre numéro, ou laissez le champ vide et ajoutez-le "
+                           "plus tard sur sa fiche.").format(telephone, deja.full_name or deja.name, deja.name),
+                         title=_("Téléphone déjà utilisé"))
+    return telephone
+
+
+def attribuer_conges(emp, date_entree, conges_payes, journal: list[str]):
+    """Les congés payés jusqu'au 31/12 de l'année d'entrée (None = 1,5 j/mois restant ; 0 = rien)."""
+    jours = jours_conges_payes(date_entree) if conges_payes in (None, "") else flt(conges_payes)
+    if jours > 0 and date_entree.month == 12 and date_entree.day == 31:
+        # ERPNext refuse une période d'un seul jour : toute la création tombait (vu le 31/12/2026).
+        journal.append(_("congés payés : rien pour {0}, à attribuer pour l'année suivante").format(date_entree.year))
+        return
+    if jours > 0 and frappe.db.exists("Leave Type", TYPE_CONGE_PAYE):
+        alloc = frappe.get_doc({"doctype": "Leave Allocation", "employee": emp.name, "leave_type": TYPE_CONGE_PAYE,
+                                "from_date": date_entree, "to_date": "%s-12-31" % date_entree.year,
+                                "new_leaves_allocated": jours})
+        alloc.flags.ignore_permissions = True
+        alloc.insert()
+        alloc.submit()
+        journal.append(_("{0} jour(s) de {1} attribués jusqu'au 31/12/{2}").format(jours, TYPE_CONGE_PAYE, date_entree.year))
+
+
+def tracer(employe: str, titre: str, sujet: str, journal: list[str]):
+    """Le journal sur sa fiche, la direction prévenue."""
+    frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Employee",
+                    "reference_name": employe,
+                    "content": "{0} {1} :<br>{2}".format(
+                        titre, frappe.utils.get_fullname(frappe.session.user),
+                        "<br>".join(frappe.utils.escape_html(j) for j in journal))}).insert(ignore_permissions=True)
+    for u in _direction():
+        if u == frappe.session.user:
+            continue
+        try:
+            frappe.get_doc({"doctype": "Notification Log", "for_user": u, "type": "Alert",
+                            "subject": sujet,
+                            "document_type": "Employee", "document_name": employe}).insert(ignore_permissions=True)
+        except Exception:
+            frappe.log_error(frappe.get_traceback(), "arrivee_employe: notification")
+
+
+def approbateurs_conges() -> list[dict]:
     approbateurs = sorted({r.parent for r in frappe.get_all("Has Role", filters={"role": "Leave Approver", "parenttype": "User"},
                                                             fields=["parent"])
                            if frappe.db.get_value("User", r.parent, "enabled") and not r.parent.startswith("agent-ia")
                            and r.parent != "Administrator"})
-    return {"approbateurs": [{"value": u, "label": frappe.utils.get_fullname(u) or u} for u in approbateurs],
+    return [{"value": u, "label": frappe.utils.get_fullname(u) or u} for u in approbateurs]
+
+
+@frappe.whitelist()
+def options_arrivee() -> dict:
+    """Ce que le dialogue propose : les approbateurs de congés possibles et les employés actifs (calendrier)."""
+    frappe.only_for(ROLES)
+    return {"approbateurs": approbateurs_conges(),
             "couleur_proposee": couleur_libre(),
             "employes": [{"value": e.name, "label": e.employee_name}
                          for e in frappe.get_all("Employee", filters={"status": "Active"}, fields=["name", "employee_name"],
@@ -223,21 +282,7 @@ def creer_technicien(nom, email, mot_de_passe, telephone=None, date_entree=None,
     email = (email or "").strip().lower()
     if not nom or not email or not mot_de_passe:
         frappe.throw(_("Nom, e-mail et mot de passe sont obligatoires."))
-    if frappe.db.exists("User", email):
-        frappe.throw(_("L'utilisateur {0} existe déjà.").format(email))
-    if frappe.db.exists("Employee", {"employee_name": nom, "status": "Active"}):
-        frappe.throw(_("Un employé actif s'appelle déjà {0}.").format(nom))
-    # Un numéro de mobile n'appartient qu'à UN utilisateur (contrainte unique de Frappe). Le 26/11/2026, le 51511964 (celui
-    # de Radhouan Sifi) a été saisi pour Badisse Nasri : la base a refusé l'utilisateur, sous un message trompeur
-    # (« n'a aucun rôle activé » puis « Mobile No doit être unique »). On le dit avant de rien créer, avec le nom.
-    telephone = (telephone or "").strip() or None
-    if telephone:
-        deja = frappe.db.get_value("User", {"mobile_no": telephone}, ["name", "full_name"], as_dict=True)
-        if deja:
-            frappe.throw(_("Le téléphone {0} est déjà celui de {1} ({2}) : un numéro ne peut appartenir qu'à un seul "
-                           "utilisateur. Saisissez le numéro du nouveau technicien, ou laissez le champ vide et ajoutez-le "
-                           "plus tard sur sa fiche.").format(telephone, deja.full_name or deja.name, deja.name),
-                         title=_("Téléphone déjà utilisé"))
+    telephone = controler_identite(nom, email, telephone)
     date_entree = getdate(date_entree or nowdate())
     params = {"date_entree": str(date_entree), "vehicule": (vehicule or "").strip(), "cbox": (cbox or "").strip()}
     journal: list[str] = []
@@ -306,17 +351,9 @@ def creer_technicien(nom, email, mot_de_passe, telephone=None, date_entree=None,
     journal.append(_("vérification du stock planifiée : {0}, {1}").format(jour_verification or "Lundi",
                                                                             periodicite or "Chaque semaine"))
     _seuil_stock(entrepot, journal)
-    _poser_reglages(emp, email, params, journal)
+    poser_reglages(REGLAGES, emp, email, params, journal)
 
-    jours = jours_conges_payes(date_entree) if conges_payes in (None, "") else flt(conges_payes)
-    if jours > 0 and frappe.db.exists("Leave Type", TYPE_CONGE_PAYE):
-        alloc = frappe.get_doc({"doctype": "Leave Allocation", "employee": emp.name, "leave_type": TYPE_CONGE_PAYE,
-                                "from_date": date_entree, "to_date": "%s-12-31" % date_entree.year,
-                                "new_leaves_allocated": jours})
-        alloc.flags.ignore_permissions = True
-        alloc.insert()
-        alloc.submit()
-        journal.append(_("{0} jour(s) de {1} attribués jusqu'au 31/12/{2}").format(jours, TYPE_CONGE_PAYE, date_entree.year))
+    attribuer_conges(emp, date_entree, conges_payes, journal)
 
     if premier_jour_recup:
         from customization_app import conges_recuperations as CR
@@ -328,19 +365,6 @@ def creer_technicien(nom, email, mot_de_passe, telephone=None, date_entree=None,
         except Exception as e:
             journal.append(_("⚠️ règle de récupération non posée : {0}").format(str(e)[:120]))
 
-    frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Employee",
-                    "reference_name": emp.name,
-                    "content": _("🆕 Arrivée traitée par {0} :<br>{1}").format(
-                        frappe.utils.get_fullname(frappe.session.user),
-                        "<br>".join(frappe.utils.escape_html(j) for j in journal))}).insert(ignore_permissions=True)
-    for u in _direction():
-        if u == frappe.session.user:
-            continue
-        try:
-            frappe.get_doc({"doctype": "Notification Log", "for_user": u, "type": "Alert",
-                            "subject": _("🆕 Nouveau technicien : {0}").format(nom),
-                            "document_type": "Employee", "document_name": emp.name}).insert(ignore_permissions=True)
-        except Exception:
-            frappe.log_error(frappe.get_traceback(), "arrivee_employe: notification")
+    tracer(emp.name, _("🆕 Arrivée traitée par"), _("🆕 Nouveau technicien : {0}").format(nom), journal)
     frappe.db.commit()
     return {"employe": emp.name, "utilisateur": email, "entrepot": entrepot, "journal": journal}

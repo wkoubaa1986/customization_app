@@ -39,7 +39,10 @@ function rcj_depart_employe(frm) {
       const stock = inv.stock && inv.stock.quantite > 0
         ? __("{0} article(s), {1} dans {2}", [inv.stock.articles, fmt(inv.stock.valeur), esc(inv.stock.entrepot)])
         : (inv.stock ? __("entrepôt vide ({0})", [esc(inv.stock.entrepot)]) : __("pas d'entrepôt"));
-      const html = `
+      const poste = inv.responsable_stock && inv.responsable_stock === frm.doc.name
+        ? `<div class="alert alert-warning" style="font-size:12.5px;padding:8px 10px;margin-bottom:8px">${
+            __("C’est le responsable du magasin. Nommez d’abord son remplaçant : liste des employés, bouton « Nouveau magasinier ».")}</div>` : "";
+      const html = `${poste}
         <table class="table table-bordered" style="font-size:12.5px;margin-bottom:6px">
           ${lignes.map(([l, n]) => `<tr><td>${l}</td><td style="text-align:right;font-weight:700">${n}</td></tr>`).join("")}
           <tr><td>${__("Stock")}</td><td style="text-align:right;font-weight:700">${stock}</td></tr>

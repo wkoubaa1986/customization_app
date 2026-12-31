@@ -9,6 +9,9 @@ frappe.listview_settings["Employee"] = frappe.listview_settings["Employee"] || {
     const droit = frappe.user.has_role("System Manager") || frappe.user.has_role("HR Manager") || frappe.user.has_role("Congés RH");
     if (!droit) return;
     listview.page.add_inner_button(__("➕ Nouveau technicien"), () => rcj_nouveau_technicien(listview));
+    if (frappe.user.has_role("System Manager") || frappe.user.has_role("HR Manager")) {
+      listview.page.add_inner_button(__("📦 Nouveau magasinier"), () => rcj_nouveau_magasinier(listview));
+    }
   };
 })();
 
@@ -89,10 +92,87 @@ function rcj_dialogue_technicien(listview, opts) {
     },
   });
   d.show();
-  // Le navigateur remplissait e-mail et mot de passe avec CEUX DE L'UTILISATEUR CONNECTÉ (vu le 10/11/2026) :
-  // ce sont les identifiants du NOUVEAU technicien, jamais à pré-remplir.
+  rcj_identifiants_vides(d);
+}
+
+// Le navigateur remplissait e-mail et mot de passe avec CEUX DE L'UTILISATEUR CONNECTÉ (vu le 10/11/2026) :
+// ce sont les identifiants de la NOUVELLE personne, jamais à pré-remplir.
+function rcj_identifiants_vides(d) {
   ["email", "mot_de_passe"].forEach((f) => {
     const $i = d.fields_dict[f] && d.fields_dict[f].$input;
     if ($i) { $i.attr("autocomplete", "new-password").val(""); d.set_value(f, ""); }
   });
+}
+
+// « Nouveau magasinier » (arrivee_magasinier.py, 31/12/2026) : les droits du poste, et le réglage « Responsable principal
+// du magasin ». Pour une nouvelle personne, ou pour un employé déjà là.
+function rcj_nouveau_magasinier(listview) {
+  frappe.call({ method: "customization_app.arrivee_magasinier.options_magasinier", callback: (r) => rcj_dialogue_magasinier(listview, r.message || {}) });
+}
+
+function rcj_dialogue_magasinier(listview, opts) {
+  const esc = frappe.utils.escape_html;
+  const NOUVEAU = __("Une nouvelle personne"), DEJA = __("Un employé déjà là");
+  const nouveau = `eval:doc.qui === ${JSON.stringify(NOUVEAU)}`;
+  const deja = `eval:doc.qui === ${JSON.stringify(DEJA)}`;
+  const t = opts.titulaire;
+  const approbateurs = opts.approbateurs || [];
+  const employes = [{ label: "", value: "" }].concat(opts.employes || []);
+  const d = new frappe.ui.Dialog({
+    title: __("Nouveau magasinier"),
+    fields: [
+      { fieldtype: "HTML", fieldname: "poste", options: `<div style="margin-bottom:10px">${t
+        ? __("Responsable du magasin aujourd’hui : {0}. La personne choisie reçoit les mêmes droits.", [`<b>${esc(t.nom)}</b>`])
+        : __("Personne n’est responsable du magasin aujourd’hui.")}
+        <details style="margin-top:4px"><summary class="text-muted" style="cursor:pointer">${__("Voir les {0} droits du poste", [(opts.roles || []).length])}</summary>
+        <div class="text-muted" style="font-size:12px;margin-top:4px">${(opts.roles || []).map((r) => esc(r.nom)).join(" · ")}</div></details></div>` },
+      { fieldtype: "Select", fieldname: "qui", label: __("Qui prend le magasin ?"), options: [NOUVEAU, DEJA], default: NOUVEAU, reqd: 1 },
+      { fieldtype: "Select", fieldname: "employe", label: __("Employé"), options: employes, depends_on: deja, mandatory_depends_on: deja },
+      { fieldtype: "Section Break", depends_on: nouveau },
+      { fieldtype: "Data", fieldname: "nom", label: __("Prénom et nom"), mandatory_depends_on: nouveau },
+      { fieldtype: "Data", fieldname: "email", label: __("E-mail (identifiant)"), options: "Email", mandatory_depends_on: nouveau },
+      { fieldtype: "Password", fieldname: "mot_de_passe", label: __("Mot de passe"), mandatory_depends_on: nouveau },
+      { fieldtype: "Data", fieldname: "telephone", label: __("Téléphone"), options: "Phone" },
+      { fieldtype: "Column Break" },
+      { fieldtype: "Date", fieldname: "date_entree", label: __("Date d'entrée"), default: frappe.datetime.get_today(), mandatory_depends_on: nouveau },
+      { fieldtype: "Select", fieldname: "genre", label: __("Genre"), options: [{ label: __("Homme"), value: "Male" }, { label: __("Femme"), value: "Female" }], default: "Male" },
+      { fieldtype: "Date", fieldname: "date_naissance", label: __("Date de naissance") },
+      { fieldtype: "Select", fieldname: "leave_approver", label: __("Approbateur de ses congés"), options: approbateurs,
+        default: opts.approbateur_propose || (approbateurs.length ? approbateurs[0].value : ""), mandatory_depends_on: nouveau },
+      { fieldtype: "Data", fieldname: "conges_payes", label: __("Congés payés jusqu'au 31/12 (jours)"),
+        description: __("Vide : 1,5 jour par mois restant. 0 : rien pour l'instant.") },
+      { fieldtype: "Section Break" },
+      { fieldtype: "Check", fieldname: "titulaire", label: __("Prend le poste tout de suite"), default: 1,
+        description: t
+          ? __("Coché : les sorties et les retours à vérifier lui arrivent, à la place de {0}. Décoché : il a les droits, mais {0} garde le poste ; le jour venu, revenez ici et choisissez « Un employé déjà là ».", [esc(t.nom)])
+          : __("Coché : les sorties et les retours à vérifier lui arrivent.") },
+    ],
+    primary_action_label: __("Donner le poste"),
+    primary_action(v) {
+      const existant = v.qui === DEJA;
+      const jours = (v.conges_payes || "").trim().replace(",", ".");
+      if (!existant && jours && !/^\d+(\.\d+)?$/.test(jours)) { frappe.msgprint(__("Congés payés : indiquez un nombre de jours, ou laissez vide.")); return; }
+      frappe.call({
+        method: "customization_app.arrivee_magasinier.nommer_magasinier",
+        args: existant ? { employe: v.employe, titulaire: v.titulaire ? 1 : 0 }
+          : { nom: v.nom, email: v.email, mot_de_passe: v.mot_de_passe, telephone: v.telephone || null, date_entree: v.date_entree,
+              genre: v.genre, date_naissance: v.date_naissance || null, leave_approver: v.leave_approver || null,
+              conges_payes: jours || null, titulaire: v.titulaire ? 1 : 0 },
+        freeze: true, freeze_message: __("Enregistrement…"),
+        callback: (r) => {
+          if (!r.message) return;
+          d.hide();
+          const m = r.message;
+          frappe.msgprint({
+            title: m.titulaire ? __("{0} tient le magasin", [esc(m.nom)]) : __("{0} a les droits du magasin", [esc(m.nom)]), indicator: "green",
+            message: `<ul>${(m.journal || []).map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`,
+            primary_action: { label: __("Ouvrir la fiche"), action: () => { frappe.hide_msgprint(); frappe.set_route("Form", "Employee", m.employe); } },
+          });
+          if (listview && listview.refresh) listview.refresh();
+        },
+      });
+    },
+  });
+  d.show();
+  rcj_identifiants_vides(d);
 }

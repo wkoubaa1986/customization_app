@@ -219,7 +219,8 @@ class TestCablage(unittest.TestCase):
         self.assertIn('"doctype": "User Permission"', inspect.getsource(A._permission_employe))
         self.assertIn("_retirer_permissions_utilisateur", inspect.getsource(D.executer))
         self.assertIn("Request Leave,Demander un congé", self._lire("translations", "fr.csv"))
-        self.assertIn("Leave Allocation", src)
+        self.assertIn("attribuer_conges(emp", src)
+        self.assertIn("Leave Allocation", inspect.getsource(A.attribuer_conges))
 
     def test_collegue_qui_voit_tout_reste_sans_restriction(self):
         """11/12/2026 : coché dans « Son calendrier est visible par », Wassim (aucune permission sur Employé = voit tout)
