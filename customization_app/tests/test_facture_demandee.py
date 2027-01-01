@@ -1,6 +1,7 @@
 """Facture demandée après un entretien ou une réparation (facture_demandee) : les règles, sans base."""
 import unittest
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from customization_app import facture_demandee as F
 
@@ -108,6 +109,35 @@ class TestPerimetre(unittest.TestCase):
             lecture.assert_not_called()
             self.assertIsNone(F._par_jeton("A" * F.LONGUEUR_JETON))           # bien formé, inconnu
             lecture.assert_called_once()
+
+
+class TestCommandeSupprimee(unittest.TestCase):
+    def ligne(self, commande):
+        doc = SimpleNamespace(name="SAL-ORD-1", commande=commande, client="C", origine=F.O_REPRISE, etat=F.ECHEC,
+                              a_faire="", detail="", flags=SimpleNamespace(), save=Mock(), db_set=Mock())
+        return doc
+
+    def traiter(self, doc, commande_lue=None):
+        with patch.object(F.frappe.db, "get_value", return_value=commande_lue) as lecture, \
+                patch.object(F, "simulation", return_value=False), patch.object(F, "_poser") as poser:
+            return F.traiter(doc, "2027-01-02"), lecture, poser
+
+    def test_la_ligne_se_ferme_sans_sa_commande(self):
+        doc = self.ligne(None)
+        resultat, lecture, poser = self.traiter(doc)
+        self.assertEqual((resultat["etat"], resultat["commande"]), (F.SANS_FACTURE, "SAL-ORD-1"))
+        self.assertIn("supprimée", poser.call_args.args[3])
+        lecture.assert_not_called()                                           # jamais « la première commande venue »
+        doc.save.assert_not_called()                                          # le champ obligatoire est vide
+        self.assertEqual(set(doc.db_set.call_args.args[0]), {"etat", "a_faire", "detail"})
+
+    def test_une_commande_annulee_s_enregistre_comme_avant(self):
+        doc = self.ligne("SAL-ORD-1")
+        resultat, _lecture, poser = self.traiter(doc, SimpleNamespace(docstatus=2, status="Cancelled", customer="C"))
+        self.assertEqual(resultat["etat"], F.SANS_FACTURE)
+        self.assertIn("annulée", poser.call_args.args[3])
+        doc.save.assert_called_once_with()
+        doc.db_set.assert_not_called()
 
 
 if __name__ == "__main__":

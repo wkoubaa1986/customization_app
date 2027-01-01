@@ -483,19 +483,26 @@ def traiter(doc, today=None, dry_run: bool = False, force: bool = False) -> dict
     """Fait avancer UNE ligne. Rend {etat, action} ; `dry_run` : rien n'est créé ni envoyé, la ligne n'est pas écrite."""
     today = getdate(today or nowdate())
     simule = simulation()
+    # Commande annulée PUIS supprimée : sa référence est retirée de la ligne (`annulation_commande`), et le champ est
+    # obligatoire. Sans cela la ligne ne se fermait plus : une erreur chaque matin (SAL-ORD-2026-04969, 21/12/2026).
     so = frappe.db.get_value("Sales Order", doc.commande, ["customer", "transaction_date", "docstatus", "status", "grand_total"],
-                             as_dict=True)
-    resultat = {"commande": doc.commande, "client": doc.client, "action": ""}
+                             as_dict=True) if doc.commande else None
+    resultat = {"commande": doc.commande or doc.name, "client": doc.client, "action": ""}
 
     def fin(etat, precision="", detail="", action=""):
         resultat.update(etat=etat, action=action or detail or precision or etat)
         if not dry_run:
             _poser(doc, etat, precision, detail)
+            if not doc.commande:       # ni enregistrable (obligatoire), ni re-remplie (« une seule fois »)
+                doc.db_set({"etat": doc.etat, "a_faire": doc.a_faire, "detail": doc.detail})
+                return resultat
             doc.flags.ignore_permissions = True
             doc.save()
         return resultat
 
-    if not so or so.docstatus != 1 or so.status == "Closed":
+    if not so:
+        return fin(SANS_FACTURE, detail="Commande supprimée : pas de facture.")
+    if so.docstatus != 1 or so.status == "Closed":
         return fin(SANS_FACTURE, detail="Commande annulée ou fermée : pas de facture.")
     # « Au lendemain de la fermeture de la caisse » : jamais le jour même de la vente ni de la demande du technicien.
     if doc.origine == O_TECHNICIEN and not force:
